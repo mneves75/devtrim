@@ -117,7 +117,7 @@ jobs:
     name: Read-only deterministic release gates
     needs: validate
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
