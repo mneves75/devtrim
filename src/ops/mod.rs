@@ -602,6 +602,52 @@ fn trash_context() -> trash::TrashContext {
     trash::TrashContext::new()
 }
 
+/// Refuses a Trash move unless no other account can change any folder from
+/// `parent` up to `/`. `NSFileManager` resolves `path` again after the
+/// parent-anchored identity check, so an account able to rename or replace a
+/// folder above the target could have a different object moved in between.
+/// The rule is the Git probe directory's (`project::isolated_git_dir`): each
+/// folder belongs to the current user or root, is writable by others only
+/// when sticky (no account renames another's entry there), carries no ACL
+/// `allow` entry, and lies on a volume that enforces ownership. A same-user
+/// process can still race the move, which SECURITY.md discloses.
+fn refuse_shared_trash_ancestors(parent: &Path, path: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    // `ls` prints each name it lists, and a newline could pass for an ACL line.
+    if parent.as_os_str().as_bytes().contains(&b'\n') {
+        anyhow::bail!(
+            "refusing Trash move for {}: a folder above it has a newline in its name; use --shred for descriptor-anchored permanent removal",
+            path.display()
+        );
+    }
+    let uid = rustix::process::getuid().as_raw();
+    for folder in parent.ancestors() {
+        if project::ignores_ownership(folder)? {
+            anyhow::bail!(
+                "refusing Trash move for {}: the volume of {} ignores ownership",
+                path.display(),
+                folder.display()
+            );
+        }
+        let metadata = std::fs::symlink_metadata(folder)
+            .with_context(|| format!("cannot inspect {}", folder.display()))?;
+        let others_write = metadata.mode() & 0o022 != 0;
+        let trusted = metadata.is_dir()
+            && (metadata.uid() == uid || metadata.uid() == 0)
+            && (!others_write || metadata.mode() & 0o1000 != 0);
+        if !trusted {
+            anyhow::bail!(
+                "refusing Trash move for {}: another account could change {}",
+                path.display(),
+                folder.display()
+            );
+        }
+    }
+    project::refuse_path_acl_grants(parent.ancestors(), path, "Trash move for")
+}
+
 /// Removes the verified target. A move to the Trash returns when the entry it
 /// left there last changed ([`crate::journal::EntryChanged`]), when that can
 /// be read for it.
@@ -651,6 +697,7 @@ fn remove_path(
     }
 
     if !permanent {
+        refuse_shared_trash_ancestors(parent, &path)?;
         let metadata = dir
             .symlink_metadata(leaf)
             .with_context(|| format!("cannot inspect deletion target: {}", path.display()))?;
@@ -1743,6 +1790,82 @@ pub(crate) fn remove_test_path(path: impl AsRef<Path>) {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    /// The Trash move resolves its path again after the identity check, so a
+    /// folder above the target that another account could change refuses it.
+    /// Only the helper is exercised: a sink test that passed would move a real
+    /// item into the developer's Trash.
+    #[test]
+    fn trash_refuses_a_folder_above_another_account_could_change() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::Command;
+
+        let fixture = TestFixture::new("devtrim-trash-ancestors");
+        let shared = fixture.path().join("shared");
+        let parent = shared.join("parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        let target = parent.join("item");
+        let mode = |mode: u32| {
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let acl = |args: &[&str]| {
+            let status = Command::new("/bin/chmod")
+                .args(args)
+                .arg(&shared)
+                .status()
+                .unwrap();
+            assert!(status.success(), "chmod {args:?} failed");
+        };
+        // An ACL entry left by a failing assertion is cleared as it unwinds.
+        struct ClearAcl(PathBuf);
+        impl Drop for ClearAcl {
+            fn drop(&mut self) {
+                let _ = Command::new("/bin/chmod").arg("-N").arg(&self.0).status();
+            }
+        }
+        let _clear = ClearAcl(shared.clone());
+
+        mode(0o755);
+        assert!(
+            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            "a chain only this user and root can change"
+        );
+        mode(0o777);
+        let refused = refuse_shared_trash_ancestors(&parent, &target);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("another account could change")),
+            "PV trash/ancestor-mode: a world-writable folder above the target: {refused:?}"
+        );
+        mode(0o1777);
+        assert!(
+            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            "a sticky folder lets no account rename another's entry"
+        );
+        mode(0o755);
+        acl(&["+a", "group:everyone deny delete"]);
+        assert!(
+            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            "a deny entry only narrows access"
+        );
+        acl(&[
+            "+a",
+            "group:everyone allow add_file,add_subdirectory,delete_child",
+        ]);
+        assert!(
+            refuse_shared_trash_ancestors(&parent, &target).is_err(),
+            "PV trash/ancestor-acl: an ACL above the target lets another account change it"
+        );
+        acl(&["-N"]);
+        assert!(
+            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            "ACL removed"
+        );
+        let lined = fixture.path().join("new\nline");
+        std::fs::create_dir(&lined).unwrap();
+        assert!(refuse_shared_trash_ancestors(&lined, &lined.join("item")).is_err());
+    }
 
     /// `clean <target>` reaches exactly the categories `scan` runs, each under
     /// the name the CLI parses, so a category added to one list and not the
