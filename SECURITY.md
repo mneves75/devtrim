@@ -696,7 +696,12 @@ Non-negotiable boundaries:
   is not atomic against a concurrent rename in that final window. Directory
   targets are fully preflighted for foreign devices and nested Git markers
   before the Trash call, but that preflight cannot make the path-based
-  `NSFileManager` move atomic. devtrim is a single-user local tool; when identity cannot be proven
+  `NSFileManager` move atomic. Since 0.18.0 the Trash move is refused unless
+  no other account can change any folder from the target's parent up to `/`:
+  each belongs to the current user or root, is writable by others only when
+  sticky, carries no ACL `allow` entry, and lies on a volume that enforces
+  ownership. The window therefore remains only for processes of the same user
+  (or root), which could already remove the target themselves. devtrim is a single-user local tool; when identity cannot be proven
   it refuses. Permanent non-directory targets are finally unlinked by their
   private unpredictable quarantine name because macOS has no general
   remove-by-open-file API. Recursive deletion rechecks each entry, device, Git
