@@ -656,7 +656,11 @@ Non-negotiable boundaries:
 
 - On macOS, directory size walks batch `lstat` metadata and APFS private sizes
   (`ATTR_CMNEXT_PRIVATESIZE`) per directory through `getattrlistbulk(2)`
-  (falling back to `walkdir` plus per-file `getattrlist(2)` if the filesystem
+  (since 0.19.0 a walk first asks for APFS's `EF_MAY_SHARE_BLOCKS` flag and the
+  data fork's allocation instead, which equal the private size of a file that
+  shares no block, and sends a folder holding a possible clone, and the rest of
+  that walk, through the private-size request;
+  falling back to `walkdir` plus per-file `getattrlist(2)` if the filesystem
   returns `ENOTSUP`/`EINVAL`/`ENOSYS`, and failing closed on real I/O or
   per-entry kernel errors); single-file measurements also use `getattrlist(2)`.
   Cleanup categories pair private sizes with one `statfs` per device and one

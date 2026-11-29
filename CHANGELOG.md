@@ -4,6 +4,8 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-11-29
+
 ### Performance
 - **Size walks read the private-size lower bound at half the kernel's cost (`crates/apfs-size`, `src/safety.rs`):** asking `getattrlistbulk(2)` for `ATTR_CMNEXT_PRIVATESIZE` was about 60% of the instructions a preview retires. A walk now asks for APFS's sharing flag instead: a file that shares no block has its data fork's allocation as its private size, and only files that may share blocks (clones) send their folder through the full request, with the rest of that walk. Over the benchmark corpus (`scripts/perf/counters.py`, outputs byte-identical): `scan --json` 7.69G → 3.05G instructions, `purge --json` 7.00G → 2.74G, `clean node-modules --json` 3.46G → 1.37G; over the same corpus cloned and reshaped like a pnpm install, every file a clone, within −11% to +3%; the worst shape, every clone in a few large flat folders, costs +44%.
 
