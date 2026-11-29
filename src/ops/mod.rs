@@ -602,50 +602,150 @@ fn trash_context() -> trash::TrashContext {
     trash::TrashContext::new()
 }
 
-/// Refuses a Trash move unless no other account can change any folder from
-/// `parent` up to `/`. `NSFileManager` resolves `path` again after the
-/// parent-anchored identity check, so an account able to rename or replace a
-/// folder above the target could have a different object moved in between.
-/// The rule is the Git probe directory's (`project::isolated_git_dir`): each
-/// folder belongs to the current user or root, is writable by others only
-/// when sticky (no account renames another's entry there), carries no ACL
-/// `allow` entry, and lies on a volume that enforces ownership. A same-user
-/// process can still race the move, which SECURITY.md discloses.
-fn refuse_shared_trash_ancestors(parent: &Path, path: &Path) -> Result<()> {
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::MetadataExt as _;
-
-    // `ls` prints each name it lists, and a newline could pass for an ACL line.
-    if parent.as_os_str().as_bytes().contains(&b'\n') {
+/// Validates one opened directory descriptor in the Trash ancestor chain:
+/// ownership-enforcing volume, no ACL `allow` (or unknown non-`deny`) entry,
+/// directory type, owner current user or root, and writable by others only
+/// when sticky and strictly above `parent` (in `parent` itself a `delete`
+/// grant on the target outranks the sticky bit).
+///
+/// ACLs are checked on the exact same descriptor before mode bits: once no
+/// ACL grants another account access, only the owner verified next can change
+/// the directory's mode or ACL.
+fn validate_trash_ancestor_fd(
+    descriptor: &rustix::fd::OwnedFd,
+    folder: &Path,
+    is_parent: bool,
+    path: &Path,
+    uid: u32,
+) -> Result<FileIdentity> {
+    if project::fd_ignores_ownership(descriptor, &folder.display().to_string())? {
         anyhow::bail!(
-            "refusing Trash move for {}: a folder above it has a newline in its name; use --shred for descriptor-anchored permanent removal",
+            "refusing Trash move for {}: the volume of {} ignores ownership",
+            path.display(),
+            folder.display()
+        );
+    }
+    if apfs_size::fd_has_acl_allow(descriptor)
+        .with_context(|| format!("cannot read the ACLs of {}", folder.display()))?
+    {
+        anyhow::bail!(
+            "refusing Trash move for {}: an ACL lets another account change {}; use --shred for descriptor-anchored permanent removal",
+            path.display(),
+            folder.display()
+        );
+    }
+    let stat = rustix::fs::fstat(descriptor)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot inspect {}", folder.display()))?;
+    let file_type = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+    let mode_bits = u32::from(stat.st_mode);
+    let others_write = mode_bits & 0o022 != 0;
+    let sticky = mode_bits & 0o1000 != 0;
+    let trusted = file_type == rustix::fs::FileType::Directory
+        && (stat.st_uid == uid || stat.st_uid == 0)
+        && (!others_write || (!is_parent && sticky));
+    if !trusted {
+        anyhow::bail!(
+            "refusing Trash move for {}: another account could change {}; use --shred for descriptor-anchored permanent removal",
+            path.display(),
+            folder.display()
+        );
+    }
+    Ok(FileIdentity::from_rustix_stat(&stat))
+}
+
+/// Refuses a Trash move unless no other account can change any folder from `/`
+/// down to `parent`, and that exact chain resolves to `expected_parent`.
+///
+/// `NSFileManager` resolves `path` again after the parent-anchored identity
+/// check, so an account able to rename or replace a folder above the target
+/// could have a different object moved in between. Walking top-down from `/`
+/// with `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` validates volume
+/// ownership, ACLs (`acl_get_fd_np`), and mode bits on each exact opened
+/// directory descriptor, then re-verifies each directory's binding in its
+/// already-validated parent via `statat(..., SYMLINK_NOFOLLOW)` so an account
+/// holding a `delete` ACL under a sticky ancestor cannot swap directories
+/// between checks. A same-user process can still race the move, which
+/// SECURITY.md discloses.
+fn refuse_shared_trash_ancestors(
+    parent: &Path,
+    expected_parent: FileIdentity,
+    path: &Path,
+) -> Result<()> {
+    use std::path::Component;
+
+    let mut components = parent.components();
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        anyhow::bail!(
+            "refusing Trash move for {}: parent path {} is not absolute",
+            path.display(),
+            parent.display()
+        );
+    }
+    let mut segments = Vec::new();
+    for component in components {
+        match component {
+            Component::Normal(segment) => segments.push(segment),
+            _ => {
+                anyhow::bail!(
+                    "refusing Trash move for {}: parent path {} is not normalized",
+                    path.display(),
+                    parent.display()
+                );
+            }
+        }
+    }
+
+    let uid = rustix::process::getuid().as_raw();
+    let open_flags = rustix::fs::OFlags::RDONLY
+        | rustix::fs::OFlags::DIRECTORY
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::CLOEXEC;
+
+    let mut current_path = PathBuf::from("/");
+    let mut current_fd = rustix::fs::open(&current_path, open_flags, rustix::fs::Mode::empty())
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot open {} for Trash preflight", current_path.display()))?;
+    let mut current_identity =
+        validate_trash_ancestor_fd(&current_fd, &current_path, segments.is_empty(), path, uid)?;
+
+    for (index, segment) in segments.iter().enumerate() {
+        let is_parent = index + 1 == segments.len();
+        current_path.push(segment);
+        let next_fd =
+            rustix::fs::openat(&current_fd, *segment, open_flags, rustix::fs::Mode::empty())
+                .map_err(std::io::Error::from)
+                .with_context(|| {
+                    format!("cannot open {} for Trash preflight", current_path.display())
+                })?;
+        let next_identity =
+            validate_trash_ancestor_fd(&next_fd, &current_path, is_parent, path, uid)?;
+        let bound =
+            rustix::fs::statat(&current_fd, *segment, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(std::io::Error::from)
+                .with_context(|| {
+                    format!(
+                        "cannot recheck {} for Trash preflight",
+                        current_path.display()
+                    )
+                })?;
+        if FileIdentity::from_rustix_stat(&bound) != next_identity {
+            anyhow::bail!(
+                "Trash ancestor changed during preflight: {}",
+                current_path.display()
+            );
+        }
+        current_fd = next_fd;
+        current_identity = next_identity;
+    }
+
+    if current_identity != expected_parent {
+        anyhow::bail!(
+            "target parent changed during Trash preflight: {}",
             path.display()
         );
     }
-    let uid = rustix::process::getuid().as_raw();
-    for folder in parent.ancestors() {
-        if project::ignores_ownership(folder)? {
-            anyhow::bail!(
-                "refusing Trash move for {}: the volume of {} ignores ownership",
-                path.display(),
-                folder.display()
-            );
-        }
-        let metadata = std::fs::symlink_metadata(folder)
-            .with_context(|| format!("cannot inspect {}", folder.display()))?;
-        let others_write = metadata.mode() & 0o022 != 0;
-        let trusted = metadata.is_dir()
-            && (metadata.uid() == uid || metadata.uid() == 0)
-            && (!others_write || metadata.mode() & 0o1000 != 0);
-        if !trusted {
-            anyhow::bail!(
-                "refusing Trash move for {}: another account could change {}",
-                path.display(),
-                folder.display()
-            );
-        }
-    }
-    project::refuse_path_acl_grants(parent.ancestors(), path, "Trash move for")
+    Ok(())
 }
 
 /// Removes the verified target. A move to the Trash returns when the entry it
@@ -697,7 +797,7 @@ fn remove_path(
     }
 
     if !permanent {
-        refuse_shared_trash_ancestors(parent, &path)?;
+        refuse_shared_trash_ancestors(parent, parent_identity, &path)?;
         let metadata = dir
             .symlink_metadata(leaf)
             .with_context(|| format!("cannot inspect deletion target: {}", path.display()))?;
@@ -1801,17 +1901,23 @@ mod tests {
         use std::process::Command;
 
         let fixture = TestFixture::new("devtrim-trash-ancestors");
-        let shared = fixture.path().join("shared");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let fixture_root = fixture.path().canonicalize().unwrap();
+        let shared = fixture_root.join("shared");
         let parent = shared.join("parent");
         std::fs::create_dir_all(&parent).unwrap();
         let target = parent.join("item");
+        let parent_id =
+            FileIdentity::from_std_metadata(&std::fs::symlink_metadata(&parent).unwrap());
+        let shared_id =
+            FileIdentity::from_std_metadata(&std::fs::symlink_metadata(&shared).unwrap());
         let mode = |mode: u32| {
             std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
         };
-        let acl = |args: &[&str]| {
+        let acl_on = |folder: &Path, args: &[&str]| {
             let status = Command::new("/bin/chmod")
                 .args(args)
-                .arg(&shared)
+                .arg(folder)
                 .status()
                 .unwrap();
             assert!(status.success(), "chmod {args:?} failed");
@@ -1823,15 +1929,16 @@ mod tests {
                 let _ = Command::new("/bin/chmod").arg("-N").arg(&self.0).status();
             }
         }
-        let _clear = ClearAcl(shared.clone());
+        let _clear_shared = ClearAcl(shared.clone());
+        let _clear_parent = ClearAcl(parent.clone());
 
         mode(0o755);
         assert!(
-            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            refuse_shared_trash_ancestors(&parent, parent_id, &target).is_ok(),
             "a chain only this user and root can change"
         );
         mode(0o777);
-        let refused = refuse_shared_trash_ancestors(&parent, &target);
+        let refused = refuse_shared_trash_ancestors(&parent, parent_id, &target);
         assert!(
             refused
                 .as_ref()
@@ -1840,31 +1947,77 @@ mod tests {
         );
         mode(0o1777);
         assert!(
-            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            refuse_shared_trash_ancestors(&parent, parent_id, &target).is_ok(),
             "a sticky folder lets no account rename another's entry"
         );
         mode(0o755);
-        acl(&["+a", "group:everyone deny delete"]);
+        // In the parent itself a `delete` grant on the target outranks the
+        // sticky bit, so a shared parent is refused even when sticky.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        let refused = refuse_shared_trash_ancestors(&parent, parent_id, &target);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
-            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("another account could change")),
+            "PV trash/parent-sticky: a shared sticky parent: {refused:?}"
+        );
+        acl_on(&shared, &["+a", "group:everyone deny delete"]);
+        assert!(
+            refuse_shared_trash_ancestors(&parent, parent_id, &target).is_ok(),
             "a deny entry only narrows access"
         );
-        acl(&[
-            "+a",
-            "group:everyone allow add_file,add_subdirectory,delete_child",
-        ]);
+        acl_on(
+            &shared,
+            &[
+                "+a",
+                "group:everyone allow add_file,add_subdirectory,delete_child",
+            ],
+        );
         assert!(
-            refuse_shared_trash_ancestors(&parent, &target).is_err(),
+            refuse_shared_trash_ancestors(&parent, parent_id, &target).is_err(),
             "PV trash/ancestor-acl: an ACL above the target lets another account change it"
         );
-        acl(&["-N"]);
+        acl_on(&shared, &["-N"]);
+        acl_on(&parent, &["+a", "group:everyone allow delete"]);
         assert!(
-            refuse_shared_trash_ancestors(&parent, &target).is_ok(),
+            refuse_shared_trash_ancestors(&parent, parent_id, &target).is_err(),
+            "an ACL on the parent itself is refused"
+        );
+        acl_on(&parent, &["-N"]);
+        assert!(
+            refuse_shared_trash_ancestors(&parent, parent_id, &target).is_ok(),
             "ACL removed"
         );
-        let lined = fixture.path().join("new\nline");
+        let mismatched = refuse_shared_trash_ancestors(&parent, shared_id, &target);
+        assert!(
+            mismatched
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("target parent changed")),
+            "PV trash/parent-identity: a swapped parent identity must refuse: {mismatched:?}"
+        );
+        let linked = fixture_root.join("linked-shared");
+        symlink(&shared, &linked).unwrap();
+        let via_link = linked.join("parent");
+        assert!(
+            refuse_shared_trash_ancestors(&via_link, parent_id, &via_link.join("item")).is_err(),
+            "a symlinked ancestor must refuse"
+        );
+        // Descriptor-based ACL inspection handles a newline in a folder name
+        // without parsing text output.
+        let lined = fixture_root.join("new\nline");
         std::fs::create_dir(&lined).unwrap();
-        assert!(refuse_shared_trash_ancestors(&lined, &lined.join("item")).is_err());
+        let _clear_lined = ClearAcl(lined.clone());
+        let lined_id = FileIdentity::from_std_metadata(&std::fs::symlink_metadata(&lined).unwrap());
+        assert!(
+            refuse_shared_trash_ancestors(&lined, lined_id, &lined.join("item")).is_ok(),
+            "clean folder with newline in name"
+        );
+        acl_on(&lined, &["+a", "group:everyone allow add_file"]);
+        assert!(
+            refuse_shared_trash_ancestors(&lined, lined_id, &lined.join("item")).is_err(),
+            "newline-named folder with allow ACL must still refuse"
+        );
     }
 
     /// `clean <target>` reaches exactly the categories `scan` runs, each under

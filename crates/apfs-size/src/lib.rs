@@ -6,9 +6,10 @@
 //! APFS reports the part that is the file's alone as
 //! `ATTR_CMNEXT_PRIVATESIZE`: "the number of bytes that are not trapped inside
 //! a clone or snapshot, and which would be freed immediately if the file were
-//! deleted" (getattrlist(2)). This crate reads it through `getattrlist(2)` and
-//! batches whole directories through `getattrlistbulk(2)`, the only `unsafe`
-//! FFI calls in devtrim, and names the volume holding a file (`statfs(2)`), so
+//! deleted" (getattrlist(2)). This crate reads it through `getattrlist(2)`,
+//! batches whole directories through `getattrlistbulk(2)`, inspects open
+//! file-descriptor ACLs through `acl_get_fd_np(3)` — the only `unsafe` FFI
+//! calls in devtrim — and names the volume holding a file (`statfs(2)`), so
 //! the caller uses the private size only where it is true.
 
 #![deny(unsafe_code)]
@@ -895,6 +896,105 @@ fn parse(buffer: &[u8]) -> Option<Parsed> {
     })
 }
 
+/// Reports whether the object referenced by `descriptor` carries any extended
+/// ACL entry other than `ACL_EXTENDED_DENY` (in particular any
+/// `ACL_EXTENDED_ALLOW` grant).
+///
+/// Inspects the open file descriptor directly via `acl_get_fd_np(3)` with no
+/// path resolution, so the caller can bind ACL, ownership, mode, and mount
+/// checks to the exact same kernel object. Returns `Ok(false)` when no
+/// extended ACL is present (`ENOENT`) or when every entry is
+/// `ACL_EXTENDED_DENY`. Any read error or unknown tag fails closed.
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "acl_get_fd_np(3) has no safe wrapper; isolated inside apfs-size"
+)]
+pub fn fd_has_acl_allow<Fd: std::os::fd::AsFd>(descriptor: Fd) -> std::io::Result<bool> {
+    use std::ffi::c_void;
+    use std::os::fd::AsRawFd;
+
+    const ACL_TYPE_EXTENDED: libc::c_uint = 0x0000_0100;
+    const ACL_FIRST_ENTRY: libc::c_int = 0;
+    const ACL_NEXT_ENTRY: libc::c_int = -1;
+    const ACL_EXTENDED_DENY: libc::c_uint = 2;
+
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, acl_type: libc::c_uint) -> *mut c_void;
+        fn acl_get_entry(
+            acl: *mut c_void,
+            entry_id: libc::c_int,
+            entry_out: *mut *mut c_void,
+        ) -> libc::c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag_out: *mut libc::c_uint) -> libc::c_int;
+        fn acl_free(object: *mut c_void) -> libc::c_int;
+    }
+
+    struct OwnedAcl(*mut c_void);
+
+    impl Drop for OwnedAcl {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a non-null `acl_t` returned by
+            // `acl_get_fd_np` and owned exclusively by this guard.
+            unsafe {
+                let _ = acl_free(self.0);
+            }
+        }
+    }
+
+    let raw_descriptor = descriptor.as_fd().as_raw_fd();
+    let acl = loop {
+        // SAFETY: `raw_descriptor` is borrowed from `descriptor` for the
+        // duration of this call; `ACL_TYPE_EXTENDED` is the documented macOS
+        // extended ACL type. Returns NULL with errno on absence or error.
+        let pointer = unsafe { acl_get_fd_np(raw_descriptor, ACL_TYPE_EXTENDED) };
+        if !pointer.is_null() {
+            break OwnedAcl(pointer);
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::ENOENT) => return Ok(false),
+            _ => return Err(error),
+        }
+    };
+
+    let mut entry_id = ACL_FIRST_ENTRY;
+    let mut entry: *mut c_void = std::ptr::null_mut();
+    loop {
+        // SAFETY: `acl.0` is a valid `acl_t` alive for this function; `entry`
+        // is a valid writable out-pointer.
+        let status = unsafe { acl_get_entry(acl.0, entry_id, &raw mut entry) };
+        if status != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINVAL) {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        entry_id = ACL_NEXT_ENTRY;
+        let mut tag: libc::c_uint = 0;
+        // SAFETY: `entry` was returned by a successful `acl_get_entry` on
+        // `acl.0`, which remains alive; `tag` is a valid writable out-pointer.
+        if unsafe { acl_get_tag_type(entry, &raw mut tag) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if tag != ACL_EXTENDED_DENY {
+            return Ok(true);
+        }
+    }
+}
+
+/// Non-macOS stub: descriptor-based extended ACL inspection is macOS-only and
+/// fails closed elsewhere.
+#[cfg(not(target_os = "macos"))]
+pub fn fd_has_acl_allow<Fd>(_descriptor: Fd) -> std::io::Result<bool> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "descriptor ACL inspection is only supported on macOS",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1598,5 +1698,54 @@ mod tests {
             checked_mountpoints > 0,
             "expected at least one mounted volume under /Volumes, /System/Volumes, or /"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fd_has_acl_allow_distinguishes_absent_deny_and_allow_entries() {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::process::Command;
+
+        let directory = std::env::temp_dir().join(format!(
+            "apfs-size-acl-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = Command::new("/bin/chmod").arg("-N").arg(&self.0).status();
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(directory.clone());
+
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&directory)
+            .unwrap();
+        assert!(!fd_has_acl_allow(&opened).unwrap());
+
+        let chmod = |args: &[&str]| {
+            let status = Command::new("/bin/chmod")
+                .args(args)
+                .arg(&directory)
+                .status()
+                .unwrap();
+            assert!(status.success(), "chmod {args:?} failed");
+        };
+        chmod(&["+a", "group:everyone deny delete"]);
+        assert!(!fd_has_acl_allow(&opened).unwrap());
+
+        chmod(&["+a", "group:everyone allow add_file"]);
+        assert!(fd_has_acl_allow(&opened).unwrap());
+
+        chmod(&["-N"]);
+        assert!(!fd_has_acl_allow(&opened).unwrap());
     }
 }

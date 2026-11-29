@@ -1208,18 +1208,47 @@ CASES = (
         relative_path="src/ops/mod.rs",
         # Without it an account that can write a folder above the target
         # renames it between the identity check and the path-based Trash move.
-        before="            && (!others_write || metadata.mode() & 0o1000 != 0);\n",
-        after="            && (others_write || !others_write);\n",
+        before="        && (!others_write || (!is_parent && sticky));\n",
+        after="        && (others_write || !others_write);\n",
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
         marker="PV trash/ancestor-mode",
     ),
     Case(
         name="trash/ancestor-acl",
         relative_path="src/ops/mod.rs",
-        before='    project::refuse_path_acl_grants(parent.ancestors(), path, "Trash move for")\n',
-        after="    Ok(())\n",
+        before=(
+            "    if apfs_size::fd_has_acl_allow(descriptor)\n"
+            '        .with_context(|| format!("cannot read the ACLs of {}", folder.display()))?\n'
+            "    {\n"
+        ),
+        after=(
+            "    if false\n"
+            "        && apfs_size::fd_has_acl_allow(descriptor)\n"
+            '            .with_context(|| format!("cannot read the ACLs of {}", folder.display()))?\n'
+            "    {\n"
+        ),
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
         marker="PV trash/ancestor-acl",
+    ),
+    Case(
+        name="trash/parent-sticky",
+        relative_path="src/ops/mod.rs",
+        # Without it a `delete` grant on the target lets another account that
+        # can write the sticky parent replace the target before the move.
+        before="        && (!others_write || (!is_parent && sticky));\n",
+        after="        && (!others_write || sticky);\n",
+        tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
+        marker="PV trash/parent-sticky",
+    ),
+    Case(
+        name="trash/parent-identity",
+        relative_path="src/ops/mod.rs",
+        # Without it a chain validated from `/` could resolve to a different
+        # directory than the parent descriptor holding the verified leaf.
+        before="    if current_identity != expected_parent {\n",
+        after="    if false {\n",
+        tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
+        marker="PV trash/parent-identity",
     ),
     Case(
         name="git/reused-acl-before-write",
