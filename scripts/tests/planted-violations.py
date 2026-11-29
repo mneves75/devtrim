@@ -2698,6 +2698,55 @@ def positive_integer_setting(name: str, default: int) -> int:
     return int(raw)
 
 
+USAGE = "usage: planted-violations.py [PREFIX] [--shard K/N]"
+# CI spreads the table over parallel jobs; more than this many buys nothing.
+SHARDS_CAP = 16
+
+
+def shard_cases(cases, index: int, count: int) -> list:
+    """Shard `index` of `count`, counted from 1: every case whose table
+    position is `index - 1` modulo `count`.
+
+    Round robin over table order: there is no committed per-case cost, and
+    neighbouring cases tend to share a target, so this spreads each target
+    over every shard. The shards of one count are disjoint and together the
+    whole table, whatever the table holds.
+    """
+    return [case for position, case in enumerate(cases) if position % count == index - 1]
+
+
+def parse_arguments(arguments: list[str]) -> tuple[str, tuple[int, int] | None]:
+    """The case-name prefix and the shard, from the arguments after the script."""
+    arguments = list(arguments)
+    shard = None
+    if len(arguments) >= 2 and arguments[-2] == "--shard":
+        spec = arguments[-1]
+        arguments = arguments[:-2]
+        # ASCII digits only, without a sign or leading zero, so each spec has
+        # one spelling and `str.isdigit`'s other scripts never pass.
+        match = re.fullmatch(r"([1-9][0-9]?)/([1-9][0-9]?)", spec, flags=re.ASCII)
+        if match is None or not 1 <= int(match.group(1)) <= int(match.group(2)) <= SHARDS_CAP:
+            fail(f"{USAGE}\nERROR: shard must be K/N with 1 <= K <= N <= {SHARDS_CAP}, got {spec!r}")
+        shard = (int(match.group(1)), int(match.group(2)))
+    # A prefix never starts with `-`, so a misspelled or misplaced option is
+    # refused rather than read as a prefix that matches nothing.
+    if len(arguments) > 1 or (arguments and arguments[0].startswith("-")):
+        fail(USAGE)
+    return (arguments[0] if arguments else ""), shard
+
+
+def select_cases(prefix: str, shard: tuple[int, int] | None) -> list:
+    """The cases a run proves: those the prefix names, then one shard of them."""
+    cases = [case for case in CASES if case.name.startswith(prefix)]
+    if not cases:
+        fail(f"ERROR: no case name starts with {prefix!r}")
+    if shard is not None:
+        cases = shard_cases(cases, *shard)
+        if not cases:
+            fail(f"ERROR: shard {shard[0]}/{shard[1]} holds no case")
+    return cases
+
+
 def job_count() -> int:
     cpus = os.cpu_count() or 1
     if cpus <= 2:
@@ -3038,21 +3087,20 @@ def main() -> int:
     scratch tree carries its pid and a later run removes it once that pid is
     gone.
     """
-    # An optional name prefix narrows the run while developing a case; the
-    # gate runs with no argument, so every case.
-    if len(sys.argv) > 2:
-        fail("usage: planted-violations.py [PREFIX]")
-    prefix = sys.argv[1] if len(sys.argv) == 2 else ""
+    # An optional name prefix narrows the run while developing a case. The
+    # gate runs with no argument, so every case, or in CI as `--shard K/N`,
+    # one of N parallel jobs that together run every case.
+    prefix, shard = parse_arguments(sys.argv[1:])
     jobs = job_count()
     test_jobs = positive_integer_setting("DEVTRIM_PV_TEST_JOBS", jobs)
 
     previous = {signum: signal.signal(signum, stop_on_signal) for signum in STOP_SIGNALS}
     scratch = None
     started = time.monotonic()
-    summary: dict = {"timings": {}, "jobs": 0, "test_jobs": 0, "notes": []}
+    summary: dict = {"timings": {}, "jobs": 0, "test_jobs": 0, "notes": [], "selection": None}
     try:
         scratch = create_scratch()
-        return run_cases(scratch, prefix, jobs, test_jobs, summary)
+        return run_cases(scratch, prefix, shard, jobs, test_jobs, summary)
     finally:
         # A second signal must not interrupt the cleanup it would ask for.
         for signum in previous:
@@ -3112,6 +3160,8 @@ def print_timing(wall: float, summary: dict) -> None:
         f"{tests:.1f}s running mutant tests, {len(timings)} case(s), "
         f"{summary['jobs']} job(s), {summary['test_jobs']} test slot(s)"
     ]
+    if summary["selection"]:
+        lines.append(f"timing: {summary['selection']}")
     slowest = sorted(timings.items(), key=lambda item: -sum(item[1]))[:5]
     for name, (build_seconds, test_seconds) in slowest:
         lines.append(f"timing: slow {name}: {build_seconds:.1f}s build, {test_seconds:.1f}s tests")
@@ -3119,7 +3169,14 @@ def print_timing(wall: float, summary: dict) -> None:
     print("\n".join(lines), file=sys.stderr)
 
 
-def run_cases(scratch: Path, prefix: str, jobs: int, test_jobs: int, summary: dict) -> int:
+def run_cases(
+    scratch: Path,
+    prefix: str,
+    shard: tuple[int, int] | None,
+    jobs: int,
+    test_jobs: int,
+    summary: dict,
+) -> int:
     # The marker check is a substring match, so one marker that prefixes
     # another would let a failure tagged for one guard prove the other.
     markers = sorted({case.marker for case in CASES})
@@ -3140,9 +3197,11 @@ def run_cases(scratch: Path, prefix: str, jobs: int, test_jobs: int, summary: di
                         f"extends marker {marker!r}"
                     )
 
-    cases = [case for case in CASES if case.name.startswith(prefix)]
-    if not cases:
-        fail(f"ERROR: no case name starts with {prefix!r}")
+    cases = select_cases(prefix, shard)
+    if shard is not None:
+        named = sum(1 for case in CASES if case.name.startswith(prefix))
+        scope = f" named by {prefix!r}" if prefix else ""
+        summary["selection"] = f"shard {shard[0]}/{shard[1]}: {len(cases)} of {named} case(s){scope}"
     jobs = min(jobs, len(cases))
     summary["jobs"], summary["test_jobs"] = jobs, test_jobs
     deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS

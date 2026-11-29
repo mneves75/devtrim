@@ -204,10 +204,7 @@ require_fixed "$release_workflow" 'ERROR: fuzz gates changed the checkout'
   fail "exactly the deterministic gate job must use the Intel runner required by pinned assets"
 [[ "$(grep -c '^    runs-on: macos-15$' "$release_workflow")" -eq 4 ]] ||
   fail "all non-Intel release jobs must use the supported macos-15 arm64 runner"
-[[ "$(grep -c '^    runs-on: macos-15$' "$ci_workflow")" -eq 1 ]] ||
-  fail "CI must use exactly one supported macos-15 arm64 runner"
-[[ "$(grep -c '^          fetch-depth: 0$' "$ci_workflow")" -eq 1 ]] ||
-  fail "CI checkout must fetch full history exactly once for secret scans"
+# CI's runners and its full-history checkout are pinned on the parsed workflow below.
 if grep -Eq '^    runs-on: macos-15-intel$' "$ci_workflow"; then
   fail "CI must not use the Intel runner required only by release-tool assets"
 fi
@@ -367,16 +364,20 @@ echo "rust=$rust" >> "$GITHUB_OUTPUT"
 echo "planted violations and MSRV run: $rust"
 SCOPE
 )
-scope_errors=$(SCOPE_RUN="$scope_run" ruby -ryaml -rset -e '
+IFS= read -r -d '' workflow_rules <<'RUBY' || true
   ci = YAML.safe_load(File.read(ARGV[0]), aliases: false)
   release = YAML.safe_load(File.read(ARGV[1]), aliases: false)
   wanted = "steps.scope.outputs.rust == \x27true\x27"
-  gates = {
-    "python3 scripts/tests/planted-violations.py" => "planted violations",
-    "rustup run 1.88.0 cargo test --locked --all-targets --all-features" => "MSRV",
-  }
-  # The only lines a conditioned CI step may hold.
-  conditioned_lines = gates.keys + ["rustup toolchain install 1.88.0 --profile minimal"]
+  planted = "python3 scripts/tests/planted-violations.py"
+  msrv = "rustup run 1.88.0 cargo test --locked --all-targets --all-features"
+  gates = { planted => "planted violations", msrv => "MSRV" }
+  # Any line naming the harness runs the planted gate, however it is spelled; CI runs it
+  # only as one shard, the release gate only whole.
+  planted_call = %r{scripts/tests/planted-violations\.py}
+  shard_line = %r{\Apython3 scripts/tests/planted-violations\.py --shard ([1-9][0-9]?)/([1-9][0-9]?)\z}
+  gate_line = ->(l) { l == msrv || l.match?(planted_call) }
+  # The only lines a conditioned CI step may hold, besides a shard line.
+  conditioned_lines = [msrv, "rustup toolchain install 1.88.0 --profile minimal", "cargo fetch --locked"]
   lines = ->(step) { step["run"].to_s.lines.map(&:strip).reject(&:empty?) }
   errors = []
   policy_job = nil
@@ -387,7 +388,7 @@ scope_errors=$(SCOPE_RUN="$scope_run" ruby -ryaml -rset -e '
   # that rewrites the runner (GITHUB_PATH, an installed stub) is beyond a static check.
   # Workflow changes stay a review obligation.
   gate_step_keys = { "CI" => %w[name if run], "release" => %w[name run shell] }
-  simple_line = %r{\A(set -euo pipefail|cargo build --locked|rustup toolchain install 1\.88\.0 --profile minimal|rustup run 1\.88\.0 cargo test --locked --all-targets --all-features|python3 (-B )?scripts/[A-Za-z0-9_/.-]+\.py( [A-Za-z0-9_/.-]+)*)\z}
+  simple_line = %r{\A(set -euo pipefail|cargo build --locked|cargo fetch --locked|rustup toolchain install 1\.88\.0 --profile minimal|rustup run 1\.88\.0 cargo test --locked --all-targets --all-features|python3 (-B )?scripts/[A-Za-z0-9_/.-]+\.py( [A-Za-z0-9_/.-]+)*)\z}
   # Triggers pinned whole: a path, branch, tag or type filter would keep a workflow, gates and
   # all, from starting. YAML 1.1 reads the bare `on` key as true.
   want_triggers = {
@@ -441,7 +442,7 @@ scope_errors=$(SCOPE_RUN="$scope_run" ruby -ryaml -rset -e '
       gated = false
       (job["steps"] || []).each do |step|
         errors << "#{label} step #{step["name"]} suppresses failure" if step.key?("continue-on-error")
-        next unless (gates.keys & lines.(step)).any?
+        next unless lines.(step).any?(&gate_line)
         gated = true
         # Every line a simple command from a closed set: no condition, early exit or list
         # operator can make the step succeed without running its gate.
@@ -462,7 +463,8 @@ scope_errors=$(SCOPE_RUN="$scope_run" ruby -ryaml -rset -e '
     end
   end
 
-  verify = ci.fetch("jobs")["verify"] || {}
+  ci_jobs = ci.fetch("jobs")
+  verify = ci_jobs["verify"] || {}
   steps = verify["steps"] || []
   scope_at = steps.index { |s| s["id"] == "scope" }
   if scope_at.nil?
@@ -477,27 +479,90 @@ scope_errors=$(SCOPE_RUN="$scope_run" ruby -ryaml -rset -e '
     want_env = { "EVENT" => "${{ github.event_name }}", "BASE" => "${{ github.event.pull_request.base.sha }}" }
     errors << "CI scope step environment differs from the pinned one" unless scope["env"] == want_env
   end
-  counts = Hash.new(0)
-  ci.fetch("jobs").each do |job_name, job|
+  # The secret scans read the whole history, and so does the scope step's merge base.
+  verify_checkout = steps.first || {}
+  unless verify_checkout["uses"].to_s.start_with?("actions/checkout@") && verify_checkout["with"] == { "fetch-depth" => 0, "persist-credentials" => false }
+    errors << "CI verify checkout must come first and fetch full history for the secret scans"
+  end
+  msrv_steps = 0
+  shards = []
+  ci_jobs.each do |job_name, job|
     errors << "CI job #{job_name} carries a condition" if job.key?("if")
     (job["steps"] || []).each_with_index do |step, index|
       held = lines.(step)
-      hits = gates.keys & held
-      hits.each { |command| counts[command] += 1 }
-      if hits.any?
-        errors << "CI step #{step["name"]} runs a scoped gate outside the verify job" unless job_name == "verify"
+      runs_msrv = held.include?(msrv)
+      planted_lines = held.select { |l| l.match?(planted_call) }
+      planted_lines.each do |l|
+        match = shard_line.match(l)
+        if match
+          shards << [job_name, match[1].to_i, match[2].to_i]
+        else
+          errors << "CI step #{step["name"]} runs planted violations other than as exactly #{planted} --shard K/N: #{l}"
+        end
+      end
+      if runs_msrv || planted_lines.any?
         errors << "CI step #{step["name"]} must run under exactly: if: #{wanted}" unless step["if"] == wanted
+      end
+      if runs_msrv
+        msrv_steps += 1
+        errors << "CI step #{step["name"]} runs MSRV outside the verify job" unless job_name == "verify"
         errors << "CI step #{step["name"]} runs before the scope step" if job_name == "verify" && scope_at && index < scope_at
       end
       if step.key?("if")
-        extra = held - conditioned_lines
-        errors << "CI step #{step["name"]} carries a condition but runs more than a scoped gate: #{extra.first}" if extra.any? || hits.empty?
+        extra = held.reject { |l| conditioned_lines.include?(l) || l.match?(shard_line) }
+        errors << "CI step #{step["name"]} carries a condition but runs more than a scoped gate: #{extra.first}" if extra.any? || !(runs_msrv || planted_lines.any?)
       end
     end
   end
-  gates.each { |command, label| errors << "CI must run #{label} in exactly one step" unless counts[command] == 1 }
+  errors << "CI must run MSRV in exactly one step" unless msrv_steps == 1
+
+  # The planted table runs as shards 1/N to N/N, each once in its own job, so a missing,
+  # repeated or extra shard, or two counts, leaves cases unproven or the split unbalanced.
+  # The harness proves its shards of one count partition the table.
+  counts = shards.map { |_, _, n| n }.uniq.sort
+  if shards.empty?
+    errors << "CI runs no planted-violation shard"
+  elsif counts.size != 1
+    errors << "CI planted-violation shards disagree on their count: #{counts.join(", ")}"
+  else
+    n = counts.first
+    found = shards.map { |_, k, _| k }.sort
+    unless found == (1..n).to_a
+      errors << "CI planted-violation shards must be 1/#{n} to #{n}/#{n}, each once; found #{found.map { |k| "#{k}/#{n}" }.join(", ")}"
+    end
+    shards.each { |job_name, k, _| errors << "CI shard #{k}/#{n} must run in job planted-#{k}, not #{job_name}" unless job_name == "planted-#{k}" }
+    want_jobs = ["checks", "verify"] + (1..n).map { |k| "planted-#{k}" }
+    errors << "CI jobs must be exactly #{want_jobs.join(", ")}; found #{ci_jobs.keys.join(", ")}" unless ci_jobs.keys.sort == want_jobs.sort
+    # Every shard job is the same job: verify's checkout, scope step and toolchain, then
+    # the fetch its offline builds need and its one shard, under the scope rule alone.
+    prep = steps.first(3)
+    unless prep.size == 3 && prep[1]["id"] == "scope" && prep[2]["name"] == "Install pinned Rust"
+      errors << "CI verify job must open with its checkout, the scope step and Install pinned Rust"
+    end
+    (1..n).each do |k|
+      job = ci_jobs["planted-#{k}"]
+      next unless job.is_a?(Hash)
+      want = {
+        "name" => "planted violations #{k}/#{n}",
+        "runs-on" => "macos-15",
+        "timeout-minutes" => job["timeout-minutes"],
+        "steps" => prep + [{ "name" => "Planted violations", "if" => wanted, "run" => "cargo fetch --locked\n#{planted} --shard #{k}/#{n}\n" }],
+      }
+      errors << "CI job planted-#{k} differs from the pinned shard job" unless job == want
+      errors << "CI job planted-#{k} needs a timeout of 1 to 60 minutes" unless job["timeout-minutes"].is_a?(Integer) && job["timeout-minutes"].between?(1, 60)
+    end
+  end
+  errors << "CI job verify must run on macos-15" unless verify["runs-on"] == "macos-15"
+  errors << "CI job checks must run on ubuntu-24.04" unless (ci_jobs["checks"] || {})["runs-on"] == "ubuntu-24.04"
 
   jobs = release.fetch("jobs")
+  jobs.each do |job_name, job|
+    (job["steps"] || []).each do |step|
+      lines.(step).grep(planted_call).each do |l|
+        errors << "release must run planted violations unsharded, as exactly #{planted}: #{l}" unless l == planted
+      end
+    end
+  end
   closure = lambda do |start|
     seen = Set.new
     stack = [start]
@@ -529,7 +594,12 @@ scope_errors=$(SCOPE_RUN="$scope_run" ruby -ryaml -rset -e '
     errors << "release lacks the publish job"
   end
   puts errors
-' "$ci_workflow" "$release_workflow") || fail "cannot parse workflow conditions"
+RUBY
+# workflow_errors <ci workflow> <release workflow>: one line per broken rule.
+workflow_errors() {
+  SCOPE_RUN="$scope_run" ruby -ryaml -rset -e "$workflow_rules" "$1" "$2"
+}
+scope_errors=$(workflow_errors "$ci_workflow" "$release_workflow") || fail "cannot parse workflow conditions"
 [[ -z "$scope_errors" ]] || fail "$scope_errors"
 for workflow in "$ci_workflow" "$release_workflow"; do
   require_fixed "$workflow" "grep -Fqx 'ast-grep 0.45.0'"
@@ -592,6 +662,81 @@ cleanup() {
   rm -r "$test_root"
 }
 trap cleanup EXIT
+
+# Each workflow rule above refuses its planted violation on throwaway copies of both
+# workflows, naming that violation; the unchanged copies pass, so a refusal is the plant's.
+workflow_fixture="$test_root/workflows"
+mkdir -p "$workflow_fixture"
+reset_workflow_fixture() {
+  cp "$ci_workflow" "$workflow_fixture/ci.yml"
+  cp "$release_workflow" "$workflow_fixture/release.yml"
+}
+reset_workflow_fixture
+unchanged_errors=$(workflow_errors "$workflow_fixture/ci.yml" "$workflow_fixture/release.yml") ||
+  fail "cannot parse the copied workflows"
+[[ -z "$unchanged_errors" ]] || fail "copied workflows fail the rules: $unchanged_errors"
+# plant_workflow <ci|release> <expected error> <Ruby edit of the workflow text t>
+# The edit is evaluated as Ruby; every one is a literal written below, never input.
+plant_workflow() {
+  local planted_output
+  reset_workflow_fixture
+  ruby -e '
+    path, edit = ARGV
+    t = File.read(path)
+    before = t.dup
+    eval(edit)
+    abort "the plant changed nothing: #{edit}" if t == before
+    File.write(path, t)
+  ' "$workflow_fixture/$1.yml" "$3" || fail "cannot plant the workflow violation: $2"
+  planted_output=$(workflow_errors "$workflow_fixture/ci.yml" "$workflow_fixture/release.yml") ||
+    fail "cannot parse the planted workflow: $2"
+  grep -Fq -- "$2" <<<"$planted_output" ||
+    fail "planted workflow violation was not refused as: $2; got: ${planted_output:-no error}"
+}
+plant_workflow ci 'CI planted-violation shards must be 1/4 to 4/4, each once; found 1/4, 2/4, 3/4' \
+  't = t[0...t.index("\n  planted-4:\n")] + "\n"'
+plant_workflow ci 'CI planted-violation shards must be 1/4 to 4/4, each once; found 1/4, 2/4, 3/4, 3/4' \
+  't.sub!("--shard 4/4", "--shard 3/4")'
+plant_workflow ci 'CI planted-violation shards must be 1/4 to 4/4, each once; found 1/4, 2/4, 3/4, 4/4, 5/4' \
+  't << t[t.index("\n  planted-4:\n")..].sub("planted-4:", "planted-5:").gsub("4/4", "5/4")'
+plant_workflow ci 'CI planted-violation shards disagree on their count: 4, 5' \
+  't.sub!("--shard 4/4", "--shard 4/5")'
+plant_workflow ci 'CI step Planted violations runs planted violations other than as exactly python3 scripts/tests/planted-violations.py --shard K/N' \
+  't.sub!("planted-violations.py --shard 1/4", "planted-violations.py")'
+plant_workflow ci 'CI shard 2/4 must run in job planted-2, not planted-1' \
+  't.sub!("--shard 1/4", "--shard X"); t.sub!("--shard 2/4", "--shard 1/4"); t.sub!("--shard X", "--shard 2/4")'
+plant_workflow ci 'CI jobs must be exactly checks, verify, planted-1, planted-2, planted-3, planted-4' \
+  't << "\n  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo lint\n"'
+plant_workflow ci 'CI job planted-2 runs a gate under a job environment' \
+  't.sub!("  planted-2:\n", "  planted-2:\n    env:\n      DEVTRIM_PV_JOBS: \"6\"\n")'
+plant_workflow ci 'CI gate step Planted violations sets env' \
+  'i = t.index("--shard 3/4"); t.insert(t.rindex("        if: steps.scope", i), "        env:\n          DEVTRIM_PV_JOBS: \"6\"\n")'
+plant_workflow ci 'CI job planted-1 carries a condition' \
+  't.sub!("  planted-1:\n", "  planted-1:\n    if: github.event_name == \x27push\x27\n")'
+plant_workflow ci "CI step Planted violations must run under exactly: if: steps.scope.outputs.rust == 'true'" \
+  'i = t.index("--shard 2/4"); j = t.rindex("        if: steps.scope", i); t.insert(t.index("\n", j), " && github.event_name == \x27push\x27")'
+plant_workflow ci 'CI step Planted violations suppresses failure' \
+  'i = t.index("--shard 3/4"); t.insert(t.rindex("        if: steps.scope", i), "        continue-on-error: true\n")'
+plant_workflow ci 'CI job planted-4 suppresses failure' \
+  't.sub!("  planted-4:\n", "  planted-4:\n    continue-on-error: true\n")'
+plant_workflow ci 'CI job planted-2 differs from the pinned shard job' \
+  'j = t.index("fetch-depth: 0", t.index("  planted-2:\n")); t[j, 14] = "fetch-depth: 1"'
+plant_workflow ci 'CI job planted-3 differs from the pinned shard job' \
+  'j = t.index("runs-on: macos-15", t.index("  planted-3:\n")); t[j, 17] = "runs-on: macos-26"'
+plant_workflow ci 'CI job planted-1 differs from the pinned shard job' \
+  't.sub!("cargo fetch --locked\n          python3 scripts/tests/planted-violations.py --shard 1/4", "python3 scripts/tests/planted-violations.py --shard 1/4")'
+plant_workflow ci 'CI job planted-1 needs a timeout of 1 to 60 minutes' \
+  'j = t.index("timeout-minutes: 30", t.index("  planted-1:\n")); t[j, 19] = "timeout-minutes: 600"'
+plant_workflow ci 'CI step Planted violations carries a condition but runs more than a scoped gate: python3 scripts/tests/tui.py' \
+  't.sub!("--shard 1/4\n", "--shard 1/4\n          python3 scripts/tests/tui.py target/debug/devtrim\n")'
+plant_workflow ci 'CI step Planted violations runs MSRV outside the verify job' \
+  't.sub!("--shard 1/4\n", "--shard 1/4\n          rustup run 1.88.0 cargo test --locked --all-targets --all-features\n")'
+plant_workflow ci 'CI verify checkout must come first and fetch full history for the secret scans' \
+  'j = t.index("fetch-depth: 0", t.index("  verify:\n")); t[j, 14] = "fetch-depth: 1"'
+plant_workflow ci 'CI job verify must run on macos-15' \
+  't.sub!("  verify:\n    runs-on: macos-15\n", "  verify:\n    runs-on: macos-26\n")'
+plant_workflow release 'release must run planted violations unsharded, as exactly python3 scripts/tests/planted-violations.py' \
+  't.sub!("          python3 scripts/tests/planted-violations.py\n", "          python3 scripts/tests/planted-violations.py --shard 1/4\n")'
 
 gitleaks_mock="$test_root/gitleaks-positive"
 cat > "$gitleaks_mock" <<'EOF'
