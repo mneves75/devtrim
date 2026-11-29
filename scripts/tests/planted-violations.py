@@ -2622,6 +2622,16 @@ CASES = (
         tests=("ops::project::tests::git_never_inherits_an_exec_path_the_scanned_repository_could_hold",),
         marker="PV git/exec-path",
     ),
+    # A relative GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, XDG_CONFIG_HOME or HOME
+    # names a configuration file inside the scanned repository.
+    Case(
+        name="git/relative-config",
+        relative_path="src/ops/project.rs",
+        before="            command.env_remove(name);\n",
+        after="            let _ = name;\n",
+        tests=("ops::project::tests::git_never_reads_configuration_a_relative_setting_names",),
+        marker="PV git/relative-config",
+    ),
     # Without SwiftPM's own process names, a `swift build` working in a
     # repository is not a running build, and its output reads as idle.
     Case(

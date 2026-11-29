@@ -540,6 +540,23 @@ fn confine_git_path(command: &mut Command, path: Option<&std::ffi::OsStr>) -> Re
     Ok(())
 }
 
+/// Removes each caller setting naming a configuration file that Git would
+/// read as relative: Git opens it after `-C` has moved into the scanned
+/// repository, so the repository would supply the configuration. An absolute
+/// value is the caller's own and stays.
+fn confine_git_config(command: &mut Command, var: impl Fn(&str) -> Option<std::ffi::OsString>) {
+    for name in [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+    ] {
+        if var(name).is_some_and(|value| !Path::new(&value).is_absolute()) {
+            command.env_remove(name);
+        }
+    }
+}
+
 /// `git -C <root>` against a repository that may be hostile, ready for its
 /// subcommand, and confined to `root` via `GIT_CEILING_DIRECTORIES`.
 ///
@@ -574,6 +591,7 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
     }
     let mut command = Command::new(git);
     confine_git_path(&mut command, std::env::var_os("PATH").as_deref())?;
+    confine_git_config(&mut command, |name| std::env::var_os(name));
     command
         // A relative `GIT_EXEC_PATH` is made absolute against the folder `-C`
         // moved into (git v2.45.0 `git.c` runs `handle_options` before
@@ -1754,6 +1772,37 @@ mod tests {
         let mut inherited = Command::new("git");
         confine_git_path(&mut inherited, None).unwrap();
         assert_eq!(inherited.get_envs().count(), 0, "an unset PATH stays unset");
+    }
+
+    #[test]
+    fn git_never_reads_configuration_a_relative_setting_names() {
+        let removed = |value: &str| {
+            let mut command = Command::new("git");
+            confine_git_config(&mut command, |_| Some(value.into()));
+            let mut names: Vec<String> = command
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        for relative in ["evil.cfg", "", "./xdg"] {
+            assert_eq!(
+                removed(relative),
+                [
+                    "GIT_CONFIG_GLOBAL",
+                    "GIT_CONFIG_SYSTEM",
+                    "HOME",
+                    "XDG_CONFIG_HOME"
+                ],
+                "PV git/relative-config: {relative:?} reached Git"
+            );
+        }
+        assert!(removed("/Users/me").is_empty(), "an absolute setting stays");
+        let mut unset = Command::new("git");
+        confine_git_config(&mut unset, |_| None);
+        assert_eq!(unset.get_envs().count(), 0, "an unset setting stays unset");
     }
 
     #[test]
