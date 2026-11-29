@@ -2128,7 +2128,7 @@ const HELP_KEYS: &[HelpGroup] = &[
 
 /// The status an apply leaves, and how much it matters: whether it failed,
 /// and how many items it changed before it did.
-fn outcome_status(failed: bool, touched: usize) -> (Token, &'static str) {
+pub(crate) fn outcome_status(failed: bool, touched: usize) -> (Token, &'static str) {
     if !failed {
         (
             Token::Muted,
@@ -3012,7 +3012,7 @@ fn wrap_lines(entries: Vec<(String, Style)>, width: usize) -> Vec<Line<'static>>
 /// and the rows concatenate back to `text` exactly, so a wrapped path reads as
 /// it is. Prose may break mid-word; this pane is where a path has to be exact.
 /// Only a single grapheme wider than `max` overflows its row.
-fn wrap_columns(text: &str, max: usize) -> Vec<String> {
+pub(crate) fn wrap_columns(text: &str, max: usize) -> Vec<String> {
     if max == 0 {
         return Vec::new();
     }

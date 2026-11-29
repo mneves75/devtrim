@@ -732,7 +732,7 @@ fn is_terraform_state_name(name: &OsStr) -> bool {
 /// the Kelvin sign onto `k` and the long s onto `s` (Unicode `CaseFolding.txt`)
 /// — so a key under such a spelling, which still opens by its usual name, is
 /// still recognized. A name that is not UTF-8 compares its bytes.
-fn is_program_keypair_name(name: &OsStr) -> bool {
+pub(crate) fn is_program_keypair_name(name: &OsStr) -> bool {
     const SUFFIX: &str = "-keypair.json";
     match name.to_str() {
         Some(name) => name
