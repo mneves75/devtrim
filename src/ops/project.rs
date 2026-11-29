@@ -546,6 +546,18 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
         );
     }
     let mut command = Command::new(git);
+    // Git 2.44 and 2.45 run a command they lack as a builtin (`refs`) as the
+    // program `git-<name>` on `PATH`, after `-C` has moved into the scanned
+    // repository (git v2.45.0 `git.c` `run_argv`), so a relative entry, or an
+    // empty one, which means `.`, would name a program the repository holds.
+    // Only absolute entries reach Git, and they also find `git` itself.
+    if let Some(path) = std::env::var_os("PATH") {
+        let absolute = std::env::split_paths(&path).filter(|entry| entry.is_absolute());
+        command.env(
+            "PATH",
+            std::env::join_paths(absolute).context("cannot pass PATH to Git")?,
+        );
+    }
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")

@@ -2590,6 +2590,36 @@ CASES = (
         tests=("eval_a_repository_alias_never_runs_where_git_lacks_refs",),
         marker="PV git/alias-refs-override", target="eval_safety",
     ),
+    # Passing the ambient PATH whole lets Git 2.44-2.45 run `git-refs` from a
+    # relative entry, which `-C` resolves inside the scanned repository.
+    Case(
+        name="git/absolute-path",
+        relative_path="src/ops/project.rs",
+        before="        let absolute = std::env::split_paths(&path).filter(|entry| entry.is_absolute());\n",
+        after="        let absolute = std::env::split_paths(&path);\n",
+        tests=("eval_a_repository_program_never_runs_through_a_relative_path_entry",),
+        marker="PV git/absolute-path", target="eval_safety",
+    ),
+    # Without SwiftPM's own process names, a `swift build` working in a
+    # repository is not a running build, and its output reads as idle.
+    Case(
+        name="liveness/swift-package",
+        relative_path="src/safety.rs",
+        before="xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|",
+        after="xcodebuild|swift|swiftc|make|",
+        tests=("safety::tests::swift_package_builds_protect_the_repository_they_build",),
+        marker="PV liveness/swift-package",
+    ),
+    # Without the reset at each file set, a set lsof left unnamed lends its
+    # device to the next, which can then be set aside as another volume's.
+    Case(
+        name="liveness/lsof-file-set-reset",
+        relative_path="src/safety.rs",
+        before="            Some(b'f') => {\n                file_type = None;\n                device = None;\n            }\n            Some(b't') => file_type = Some(&line[1..]),\n            Some(b'D') => device = Some(&line[1..]),\n            Some(b'n') => {\n                if !in_process {\n                    bail!(\"lsof returned an open file before naming its process\");\n",
+        after="            Some(b't') => file_type = Some(&line[1..]),\n            Some(b'D') => device = Some(&line[1..]),\n            Some(b'n') => {\n                if !in_process {\n                    bail!(\"lsof returned an open file before naming its process\");\n",
+        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
+        marker="PV liveness/xcode-open-files",
+    ),
     # Replacing APFS full Unicode folding with ASCII lowercasing lets folded
     # Terraform state names (`tfſtate`, `tfﬅate`, `bacKup`) slip past scan/apply.
     Case(

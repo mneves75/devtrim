@@ -222,8 +222,11 @@ Non-negotiable boundaries:
   at scan and again at apply; a swiftly configuration that cannot be read,
   parsed or mapped to toolchain folders refuses the whole category.
 - Reading a scanned repository's activity or tracked files runs no program it
-  configures. Both queries set fixed `-c` overrides for hooks and fsmonitor,
-  pass `--no-lazy-fetch` and `--no-pager`, and clear repository-selection and
+  configures. Both queries set fixed `-c` overrides for `core.hooksPath`,
+  fsmonitor and `alias.refs`, pass `--no-lazy-fetch` and `--no-pager`, give
+  Git only the absolute entries of `PATH` (Git 2.44 and 2.45 run `refs` as
+  `git-refs` from `PATH` after `-C` has moved into the repository, so a
+  relative or empty entry would name a program the repository holds), and clear repository-selection and
   pathspec variables (Git refuses `--literal-pathspecs` beside an ambient
   pathspec setting); the activity probe also overrides signature display and
   passes `--no-show-signature`. A `git` that cannot honor those refuses the
@@ -410,7 +413,9 @@ Non-negotiable boundaries:
   argv `pgrep`/`lsof`; a probe that cannot complete, or does not answer within
   its three-minute limit, blocks instead of passing. The build-process names are
   matched by `pgrep -x` as an anchored extended regex over the exact process
-  name, which includes the coding agents: `codex` (native, under a `node`
+  name, so SwiftPM's build is listed as the names it runs under
+  (`swift-package`, `swift-build`, `swift-frontend`), not only `swift`. It
+  includes the coding agents: `codex` (native, under a `node`
   wrapper), `claude`, `rust-analyzer`, and Claude Code's own process name, its version number
   (`2.1.294`), matched only as a whole dotted triple of digits with an
   optional SemVer pre-release suffix (`2.2.0-beta.1`). Protection follows the
@@ -638,7 +643,10 @@ Non-negotiable boundaries:
   Homebrew tap. The helper permits one formula-file commit through a normal
   push, pins local validation to that exact tap commit, scrubs GitHub credential
   variables from Homebrew execution, and requires strict audit, upgrade, test,
-  and sole-path/version proof.
+  and sole-path/version proof. It does not hide on-disk credentials: `brew`
+  and the installed `devtrim` run as the maintainer, whose `gh` keychain token
+  and SSH keys stay readable, so the attestation check before it is what
+  keeps an unverified binary from running there.
 - Release preparation runs both Cargo lockfile audits, all five bounded fuzz
   targets, a strict clean npm install plus audit/lint/format/build gates for
   the demo video (the audit fails on an advisory at any severity unless
@@ -647,6 +655,14 @@ Non-negotiable boundaries:
 - Shipped HTML uses a deny-by-default CSP; inline scripts and `<style>` elements are admitted only by exact SHA-256 hashes, never `'unsafe-inline'`, and the pages carry no `style` attributes. `scripts/site/csp.py --check` fails a stale hash; `scripts/verify-live.sh` checks the served pages after each deploy.
 
 ## Known limitations
+
+- System probes other than Git (`pgrep`, `lsof`, `ps`, `plutil`, `xcrun`,
+  `open`) are found by name on the caller's own `PATH`, which devtrim trusts
+  as it trusts the caller: a different `pgrep` placed earlier on it that finds
+  nothing reads as no build running. The feature evals depend on that lookup
+  to substitute every tool; `diskutil`, `/bin/ls` and `lsregister` are named
+  absolutely. Git alone gets only `PATH`'s absolute entries, because it runs
+  inside the scanned repository.
 
 - Feature evals use disposable homes and controlled external-tool output.
   Named mutation controls prove individual assertions, not every feature or

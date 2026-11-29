@@ -1953,3 +1953,96 @@ exit 1"#,
         "the stub must run an alias devtrim does not override"
     );
 }
+
+/// Before looking up an alias, Git 2.44 and 2.45 run a command they lack as a
+/// builtin as the dashed program `git-<name>` found on `PATH`, after `-C` has
+/// moved into the scanned repository (git v2.45.0 `git.c` `run_argv`,
+/// `execv_dashed_external`). A relative `PATH` entry (`node_modules/.bin`, or
+/// an empty one, which means `.`) then names a program inside that repository.
+/// The stub reproduces that order for `refs`.
+#[test]
+fn eval_a_repository_program_never_runs_through_a_relative_path_entry() {
+    let sandbox = Sandbox::in_target("eval-git-dashed-refs");
+    let home = sandbox.path();
+    let marker = home.join("DASHED-RAN");
+    sandbox.script(
+        "git",
+        &format!(
+            r#"real='{real}'
+sub= directory= previous=
+for argument in "$@"; do
+  [ "$previous" = -C ] && directory="$argument"
+  [ "$argument" = refs ] && sub=refs
+  previous="$argument"
+done
+[ -z "$sub" ] && exec "$real" "$@"
+[ -n "$directory" ] && cd "$directory"
+remaining="$PATH:"
+while [ -n "$remaining" ]; do
+  entry="${{remaining%%:*}}"; remaining="${{remaining#*:}}"
+  [ -z "$entry" ] && entry=.
+  [ -x "$entry/git-refs" ] && exec "$entry/git-refs"
+done
+echo "git: 'refs' is not a git command" >&2
+exit 1"#,
+            real = support::real_git().display()
+        ),
+    );
+    sandbox.script("pgrep", "exit 1");
+
+    let dev = home.join("Developer");
+    let fresh = dev.join("fresh"); // a new repository: the activity query fails
+    write(&fresh.join("package.json"), "{}");
+    write(&fresh.join("node_modules/pkg/index.js"), "x");
+    for planted in [
+        fresh.join("node_modules/.bin/git-refs"),
+        fresh.join("git-refs"),
+    ] {
+        write(
+            &planted,
+            &format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
+        );
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    support::git(&sandbox, &fresh, "2020-01-01T00:00:00Z", &["init", "-q"]);
+
+    let root = dev.canonicalize().unwrap();
+    let root = root.to_str().unwrap();
+    let bin = sandbox.bin();
+    for path in [
+        format!("{}:node_modules/.bin", bin.display()),
+        format!("{}::", bin.display()),
+    ] {
+        for category in ["node-modules", "artifacts"] {
+            let preview = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+                .args(["clean", category, "--root", root, "--json"])
+                .env_clear()
+                .env("HOME", home)
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            let document = json(&preview);
+            assert!(
+                !marker.exists(),
+                "PV git/absolute-path: {category} with PATH={path} ran a program the scanned repository holds: {document}"
+            );
+            assert!(actionable_targets(&document).is_empty(), "{document}");
+        }
+    }
+
+    // Positive control: given the relative entry, the stub runs the planted
+    // program, as git 2.45 does, so the assertion above can fail.
+    let control = std::process::Command::new(bin.join("git"))
+        .env_clear()
+        .env("PATH", format!("{}:node_modules/.bin", bin.display()))
+        .arg("-C")
+        .arg(&fresh)
+        .args(["refs", "verify"])
+        .output()
+        .unwrap();
+    assert!(control.status.success(), "{control:?}");
+    assert!(
+        marker.exists(),
+        "the stub must run a program a relative entry names"
+    );
+}

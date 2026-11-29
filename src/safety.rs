@@ -2673,7 +2673,7 @@ fn walk_stats_walkdir<S>(
 /// qualifies, which can only protect or refuse more; on the development
 /// machine only Claude Code matched.
 /// `rust-analyzer` keeps a workspace's `target` busy through its own checks.
-const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|make|ninja|cmake|codex|claude|rust-analyzer|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?";
+const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|ninja|cmake|codex|claude|rust-analyzer|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?";
 
 /// `pgrep` matching shared by every liveness probe. `-a` keeps devtrim's own
 /// ancestors in the list: pgrep omits them by default, and a `make` or
@@ -3062,6 +3062,12 @@ pub(crate) fn parse_lsof_open_files(
             None => {}
             Some(b'p') => {
                 in_process = true;
+                file_type = None;
+                device = None;
+            }
+            // Each file set starts with its descriptor, so nothing an earlier
+            // set left unnamed carries over to the next.
+            Some(b'f') => {
                 file_type = None;
                 device = None;
             }
@@ -4799,6 +4805,41 @@ mod tests {
         crate::ops::remove_test_path(&directory);
     }
 
+    /// `swift build` runs for its whole length as `swift-package` (observed
+    /// with Swift 6.4.2: `swift-build`, `swift-run` and `swift-test` are links
+    /// to it, and the process holding the package as its working directory
+    /// was named `swift-package`), compiling through `swift-frontend`, which
+    /// `swift` itself links to. A lookalike is still not a build.
+    #[test]
+    fn swift_package_builds_protect_the_repository_they_build() {
+        let directory = temp("swift-names");
+        let names = [
+            ("swift-package", true),
+            ("swift-build", true),
+            ("swift-frontend", true),
+            ("swift", true),
+            ("swift-format", false),
+        ];
+        let mut spawned = Vec::new();
+        for (name, expected) in names {
+            let link = directory.join(name);
+            symlink("/bin/sleep", &link).unwrap();
+            let child = Command::new(&link).arg("60").spawn().unwrap();
+            spawned.push((name, expected, Reaped(child)));
+        }
+
+        let running = build_process_pids().unwrap();
+        for (name, expected, child) in &spawned {
+            assert_eq!(
+                running.contains(&child.0.id()),
+                *expected,
+                "PV liveness/swift-package: process named {name}"
+            );
+        }
+        drop(spawned);
+        crate::ops::remove_test_path(&directory);
+    }
+
     /// A probe that cannot finish is not "no process runs". `pgrep` exiting 1
     /// is the only empty answer, and a hung one must refuse instead.
     #[test]
@@ -4907,6 +4948,14 @@ mod tests {
         }));
         assert!(parse_lsof_open_files(listing, Some(1)).is_err());
         assert!(parse_lsof_open_files(listing, None).is_err());
+        // The descriptor line lsof prints at each file set's start changes nothing.
+        let with_descriptors = b"p501\nftxt\ntREG\nD0x100000e\nn/Applications/Xcode.app/Contents/MacOS/Xcode\nf3\ntREG\nD0x1000012\nn/Users/me/dev/app/x\n";
+        assert_eq!(
+            parse_lsof_open_files(with_descriptors, Some(0))
+                .unwrap()
+                .len(),
+            2
+        );
         for refused in [
             &b"p1\ntREG\nD0x1\nn/x\ntREG\nD0x1\nnno more information\n"[..],
             b"p1\ntREG\nD0x1\nn/x\ntVNEW\nnsomething\n",
@@ -4915,6 +4964,9 @@ mod tests {
             b"p1\ntREG\nD0x1\nn/x\ntREG\nDzz\nn/bad-device\n",
             b"tREG\nD0x1\nn/early\np1\ntREG\nD0x1\nn/x\n",
             b"p1\ntREG\nD0x1\nn/odd^Xname\n",
+            // A file set that ends without its name leaves its device behind;
+            // the next set, which gives none, must not inherit it.
+            b"p1\nf3\ntREG\nD0x1\nf4\ntREG\nn/Users/me/Library/Developer/Xcode/DerivedData/x\n",
             b"p1\ntunix\nn->0x1\n",
             b"p1\n",
         ] {
