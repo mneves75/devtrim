@@ -2130,11 +2130,15 @@ impl DiskUsage {
     /// The allocated bytes a batched [`apfs_size::BulkEntryRef`] regular file adds
     /// to the walk's total, matching [`Self::add`] for hard links and APFS
     /// private-size lower bounds without a second `lstat` or `getattrlist`.
+    /// A file [`apfs_size::BulkMode::Unshared`] could not settle adds nothing
+    /// yet and is pushed onto `deferred`, for the caller to read in
+    /// [`apfs_size::BulkMode::Full`] and pass to [`Self::add_private`].
     fn add_bulk(
         &mut self,
         entry: apfs_size::BulkEntryRef<'_>,
         directory: &Path,
         bulk_mode: apfs_size::BulkMode,
+        deferred: &mut Vec<(u64, u64)>,
     ) -> u64 {
         if entry.nlink > 1 && !self.linked.insert((entry.dev, entry.ino)) {
             return 0;
@@ -2145,7 +2149,13 @@ impl DiskUsage {
                 0
             } else if !estimate.is_trusted_in_dir(directory, entry.name, entry.dev) {
                 allocated
-            } else if bulk_mode == apfs_size::BulkMode::Full {
+            } else if bulk_mode == apfs_size::BulkMode::Unshared && entry.private_unknown {
+                deferred.push((entry.dev, entry.ino));
+                0
+            } else if matches!(
+                bulk_mode,
+                apfs_size::BulkMode::Full | apfs_size::BulkMode::Unshared
+            ) {
                 entry.private.unwrap_or(0)
             } else {
                 let child = directory.join(entry.name);
@@ -2155,6 +2165,14 @@ impl DiskUsage {
             estimate.bytes = estimate.bytes.and_then(|total| total.checked_add(freed));
         }
         allocated
+    }
+
+    /// Adds a deferred file's private size, read in [`apfs_size::BulkMode::Full`].
+    fn add_private(&mut self, private: Option<u64>) {
+        if let Some(estimate) = &mut self.estimate {
+            let freed = private.unwrap_or(0);
+            estimate.bytes = estimate.bytes.and_then(|total| total.checked_add(freed));
+        }
     }
 
     /// Records `(dev, ino)` for a file with multiple links; returns `true` the
@@ -2502,12 +2520,23 @@ fn walk_stats_bulk<S>(
     let mut newest = need_modtime.then_some(std::time::SystemTime::UNIX_EPOCH);
     let mut buffer = apfs_size::BulkBuffer::new();
     let mut pending = vec![(root.to_path_buf(), root_dev, 1usize)];
+    // Where the private size is true, `Unshared` settles a file that shares no
+    // block for half the kernel's cost of `Full`. A file it cannot settle (a
+    // clone, typically one of many, as pnpm installs are) sends its directory
+    // through `Full` once more for those files, and the rest of this walk
+    // straight to `Full`.
+    let mut shares_blocks = false;
+    let mut deferred = Vec::new();
     while let Some((directory, directory_dev, depth)) = pending.pop() {
         let bulk_mode = match usage.estimate.as_mut() {
             None => apfs_size::BulkMode::SizeOnly,
             Some(estimate) => {
                 if estimate.is_trusted(&directory, directory_dev) {
-                    apfs_size::BulkMode::Full
+                    if shares_blocks {
+                        apfs_size::BulkMode::Full
+                    } else {
+                        apfs_size::BulkMode::Unshared
+                    }
                 } else if need_modtime {
                     apfs_size::BulkMode::StatsNoPrivate
                 } else {
@@ -2531,7 +2560,7 @@ fn walk_stats_bulk<S>(
                         }
                     }
                     bytes = bytes
-                        .checked_add(usage.add_bulk(entry, &directory, bulk_mode))
+                        .checked_add(usage.add_bulk(entry, &directory, bulk_mode, &mut deferred))
                         .ok_or_else(|| {
                             BulkVisitStop::Failed(anyhow::anyhow!(
                                 "size overflow under {}",
@@ -2559,6 +2588,38 @@ fn walk_stats_bulk<S>(
             Err(apfs_size::BulkVisitError::Visitor(BulkVisitStop::Failed(error))) => {
                 return Err(BulkWalkError::Failed(error));
             }
+        }
+        if deferred.is_empty() {
+            continue;
+        }
+        shares_blocks = true;
+        // Matched by identity: a file replaced between the two reads is not
+        // the one counted and adds nothing, which keeps the bound low.
+        let mut owed: std::collections::HashSet<(u64, u64)> = deferred.drain(..).collect();
+        let reread = apfs_size::visit_dir_bulk(
+            &directory,
+            apfs_size::BulkMode::Full,
+            &mut buffer,
+            |entry| {
+                if entry.kind == apfs_size::EntryKind::File && owed.remove(&(entry.dev, entry.ino))
+                {
+                    usage.add_private(entry.private);
+                }
+                Ok::<(), std::convert::Infallible>(())
+            },
+        );
+        match reread {
+            Ok(()) => {}
+            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
+                return Err(BulkWalkError::Unsupported);
+            }
+            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(error))) => {
+                return Err(BulkWalkError::Failed(
+                    anyhow::Error::new(error)
+                        .context(format!("cannot measure {}", directory.display())),
+                ));
+            }
+            Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
         }
     }
     Ok((None, usage.size(bytes), newest))
@@ -4946,6 +5007,74 @@ mod tests {
         );
     }
 
+    /// Where the private size is true, the bulk walk reads it through
+    /// `BulkMode::Unshared` and rereads in `Full` only what that cannot settle.
+    /// Its lower bound must equal the per-file reading `walkdir` makes, in a
+    /// tree where a file's data fork is less than its blocks (a resource fork),
+    /// files share blocks (a clone, an edited clone) and both kinds sit in one
+    /// folder, with folders read before and after the first shared file.
+    #[test]
+    fn unshared_bulk_walk_bound_equals_the_per_file_private_size() {
+        use std::io::Write;
+
+        let fixture = crate::ops::TestFixture::new("devtrim-unshared-parity");
+        let root = fixture.path().join("tree");
+        for folder in ["a-solo", "b-clones", "c-after"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        write_incompressible(&root.join("a-solo/solo"));
+        std::fs::write(root.join("a-solo/forked"), vec![3u8; 10_000]).unwrap();
+        std::fs::write(
+            root.join("a-solo/forked/..namedfork/rsrc"),
+            vec![5u8; 300_000],
+        )
+        .unwrap();
+        let source = root.join("b-clones/source");
+        write_incompressible(&source);
+        clone_file(&source, &root.join("b-clones/clone"));
+        let edited = root.join("b-clones/edited");
+        clone_file(&source, &edited);
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&edited)
+                .unwrap();
+            file.write_all(&vec![9u8; 1 << 20]).unwrap();
+            file.sync_all().unwrap();
+        }
+        write_incompressible(&root.join("b-clones/beside"));
+        write_incompressible(&root.join("c-after/late"));
+        std::fs::hard_link(root.join("c-after/late"), root.join("a-solo/late-link")).unwrap();
+
+        let _trust = AssumeSnapshotFree::new(true);
+        let root_dev =
+            std::os::unix::fs::MetadataExt::dev(&std::fs::symlink_metadata(&root).unwrap());
+        let mut bulk_usage = DiskUsage::estimating();
+        let (_, bulk_size, _) =
+            match walk_stats_bulk(&root, root_dev, &mut bulk_usage, false, |_, _, _| {
+                None::<std::convert::Infallible>
+            }) {
+                Ok(result) => result,
+                Err(BulkWalkError::Unsupported) => panic!("APFS test root returned Unsupported"),
+                Err(BulkWalkError::Failed(error)) => panic!("bulk walk failed: {error:#}"),
+            };
+        let (_, reference, _) = walk_stats_walkdir(&root, DiskUsage::estimating(), |_, _, _| {
+            None::<std::convert::Infallible>
+        })
+        .unwrap();
+        assert_eq!(
+            bulk_size, reference,
+            "PV estimate/unshared-bound: bulk vs per-file"
+        );
+        // Not vacuous: the clones keep the bound well under the blocks, and the
+        // files that share nothing (solo, beside, a 1 MiB edit) keep it above zero.
+        let bound = reference.frees_at_least.unwrap();
+        assert!(
+            bound > 2 * CLONED_FILE && bound < reference.allocated - CLONED_FILE,
+            "{reference:?}"
+        );
+    }
+
     #[test]
     fn dir_stats_under_snapshot_uses_stats_no_private_and_preserves_newest_mtime() {
         let fixture = crate::ops::TestFixture::new("devtrim-stats-snapshot");
@@ -4997,10 +5126,12 @@ mod tests {
             nlink: 1,
             allocated: metadata.blocks() * 512,
             private: None,
+            private_unknown: false,
             modified: None,
             mountpoint: false,
         };
-        let allocated = usage.add_bulk(entry, &tree, apfs_size::BulkMode::SizeOnly);
+        let allocated =
+            usage.add_bulk(entry, &tree, apfs_size::BulkMode::SizeOnly, &mut Vec::new());
         let size = usage.size(allocated);
         assert_eq!(size.allocated, metadata.blocks() * 512);
         assert!(

@@ -2681,6 +2681,28 @@ CASES = (
         target="lib",
         package="apfs-size",
     ),
+    # Taking the whole allocation for an unshared file's private size counts
+    # its resource fork, which APFS's private size leaves out.
+    Case(
+        name="apfs/unshared-data-fork",
+        relative_path="crates/apfs-size/src/lib.rs",
+        before="                    size_at(record, data_offset).filter(|&value| value <= allocated)\n",
+        after="                    Some(allocated)\n",
+        tests=("tests::unshared_agrees_with_the_private_size_on_real_files",),
+        marker="PV apfs/unshared-data-fork",
+        target="lib",
+        package="apfs-size",
+    ),
+    # A file the cheap read could not settle is never read in Full, so a
+    # clone's own edited blocks drop out of the lower bound.
+    Case(
+        name="estimate/unshared-deferral",
+        relative_path="src/safety.rs",
+        before="                deferred.push((entry.dev, entry.ino));\n",
+        after="",
+        tests=("safety::tests::unshared_bulk_walk_bound_equals_the_per_file_private_size",),
+        marker="PV estimate/unshared-bound",
+    ),
 )
 
 
