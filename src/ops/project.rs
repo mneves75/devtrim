@@ -575,6 +575,10 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
     let mut command = Command::new(git);
     confine_git_path(&mut command, std::env::var_os("PATH").as_deref())?;
     command
+        // A relative `GIT_EXEC_PATH` is made absolute against the folder `-C`
+        // moved into (git v2.45.0 `git.c` runs `handle_options` before
+        // `setup_path`), so it would name a `git-<name>` the repository holds.
+        .env_remove("GIT_EXEC_PATH")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
@@ -1750,6 +1754,22 @@ mod tests {
         let mut inherited = Command::new("git");
         confine_git_path(&mut inherited, None).unwrap();
         assert_eq!(inherited.get_envs().count(), 0, "an unset PATH stays unset");
+    }
+
+    #[test]
+    fn git_never_inherits_an_exec_path_the_scanned_repository_could_hold() {
+        let repo = temp("git-exec-path");
+        let command = hardened_git(&repo, "git").unwrap();
+        let exec_path = command
+            .get_envs()
+            .find(|(key, _)| *key == "GIT_EXEC_PATH")
+            .map(|(_, value)| value.map(std::ffi::OsStr::to_owned));
+        assert_eq!(
+            exec_path,
+            Some(None),
+            "PV git/exec-path: a caller's GIT_EXEC_PATH reached Git"
+        );
+        crate::ops::remove_test_path(&repo);
     }
 
     fn temp(name: &str) -> PathBuf {

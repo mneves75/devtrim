@@ -2612,6 +2612,16 @@ CASES = (
         tests=("ops::project::tests::git_never_gets_a_path_entry_naming_the_scanned_repository",),
         marker="PV git/no-absolute-path",
     ),
+    # A relative GIT_EXEC_PATH resolves inside the scanned repository, where
+    # Git 2.44-2.45 look for `git-refs`.
+    Case(
+        name="git/exec-path",
+        relative_path="src/ops/project.rs",
+        before="        .env_remove(\"GIT_EXEC_PATH\")\n",
+        after="",
+        tests=("ops::project::tests::git_never_inherits_an_exec_path_the_scanned_repository_could_hold",),
+        marker="PV git/exec-path",
+    ),
     # Without SwiftPM's own process names, a `swift build` working in a
     # repository is not a running build, and its output reads as idle.
     Case(

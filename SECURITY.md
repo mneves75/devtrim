@@ -668,6 +668,8 @@ Non-negotiable boundaries:
   never an empty one: Git puts its exec path in front of an empty `PATH`, and
   the empty entry left at the end is the repository again (git v2.45.0
   `exec-cmd.c` `setup_path`), while an unset one becomes the system default.
+  `GIT_EXEC_PATH` is removed for the same reason: Git makes a relative one
+  absolute against the repository `-C` moved into.
 
 - Feature evals use disposable homes and controlled external-tool output.
   Named mutation controls prove individual assertions, not every feature or
