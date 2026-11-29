@@ -121,18 +121,15 @@ fn netstat_output(interfaces: &[Interface], damage: RowDamage) -> String {
         if interface.mac {
             fields.push("a4:83:e7:11:22:33".into());
         }
-        fields.extend(
-            [
-                "10".to_string(),
-                "0".into(),
-                interface.ibytes.to_string(),
-                "20".into(),
-                "0".into(),
-                interface.obytes.to_string(),
-                "0".into(),
-            ]
-            .into_iter(),
-        );
+        fields.extend([
+            "10".to_string(),
+            "0".into(),
+            interface.ibytes.to_string(),
+            "20".into(),
+            "0".into(),
+            interface.obytes.to_string(),
+            "0".into(),
+        ]);
         let hit = |at: usize| at % interfaces.len() == index;
         match damage {
             RowDamage::Narrow(at) if hit(at) => {
