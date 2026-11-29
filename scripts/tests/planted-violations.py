@@ -46,8 +46,14 @@ from pathlib import Path
 
 TOOLCHAIN = "1.100.0"
 # Every mutant recompiles the devtrim crate; a feature-eval mutant also relinks
-# the binary and runs it against real fixtures.
-TOTAL_DEADLINE_SECONDS = 3600
+# the binary and runs it against real fixtures. The release job runs the whole
+# table on one macos-15-intel runner: 276 cases took 3314 s there (v0.18.0-beta2)
+# and 287 ran out of 3600 s with 200 of 290 runs done (v0.19.0-beta1), 18 s a
+# run, on a runner that built each mutant twice as slowly as v0.18.0's. The
+# runs it never reached are mostly feature evals, which also relink, so the
+# budget assumes 25 s a case. tests/release_budget.rs fails when the table
+# outgrows it, or it outgrows the release gate job's limit.
+TOTAL_DEADLINE_SECONDS = 7800
 # Unit fixtures can also build and query many real Git repositories. Give
 # them the same bounded budget as feature evals; a timeout is never proof.
 TEST_TIMEOUT_SECONDS = 120
