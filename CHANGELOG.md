@@ -2,6 +2,11 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Fixed
+- **Release gate: a busy disk-image helper no longer fails the device-boundary test (`scripts/tests/app-storage-devices.py`):** hosted runners answered `hdiutil create` with `Resource busy` right after the previous scenario's detach, failing v0.17.2-beta1 (run 45761956154) and the first v0.18.0 production gate (run 46229126299). That exact answer is now retried up to five times with a growing pause; any other failure still fails the test. `a_busy_disk_image_create_is_retried` drives it through a stub that answers busy once (incident D-12).
+
 ## [0.18.0] - 2026-11-27
 
 ### Performance

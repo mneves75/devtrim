@@ -11,6 +11,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+
+# Tests point this at a stub that fails on cue; the gate itself uses the system tool.
+HDIUTIL = os.environ.get("DEVTRIM_TEST_HDIUTIL", "/usr/bin/hdiutil")
+SCENARIOS = ("discovery", "whatsapp", "bundle")
+# Hosted runners answered `create failed - Resource busy` right after the previous
+# scenario's detach (v0.17.2-beta1 run 45761956154, v0.18.0 run 46229126299): the image
+# helper had not let go yet. That exact answer is retried a bounded number of times;
+# any other failure is still the test's.
+CREATE_ATTEMPTS = 5
 
 
 def checked(command: list[str], *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -38,6 +48,25 @@ def measure(binary: Path, home: Path, roots: list[Path], expected: int) -> None:
     assert actual == expected, f"expected {expected} native bytes, reported {actual}: {document}"
 
 
+def create_image(source: Path, image: Path) -> None:
+    command = [
+        HDIUTIL, "create", "-size", "16m", "-fs", "HFS+",
+        "-volname", "devtrim-test", "-format", "UDRW", "-srcfolder",
+        str(source), str(image),
+    ]
+    for attempt in range(1, CREATE_ATTEMPTS + 1):
+        result = subprocess.run(command, capture_output=True, timeout=60)
+        stderr = result.stderr.decode(errors="replace")
+        busy = result.returncode == 1 and "create failed - Resource busy" in stderr
+        if not busy or attempt == CREATE_ATTEMPTS:
+            break
+        print(f"hdiutil create busy, retrying ({attempt}/{CREATE_ATTEMPTS})", file=sys.stderr)
+        image.unlink(missing_ok=True)
+        time.sleep(attempt)
+    if result.returncode:
+        raise RuntimeError(f"{HDIUTIL} exited {result.returncode}: {stderr}")
+
+
 def scenario(binary: Path, base: Path, name: str) -> None:
     directory = base / name
     home = directory / "home"
@@ -62,16 +91,12 @@ def scenario(binary: Path, base: Path, name: str) -> None:
     foreign_source.mkdir(parents=True)
     (foreign_source / "raw").write_bytes(b"foreign data must stay excluded" * 1024)
     image = directory / "foreign.dmg"
-    checked([
-        "/usr/bin/hdiutil", "create", "-size", "16m", "-fs", "HFS+",
-        "-volname", "devtrim-test", "-format", "UDRW", "-srcfolder",
-        str(foreign_source.parent), str(image),
-    ])
+    create_image(foreign_source.parent, image)
     mount = root / "a-device"
     mount.mkdir()
     try:
         attached = checked([
-            "/usr/bin/hdiutil", "attach", "-readonly", "-noautoopen", "-mountpoint",
+            HDIUTIL, "attach", "-readonly", "-noautoopen", "-mountpoint",
             str(mount), "-plist", str(image),
         ])
         entities = plistlib.loads(attached.stdout)["system-entities"]
@@ -85,13 +110,14 @@ def scenario(binary: Path, base: Path, name: str) -> None:
     finally:
         # Never recursively clean a fixture while its mounted filesystem remains.
         if os.path.ismount(mount):
-            checked(["/usr/bin/hdiutil", "detach", str(mount)])
+            checked([HDIUTIL, "detach", str(mount)])
         assert not os.path.ismount(mount), f"test mount remains: {mount}"
 
 
 def main() -> int:
-    if sys.platform != "darwin" or len(sys.argv) != 2:
-        print("usage (macOS): app-storage-devices.py <devtrim-binary>", file=sys.stderr)
+    names = tuple(sys.argv[2:]) or SCENARIOS
+    if sys.platform != "darwin" or len(sys.argv) < 2 or not set(names) <= set(SCENARIOS):
+        print(f"usage (macOS): app-storage-devices.py <devtrim-binary> [{'|'.join(SCENARIOS)}]...", file=sys.stderr)
         return 2
     binary = Path(sys.argv[1]).resolve(strict=True)
     scratch = Path(__file__).resolve().parents[2] / ".scratch"
@@ -99,7 +125,7 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="app-storage-devices-", dir=scratch))
     failures = []
     try:
-        for name in ("discovery", "whatsapp", "bundle"):
+        for name in names:
             try:
                 scenario(binary, base, name)
                 print(f"PASS {name}: foreign volume excluded, native siblings retained")
