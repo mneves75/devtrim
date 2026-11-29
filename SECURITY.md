@@ -664,8 +664,10 @@ Non-negotiable boundaries:
   absolutely. Git alone gets only `PATH`'s absolute entries, because it runs
   inside the scanned repository; an absolute entry that itself names a folder
   inside a scanned repository is still searched, the same trust in the
-  caller's `PATH`. With no absolute entry left Git gets an empty `PATH`, which
-  it searches nowhere (git v2.45.0 `run-command.c` `locate_in_PATH`).
+  caller's `PATH`. With no absolute entry left Git gets no `PATH` at all,
+  never an empty one: Git puts its exec path in front of an empty `PATH`, and
+  the empty entry left at the end is the repository again (git v2.45.0
+  `exec-cmd.c` `setup_path`), while an unset one becomes the system default.
 
 - Feature evals use disposable homes and controlled external-tool output.
   Named mutation controls prove individual assertions, not every feature or

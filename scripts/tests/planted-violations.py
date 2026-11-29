@@ -2597,10 +2597,20 @@ CASES = (
     Case(
         name="git/absolute-path",
         relative_path="src/ops/project.rs",
-        before="        let absolute = std::env::split_paths(&path).filter(|entry| entry.is_absolute());\n",
-        after="        let absolute = std::env::split_paths(&path);\n",
+        before="    let absolute: Vec<PathBuf> = std::env::split_paths(path)\n        .filter(|entry| entry.is_absolute())\n        .collect();\n",
+        after="    let absolute: Vec<PathBuf> = std::env::split_paths(path).collect();\n",
         tests=("eval_a_repository_program_never_runs_through_a_relative_path_entry",),
         marker="PV git/absolute-path", target="eval_safety",
+    ),
+    # An empty PATH is no refusal: Git puts its exec path in front of it, and
+    # the empty entry left at the end is the scanned repository again.
+    Case(
+        name="git/no-absolute-path",
+        relative_path="src/ops/project.rs",
+        before="        command.env_remove(\"PATH\");\n",
+        after="        command.env(\"PATH\", \"\");\n",
+        tests=("ops::project::tests::git_never_gets_a_path_entry_naming_the_scanned_repository",),
+        marker="PV git/no-absolute-path",
     ),
     # Without SwiftPM's own process names, a `swift build` working in a
     # repository is not a running build, and its output reads as idle.
@@ -2736,8 +2746,6 @@ CASES = (
         target="lib",
         package="apfs-size",
     ),
-    # A file the cheap read could not settle is never read in Full, so a
-    # clone's own edited blocks drop out of the lower bound.
     # A file the bulk walk settles itself adds its private size, not its
     # blocks: a resource fork is allocated beside the data fork, and in
     # `BulkMode::Full` every file after the first clone is read this way.
@@ -2749,6 +2757,8 @@ CASES = (
         tests=("safety::tests::unshared_bulk_walk_bound_equals_the_per_file_private_size",),
         marker="PV estimate/unshared-bound",
     ),
+    # A file the cheap read could not settle is never read in Full, so a
+    # clone's own edited blocks drop out of the lower bound.
     Case(
         name="estimate/unshared-deferral",
         relative_path="src/safety.rs",

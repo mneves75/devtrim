@@ -513,6 +513,33 @@ fn repo_last_activity_with(root: &Path, git: &str) -> Result<String> {
     Ok(commit.max(iso_date(entry, root)?))
 }
 
+/// Gives Git only the absolute entries of the caller's `path`, and no `PATH`
+/// at all when none is absolute. Git 2.44 and 2.45 run a command they lack as
+/// a builtin (`refs`) as the program `git-<name>` on `PATH`, after `-C` has
+/// moved into the scanned repository (git v2.45.0 `git.c` `run_argv`), so a
+/// relative entry, or an empty one, which means `.`, would name a program the
+/// repository holds. An empty `PATH` is no answer: Git puts its exec path in
+/// front of it, `<exec-path>:`, whose empty last entry is `.` again (git
+/// v2.45.0 `exec-cmd.c` `setup_path`), while an unset one becomes the
+/// system's default search path, every entry absolute.
+fn confine_git_path(command: &mut Command, path: Option<&std::ffi::OsStr>) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let absolute: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|entry| entry.is_absolute())
+        .collect();
+    if absolute.is_empty() {
+        command.env_remove("PATH");
+    } else {
+        command.env(
+            "PATH",
+            std::env::join_paths(absolute).context("cannot pass PATH to Git")?,
+        );
+    }
+    Ok(())
+}
+
 /// `git -C <root>` against a repository that may be hostile, ready for its
 /// subcommand, and confined to `root` via `GIT_CEILING_DIRECTORIES`.
 ///
@@ -546,18 +573,7 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
         );
     }
     let mut command = Command::new(git);
-    // Git 2.44 and 2.45 run a command they lack as a builtin (`refs`) as the
-    // program `git-<name>` on `PATH`, after `-C` has moved into the scanned
-    // repository (git v2.45.0 `git.c` `run_argv`), so a relative entry, or an
-    // empty one, which means `.`, would name a program the repository holds.
-    // Only absolute entries reach Git, and they also find `git` itself.
-    if let Some(path) = std::env::var_os("PATH") {
-        let absolute = std::env::split_paths(&path).filter(|entry| entry.is_absolute());
-        command.env(
-            "PATH",
-            std::env::join_paths(absolute).context("cannot pass PATH to Git")?,
-        );
-    }
+    confine_git_path(&mut command, std::env::var_os("PATH").as_deref())?;
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -1707,6 +1723,34 @@ fn records_submodule(superproject: &Path, submodule: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_never_gets_a_path_entry_naming_the_scanned_repository() {
+        let path_of = |path: &str| {
+            let mut command = Command::new("git");
+            confine_git_path(&mut command, Some(std::ffi::OsStr::new(path))).unwrap();
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "PATH")
+                .map(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+        };
+        assert_eq!(
+            path_of("/usr/bin:node_modules/.bin::/bin"),
+            Some(Some("/usr/bin:/bin".into()))
+        );
+        // Removed, never empty: Git would make an empty one `<exec-path>:`,
+        // whose last entry is the scanned repository.
+        for relative in ["", ":", "node_modules/.bin", ".:bin"] {
+            assert_eq!(
+                path_of(relative),
+                Some(None),
+                "PV git/no-absolute-path: PATH={relative:?} reached Git"
+            );
+        }
+        let mut inherited = Command::new("git");
+        confine_git_path(&mut inherited, None).unwrap();
+        assert_eq!(inherited.get_envs().count(), 0, "an unset PATH stays unset");
+    }
 
     fn temp(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("devtrim-{name}-{}", std::process::id()));

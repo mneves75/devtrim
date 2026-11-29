@@ -3077,7 +3077,11 @@ pub(crate) fn parse_lsof_open_files(
                 file_type = None;
                 device = None;
             }
-            Some(b't') => file_type = Some(&line[1..]),
+            // A second type before a name is a set listed without one.
+            Some(b't') => {
+                refuse_unnamed(file_type)?;
+                file_type = Some(&line[1..]);
+            }
             Some(b'D') => device = Some(&line[1..]),
             Some(b'n') => {
                 if !in_process {
@@ -4979,6 +4983,7 @@ mod tests {
             b"p1\nf3\ntREG\nD0x1\nf4\ntREG\nD0x1\nn/x\n",
             b"p1\ntREG\nD0x1\nn/x\nf5\ntREG\nD0x1\n",
             b"p1\nf3\ntREG\nD0x1\np2\ntREG\nD0x1\nn/x\n",
+            b"p1\ntREG\nD0x1\ntREG\nD0x2\nn/x\n",
             // A set with a device and no type must not lend that device.
             b"p1\nf3\nD0x1\nf4\ntREG\nn/Users/me/Library/Developer/Xcode/DerivedData/x\n",
             b"p1\ntunix\nn->0x1\n",
