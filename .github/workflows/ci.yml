@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   # Checks that read the source but never run devtrim: they need no Mac, so they take
-  # no slot from the account's few macOS runners and run beside the macOS job.
+  # no slot from the account's few macOS runners and run beside the macOS jobs.
   checks:
     name: portable checks
     runs-on: ubuntu-24.04
@@ -250,10 +250,6 @@ jobs:
           python3 scripts/tests/tui.py target/debug/devtrim
           python3 scripts/tests/read-only-views.py target/debug/devtrim
 
-      - name: Planted violations
-        if: steps.scope.outputs.rust == 'true'
-        run: python3 scripts/tests/planted-violations.py
-
       - name: MSRV tests
         if: steps.scope.outputs.rust == 'true'
         run: |
@@ -265,3 +261,219 @@ jobs:
           cargo build --release --locked --target aarch64-apple-darwin
           file target/aarch64-apple-darwin/release/devtrim | grep -q 'arm64'
           target/aarch64-apple-darwin/release/devtrim --version
+
+  # The planted-violation table, split four ways so its mutant builds run side by side:
+  # the whole table took 27 minutes inside `verify`. Four shards and `verify` are five macOS
+  # jobs, the most GitHub runs at once outside Enterprise plans, so a fifth shard would
+  # queue. release-policy.sh requires shards 1/N to N/N, each once, in identical jobs.
+  planted-1:
+    name: planted violations 1/4
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scope the slow Rust gates
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # A push to main runs every gate. A pull request skips planted violations and MSRV
+          # only when every path it changes is documentation, site, media or lint rules, which
+          # no Cargo target reads; any other path, new ones included, runs them. Git matches
+          # the pathspecs itself, so no file name is parsed, and --no-renames counts both sides
+          # of a move.
+          skip=(':(exclude,glob)*.md' ':(exclude)LICENSE' ':(exclude)index.html'
+            ':(exclude)MANUAL.html' ':(exclude)styles.css' ':(exclude)favicon.svg'
+            ':(exclude)docs/' ':(exclude)media/' ':(exclude)video/' ':(exclude)design/'
+            ':(exclude)assets/' ':(exclude)plans/' ':(exclude)memory/' ':(exclude)agent_planning/'
+            ':(exclude)rules/' ':(exclude)rule-tests/' ':(exclude)sgconfig.yml' ':(exclude).githooks/')
+          rust=true
+          if [[ "$EVENT" == pull_request ]]; then
+            # Exit 0: nothing outside the list changed. 1: something did. Any other exit, an
+            # unknown base among them, leaves both gates on. The head is the event's own commit,
+            # which no step can override, never whatever a checkout input selected.
+            rc=0
+            git diff --quiet --no-renames "$BASE...$GITHUB_SHA" -- . "${skip[@]}" || rc=$?
+            if [[ "$rc" == 0 ]]; then rust=false; fi
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "planted violations and MSRV run: $rust"
+
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.0
+          rustup target add aarch64-apple-darwin
+
+      - name: Planted violations
+        if: steps.scope.outputs.rust == 'true'
+        run: |
+          cargo fetch --locked
+          python3 scripts/tests/planted-violations.py --shard 1/4
+
+  planted-2:
+    name: planted violations 2/4
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scope the slow Rust gates
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # A push to main runs every gate. A pull request skips planted violations and MSRV
+          # only when every path it changes is documentation, site, media or lint rules, which
+          # no Cargo target reads; any other path, new ones included, runs them. Git matches
+          # the pathspecs itself, so no file name is parsed, and --no-renames counts both sides
+          # of a move.
+          skip=(':(exclude,glob)*.md' ':(exclude)LICENSE' ':(exclude)index.html'
+            ':(exclude)MANUAL.html' ':(exclude)styles.css' ':(exclude)favicon.svg'
+            ':(exclude)docs/' ':(exclude)media/' ':(exclude)video/' ':(exclude)design/'
+            ':(exclude)assets/' ':(exclude)plans/' ':(exclude)memory/' ':(exclude)agent_planning/'
+            ':(exclude)rules/' ':(exclude)rule-tests/' ':(exclude)sgconfig.yml' ':(exclude).githooks/')
+          rust=true
+          if [[ "$EVENT" == pull_request ]]; then
+            # Exit 0: nothing outside the list changed. 1: something did. Any other exit, an
+            # unknown base among them, leaves both gates on. The head is the event's own commit,
+            # which no step can override, never whatever a checkout input selected.
+            rc=0
+            git diff --quiet --no-renames "$BASE...$GITHUB_SHA" -- . "${skip[@]}" || rc=$?
+            if [[ "$rc" == 0 ]]; then rust=false; fi
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "planted violations and MSRV run: $rust"
+
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.0
+          rustup target add aarch64-apple-darwin
+
+      - name: Planted violations
+        if: steps.scope.outputs.rust == 'true'
+        run: |
+          cargo fetch --locked
+          python3 scripts/tests/planted-violations.py --shard 2/4
+
+  planted-3:
+    name: planted violations 3/4
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scope the slow Rust gates
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # A push to main runs every gate. A pull request skips planted violations and MSRV
+          # only when every path it changes is documentation, site, media or lint rules, which
+          # no Cargo target reads; any other path, new ones included, runs them. Git matches
+          # the pathspecs itself, so no file name is parsed, and --no-renames counts both sides
+          # of a move.
+          skip=(':(exclude,glob)*.md' ':(exclude)LICENSE' ':(exclude)index.html'
+            ':(exclude)MANUAL.html' ':(exclude)styles.css' ':(exclude)favicon.svg'
+            ':(exclude)docs/' ':(exclude)media/' ':(exclude)video/' ':(exclude)design/'
+            ':(exclude)assets/' ':(exclude)plans/' ':(exclude)memory/' ':(exclude)agent_planning/'
+            ':(exclude)rules/' ':(exclude)rule-tests/' ':(exclude)sgconfig.yml' ':(exclude).githooks/')
+          rust=true
+          if [[ "$EVENT" == pull_request ]]; then
+            # Exit 0: nothing outside the list changed. 1: something did. Any other exit, an
+            # unknown base among them, leaves both gates on. The head is the event's own commit,
+            # which no step can override, never whatever a checkout input selected.
+            rc=0
+            git diff --quiet --no-renames "$BASE...$GITHUB_SHA" -- . "${skip[@]}" || rc=$?
+            if [[ "$rc" == 0 ]]; then rust=false; fi
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "planted violations and MSRV run: $rust"
+
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.0
+          rustup target add aarch64-apple-darwin
+
+      - name: Planted violations
+        if: steps.scope.outputs.rust == 'true'
+        run: |
+          cargo fetch --locked
+          python3 scripts/tests/planted-violations.py --shard 3/4
+
+  planted-4:
+    name: planted violations 4/4
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scope the slow Rust gates
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # A push to main runs every gate. A pull request skips planted violations and MSRV
+          # only when every path it changes is documentation, site, media or lint rules, which
+          # no Cargo target reads; any other path, new ones included, runs them. Git matches
+          # the pathspecs itself, so no file name is parsed, and --no-renames counts both sides
+          # of a move.
+          skip=(':(exclude,glob)*.md' ':(exclude)LICENSE' ':(exclude)index.html'
+            ':(exclude)MANUAL.html' ':(exclude)styles.css' ':(exclude)favicon.svg'
+            ':(exclude)docs/' ':(exclude)media/' ':(exclude)video/' ':(exclude)design/'
+            ':(exclude)assets/' ':(exclude)plans/' ':(exclude)memory/' ':(exclude)agent_planning/'
+            ':(exclude)rules/' ':(exclude)rule-tests/' ':(exclude)sgconfig.yml' ':(exclude).githooks/')
+          rust=true
+          if [[ "$EVENT" == pull_request ]]; then
+            # Exit 0: nothing outside the list changed. 1: something did. Any other exit, an
+            # unknown base among them, leaves both gates on. The head is the event's own commit,
+            # which no step can override, never whatever a checkout input selected.
+            rc=0
+            git diff --quiet --no-renames "$BASE...$GITHUB_SHA" -- . "${skip[@]}" || rc=$?
+            if [[ "$rc" == 0 ]]; then rust=false; fi
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "planted violations and MSRV run: $rust"
+
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.0
+          rustup target add aarch64-apple-darwin
+
+      - name: Planted violations
+        if: steps.scope.outputs.rust == 'true'
+        run: |
+          cargo fetch --locked
+          python3 scripts/tests/planted-violations.py --shard 4/4

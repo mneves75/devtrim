@@ -566,7 +566,7 @@ Non-negotiable boundaries:
 13. **Write-ahead journal** — attempt/result records surround every deletion and
    typed command; symlink-safe parent handles, serialized appends, and
    bounded read-only history preserve a coherent local audit trail.
-14. **Regression gates** — CI runs two jobs. The Ubuntu `portable checks`
+14. **Regression gates** — CI runs six jobs. The Ubuntu `portable checks`
    job runs format, root and fuzz-lock dependency audits, positive-control
    structural lints for the deletion sink, shell invocation, naming, and
    unbounded subprocesses, the site and video-audit controls, and the video
@@ -575,10 +575,13 @@ Non-negotiable boundaries:
    strict Clippy (which forbids `unsafe`, `unwrap`/`expect`, and unreasoned
    lint suppression in the crate), tests, a real PTY menu/help/cancel/quit
    flow with isolated HOME/PATH, explicit dimensions, visible-content checks,
-   and terminal restoration checks, the planted violations and MSRV tests
-   (skipped only for a pull request that changes nothing but documentation,
-   site, media or lint rules), and an explicit arm64 release build. A
-   non-rendering executable is a negative control.
+   and terminal restoration checks, the MSRV tests, and an explicit arm64
+   release build. Four macOS jobs beside it run the planted violations, one
+   `--shard K/4` quarter of the table each; the release policy requires the
+   four to cover the table once in identical jobs. MSRV and the planted
+   violations are skipped only for a pull request that changes nothing but
+   documentation, site, media or lint rules. A non-rendering executable is a
+   negative control.
    Read-only hosted release jobs additionally run all five bounded fuzz targets, video,
    workflow-policy, and repeat the secret scans before publication authority is
    available.
