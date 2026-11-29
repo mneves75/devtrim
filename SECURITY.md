@@ -662,7 +662,10 @@ Non-negotiable boundaries:
   nothing reads as no build running. The feature evals depend on that lookup
   to substitute every tool; `diskutil`, `/bin/ls` and `lsregister` are named
   absolutely. Git alone gets only `PATH`'s absolute entries, because it runs
-  inside the scanned repository.
+  inside the scanned repository; an absolute entry that itself names a folder
+  inside a scanned repository is still searched, the same trust in the
+  caller's `PATH`. With no absolute entry left Git gets an empty `PATH`, which
+  it searches nowhere (git v2.45.0 `run-command.c` `locate_in_PATH`).
 
 - Feature evals use disposable homes and controlled external-tool output.
   Named mutation controls prove individual assertions, not every feature or

@@ -2416,12 +2416,14 @@ CASES = (
         marker="PV liveness/probe-timeout",
     ),
     # A pnpm install is APFS clones of a store outside it: its lower bound is
-    # the clones' private bytes, not the allocated blocks the size counts.
+    # the clones' private bytes, not the allocated blocks the size counts. A
+    # clone carries APFS's sharing flag, so the bulk walk defers it and reads
+    # its private size again, by identity, in `BulkMode::Full`.
     Case(
         name="size/clone-private",
         relative_path="src/safety.rs",
-        before="                entry.private.unwrap_or(0)",
-        after="                let _ = entry.private;\n                allocated",
+        before="                    usage.add_private(entry.private);",
+        after="                    usage.add_private(Some(entry.allocated));",
         tests=("safety::tests::a_clone_of_a_file_outside_the_tree_frees_at_least_its_private_bytes",),
         marker="PV size/clone-private",
     ),
@@ -2610,13 +2612,24 @@ CASES = (
         tests=("safety::tests::swift_package_builds_protect_the_repository_they_build",),
         marker="PV liveness/swift-package",
     ),
-    # Without the reset at each file set, a set lsof left unnamed lends its
-    # device to the next, which can then be set aside as another volume's.
+    # Without the reset at each file set, a set lsof gave a device but no type
+    # lends that device to the next, which can then be set aside as another
+    # volume's.
     Case(
         name="liveness/lsof-file-set-reset",
         relative_path="src/safety.rs",
-        before="            Some(b'f') => {\n                file_type = None;\n                device = None;\n            }\n            Some(b't') => file_type = Some(&line[1..]),\n            Some(b'D') => device = Some(&line[1..]),\n            Some(b'n') => {\n                if !in_process {\n                    bail!(\"lsof returned an open file before naming its process\");\n",
-        after="            Some(b't') => file_type = Some(&line[1..]),\n            Some(b'D') => device = Some(&line[1..]),\n            Some(b'n') => {\n                if !in_process {\n                    bail!(\"lsof returned an open file before naming its process\");\n",
+        before="                in_process |= line[0] == b'p';\n                file_type = None;\n                device = None;\n",
+        after="                in_process |= line[0] == b'p';\n                file_type = None;\n",
+        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
+        marker="PV liveness/xcode-open-files",
+    ),
+    # A file set listed without its name is an open file whose path is
+    # unknown; dropping it would judge DerivedData without that file.
+    Case(
+        name="liveness/lsof-unnamed-file",
+        relative_path="src/safety.rs",
+        before="                refuse_unnamed(file_type)?;\n                in_process |= line[0] == b'p';\n",
+        after="                in_process |= line[0] == b'p';\n",
         tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
         marker="PV liveness/xcode-open-files",
     ),
@@ -2725,6 +2738,17 @@ CASES = (
     ),
     # A file the cheap read could not settle is never read in Full, so a
     # clone's own edited blocks drop out of the lower bound.
+    # A file the bulk walk settles itself adds its private size, not its
+    # blocks: a resource fork is allocated beside the data fork, and in
+    # `BulkMode::Full` every file after the first clone is read this way.
+    Case(
+        name="estimate/bulk-private",
+        relative_path="src/safety.rs",
+        before="                entry.private.unwrap_or(0)",
+        after="                let _ = entry.private;\n                allocated",
+        tests=("safety::tests::unshared_bulk_walk_bound_equals_the_per_file_private_size",),
+        marker="PV estimate/unshared-bound",
+    ),
     Case(
         name="estimate/unshared-deferral",
         relative_path="src/safety.rs",

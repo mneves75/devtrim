@@ -3047,6 +3047,13 @@ pub(crate) fn parse_lsof_open_files(
     output: &[u8],
     exit_code: Option<i32>,
 ) -> Result<Vec<OpenFile>> {
+    let refuse_unnamed = |kind: Option<&[u8]>| match kind {
+        Some(kind) => Err(anyhow::anyhow!(
+            "lsof listed an open {} file without its name, so whether it lies under DerivedData is unknown",
+            String::from_utf8_lossy(kind)
+        )),
+        None => Ok(()),
+    };
     match exit_code {
         Some(0) => {}
         Some(code) => bail!("lsof open-file probe exited with status {code}"),
@@ -3060,14 +3067,13 @@ pub(crate) fn parse_lsof_open_files(
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         match line.first() {
             None => {}
-            Some(b'p') => {
-                in_process = true;
-                file_type = None;
-                device = None;
-            }
-            // Each file set starts with its descriptor, so nothing an earlier
-            // set left unnamed carries over to the next.
-            Some(b'f') => {
+            // Each file set starts with its descriptor (and a process with
+            // its id), so a set still holding its type was listed without a
+            // name: a file whose path is unknown refuses, and nothing it left
+            // carries over to the next set.
+            Some(b'p' | b'f') => {
+                refuse_unnamed(file_type)?;
+                in_process |= line[0] == b'p';
                 file_type = None;
                 device = None;
             }
@@ -3110,6 +3116,7 @@ pub(crate) fn parse_lsof_open_files(
             Some(_) => {}
         }
     }
+    refuse_unnamed(file_type)?;
     // Every process has its program and working directory open.
     if files.is_empty() {
         bail!("lsof reported no open files for running Xcode processes");
@@ -4967,6 +4974,13 @@ mod tests {
             // A file set that ends without its name leaves its device behind;
             // the next set, which gives none, must not inherit it.
             b"p1\nf3\ntREG\nD0x1\nf4\ntREG\nn/Users/me/Library/Developer/Xcode/DerivedData/x\n",
+            // A file set listed without its name is a file whose path is
+            // unknown, before another set or at the end of the listing.
+            b"p1\nf3\ntREG\nD0x1\nf4\ntREG\nD0x1\nn/x\n",
+            b"p1\ntREG\nD0x1\nn/x\nf5\ntREG\nD0x1\n",
+            b"p1\nf3\ntREG\nD0x1\np2\ntREG\nD0x1\nn/x\n",
+            // A set with a device and no type must not lend that device.
+            b"p1\nf3\nD0x1\nf4\ntREG\nn/Users/me/Library/Developer/Xcode/DerivedData/x\n",
             b"p1\ntunix\nn->0x1\n",
             b"p1\n",
         ] {
