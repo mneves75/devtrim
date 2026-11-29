@@ -698,9 +698,12 @@ Non-negotiable boundaries:
   before the Trash call, but that preflight cannot make the path-based
   `NSFileManager` move atomic. Since 0.18.0 the Trash move is refused unless
   no other account can change any folder from the target's parent up to `/`:
-  each belongs to the current user or root, is writable by others only when
-  sticky, carries no ACL `allow` entry, and lies on a volume that enforces
-  ownership. The window therefore remains only for processes of the same user
+  each belongs to the current user or root, carries no ACL `allow` entry,
+  lies on a volume that enforces ownership, and is writable by others only
+  when sticky and above the parent (in the parent a `delete` grant on the
+  target outranks the sticky bit). ACLs are read before modes, so the two
+  readings cannot come from different permission states, and the parent's
+  path must still resolve to the folder held open. The window therefore remains only for processes of the same user
   (or root), which could already remove the target themselves. devtrim is a single-user local tool; when identity cannot be proven
   it refuses. Permanent non-directory targets are finally unlinked by their
   private unpredictable quarantine name because macOS has no general

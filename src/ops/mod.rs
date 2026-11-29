@@ -607,10 +607,15 @@ fn trash_context() -> trash::TrashContext {
 /// parent-anchored identity check, so an account able to rename or replace a
 /// folder above the target could have a different object moved in between.
 /// The rule is the Git probe directory's (`project::isolated_git_dir`): each
-/// folder belongs to the current user or root, is writable by others only
-/// when sticky (no account renames another's entry there), carries no ACL
-/// `allow` entry, and lies on a volume that enforces ownership. A same-user
-/// process can still race the move, which SECURITY.md discloses.
+/// folder belongs to the current user or root, carries no ACL `allow` entry,
+/// lies on a volume that enforces ownership, and is writable by others only
+/// when sticky (no account renames another's entry there) and above the
+/// parent: in the parent itself a `delete` grant on the target outranks the
+/// sticky bit, so a shared parent is refused whatever its mode. ACLs are read
+/// before modes: once no folder grants another account anything, only its
+/// owner, checked next, can change its mode or ACL, so the two readings
+/// cannot come from different permission states. A same-user process can
+/// still race the move, which SECURITY.md discloses.
 fn refuse_shared_trash_ancestors(parent: &Path, path: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -622,6 +627,7 @@ fn refuse_shared_trash_ancestors(parent: &Path, path: &Path) -> Result<()> {
             path.display()
         );
     }
+    project::refuse_path_acl_grants(parent.ancestors(), path, "Trash move for")?;
     let uid = rustix::process::getuid().as_raw();
     for folder in parent.ancestors() {
         if project::ignores_ownership(folder)? {
@@ -636,16 +642,16 @@ fn refuse_shared_trash_ancestors(parent: &Path, path: &Path) -> Result<()> {
         let others_write = metadata.mode() & 0o022 != 0;
         let trusted = metadata.is_dir()
             && (metadata.uid() == uid || metadata.uid() == 0)
-            && (!others_write || metadata.mode() & 0o1000 != 0);
+            && (!others_write || (folder != parent && metadata.mode() & 0o1000 != 0));
         if !trusted {
             anyhow::bail!(
-                "refusing Trash move for {}: another account could change {}",
+                "refusing Trash move for {}: another account could change {}; use --shred for descriptor-anchored permanent removal",
                 path.display(),
                 folder.display()
             );
         }
     }
-    project::refuse_path_acl_grants(parent.ancestors(), path, "Trash move for")
+    Ok(())
 }
 
 /// Removes the verified target. A move to the Trash returns when the entry it
@@ -698,6 +704,18 @@ fn remove_path(
 
     if !permanent {
         refuse_shared_trash_ancestors(parent, &path)?;
+        // From here no other account can change the chain, so the path
+        // `NSFileManager` resolves must still lead to the parent held open,
+        // or a swap made before the check would go unseen.
+        let resolved = rustix::fs::lstat(parent)
+            .map(|metadata| FileIdentity::from_rustix_stat(&metadata))
+            .with_context(|| format!("cannot recheck target parent: {}", parent.display()))?;
+        if resolved != parent_identity {
+            anyhow::bail!(
+                "target parent changed during Trash preflight: {}",
+                path.display()
+            );
+        }
         let metadata = dir
             .symlink_metadata(leaf)
             .with_context(|| format!("cannot inspect deletion target: {}", path.display()))?;
@@ -1844,6 +1862,17 @@ mod tests {
             "a sticky folder lets no account rename another's entry"
         );
         mode(0o755);
+        // In the parent itself a `delete` grant on the target outranks the
+        // sticky bit, so a shared parent is refused even when sticky.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        let refused = refuse_shared_trash_ancestors(&parent, &target);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("another account could change")),
+            "PV trash/parent-sticky: a shared sticky parent: {refused:?}"
+        );
         acl(&["+a", "group:everyone deny delete"]);
         assert!(
             refuse_shared_trash_ancestors(&parent, &target).is_ok(),

@@ -1208,7 +1208,7 @@ CASES = (
         relative_path="src/ops/mod.rs",
         # Without it an account that can write a folder above the target
         # renames it between the identity check and the path-based Trash move.
-        before="            && (!others_write || metadata.mode() & 0o1000 != 0);\n",
+        before="            && (!others_write || (folder != parent && metadata.mode() & 0o1000 != 0));\n",
         after="            && (others_write || !others_write);\n",
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
         marker="PV trash/ancestor-mode",
@@ -1216,10 +1216,20 @@ CASES = (
     Case(
         name="trash/ancestor-acl",
         relative_path="src/ops/mod.rs",
-        before='    project::refuse_path_acl_grants(parent.ancestors(), path, "Trash move for")\n',
-        after="    Ok(())\n",
+        before='    project::refuse_path_acl_grants(parent.ancestors(), path, "Trash move for")?;\n',
+        after="",
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
         marker="PV trash/ancestor-acl",
+    ),
+    Case(
+        name="trash/parent-sticky",
+        relative_path="src/ops/mod.rs",
+        # Without it a `delete` grant on the target lets another account that
+        # can write the sticky parent replace the target before the move.
+        before="            && (!others_write || (folder != parent && metadata.mode() & 0o1000 != 0));\n",
+        after="            && (!others_write || metadata.mode() & 0o1000 != 0);\n",
+        tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
+        marker="PV trash/parent-sticky",
     ),
     Case(
         name="git/reused-acl-before-write",
