@@ -2579,6 +2579,17 @@ CASES = (
         tests=("ops::project::tests::hostile_core_worktree_cannot_bypass_tracked_index_or_submodule_checks",),
         marker="PV git/core-worktree-pin",
     ),
+    # Without the command-line override, Git before 2.46 (no `refs`
+    # builtin) expands a scanned repository's `alias.refs`, and a `!` alias
+    # runs a shell during a preview.
+    Case(
+        name="git/alias-refs-override",
+        relative_path="src/ops/project.rs",
+        before='            "-c",\n            "alias.refs=",\n',
+        after='',
+        tests=("eval_a_repository_alias_never_runs_where_git_lacks_refs",),
+        marker="PV git/alias-refs-override", target="eval_safety",
+    ),
     # Replacing APFS full Unicode folding with ASCII lowercasing lets folded
     # Terraform state names (`tfſtate`, `tfﬅate`, `bacKup`) slip past scan/apply.
     Case(

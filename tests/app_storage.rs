@@ -70,7 +70,10 @@ fn a_busy_disk_image_create_is_retried() {
         "{}\n{stderr}",
         String::from_utf8_lossy(&result.stdout)
     );
-    assert!(stderr.contains("hdiutil create busy, retrying (1/5)"), "{stderr}");
+    assert!(
+        stderr.contains("hdiutil create busy, retrying (1/5)"),
+        "{stderr}"
+    );
 }
 
 #[test]

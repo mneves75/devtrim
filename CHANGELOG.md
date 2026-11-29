@@ -5,6 +5,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 ## [Unreleased]
 
 ### Fixed
+- **Security: a scanned repository's `alias.refs` no longer runs on Git 2.44–2.45 (`src/ops/project.rs`):** those versions honor `--no-lazy-fetch` but have no `refs` builtin, so the new-repository check's `git refs verify` expanded the repository's own `alias.refs`, and a `!` alias ran a shell command during a preview (and could make a damaged repository read as new). Every hardened Git query now passes `-c alias.refs=`: command-line config is read last and wins, and an empty alias makes Git exit instead (git v2.45.0 `alias.c`, `git.c` `handle_alias`); where `refs` is a builtin no alias applies. `eval_a_repository_alias_never_runs_where_git_lacks_refs` reproduces Git 2.45's alias lookup in a stub, with a positive control (incident D-13, planted case `git/alias-refs-override`).
 - **Release gate: a busy disk-image helper no longer fails the device-boundary test (`scripts/tests/app-storage-devices.py`):** hosted runners answered `hdiutil create` with `Resource busy` right after the previous scenario's detach, failing v0.17.2-beta1 (run 45761956154) and the first v0.18.0 production gate (run 46229126299). That exact answer is now retried up to five times with a growing pause; any other failure still fails the test. `a_busy_disk_image_create_is_retried` drives it through a stub that answers busy once (incident D-12).
 
 ## [0.18.0] - 2026-11-27

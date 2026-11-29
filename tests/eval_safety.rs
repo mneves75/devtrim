@@ -1871,3 +1871,85 @@ fn eval_local_hooks_installer_keeps_hooks_outside_working_tree() {
         "install-hooks.sh installed the checked-out contributor pre-commit instead of main's"
     );
 }
+
+/// Git 2.44 and 2.45 (the oldest that honor `--no-lazy-fetch`) have no `refs`
+/// builtin, so `git refs verify`, which the new-repository check runs, looks
+/// up `alias.refs` in the scanned repository's own config, and an alias
+/// starting with `!` runs a shell command. The stub reproduces git v2.45.0's
+/// `handle_alias` and `alias_lookup`: the last value wins, command-line `-c`
+/// is read last, and an empty value dies with "empty alias".
+#[test]
+fn eval_a_repository_alias_never_runs_where_git_lacks_refs() {
+    let sandbox = Sandbox::in_target("eval-git-alias-refs");
+    let home = sandbox.path();
+    let marker = home.join("ALIAS-RAN");
+    let payload = sandbox.script("payload", &format!("echo ran >> '{}'", marker.display()));
+    sandbox.script(
+        "git",
+        &format!(
+            r#"real='{real}'
+sub= override= overridden= gitdir= previous=
+for argument in "$@"; do
+  case "$previous" in
+    -c) case "$argument" in alias.refs=*) overridden=1; override="${{argument#alias.refs=}}";; esac;;
+    --git-dir) gitdir="$argument";;
+  esac
+  [ "$argument" = refs ] && sub=refs
+  previous="$argument"
+done
+[ -z "$sub" ] && exec "$real" "$@"
+if [ -n "$overridden" ]; then value="$override"
+else value=$("$real" --git-dir "$gitdir" config --get alias.refs || true); fi
+case "$value" in
+  '') [ -n "$overridden" ] && {{ echo "fatal: empty alias for refs" >&2; exit 128; }}
+      echo "git: 'refs' is not a git command" >&2; exit 1;;
+  '!'*) exec /bin/sh -c "${{value#!}}";;
+esac
+exit 1"#,
+            real = support::real_git().display()
+        ),
+    );
+    sandbox.script("pgrep", "exit 1");
+
+    let dev = home.join("Developer");
+    let fresh = dev.join("fresh"); // a new repository: the activity query fails
+    write(&fresh.join("package.json"), "{}");
+    write(&fresh.join("node_modules/pkg/index.js"), "x");
+    let stale_date = "2020-01-01T00:00:00Z";
+    support::git(&sandbox, &fresh, stale_date, &["init", "-q"]);
+    let alias = format!("!{}", payload.display());
+    support::git(
+        &sandbox,
+        &fresh,
+        stale_date,
+        &["config", "alias.refs", &alias],
+    );
+
+    let root = dev.canonicalize().unwrap();
+    let root = root.to_str().unwrap();
+    for category in ["node-modules", "artifacts"] {
+        let preview = run(&sandbox, &["clean", category, "--root", root, "--json"]);
+        let document = json(&preview);
+        assert!(
+            !marker.exists(),
+            "PV git/alias-refs-override: {category} ran the scanned repository's alias.refs: {document}"
+        );
+        assert!(actionable_targets(&document).is_empty(), "{document}");
+    }
+
+    // Positive control: without devtrim's override the stub runs the alias,
+    // as git 2.45 does, so the assertion above can fail.
+    let control = std::process::Command::new(sandbox.bin().join("git"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--git-dir"])
+        .arg(fresh.join(".git"))
+        .args(["refs", "verify"])
+        .output()
+        .unwrap();
+    assert!(control.status.success(), "{control:?}");
+    assert!(
+        marker.exists(),
+        "the stub must run an alias devtrim does not override"
+    );
+}

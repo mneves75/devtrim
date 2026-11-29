@@ -569,6 +569,13 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
+            // Git before 2.46 has no `refs` builtin, so `refs verify` would
+            // expand the repository's own `alias.refs`, and a `!` alias runs a
+            // shell. Command-line config is read last and the last value wins
+            // (git v2.45.0 `alias.c`); an empty alias dies instead
+            // (`handle_alias`). Where `refs` is a builtin, aliases never apply.
+            "-c",
+            "alias.refs=",
             "--no-optional-locks",
             "--no-lazy-fetch",
             "--no-pager",

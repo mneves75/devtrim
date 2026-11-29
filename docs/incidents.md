@@ -34,3 +34,4 @@ nothing noticed until this ledger.
 | D-10 | 0.17.2 | `clean simulators` ignored configured `protect` entries covering simulator device folders at preview and apply | 2d2989d | simulators/protect-apply |
 | D-11 | 0.17.2 | Documented `git config core.hooksPath .githooks` let any checked-out branch supply and run Git hooks before review | 2d2989d | eval_local_hooks_installer_keeps_hooks_outside_working_tree |
 | D-12 | Unreleased | A busy disk-image helper (`hdiutil create` → `Resource busy`) failed the device-boundary test on hosted runners, blocking two release gates | — | a_busy_disk_image_create_is_retried |
+| D-13 | Unreleased | On Git 2.44–2.45, which lack the `refs` builtin, the new-repository check's `git refs verify` ran a scanned repository's `alias.refs` shell alias during a preview | — | git/alias-refs-override |
