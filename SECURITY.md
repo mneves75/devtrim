@@ -222,8 +222,11 @@ Non-negotiable boundaries:
   at scan and again at apply; a swiftly configuration that cannot be read,
   parsed or mapped to toolchain folders refuses the whole category.
 - Reading a scanned repository's activity or tracked files runs no program it
-  configures. Both queries set fixed `-c` overrides for hooks and fsmonitor,
-  pass `--no-lazy-fetch` and `--no-pager`, and clear repository-selection and
+  configures. Both queries set fixed `-c` overrides for `core.hooksPath`,
+  fsmonitor and `alias.refs`, pass `--no-lazy-fetch` and `--no-pager`, give
+  Git only the absolute entries of `PATH` (Git 2.44 and 2.45 run `refs` as
+  `git-refs` from `PATH` after `-C` has moved into the repository, so a
+  relative or empty entry would name a program the repository holds), and clear repository-selection and
   pathspec variables (Git refuses `--literal-pathspecs` beside an ambient
   pathspec setting); the activity probe also overrides signature display and
   passes `--no-show-signature`. A `git` that cannot honor those refuses the
@@ -410,7 +413,9 @@ Non-negotiable boundaries:
   argv `pgrep`/`lsof`; a probe that cannot complete, or does not answer within
   its three-minute limit, blocks instead of passing. The build-process names are
   matched by `pgrep -x` as an anchored extended regex over the exact process
-  name, which includes the coding agents: `codex` (native, under a `node`
+  name, so SwiftPM's build is listed as the names it runs under
+  (`swift-package`, `swift-build`, `swift-frontend`), not only `swift`. It
+  includes the coding agents: `codex` (native, under a `node`
   wrapper), `claude`, `rust-analyzer`, and Claude Code's own process name, its version number
   (`2.1.294`), matched only as a whole dotted triple of digits with an
   optional SemVer pre-release suffix (`2.2.0-beta.1`). Protection follows the
@@ -566,7 +571,7 @@ Non-negotiable boundaries:
 13. **Write-ahead journal** — attempt/result records surround every deletion and
    typed command; symlink-safe parent handles, serialized appends, and
    bounded read-only history preserve a coherent local audit trail.
-14. **Regression gates** — CI runs two jobs. The Ubuntu `portable checks`
+14. **Regression gates** — CI runs six jobs. The Ubuntu `portable checks`
    job runs format, root and fuzz-lock dependency audits, positive-control
    structural lints for the deletion sink, shell invocation, naming, and
    unbounded subprocesses, the site and video-audit controls, and the video
@@ -575,10 +580,13 @@ Non-negotiable boundaries:
    strict Clippy (which forbids `unsafe`, `unwrap`/`expect`, and unreasoned
    lint suppression in the crate), tests, a real PTY menu/help/cancel/quit
    flow with isolated HOME/PATH, explicit dimensions, visible-content checks,
-   and terminal restoration checks, the planted violations and MSRV tests
-   (skipped only for a pull request that changes nothing but documentation,
-   site, media or lint rules), and an explicit arm64 release build. A
-   non-rendering executable is a negative control.
+   and terminal restoration checks, the MSRV tests, and an explicit arm64
+   release build. Four macOS jobs beside it run the planted violations, one
+   `--shard K/4` quarter of the table each; the release policy requires the
+   four to cover the table once in identical jobs. MSRV and the planted
+   violations are skipped only for a pull request that changes nothing but
+   documentation, site, media or lint rules. A non-rendering executable is a
+   negative control.
    Read-only hosted release jobs additionally run all five bounded fuzz targets, video,
    workflow-policy, and repeat the secret scans before publication authority is
    available.
@@ -635,7 +643,10 @@ Non-negotiable boundaries:
   Homebrew tap. The helper permits one formula-file commit through a normal
   push, pins local validation to that exact tap commit, scrubs GitHub credential
   variables from Homebrew execution, and requires strict audit, upgrade, test,
-  and sole-path/version proof.
+  and sole-path/version proof. It does not hide on-disk credentials: `brew`
+  and the installed `devtrim` run as the maintainer, whose `gh` keychain token
+  and SSH keys stay readable, so the attestation check before it is what
+  keeps an unverified binary from running there.
 - Release preparation runs both Cargo lockfile audits, all five bounded fuzz
   targets, a strict clean npm install plus audit/lint/format/build gates for
   the demo video (the audit fails on an advisory at any severity unless
@@ -645,6 +656,24 @@ Non-negotiable boundaries:
 
 ## Known limitations
 
+- System probes other than Git (`pgrep`, `lsof`, `ps`, `plutil`, `xcrun`,
+  `open`) are found by name on the caller's own `PATH`, which devtrim trusts
+  as it trusts the caller: a different `pgrep` placed earlier on it that finds
+  nothing reads as no build running. The feature evals depend on that lookup
+  to substitute every tool; `diskutil`, `/bin/ls` and `lsregister` are named
+  absolutely. Git alone gets only `PATH`'s absolute entries, because it runs
+  inside the scanned repository; an absolute entry that itself names a folder
+  inside a scanned repository is still searched, the same trust in the
+  caller's `PATH`. With no absolute entry left Git gets no `PATH` at all,
+  never an empty one: Git puts its exec path in front of an empty `PATH`, and
+  the empty entry left at the end is the repository again (git v2.45.0
+  `exec-cmd.c` `setup_path`), while an unset one becomes the system default.
+  `GIT_EXEC_PATH` is removed for the same reason: Git makes a relative one
+  absolute against the repository `-C` moved into, in every version. A
+  relative `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` or
+  `GIT_CONFIG_SYSTEM` is removed too, since it would name a configuration file
+  inside the repository; an absolute one is the caller's own and is read.
+
 - Feature evals use disposable homes and controlled external-tool output.
   Named mutation controls prove individual assertions, not every feature or
   race. The shared removal-root device check has a same-device control and a
@@ -653,7 +682,11 @@ Non-negotiable boundaries:
 
 - On macOS, directory size walks batch `lstat` metadata and APFS private sizes
   (`ATTR_CMNEXT_PRIVATESIZE`) per directory through `getattrlistbulk(2)`
-  (falling back to `walkdir` plus per-file `getattrlist(2)` if the filesystem
+  (since 0.19.0 a walk first asks for APFS's `EF_MAY_SHARE_BLOCKS` flag and the
+  data fork's allocation instead, which equal the private size of a file that
+  shares no block, and sends a folder holding a possible clone, and the rest of
+  that walk, through the private-size request;
+  falling back to `walkdir` plus per-file `getattrlist(2)` if the filesystem
   returns `ENOTSUP`/`EINVAL`/`ENOSYS`, and failing closed on real I/O or
   per-entry kernel errors); single-file measurements also use `getattrlist(2)`.
   Cleanup categories pair private sizes with one `statfs` per device and one

@@ -70,6 +70,15 @@ pub enum BulkMode {
     SizeOnly,
     /// Common metadata, timestamps, link count, and allocated bytes without flags or APFS private bytes.
     StatsNoPrivate,
+    /// [`BulkMode::Full`]'s metadata, with APFS's per-file sharing flag
+    /// (`ATTR_CMNEXT_EXT_FLAGS`) in place of its private size, which costs the
+    /// kernel about twice as much to compute. A file whose `EF_MAY_SHARE_BLOCKS`
+    /// is clear shares no block with another file, so every block of its data
+    /// fork (`ATTR_FILE_DATAALLOCSIZE`) is its own: that is its private size,
+    /// which counts the data fork alone. Any other regular, uncompressed file
+    /// is marked [`BulkEntryRef::private_unknown`] for the caller to read in
+    /// [`BulkMode::Full`].
+    Unshared,
 }
 
 /// One directory entry yielded by [`visit_dir_bulk`], borrowing `name` from the caller's [`BulkBuffer`].
@@ -82,8 +91,13 @@ pub struct BulkEntryRef<'a> {
     pub nlink: u32,
     pub allocated: u64,
     /// APFS private bytes for an uncompressed regular file in [`BulkMode::Full`],
-    /// or `None` when APFS withholds it or [`BulkMode`] did not request it.
+    /// or in [`BulkMode::Unshared`] for one that shares no block, or `None`
+    /// when APFS withholds it or [`BulkMode`] did not request it.
     pub private: Option<u64>,
+    /// True only in [`BulkMode::Unshared`], for an uncompressed regular file
+    /// whose private size this read could not establish (it may share blocks,
+    /// or APFS returned no sharing flag): [`BulkMode::Full`] reads it.
+    pub private_unknown: bool,
     pub modified: Option<SystemTime>,
     /// True when a directory entry is a filesystem mount point or autofs trigger
     /// (`DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER`). `getattrlistbulk(2)`
@@ -203,6 +217,7 @@ pub fn visit_dir_bulk<E>(
         BulkMode::Full => BulkLayout::Full,
         BulkMode::SizeOnly => BulkLayout::SizeOnly,
         BulkMode::StatsNoPrivate => BulkLayout::StatsNoPrivate,
+        BulkMode::Unshared => BulkLayout::Unshared,
     };
     visit_dir_bulk_layout(directory, layout, buffer, visit)
 }
@@ -293,7 +308,11 @@ const DIR_MNTSTATUS_MNTPOINT: u32 = 0x0000_0001;
 const DIR_MNTSTATUS_TRIGGER: u32 = 0x0000_0002;
 const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
 const ATTR_FILE_ALLOCSIZE: u32 = 0x0000_0004;
+const ATTR_FILE_DATAALLOCSIZE: u32 = 0x0000_0400;
 const ATTR_CMNEXT_PRIVATESIZE: u32 = 0x0000_0008;
+const ATTR_CMNEXT_EXT_FLAGS: u32 = 0x0000_0200;
+/// `EF_MAY_SHARE_BLOCKS` in `<sys/stat.h>`: the file may share blocks with another file.
+const EF_MAY_SHARE_BLOCKS: u64 = 0x0000_0001;
 const FSOPT_NOFOLLOW: u32 = 0x0000_0001;
 const FSOPT_PACK_INVAL_ATTRS: u32 = 0x0000_0008;
 const FSOPT_ATTR_CMN_EXTENDED: u32 = 0x0000_0020;
@@ -304,6 +323,7 @@ const UF_COMPRESSED: u32 = 0x0000_0020;
 
 const COMMON: u32 = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
 const FILE: u32 = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE;
+const FILE_UNSHARED: u32 = FILE | ATTR_FILE_DATAALLOCSIZE;
 /// With `FSOPT_ATTR_CMN_EXTENDED` the fork group is read as extended common
 /// attributes.
 const EXTENDED: u32 = ATTR_CMNEXT_PRIVATESIZE;
@@ -367,6 +387,12 @@ const BULK_ALLOCSIZE: usize = 76; // off_t (i64)
 const BULK_PRIVATESIZE: usize = 84; // off_t (i64)
 const BULK_FILE_END: usize = 92;
 
+// Unshared layout offsets (Full's common slots; DATAALLOCSIZE and EXT_FLAGS
+// in place of PRIVATESIZE)
+const UNSHARED_DATAALLOCSIZE: usize = 84; // off_t (i64)
+const UNSHARED_EXT_FLAGS: usize = 92; // u64
+const UNSHARED_FILE_END: usize = 100;
+
 // StatsNoPrivate layout offsets (drops FLAGS and PRIVATESIZE)
 const STATS_NO_PRIVATE_FILEID: usize = 60; // u64
 const STATS_NO_PRIVATE_COMMON_END: usize = 68;
@@ -391,6 +417,7 @@ enum BulkLayout {
     Full,
     SizeOnly,
     StatsNoPrivate,
+    Unshared,
     Names,
 }
 
@@ -405,6 +432,8 @@ struct LayoutSpec {
     linkcount_offset: Option<usize>,
     allocsize_offset: Option<usize>,
     privatesize_offset: Option<usize>,
+    data_allocsize_offset: Option<usize>,
+    ext_flags_offset: Option<usize>,
 }
 
 const FULL_SPEC: LayoutSpec = LayoutSpec {
@@ -422,6 +451,8 @@ const FULL_SPEC: LayoutSpec = LayoutSpec {
     linkcount_offset: Some(BULK_LINKCOUNT),
     allocsize_offset: Some(BULK_ALLOCSIZE),
     privatesize_offset: Some(BULK_PRIVATESIZE),
+    data_allocsize_offset: None,
+    ext_flags_offset: None,
 };
 
 const STATS_NO_PRIVATE_SPEC: LayoutSpec = LayoutSpec {
@@ -435,6 +466,8 @@ const STATS_NO_PRIVATE_SPEC: LayoutSpec = LayoutSpec {
     linkcount_offset: Some(STATS_NO_PRIVATE_LINKCOUNT),
     allocsize_offset: Some(STATS_NO_PRIVATE_ALLOCSIZE),
     privatesize_offset: None,
+    data_allocsize_offset: None,
+    ext_flags_offset: None,
 };
 
 const SIZE_ONLY_SPEC: LayoutSpec = LayoutSpec {
@@ -448,6 +481,23 @@ const SIZE_ONLY_SPEC: LayoutSpec = LayoutSpec {
     linkcount_offset: Some(SIZE_ONLY_LINKCOUNT),
     allocsize_offset: Some(SIZE_ONLY_ALLOCSIZE),
     privatesize_offset: None,
+    data_allocsize_offset: None,
+    ext_flags_offset: None,
+};
+
+const UNSHARED_SPEC: LayoutSpec = LayoutSpec {
+    file_attr: FILE_UNSHARED,
+    required_common: FULL_SPEC.required_common,
+    common_end: BULK_COMMON_END,
+    file_end: UNSHARED_FILE_END,
+    modtime_offset: Some(BULK_MODTIME_SEC),
+    flags_offset: Some(BULK_FLAGS),
+    fileid_offset: Some(BULK_FILEID),
+    linkcount_offset: Some(BULK_LINKCOUNT),
+    allocsize_offset: Some(BULK_ALLOCSIZE),
+    privatesize_offset: None,
+    data_allocsize_offset: Some(UNSHARED_DATAALLOCSIZE),
+    ext_flags_offset: Some(UNSHARED_EXT_FLAGS),
 };
 
 const NAMES_SPEC: LayoutSpec = LayoutSpec {
@@ -461,6 +511,8 @@ const NAMES_SPEC: LayoutSpec = LayoutSpec {
     linkcount_offset: None,
     allocsize_offset: None,
     privatesize_offset: None,
+    data_allocsize_offset: None,
+    ext_flags_offset: None,
 };
 
 impl BulkLayout {
@@ -469,6 +521,7 @@ impl BulkLayout {
             Self::Full => &FULL_SPEC,
             Self::SizeOnly => &SIZE_ONLY_SPEC,
             Self::StatsNoPrivate => &STATS_NO_PRIVATE_SPEC,
+            Self::Unshared => &UNSHARED_SPEC,
             Self::Names => &NAMES_SPEC,
         }
     }
@@ -480,6 +533,12 @@ impl BulkLayout {
                 ATTR_CMN_RETURNED_ATTRS | BULK_COMMON,
                 FILE,
                 EXTENDED,
+                (FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED) as u64,
+            ),
+            Self::Unshared => (
+                ATTR_CMN_RETURNED_ATTRS | BULK_COMMON,
+                FILE_UNSHARED,
+                ATTR_CMNEXT_EXT_FLAGS,
                 (FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED) as u64,
             ),
             Self::StatsNoPrivate => (
@@ -807,7 +866,7 @@ fn parse_bulk_batch_with_layout<E>(
             false
         };
 
-        let (nlink, allocated, private) = if kind == EntryKind::File
+        let (nlink, allocated, private, private_unknown) = if kind == EntryKind::File
             && let (Some(linkcount_offset), Some(allocsize_offset)) =
                 (spec.linkcount_offset, spec.allocsize_offset)
         {
@@ -822,17 +881,35 @@ fn parse_bulk_batch_with_layout<E>(
                 common & ATTR_CMN_FLAGS != 0
                     && u32_at(record, offset).is_some_and(|flags| flags & UF_COMPRESSED != 0)
             });
-            let private = if !compressed
-                && let Some(offset) = spec.privatesize_offset
-                && extended & ATTR_CMNEXT_PRIVATESIZE != 0
+            let (private, private_unknown) = if compressed {
+                (None, false)
+            } else if let Some(offset) = spec.privatesize_offset {
+                let private = if extended & ATTR_CMNEXT_PRIVATESIZE != 0 {
+                    size_at(record, offset).filter(|&value| value <= allocated)
+                } else {
+                    None
+                };
+                (private, false)
+            } else if let (Some(flags_offset), Some(data_offset)) =
+                (spec.ext_flags_offset, spec.data_allocsize_offset)
             {
-                size_at(record, offset).filter(|&value| value <= allocated)
+                // A sharing flag APFS did not return, or a data fork larger
+                // than the whole allocation, establishes nothing.
+                let unshared = extended & ATTR_CMNEXT_EXT_FLAGS != 0
+                    && u64_at(record, flags_offset)
+                        .is_some_and(|flags| flags & EF_MAY_SHARE_BLOCKS == 0);
+                let private = if unshared {
+                    size_at(record, data_offset).filter(|&value| value <= allocated)
+                } else {
+                    None
+                };
+                (private, private.is_none())
             } else {
-                None
+                (None, false)
             };
-            (nlink, allocated, private)
+            (nlink, allocated, private, private_unknown)
         } else {
-            (0, 0, None)
+            (0, 0, None, false)
         };
 
         visit(BulkEntryRef {
@@ -843,6 +920,7 @@ fn parse_bulk_batch_with_layout<E>(
             nlink,
             allocated,
             private,
+            private_unknown,
             modified,
             mountpoint,
         })
@@ -1163,6 +1241,7 @@ mod tests {
                 BulkLayout::Full,
                 BulkLayout::SizeOnly,
                 BulkLayout::StatsNoPrivate,
+                BulkLayout::Unshared,
                 BulkLayout::Names,
             ] {
                 let mut out = Vec::new();
@@ -1183,6 +1262,11 @@ mod tests {
                 BulkLayout::StatsNoPrivate,
                 STATS_NO_PRIVATE_FILE_END + 8,
                 ATTR_CMN_RETURNED_ATTRS | BULK_COMMON_STATS_NO_PRIVATE,
+            ),
+            (
+                BulkLayout::Unshared,
+                UNSHARED_FILE_END + 8,
+                ATTR_CMN_RETURNED_ATTRS | BULK_COMMON,
             ),
             (
                 BulkLayout::SizeOnly,
@@ -1250,6 +1334,7 @@ mod tests {
     fn bulk_parser_decodes_mountstatus_and_enforces_hardening() {
         let layouts = [
             (BulkLayout::Full, ATTR_CMN_RETURNED_ATTRS | BULK_COMMON),
+            (BulkLayout::Unshared, ATTR_CMN_RETURNED_ATTRS | BULK_COMMON),
             (
                 BulkLayout::StatsNoPrivate,
                 ATTR_CMN_RETURNED_ATTRS | BULK_COMMON_STATS_NO_PRIVATE,
@@ -1396,6 +1481,8 @@ mod tests {
         assert_eq!(ATTR_FILE_LINKCOUNT, libc::ATTR_FILE_LINKCOUNT);
         assert_eq!(ATTR_FILE_ALLOCSIZE, libc::ATTR_FILE_ALLOCSIZE);
         assert_eq!(ATTR_CMNEXT_PRIVATESIZE, libc::ATTR_CMNEXT_PRIVATESIZE);
+        assert_eq!(ATTR_FILE_DATAALLOCSIZE, libc::ATTR_FILE_DATAALLOCSIZE);
+        assert_eq!(ATTR_CMNEXT_EXT_FLAGS, libc::ATTR_CMNEXT_EXT_FLAGS);
         assert_eq!(FSOPT_NOFOLLOW, libc::FSOPT_NOFOLLOW);
         assert_eq!(FSOPT_PACK_INVAL_ATTRS, libc::FSOPT_PACK_INVAL_ATTRS);
         assert_eq!(FSOPT_ATTR_CMN_EXTENDED, libc::FSOPT_ATTR_CMN_EXTENDED);
@@ -1420,6 +1507,234 @@ mod tests {
         assert!(!volume(Path::new("/dev/null"), devfs).unwrap().apfs);
         assert_eq!(c_string(&[97, 98, 0, 99]), Some(b"ab".to_vec()));
         assert_eq!(c_string(&[97, 98]), None);
+    }
+
+    /// `Unshared` takes the data fork's allocation as the private size only
+    /// when APFS returned the sharing flag and it is clear; every other
+    /// uncompressed file is left for `Full`, and a compressed one keeps none.
+    #[test]
+    fn unshared_layout_reads_the_sharing_flag_and_never_guesses() {
+        let record = |ext_returned: bool, ext_flags: u64, data: i64, uflags: u32| {
+            let mut record = vec![0u8; UNSHARED_FILE_END + 2];
+            let total = record.len() as u32;
+            record[0..4].copy_from_slice(&total.to_ne_bytes());
+            record[RETURNED_COMMON..RETURNED_COMMON + 4]
+                .copy_from_slice(&(ATTR_CMN_RETURNED_ATTRS | BULK_COMMON).to_ne_bytes());
+            record[RETURNED_FILE..RETURNED_FILE + 4].copy_from_slice(&FILE_UNSHARED.to_ne_bytes());
+            let extended = if ext_returned {
+                ATTR_CMNEXT_EXT_FLAGS
+            } else {
+                0
+            };
+            record[RETURNED_EXTENDED..RETURNED_EXTENDED + 4]
+                .copy_from_slice(&extended.to_ne_bytes());
+            let name_offset = (UNSHARED_FILE_END - BULK_NAME_REF) as i32;
+            record[BULK_NAME_REF..BULK_NAME_REF + 4].copy_from_slice(&name_offset.to_ne_bytes());
+            record[BULK_NAME_REF + 4..BULK_NAME_REF + 8].copy_from_slice(&2u32.to_ne_bytes());
+            record[BULK_OBJTYPE..BULK_OBJTYPE + 4].copy_from_slice(&VREG.to_ne_bytes());
+            record[BULK_FLAGS..BULK_FLAGS + 4].copy_from_slice(&uflags.to_ne_bytes());
+            record[BULK_LINKCOUNT..BULK_LINKCOUNT + 4].copy_from_slice(&1u32.to_ne_bytes());
+            record[BULK_ALLOCSIZE..BULK_ALLOCSIZE + 8].copy_from_slice(&8192i64.to_ne_bytes());
+            record[UNSHARED_DATAALLOCSIZE..UNSHARED_DATAALLOCSIZE + 8]
+                .copy_from_slice(&data.to_ne_bytes());
+            record[UNSHARED_EXT_FLAGS..UNSHARED_EXT_FLAGS + 8]
+                .copy_from_slice(&ext_flags.to_ne_bytes());
+            record[UNSHARED_FILE_END] = b'f';
+            record
+        };
+        let read = |record: Vec<u8>| {
+            let mut seen = None;
+            parse_bulk_batch_with_layout(&record, 1, BulkLayout::Unshared, &mut |entry| {
+                seen = Some((entry.allocated, entry.private, entry.private_unknown));
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .unwrap();
+            seen.unwrap()
+        };
+        // Clear flag: the data fork, not the whole allocation (a resource fork
+        // is allocated too, and APFS's private size leaves it out).
+        assert_eq!(read(record(true, 0, 4096, 0)), (8192, Some(4096), false));
+        // Flags other than EF_MAY_SHARE_BLOCKS do not matter (a sparse file).
+        assert_eq!(read(record(true, 0x10, 4096, 0)), (8192, Some(4096), false));
+        assert_eq!(read(record(true, 0x41, 4096, 0)), (8192, None, true));
+        assert_eq!(read(record(true, 0x1, 4096, 0)), (8192, None, true));
+        assert_eq!(read(record(false, 0, 4096, 0)), (8192, None, true));
+        assert_eq!(read(record(true, 0, 16384, 0)), (8192, None, true));
+        assert_eq!(read(record(true, 0, -1, 0)), (8192, None, true));
+        assert_eq!(
+            read(record(true, 0, 4096, UF_COMPRESSED)),
+            (8192, None, false)
+        );
+        // The data fork slot needs its file bit, like every other file slot.
+        let mut missing = record(true, 0, 4096, 0);
+        missing[RETURNED_FILE..RETURNED_FILE + 4].copy_from_slice(&FILE.to_ne_bytes());
+        let mut out = Vec::new();
+        assert!(matches!(
+            parse_bulk_for_test(&missing, 1, BulkLayout::Unshared, &mut out),
+            Err(BulkError::Unsupported)
+        ));
+        // Full never marks a file unknown.
+        let mut full = Vec::new();
+        parse_bulk_batch_with_layout(
+            &record(true, 0x41, 4096, 0)[..],
+            1,
+            BulkLayout::Full,
+            &mut |entry| {
+                full.push(entry.private_unknown);
+                Ok::<(), std::convert::Infallible>(())
+            },
+        )
+        .unwrap_or(());
+        assert!(full.iter().all(|unknown| !unknown));
+    }
+
+    /// The kernel's own answers: wherever `Unshared` claims a private size it
+    /// equals the one `Full` reads, across the files whose blocks differ from
+    /// their data fork or are shared: a resource fork, a large extended
+    /// attribute, a sparse file, a compressed file, a clone and its source,
+    /// an edited clone, and a hard link.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unshared_agrees_with_the_private_size_on_real_files() {
+        use std::process::Command;
+
+        let directory =
+            std::env::temp_dir().join(format!("apfs-size-unshared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir(&directory).unwrap();
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut noise = |length: usize| {
+            (0..length)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state as u8
+                })
+                .collect::<Vec<_>>()
+        };
+        let write = |name: &str, data: &[u8]| {
+            let path = directory.join(name);
+            std::fs::write(&path, data).unwrap();
+            std::fs::File::open(&path).unwrap().sync_all().unwrap();
+            path
+        };
+        let run = |program: &str, args: &[&std::ffi::OsStr]| {
+            assert!(
+                Command::new(program).args(args).status().unwrap().success(),
+                "{program}"
+            );
+        };
+
+        write("solo", &noise(300_000));
+        let forked = write("forked", &noise(10_000));
+        std::fs::write(forked.join("..namedfork/rsrc"), noise(300_000)).unwrap();
+        let attributed = write("attributed", &noise(10_000));
+        let value = noise(200_000)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        run(
+            "/usr/bin/xattr",
+            &[
+                "-wx".as_ref(),
+                "org.devtrim.test".as_ref(),
+                value.as_ref(),
+                attributed.as_os_str(),
+            ],
+        );
+        let sparse = directory.join("sparse");
+        {
+            use std::io::{Seek, Write};
+            let mut file = std::fs::File::create(&sparse).unwrap();
+            file.seek(std::io::SeekFrom::Start(50 << 20)).unwrap();
+            file.write_all(&noise(100_000)).unwrap();
+            file.sync_all().unwrap();
+        }
+        let source = write("source", &noise(400_000));
+        run(
+            "/bin/cp",
+            &[
+                "-c".as_ref(),
+                source.as_os_str(),
+                directory.join("clone").as_os_str(),
+            ],
+        );
+        let edited = directory.join("edited");
+        run(
+            "/bin/cp",
+            &["-c".as_ref(), source.as_os_str(), edited.as_os_str()],
+        );
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&edited)
+                .unwrap();
+            file.write_all(&noise(100_000)).unwrap();
+            file.sync_all().unwrap();
+        }
+        std::fs::hard_link(directory.join("solo"), directory.join("linked")).unwrap();
+        let plain = directory.join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        std::fs::write(plain.join("text"), "compressible line\n".repeat(200_000)).unwrap();
+        let compressed = directory.join("compressed");
+        run(
+            "/usr/bin/ditto",
+            &[
+                "--noclone".as_ref(),
+                "--hfsCompression".as_ref(),
+                plain.as_os_str(),
+                compressed.as_os_str(),
+            ],
+        );
+        let compressed_text = directory.join("compressed-text");
+        std::fs::rename(compressed.join("text"), &compressed_text).unwrap();
+
+        let read = |mode: BulkMode| {
+            let mut buffer = BulkBuffer::new();
+            let mut entries = std::collections::BTreeMap::new();
+            visit_dir_bulk(&directory, mode, &mut buffer, |entry| {
+                if entry.kind == EntryKind::File {
+                    entries.insert(
+                        entry.name.to_string_lossy().into_owned(),
+                        (entry.allocated, entry.private, entry.private_unknown),
+                    );
+                }
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .unwrap();
+            entries
+        };
+        let full = read(BulkMode::Full);
+        let unshared = read(BulkMode::Unshared);
+        assert_eq!(
+            full.keys().collect::<Vec<_>>(),
+            unshared.keys().collect::<Vec<_>>()
+        );
+        for (name, &(allocated, private, unknown)) in &unshared {
+            let (full_allocated, full_private, full_unknown) = full[name];
+            assert!(!full_unknown, "{name}");
+            assert_eq!(allocated, full_allocated, "{name}");
+            if !unknown {
+                assert_eq!(
+                    private, full_private,
+                    "PV apfs/unshared-data-fork: {name}: {unshared:?} vs {full:?}"
+                );
+            }
+        }
+        // The fixture reaches each branch, so the agreement above is not vacuous.
+        let (forked_allocated, forked_private, forked_unknown) = unshared["forked"];
+        assert!(
+            !forked_unknown && forked_private.is_some_and(|private| private < forked_allocated / 4)
+        );
+        assert_eq!(unshared["solo"].1, Some(unshared["solo"].0));
+        for name in ["source", "clone", "edited"] {
+            assert!(unshared[name].2, "{name} shares blocks: {unshared:?}");
+        }
+        assert_eq!(unshared["compressed-text"].1, None);
+        assert!(!unshared["compressed-text"].2);
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     /// The real kernel reply for both `file_blocks` and `read_dir_bulk`,
@@ -1577,7 +1892,7 @@ mod tests {
                 match mode {
                     BulkMode::SizeOnly => assert_eq!(actual.modified, None),
                     BulkMode::StatsNoPrivate => assert_eq!(actual.modified, expected.modified),
-                    BulkMode::Full => {}
+                    BulkMode::Full | BulkMode::Unshared => {}
                 }
             }
         }

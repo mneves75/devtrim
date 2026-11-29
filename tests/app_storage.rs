@@ -35,6 +35,47 @@ fn foreign_device_boundaries_keep_same_device_siblings_in_every_inventory() {
     );
 }
 
+/// D-12: hosted runners answered `hdiutil create` with `Resource busy` right after the
+/// previous scenario's detach, failing two release gates. The stub answers the first
+/// create exactly that way, then hands every call to the real tool.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_busy_disk_image_create_is_retried() {
+    let sandbox = Sandbox::new("app-storage-busy-hdiutil");
+    let marker = sandbox.path().join("answered-busy");
+    let stub = sandbox.script(
+        "hdiutil",
+        &format!(
+            "if [ \"$1\" = create ] && [ ! -e '{marker}' ]; then\n  : > '{marker}'\n  echo 'hdiutil: create failed - Resource busy' >&2\n  exit 1\nfi\nexec /usr/bin/hdiutil \"$@\"",
+            marker = marker.display()
+        ),
+    );
+    let result = std::process::Command::new("python3")
+        .args([
+            "-B",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/scripts/tests/app-storage-devices.py"
+            ),
+            env!("CARGO_BIN_EXE_devtrim"),
+            "discovery",
+        ])
+        .env("DEVTRIM_TEST_HDIUTIL", &stub)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(marker.exists(), "the stub never answered busy: {stderr}");
+    assert!(
+        result.status.success(),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(
+        stderr.contains("hdiutil create busy, retrying (1/5)"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn reports_whatsapp_media_database_and_other_data_without_writing() {
     let sandbox = Sandbox::new("app-storage-whatsapp");

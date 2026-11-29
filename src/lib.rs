@@ -22,6 +22,8 @@ mod journal;
 mod largest;
 mod ops;
 mod process;
+#[cfg(test)]
+mod properties;
 mod report;
 mod safety;
 mod status;

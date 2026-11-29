@@ -8,6 +8,11 @@ doctored table built from cheap unit-test cases: one real case is the positive
 control and must be caught; a no-op mutant, a mutant that does not compile, a
 marker that never appears, and a worker that raises must each be reported as a
 failure, by case name, with exit status 1.
+
+Before anything is built it also proves the CI split: for every shard count
+the harness accepts, the shards of the real table are disjoint, balanced, in
+table order and together the whole table; a malformed `--shard` spec refuses;
+and `main` runs exactly the shard it was given.
 """
 
 from __future__ import annotations
@@ -55,6 +60,100 @@ def timed_out_child_releases_its_worker(harness) -> bool:
     return False
 
 
+def partition_errors(cases, shard_cases) -> list[str]:
+    """Why the shards of each count fail to split `cases` exactly, if they do."""
+    errors = []
+    for count in range(1, 17):
+        shards = [shard_cases(cases, index, count) for index in range(1, count + 1)]
+        seen: dict[int, int] = {}
+        for shard in shards:
+            for case in shard:
+                seen[id(case)] = seen.get(id(case), 0) + 1
+        repeated = [case.name for case in cases if seen.get(id(case), 0) > 1]
+        missing = [case.name for case in cases if id(case) not in seen]
+        foreign = len(set(seen) - {id(case) for case in cases})
+        if repeated:
+            errors.append(f"{count} shards repeat {repeated[0]}")
+        if missing:
+            errors.append(f"{count} shards miss {missing[0]}")
+        if foreign:
+            errors.append(f"{count} shards hold {foreign} case(s) outside the table")
+        for index, shard in enumerate(shards, 1):
+            positions = [cases.index(case) for case in shard]
+            if positions != sorted(positions):
+                errors.append(f"shard {index}/{count} leaves table order")
+        sizes = [len(shard) for shard in shards]
+        if max(sizes) - min(sizes) > 1:
+            errors.append(f"{count} shards are unbalanced: {sizes}")
+    return errors
+
+
+def refusal(harness, arguments: list[str]) -> str | None:
+    """The usage error `arguments` draws, or None when they are accepted."""
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            harness.parse_arguments(arguments)
+        except SystemExit as stop:
+            return stderr.getvalue() if stop.code == 1 else f"exit {stop.code}"
+    return None
+
+
+def shard_expectations(harness) -> list[tuple[str, bool]]:
+    """Shards split the table exactly, a bad spec refuses, and main uses both.
+
+    Pure checks on the real table, run before anything is built.
+    """
+    cases = list(harness.CASES)
+    expectations = [("shards split the real table", partition_errors(cases, harness.shard_cases) == [])]
+    # Positive controls: the partition check itself sees a dropped and a repeated case.
+    def dropping(table, index, count):
+        shard = harness.shard_cases(table, index, count)
+        return shard[:-1] if index == count else shard
+
+    def repeating(table, index, count):
+        return harness.shard_cases(table, 1, count)
+
+    expectations.append(("partition check reports a dropped case", has(partition_errors(cases, dropping), "miss")))
+    expectations.append(("partition check reports a repeated case", has(partition_errors(cases, repeating), "repeat")))
+
+    invalid = ["0/4", "5/4", "1/17", "17/17", "04/4", "1/04", "+1/4", "-1/4", "1/4 ", " 1/4",
+               "1/4\n", "１/4", "١/٤", "1/", "/4", "a/4", "1/4/4", "1:4", ""]
+    for spec in invalid:
+        message = refusal(harness, ["--shard", spec])
+        expectations.append((f"shard spec {spec!r} refused", message is not None and "shard must be K/N" in message))
+    for arguments in (["--shard"], ["--shard", "1/4", "x"], ["--shard=1/4"], ["a", "b"],
+                      ["--shard", "1/4", "--shard", "2/4"], ["-x"]):
+        message = refusal(harness, arguments)
+        expectations.append((f"arguments {arguments!r} refused", message is not None and "usage:" in message))
+    for arguments, wanted in ((["--shard", "1/4"], ("", (1, 4))), (["dashboard/", "--shard", "16/16"], ("dashboard/", (16, 16))),
+                              ([], ("", None)), (["dashboard/"], ("dashboard/", None))):
+        expectations.append((f"arguments {arguments!r} accepted", harness.parse_arguments(arguments) == wanted))
+
+    # main hands the parsed shard to the run, which proves exactly that shard.
+    selected: list = []
+
+    def recording_run_cases(scratch, prefix, shard, jobs, test_jobs, summary):
+        selected.append(harness.select_cases(prefix, shard))
+        return 0
+
+    original = harness.run_cases
+    harness.run_cases = recording_run_cases
+    sys.argv = [str(HARNESS_PATH), "--shard", "2/4"]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = harness.main()
+    finally:
+        harness.run_cases = original
+    expectations.append(("main runs exactly the shard it was given",
+                         status == 0 and len(selected) == 1 and selected[0] == harness.shard_cases(cases, 2, 4)))
+    return expectations
+
+
+def has(errors: list[str], word: str) -> bool:
+    return any(word in error for error in errors)
+
+
 def run_harness(harness, cases, jobs: int) -> tuple[int, str, str]:
     harness.CASES = tuple(cases)
     os.environ["DEVTRIM_PV_JOBS"] = str(jobs)
@@ -70,7 +169,14 @@ def run_harness(harness, cases, jobs: int) -> tuple[int, str, str]:
 
 
 def main() -> int:
+    # The shard checks call the harness's main, which stops its supervisor for good,
+    # so they get a module of their own and every later control a fresh one.
+    shard_failures = [label for label, held in shard_expectations(load_harness()) if not held]
     harness = load_harness()
+    if shard_failures:
+        for label in shard_failures:
+            print(f"FAIL: {label}", file=sys.stderr)
+        return 1
     if not timed_out_child_releases_its_worker(harness):
         print("FAIL: a timed-out child kept its worker waiting on a pipe", file=sys.stderr)
         return 1

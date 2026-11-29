@@ -513,6 +513,50 @@ fn repo_last_activity_with(root: &Path, git: &str) -> Result<String> {
     Ok(commit.max(iso_date(entry, root)?))
 }
 
+/// Gives Git only the absolute entries of the caller's `path`, and no `PATH`
+/// at all when none is absolute. Git 2.44 and 2.45 run a command they lack as
+/// a builtin (`refs`) as the program `git-<name>` on `PATH`, after `-C` has
+/// moved into the scanned repository (git v2.45.0 `git.c` `run_argv`), so a
+/// relative entry, or an empty one, which means `.`, would name a program the
+/// repository holds. An empty `PATH` is no answer: Git puts its exec path in
+/// front of it, `<exec-path>:`, whose empty last entry is `.` again (git
+/// v2.45.0 `exec-cmd.c` `setup_path`), while an unset one becomes the
+/// system's default search path, every entry absolute.
+fn confine_git_path(command: &mut Command, path: Option<&std::ffi::OsStr>) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let absolute: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|entry| entry.is_absolute())
+        .collect();
+    if absolute.is_empty() {
+        command.env_remove("PATH");
+    } else {
+        command.env(
+            "PATH",
+            std::env::join_paths(absolute).context("cannot pass PATH to Git")?,
+        );
+    }
+    Ok(())
+}
+
+/// Removes each caller setting naming a configuration file that Git would
+/// read as relative: Git opens it after `-C` has moved into the scanned
+/// repository, so the repository would supply the configuration. An absolute
+/// value is the caller's own and stays.
+fn confine_git_config(command: &mut Command, var: impl Fn(&str) -> Option<std::ffi::OsString>) {
+    for name in [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+    ] {
+        if var(name).is_some_and(|value| !Path::new(&value).is_absolute()) {
+            command.env_remove(name);
+        }
+    }
+}
+
 /// `git -C <root>` against a repository that may be hostile, ready for its
 /// subcommand, and confined to `root` via `GIT_CEILING_DIRECTORIES`.
 ///
@@ -546,7 +590,13 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
         );
     }
     let mut command = Command::new(git);
+    confine_git_path(&mut command, std::env::var_os("PATH").as_deref())?;
+    confine_git_config(&mut command, |name| std::env::var_os(name));
     command
+        // A relative `GIT_EXEC_PATH` is made absolute against the folder `-C`
+        // moved into (git v2.45.0 `git.c` runs `handle_options` before
+        // `setup_path`), so it would name a `git-<name>` the repository holds.
+        .env_remove("GIT_EXEC_PATH")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
@@ -569,6 +619,13 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
+            // Git before 2.46 has no `refs` builtin, so `refs verify` would
+            // expand the repository's own `alias.refs`, and a `!` alias runs a
+            // shell. Command-line config is read last and the last value wins
+            // (git v2.45.0 `alias.c`); an empty alias dies instead
+            // (`handle_alias`). Where `refs` is a builtin, aliases never apply.
+            "-c",
+            "alias.refs=",
             "--no-optional-locks",
             "--no-lazy-fetch",
             "--no-pager",
@@ -1688,6 +1745,81 @@ fn records_submodule(superproject: &Path, submodule: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_never_gets_a_path_entry_naming_the_scanned_repository() {
+        let path_of = |path: &str| {
+            let mut command = Command::new("git");
+            confine_git_path(&mut command, Some(std::ffi::OsStr::new(path))).unwrap();
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "PATH")
+                .map(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+        };
+        assert_eq!(
+            path_of("/usr/bin:node_modules/.bin::/bin"),
+            Some(Some("/usr/bin:/bin".into()))
+        );
+        // Removed, never empty: Git would make an empty one `<exec-path>:`,
+        // whose last entry is the scanned repository.
+        for relative in ["", ":", "node_modules/.bin", ".:bin"] {
+            assert_eq!(
+                path_of(relative),
+                Some(None),
+                "PV git/no-absolute-path: PATH={relative:?} reached Git"
+            );
+        }
+        let mut inherited = Command::new("git");
+        confine_git_path(&mut inherited, None).unwrap();
+        assert_eq!(inherited.get_envs().count(), 0, "an unset PATH stays unset");
+    }
+
+    #[test]
+    fn git_never_reads_configuration_a_relative_setting_names() {
+        let removed = |value: &str| {
+            let mut command = Command::new("git");
+            confine_git_config(&mut command, |_| Some(value.into()));
+            let mut names: Vec<String> = command
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        for relative in ["evil.cfg", "", "./xdg"] {
+            assert_eq!(
+                removed(relative),
+                [
+                    "GIT_CONFIG_GLOBAL",
+                    "GIT_CONFIG_SYSTEM",
+                    "HOME",
+                    "XDG_CONFIG_HOME"
+                ],
+                "PV git/relative-config: {relative:?} reached Git"
+            );
+        }
+        assert!(removed("/Users/me").is_empty(), "an absolute setting stays");
+        let mut unset = Command::new("git");
+        confine_git_config(&mut unset, |_| None);
+        assert_eq!(unset.get_envs().count(), 0, "an unset setting stays unset");
+    }
+
+    #[test]
+    fn git_never_inherits_an_exec_path_the_scanned_repository_could_hold() {
+        let repo = temp("git-exec-path");
+        let command = hardened_git(&repo, "git").unwrap();
+        let exec_path = command
+            .get_envs()
+            .find(|(key, _)| *key == "GIT_EXEC_PATH")
+            .map(|(_, value)| value.map(std::ffi::OsStr::to_owned));
+        assert_eq!(
+            exec_path,
+            Some(None),
+            "PV git/exec-path: a caller's GIT_EXEC_PATH reached Git"
+        );
+        crate::ops::remove_test_path(&repo);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("devtrim-{name}-{}", std::process::id()));

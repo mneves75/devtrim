@@ -158,7 +158,11 @@ fn findings_from_simctl(output: &str, ctx: &Ctx) -> Result<Vec<Finding>> {
 /// simctl's own `dataPathSize`; walking the trees here would cost minutes on a
 /// large set. When a size is missing or unreadable the disclosure is omitted
 /// with a diagnostic rather than showing a total known to be short.
-fn available_device_disclosure(output: &str, device_root: PathBuf, ctx: &Ctx) -> Option<Finding> {
+pub(crate) fn available_device_disclosure(
+    output: &str,
+    device_root: PathBuf,
+    ctx: &Ctx,
+) -> Option<Finding> {
     let omitted = |reason: String| {
         ctx.diagnostic(
             "info",

@@ -2130,11 +2130,15 @@ impl DiskUsage {
     /// The allocated bytes a batched [`apfs_size::BulkEntryRef`] regular file adds
     /// to the walk's total, matching [`Self::add`] for hard links and APFS
     /// private-size lower bounds without a second `lstat` or `getattrlist`.
+    /// A file [`apfs_size::BulkMode::Unshared`] could not settle adds nothing
+    /// yet and is pushed onto `deferred`, for the caller to read in
+    /// [`apfs_size::BulkMode::Full`] and pass to [`Self::add_private`].
     fn add_bulk(
         &mut self,
         entry: apfs_size::BulkEntryRef<'_>,
         directory: &Path,
         bulk_mode: apfs_size::BulkMode,
+        deferred: &mut Vec<(u64, u64)>,
     ) -> u64 {
         if entry.nlink > 1 && !self.linked.insert((entry.dev, entry.ino)) {
             return 0;
@@ -2145,7 +2149,13 @@ impl DiskUsage {
                 0
             } else if !estimate.is_trusted_in_dir(directory, entry.name, entry.dev) {
                 allocated
-            } else if bulk_mode == apfs_size::BulkMode::Full {
+            } else if bulk_mode == apfs_size::BulkMode::Unshared && entry.private_unknown {
+                deferred.push((entry.dev, entry.ino));
+                0
+            } else if matches!(
+                bulk_mode,
+                apfs_size::BulkMode::Full | apfs_size::BulkMode::Unshared
+            ) {
                 entry.private.unwrap_or(0)
             } else {
                 let child = directory.join(entry.name);
@@ -2155,6 +2165,14 @@ impl DiskUsage {
             estimate.bytes = estimate.bytes.and_then(|total| total.checked_add(freed));
         }
         allocated
+    }
+
+    /// Adds a deferred file's private size, read in [`apfs_size::BulkMode::Full`].
+    fn add_private(&mut self, private: Option<u64>) {
+        if let Some(estimate) = &mut self.estimate {
+            let freed = private.unwrap_or(0);
+            estimate.bytes = estimate.bytes.and_then(|total| total.checked_add(freed));
+        }
     }
 
     /// Records `(dev, ino)` for a file with multiple links; returns `true` the
@@ -2502,12 +2520,23 @@ fn walk_stats_bulk<S>(
     let mut newest = need_modtime.then_some(std::time::SystemTime::UNIX_EPOCH);
     let mut buffer = apfs_size::BulkBuffer::new();
     let mut pending = vec![(root.to_path_buf(), root_dev, 1usize)];
+    // Where the private size is true, `Unshared` settles a file that shares no
+    // block for half the kernel's cost of `Full`. A file it cannot settle (a
+    // clone, typically one of many, as pnpm installs are) sends its directory
+    // through `Full` once more for those files, and the rest of this walk
+    // straight to `Full`.
+    let mut shares_blocks = false;
+    let mut deferred = Vec::new();
     while let Some((directory, directory_dev, depth)) = pending.pop() {
         let bulk_mode = match usage.estimate.as_mut() {
             None => apfs_size::BulkMode::SizeOnly,
             Some(estimate) => {
                 if estimate.is_trusted(&directory, directory_dev) {
-                    apfs_size::BulkMode::Full
+                    if shares_blocks {
+                        apfs_size::BulkMode::Full
+                    } else {
+                        apfs_size::BulkMode::Unshared
+                    }
                 } else if need_modtime {
                     apfs_size::BulkMode::StatsNoPrivate
                 } else {
@@ -2531,7 +2560,7 @@ fn walk_stats_bulk<S>(
                         }
                     }
                     bytes = bytes
-                        .checked_add(usage.add_bulk(entry, &directory, bulk_mode))
+                        .checked_add(usage.add_bulk(entry, &directory, bulk_mode, &mut deferred))
                         .ok_or_else(|| {
                             BulkVisitStop::Failed(anyhow::anyhow!(
                                 "size overflow under {}",
@@ -2559,6 +2588,38 @@ fn walk_stats_bulk<S>(
             Err(apfs_size::BulkVisitError::Visitor(BulkVisitStop::Failed(error))) => {
                 return Err(BulkWalkError::Failed(error));
             }
+        }
+        if deferred.is_empty() {
+            continue;
+        }
+        shares_blocks = true;
+        // Matched by identity: a file replaced between the two reads is not
+        // the one counted and adds nothing, which keeps the bound low.
+        let mut owed: std::collections::HashSet<(u64, u64)> = deferred.drain(..).collect();
+        let reread = apfs_size::visit_dir_bulk(
+            &directory,
+            apfs_size::BulkMode::Full,
+            &mut buffer,
+            |entry| {
+                if entry.kind == apfs_size::EntryKind::File && owed.remove(&(entry.dev, entry.ino))
+                {
+                    usage.add_private(entry.private);
+                }
+                Ok::<(), std::convert::Infallible>(())
+            },
+        );
+        match reread {
+            Ok(()) => {}
+            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
+                return Err(BulkWalkError::Unsupported);
+            }
+            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(error))) => {
+                return Err(BulkWalkError::Failed(
+                    anyhow::Error::new(error)
+                        .context(format!("cannot measure {}", directory.display())),
+                ));
+            }
+            Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
         }
     }
     Ok((None, usage.size(bytes), newest))
@@ -2612,7 +2673,7 @@ fn walk_stats_walkdir<S>(
 /// qualifies, which can only protect or refuse more; on the development
 /// machine only Claude Code matched.
 /// `rust-analyzer` keeps a workspace's `target` busy through its own checks.
-const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|make|ninja|cmake|codex|claude|rust-analyzer|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?";
+const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|ninja|cmake|codex|claude|rust-analyzer|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?";
 
 /// `pgrep` matching shared by every liveness probe. `-a` keeps devtrim's own
 /// ancestors in the list: pgrep omits them by default, and a `make` or
@@ -2986,6 +3047,13 @@ pub(crate) fn parse_lsof_open_files(
     output: &[u8],
     exit_code: Option<i32>,
 ) -> Result<Vec<OpenFile>> {
+    let refuse_unnamed = |kind: Option<&[u8]>| match kind {
+        Some(kind) => Err(anyhow::anyhow!(
+            "lsof listed an open {} file without its name, so whether it lies under DerivedData is unknown",
+            String::from_utf8_lossy(kind)
+        )),
+        None => Ok(()),
+    };
     match exit_code {
         Some(0) => {}
         Some(code) => bail!("lsof open-file probe exited with status {code}"),
@@ -2999,12 +3067,21 @@ pub(crate) fn parse_lsof_open_files(
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         match line.first() {
             None => {}
-            Some(b'p') => {
-                in_process = true;
+            // Each file set starts with its descriptor (and a process with
+            // its id), so a set still holding its type was listed without a
+            // name: a file whose path is unknown refuses, and nothing it left
+            // carries over to the next set.
+            Some(b'p' | b'f') => {
+                refuse_unnamed(file_type)?;
+                in_process |= line[0] == b'p';
                 file_type = None;
                 device = None;
             }
-            Some(b't') => file_type = Some(&line[1..]),
+            // A second type before a name is a set listed without one.
+            Some(b't') => {
+                refuse_unnamed(file_type)?;
+                file_type = Some(&line[1..]);
+            }
             Some(b'D') => device = Some(&line[1..]),
             Some(b'n') => {
                 if !in_process {
@@ -3043,6 +3120,7 @@ pub(crate) fn parse_lsof_open_files(
             Some(_) => {}
         }
     }
+    refuse_unnamed(file_type)?;
     // Every process has its program and working directory open.
     if files.is_empty() {
         bail!("lsof reported no open files for running Xcode processes");
@@ -4738,6 +4816,41 @@ mod tests {
         crate::ops::remove_test_path(&directory);
     }
 
+    /// `swift build` runs for its whole length as `swift-package` (observed
+    /// with Swift 6.4.2: `swift-build`, `swift-run` and `swift-test` are links
+    /// to it, and the process holding the package as its working directory
+    /// was named `swift-package`), compiling through `swift-frontend`, which
+    /// `swift` itself links to. A lookalike is still not a build.
+    #[test]
+    fn swift_package_builds_protect_the_repository_they_build() {
+        let directory = temp("swift-names");
+        let names = [
+            ("swift-package", true),
+            ("swift-build", true),
+            ("swift-frontend", true),
+            ("swift", true),
+            ("swift-format", false),
+        ];
+        let mut spawned = Vec::new();
+        for (name, expected) in names {
+            let link = directory.join(name);
+            symlink("/bin/sleep", &link).unwrap();
+            let child = Command::new(&link).arg("60").spawn().unwrap();
+            spawned.push((name, expected, Reaped(child)));
+        }
+
+        let running = build_process_pids().unwrap();
+        for (name, expected, child) in &spawned {
+            assert_eq!(
+                running.contains(&child.0.id()),
+                *expected,
+                "PV liveness/swift-package: process named {name}"
+            );
+        }
+        drop(spawned);
+        crate::ops::remove_test_path(&directory);
+    }
+
     /// A probe that cannot finish is not "no process runs". `pgrep` exiting 1
     /// is the only empty answer, and a hung one must refuse instead.
     #[test]
@@ -4846,6 +4959,14 @@ mod tests {
         }));
         assert!(parse_lsof_open_files(listing, Some(1)).is_err());
         assert!(parse_lsof_open_files(listing, None).is_err());
+        // The descriptor line lsof prints at each file set's start changes nothing.
+        let with_descriptors = b"p501\nftxt\ntREG\nD0x100000e\nn/Applications/Xcode.app/Contents/MacOS/Xcode\nf3\ntREG\nD0x1000012\nn/Users/me/dev/app/x\n";
+        assert_eq!(
+            parse_lsof_open_files(with_descriptors, Some(0))
+                .unwrap()
+                .len(),
+            2
+        );
         for refused in [
             &b"p1\ntREG\nD0x1\nn/x\ntREG\nD0x1\nnno more information\n"[..],
             b"p1\ntREG\nD0x1\nn/x\ntVNEW\nnsomething\n",
@@ -4854,6 +4975,17 @@ mod tests {
             b"p1\ntREG\nD0x1\nn/x\ntREG\nDzz\nn/bad-device\n",
             b"tREG\nD0x1\nn/early\np1\ntREG\nD0x1\nn/x\n",
             b"p1\ntREG\nD0x1\nn/odd^Xname\n",
+            // A file set that ends without its name leaves its device behind;
+            // the next set, which gives none, must not inherit it.
+            b"p1\nf3\ntREG\nD0x1\nf4\ntREG\nn/Users/me/Library/Developer/Xcode/DerivedData/x\n",
+            // A file set listed without its name is a file whose path is
+            // unknown, before another set or at the end of the listing.
+            b"p1\nf3\ntREG\nD0x1\nf4\ntREG\nD0x1\nn/x\n",
+            b"p1\ntREG\nD0x1\nn/x\nf5\ntREG\nD0x1\n",
+            b"p1\nf3\ntREG\nD0x1\np2\ntREG\nD0x1\nn/x\n",
+            b"p1\ntREG\nD0x1\ntREG\nD0x2\nn/x\n",
+            // A set with a device and no type must not lend that device.
+            b"p1\nf3\nD0x1\nf4\ntREG\nn/Users/me/Library/Developer/Xcode/DerivedData/x\n",
             b"p1\ntunix\nn->0x1\n",
             b"p1\n",
         ] {
@@ -4946,6 +5078,74 @@ mod tests {
         );
     }
 
+    /// Where the private size is true, the bulk walk reads it through
+    /// `BulkMode::Unshared` and rereads in `Full` only what that cannot settle.
+    /// Its lower bound must equal the per-file reading `walkdir` makes, in a
+    /// tree where a file's data fork is less than its blocks (a resource fork),
+    /// files share blocks (a clone, an edited clone) and both kinds sit in one
+    /// folder, with folders read before and after the first shared file.
+    #[test]
+    fn unshared_bulk_walk_bound_equals_the_per_file_private_size() {
+        use std::io::Write;
+
+        let fixture = crate::ops::TestFixture::new("devtrim-unshared-parity");
+        let root = fixture.path().join("tree");
+        for folder in ["a-solo", "b-clones", "c-after"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        write_incompressible(&root.join("a-solo/solo"));
+        std::fs::write(root.join("a-solo/forked"), vec![3u8; 10_000]).unwrap();
+        std::fs::write(
+            root.join("a-solo/forked/..namedfork/rsrc"),
+            vec![5u8; 300_000],
+        )
+        .unwrap();
+        let source = root.join("b-clones/source");
+        write_incompressible(&source);
+        clone_file(&source, &root.join("b-clones/clone"));
+        let edited = root.join("b-clones/edited");
+        clone_file(&source, &edited);
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&edited)
+                .unwrap();
+            file.write_all(&vec![9u8; 1 << 20]).unwrap();
+            file.sync_all().unwrap();
+        }
+        write_incompressible(&root.join("b-clones/beside"));
+        write_incompressible(&root.join("c-after/late"));
+        std::fs::hard_link(root.join("c-after/late"), root.join("a-solo/late-link")).unwrap();
+
+        let _trust = AssumeSnapshotFree::new(true);
+        let root_dev =
+            std::os::unix::fs::MetadataExt::dev(&std::fs::symlink_metadata(&root).unwrap());
+        let mut bulk_usage = DiskUsage::estimating();
+        let (_, bulk_size, _) =
+            match walk_stats_bulk(&root, root_dev, &mut bulk_usage, false, |_, _, _| {
+                None::<std::convert::Infallible>
+            }) {
+                Ok(result) => result,
+                Err(BulkWalkError::Unsupported) => panic!("APFS test root returned Unsupported"),
+                Err(BulkWalkError::Failed(error)) => panic!("bulk walk failed: {error:#}"),
+            };
+        let (_, reference, _) = walk_stats_walkdir(&root, DiskUsage::estimating(), |_, _, _| {
+            None::<std::convert::Infallible>
+        })
+        .unwrap();
+        assert_eq!(
+            bulk_size, reference,
+            "PV estimate/unshared-bound: bulk vs per-file"
+        );
+        // Not vacuous: the clones keep the bound well under the blocks, and the
+        // files that share nothing (solo, beside, a 1 MiB edit) keep it above zero.
+        let bound = reference.frees_at_least.unwrap();
+        assert!(
+            bound > 2 * CLONED_FILE && bound < reference.allocated - CLONED_FILE,
+            "{reference:?}"
+        );
+    }
+
     #[test]
     fn dir_stats_under_snapshot_uses_stats_no_private_and_preserves_newest_mtime() {
         let fixture = crate::ops::TestFixture::new("devtrim-stats-snapshot");
@@ -4997,10 +5197,12 @@ mod tests {
             nlink: 1,
             allocated: metadata.blocks() * 512,
             private: None,
+            private_unknown: false,
             modified: None,
             mountpoint: false,
         };
-        let allocated = usage.add_bulk(entry, &tree, apfs_size::BulkMode::SizeOnly);
+        let allocated =
+            usage.add_bulk(entry, &tree, apfs_size::BulkMode::SizeOnly, &mut Vec::new());
         let size = usage.size(allocated);
         assert_eq!(size.allocated, metadata.blocks() * 512);
         assert!(
