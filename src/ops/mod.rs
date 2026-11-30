@@ -46,6 +46,29 @@ pub(crate) fn has_node_modules_ancestor(path: &Path) -> bool {
         .any(is_node_modules_name)
 }
 
+/// Refuses raw paths containing `.`, `..`, or empty interior/trailing segments
+/// so `Op::apply` checks and the sink's `clean(path)` always judge the exact
+/// same path.
+pub(super) fn reject_non_normal_raw_path(path: &Path, kind: &str) -> Result<()> {
+    for (index, segment) in path
+        .as_os_str()
+        .as_bytes()
+        .split(|byte| *byte == b'/')
+        .enumerate()
+    {
+        if segment.is_empty() {
+            if index == 0 && path.is_absolute() {
+                continue;
+            }
+            anyhow::bail!("refusing non-normal {kind} target: {}", path.display());
+        }
+        if segment == b"." || segment == b".." {
+            anyhow::bail!("refusing non-normal {kind} target: {}", path.display());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) use icloud::icloud_status;
 
 /// A command that could not start or exited unsuccessfully, named with its exit

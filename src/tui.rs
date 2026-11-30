@@ -1881,7 +1881,7 @@ fn run_apply(
     } = plan;
     let read_only = || anyhow::anyhow!("refusing to apply a read-only operation");
     // Refused before the journal preflight, which may rotate the journal.
-    if matches!(operation, Operation::ScanAll | Operation::Icloud) {
+    if operation.read_only() {
         return Err(read_only());
     }
     crate::journal::check_writable(ctx)?;

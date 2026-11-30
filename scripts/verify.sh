@@ -20,6 +20,7 @@ toolchain=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
 [[ -n "$toolchain" ]] || { echo 'missing Rust toolchain pin' >&2; exit 1; }
 compiler=$(rustup which rustc --toolchain "$toolchain")
 compiler_bin=$(dirname "$compiler")
+unset RUSTC RUSTDOC
 export PATH="$compiler_bin:$PATH"
 export CARGO_NET_OFFLINE=true
 run agent-docs cmp -s AGENTS.md CLAUDE.md

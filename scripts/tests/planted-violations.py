@@ -2633,10 +2633,93 @@ CASES = (
     Case(
         name="git/relative-config",
         relative_path="src/ops/project.rs",
-        before="            command.env_remove(name);\n",
-        after="            let _ = name;\n",
+        before="            match neutralize {\n                Some(path) => command.env(name, path),\n                None => command.env_remove(name),\n            };\n",
+        after="            let _ = (&mut *command, name, neutralize);\n",
         tests=("ops::project::tests::git_never_reads_configuration_a_relative_setting_names",),
         marker="PV git/relative-config",
+    ),
+    # Removing an empty or relative GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM
+    # instead of pointing it at /dev/null lets Git fall back to the caller's
+    # default global or system config.
+    Case(
+        name="git/config-no-fallback",
+        relative_path="src/ops/project.rs",
+        before='        ("GIT_CONFIG_GLOBAL", Some("/dev/null")),\n        ("GIT_CONFIG_SYSTEM", Some("/dev/null")),\n',
+        after='        ("GIT_CONFIG_GLOBAL", None),\n        ("GIT_CONFIG_SYSTEM", None),\n',
+        tests=("ops::project::tests::git_never_reads_configuration_a_relative_setting_names",),
+        marker="PV git/relative-config",
+    ),
+    # Inheriting any `git rev-parse --local-env-vars` setting (such as
+    # GIT_SHALLOW_FILE, GIT_GRAFT_FILE, or GIT_IMPLICIT_WORK_TREE) lets the
+    # caller's environment alter what Git reports for a scanned repository.
+    Case(
+        name="git/local-env-vars",
+        relative_path="src/ops/project.rs",
+        before="    for var in LOCAL_GIT_ENV_VARS {\n        command.env_remove(var);\n    }\n",
+        after="    let _ = LOCAL_GIT_ENV_VARS;\n",
+        tests=("ops::project::tests::hardened_git_removes_every_git_local_env_var",),
+        marker="PV git/local-env-vars",
+    ),
+    # A second CLI stop signal that skips the non-blocking registered-group
+    # kill leaves already-registered commands alive when arriving during
+    # SPAWN_GRACE.
+    Case(
+        name="process/second-signal-kill",
+        relative_path="src/process.rs",
+        before="    registry.kill_all();\n    Some(registry)\n",
+        after="    Some(registry)\n",
+        tests=("process::tests::second_signal_try_kill_kills_registered_groups_and_never_blocks_when_locked",),
+        marker="PV process/second-signal-kill",
+    ),
+    # Accepting a trailing slash or `/.` on `gitdir:` lets POSIX
+    # `open(..., O_NOFOLLOW)` traverse a symlinked worktree gitdir.
+    Case(
+        name="worktrees/gitdir-trailing-slash",
+        relative_path="src/worktrees.rs",
+        before="    if has_trailing_slash_or_dot(&gitdir) {\n        return Err(not_ours);\n    }\n",
+        after="",
+        tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
+        marker="PV worktrees/gitdir-trailing-slash",
+    ),
+    # Reading `commondir` through `metadata` instead of `symlink_metadata`
+    # accepts a symlinked `commondir` target in `worktrees`.
+    Case(
+        name="worktrees/commondir-symlink",
+        relative_path="src/worktrees.rs",
+        before="    if symlink_dir_identity(&resolved_common) != Some(parent_identity) {\n",
+        after="    if identity(&resolved_common) != Some(parent_identity) {\n",
+        tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
+        marker="PV worktrees/commondir-symlink",
+    ),
+    # Accepting a non-normal `..` path in `authorize_xcode_target` lets
+    # `DerivedData/<pkg>/..` resolve to the DerivedData root itself.
+    Case(
+        name="xcode/non-normal-target",
+        relative_path="src/ops/xcode.rs",
+        before='    super::reject_non_normal_raw_path(path, "Xcode")?;\n',
+        after="",
+        tests=("ops::xcode::tests::xcode_apply_refuses_non_normal_paths_and_apfs_folded_source_packages",),
+        marker="PV xcode/non-normal-target",
+    ),
+    # Matching `SourcePackages` with ASCII case-folding alone lets APFS Unicode
+    # full-casefold spellings (`ſourcePackages`) slip past scan and apply.
+    Case(
+        name="xcode/apfs-source-packages-fold",
+        relative_path="src/ops/xcode.rs",
+        before='        Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "sourcepackages",\n',
+        after='        Some(text) => text.eq_ignore_ascii_case("SourcePackages"),\n',
+        tests=("ops::xcode::tests::xcode_apply_refuses_non_normal_paths_and_apfs_folded_source_packages",),
+        marker="PV xcode/apfs-source-packages-fold",
+    ),
+    # Accepting a non-normal `..` path in `Artifacts::apply` lets a target path
+    # be judged against one repository while deleting a target in another.
+    Case(
+        name="artifacts/non-normal-target",
+        relative_path="src/ops/artifacts.rs",
+        before='            super::reject_non_normal_raw_path(path, "artifact")?;\n',
+        after="",
+        tests=("ops::artifacts::tests::artifacts_apply_refuses_non_normal_dotdot_target_from_stale_to_active_repo",),
+        marker="PV artifacts/non-normal-target",
     ),
     # Without SwiftPM's own process names, a `swift build` working in a
     # repository is not a running build, and its output reads as idle.

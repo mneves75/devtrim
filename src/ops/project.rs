@@ -540,22 +540,53 @@ fn confine_git_path(command: &mut Command, path: Option<&std::ffi::OsStr>) -> Re
     Ok(())
 }
 
-/// Removes each caller setting naming a configuration file that Git would
+/// Neutralizes each caller setting naming a configuration file that Git would
 /// read as relative: Git opens it after `-C` has moved into the scanned
-/// repository, so the repository would supply the configuration. An absolute
-/// value is the caller's own and stays.
+/// repository, so the repository would supply the configuration.
+///
+/// `HOME` and `XDG_CONFIG_HOME` are removed; `GIT_CONFIG_GLOBAL` and
+/// `GIT_CONFIG_SYSTEM` are pointed at `/dev/null` rather than removed, because
+/// removing an empty or relative value would make Git fall back to the
+/// caller's default global or system configuration instead of disabling it.
+/// An absolute value is the caller's own and stays.
 fn confine_git_config(command: &mut Command, var: impl Fn(&str) -> Option<std::ffi::OsString>) {
-    for name in [
-        "HOME",
-        "XDG_CONFIG_HOME",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-    ] {
+    let rules: [(&str, Option<&str>); 4] = [
+        ("HOME", None),
+        ("XDG_CONFIG_HOME", None),
+        ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
+        ("GIT_CONFIG_SYSTEM", Some("/dev/null")),
+    ];
+    for (name, neutralize) in rules {
         if var(name).is_some_and(|value| !Path::new(&value).is_absolute()) {
-            command.env_remove(name);
+            match neutralize {
+                Some(path) => command.env(name, path),
+                None => command.env_remove(name),
+            };
         }
     }
 }
+
+/// Every repository-local variable Git lists in `git rev-parse --local-env-vars`.
+/// Clearing the full set prevents caller-inherited overrides (such as
+/// `GIT_SHALLOW_FILE`, `GIT_GRAFT_FILE`, `GIT_REPLACE_REF_BASE`, or
+/// `GIT_IMPLICIT_WORK_TREE`) from changing what Git reports for a scanned repo.
+const LOCAL_GIT_ENV_VARS: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
 
 /// `git -C <root>` against a repository that may be hostile, ready for its
 /// subcommand, and confined to `root` via `GIT_CEILING_DIRECTORIES`.
@@ -592,22 +623,17 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
     let mut command = Command::new(git);
     confine_git_path(&mut command, std::env::var_os("PATH").as_deref())?;
     confine_git_config(&mut command, |name| std::env::var_os(name));
+    for var in LOCAL_GIT_ENV_VARS {
+        command.env_remove(var);
+    }
     command
         // A relative `GIT_EXEC_PATH` is made absolute against the folder `-C`
         // moved into (git v2.45.0 `git.c` runs `handle_options` before
         // `setup_path`), so it would name a `git-<name>` the repository holds.
         .env_remove("GIT_EXEC_PATH")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_OBJECT_DIRECTORY")
-        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env("GIT_CEILING_DIRECTORIES", ceiling)
         .env_remove("GIT_DISCOVERY_ACROSS_FILESYSTEM")
-        .env_remove("GIT_CONFIG")
-        .env_remove("GIT_CONFIG_PARAMETERS")
-        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_ATTR_SOURCE")
         .env_remove("GIT_LITERAL_PATHSPECS")
         .env_remove("GIT_GLOB_PATHSPECS")
         .env_remove("GIT_NOGLOB_PATHSPECS")
@@ -626,6 +652,7 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
             // (`handle_alias`). Where `refs` is a builtin, aliases never apply.
             "-c",
             "alias.refs=",
+            "--no-replace-objects",
             "--no-optional-locks",
             "--no-lazy-fetch",
             "--no-pager",
@@ -1776,33 +1803,90 @@ mod tests {
 
     #[test]
     fn git_never_reads_configuration_a_relative_setting_names() {
-        let removed = |value: &str| {
+        let envs = |value: &str| {
             let mut command = Command::new("git");
             confine_git_config(&mut command, |_| Some(value.into()));
-            let mut names: Vec<String> = command
+            let mut pairs: Vec<(String, Option<String>)> = command
                 .get_envs()
-                .filter(|(_, value)| value.is_none())
-                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .map(|(key, entry)| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        entry.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
                 .collect();
-            names.sort();
-            names
+            pairs.sort();
+            pairs
         };
         for relative in ["evil.cfg", "", "./xdg"] {
             assert_eq!(
-                removed(relative),
+                envs(relative),
                 [
-                    "GIT_CONFIG_GLOBAL",
-                    "GIT_CONFIG_SYSTEM",
-                    "HOME",
-                    "XDG_CONFIG_HOME"
+                    (
+                        "GIT_CONFIG_GLOBAL".to_string(),
+                        Some("/dev/null".to_string())
+                    ),
+                    (
+                        "GIT_CONFIG_SYSTEM".to_string(),
+                        Some("/dev/null".to_string())
+                    ),
+                    ("HOME".to_string(), None),
+                    ("XDG_CONFIG_HOME".to_string(), None),
                 ],
-                "PV git/relative-config: {relative:?} reached Git"
+                "PV git/relative-config: {relative:?} reached Git or fell back to caller config"
             );
         }
-        assert!(removed("/Users/me").is_empty(), "an absolute setting stays");
+        assert!(envs("/Users/me").is_empty(), "an absolute setting stays");
         let mut unset = Command::new("git");
         confine_git_config(&mut unset, |_| None);
         assert_eq!(unset.get_envs().count(), 0, "an unset setting stays unset");
+    }
+
+    #[test]
+    fn hardened_git_removes_every_git_local_env_var() {
+        let output = Command::new("git")
+            .args(["rev-parse", "--local-env-vars"])
+            .output()
+            .expect("git rev-parse --local-env-vars must run");
+        assert!(
+            output.status.success(),
+            "git rev-parse --local-env-vars failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let local_vars: Vec<String> = String::from_utf8(output.stdout)
+            .expect("local env var names are UTF-8")
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            local_vars.iter().any(|name| name == "GIT_SHALLOW_FILE"),
+            "control: git reports GIT_SHALLOW_FILE among --local-env-vars: {local_vars:?}"
+        );
+
+        let repo = temp("git-local-env-vars");
+        let command = hardened_git(&repo, "git").unwrap();
+        let removed: std::collections::BTreeSet<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        let missing: Vec<&str> = local_vars
+            .iter()
+            .filter(|name| !removed.contains(name.as_str()))
+            .map(String::as_str)
+            .collect();
+        crate::ops::remove_test_path(&repo);
+        assert!(
+            missing.is_empty(),
+            "PV git/local-env-vars: hardened_git left Git local env vars inherited: {missing:?}"
+        );
+        assert!(
+            command
+                .get_args()
+                .any(|argument| argument == "--no-replace-objects"),
+            "hardened_git must pass --no-replace-objects explicitly after clearing GIT_NO_REPLACE_OBJECTS"
+        );
     }
 
     #[test]

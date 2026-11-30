@@ -1,6 +1,12 @@
 # Project Memory
 
-## Current production state (0.16.0)
+## Current production state (0.19.0)
+
+0.19.0 ships APFS sharing-flag private-size lower-bound walks (`BulkMode::Unshared`, ~2.5× fewer retired instructions on `scan`/`purge`/`node-modules`), 12 `proptest` bug-history properties (`src/properties.rs`, `docs/bug-properties.md`), 5 TLA+ state-machine models (`formal/`, `docs/state-machines.md`, `scripts/formal/check.py`), 4-shard CI planted-violation runs, and Git/`lsof`/SwiftPM security hardening (`git/alias-refs-override`, `git/absolute-path`, `git/no-absolute-path`, `git/exec-path`, `git/relative-config`, `liveness/swift-package`, `liveness/lsof-file-set-reset`, `liveness/lsof-unnamed-file`, `hdiutil` retry D-12, release planted budget 7800 s D-14). PRs #129, #130, #131, #132.
+
+Source `7186f00e42011095ae008e9973bf3d972c2dc6e9` (site closeout `4893bacd270e30354930762fe4c561b1d434bd16`). Immutable `v0.19.0-beta2` and stable `v0.19.0` (hosted release run `46335422616`, published 2026-11-30) pass `scripts/verify-live.sh 0.19.0`; Homebrew publishes `devtrim 0.19.0` at `/opt/homebrew/bin/devtrim`. Security gate: **PASS** with **zero waivers** (`.scratch/security-gate/7186f00…/`, `.scratch/security-gate/4893bac…/`).
+
+## Previous production state (0.16.0)
 
 0.16.0 ships APFS `getattrlistbulk(2)` batched directory walks (removing unused `CloneFamily` fields), `~/.t3/worktrees` default root discovery, verified local Docker `buildx` container builder cache pruning with per-attempt `0700` `DOCKER_CONFIG`/`BUILDX_CONFIG` isolation, enriched read-only `worktrees` (`in-use`/`dirty`/`clean` + UTC activity with atomic `--attr-source=<empty-tree>` and `GIT_CONFIG_COUNT` filter neutralization) and `leftovers` (`.git/objects/tmp_objdir-*` + `~/.ollama/models`, `~/.lmstudio/models`), Mole-inspired TUI upgrades (overview card, 6-cell share bars at >=96 cols, live progress bar, `o` category jump, post-apply Trash hint), 2026+ landing-page/manual redesign, and permanent retirement of the `GHSA-g3hv-75wg-m249` npm audit waiver (`video/audit-waivers.json` is `[]`). Plan: `plans/020-agent-era-perf-ux.md` (PR #101).
 

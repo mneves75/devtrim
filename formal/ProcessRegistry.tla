@@ -122,13 +122,18 @@ KillAllAndExit ==
     /\ intPc' = "exited"
     /\ UNCHANGED <<pc, groups, spawning, interrupted, alive, reaped, lateStart>>
 
-\* exit_on_interrupt: a second signal while the first kill is pending exits at
-\* once (process.rs:397-398), without killing.
+\* exit_on_interrupt: a second signal while the first kill is pending or waiting
+\* kills already-registered groups if LIVE is unlocked (without waiting for
+\* in-flight spawns), or exits immediately without killing if LIVE is held
+\* (`WouldBlock`), then exits at once (process.rs:397-402, 437-449).
 SecondSignalExit ==
     /\ CliSecondSignal
     /\ intPc \in {"pending", "waiting"}
+    /\ \/ /\ killed' = killed \cup (groups \ reaped)
+          /\ badSignal' = (badSignal \/ (groups \cap reaped) /= {})
+       \/ /\ UNCHANGED <<killed, badSignal>>
     /\ intPc' = "exited"
-    /\ UNCHANGED <<pc, groups, spawning, interrupted, alive, reaped, killed, badSignal, lateStart>>
+    /\ UNCHANGED <<pc, groups, spawning, interrupted, alive, reaped, lateStart>>
 
 Next ==
     \/ \E c \in Cmds : StartSpawn(c) \/ Fork(c) \/ Register(c) \/ Reap(c) \/ Unregister(c)
