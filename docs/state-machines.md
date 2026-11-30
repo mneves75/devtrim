@@ -49,12 +49,12 @@ The exits are `Refused` and `Killed`.
 | Forked → Registered (`groups.insert`, `spawning -= 1`, `notify_all`) | re-takes the lock; the decrement and notify happen on success and on error alike | 322-338 |
 | Registered → Reaped (`groups.remove`) | `try_wait` reaps, and the group is unregistered in the same critical section | `poll_exit` 344-353 |
 | Registered → Killed (timeout) | the group is killed **before** the leader is reaped, so the id cannot be reused | `kill_and_reap` 441 |
-| Running → Interrupted (`interrupted = true`) | the first stop signal | `kill_and_exit` 421-423 |
-| Interrupted: wait | `wait_timeout_while(spawning > 0, SPAWN_GRACE = 2 s)` | 424-427 (`SPAWN_GRACE` 417) |
-| Interrupted → Exited | `kill_all` (`SIGKILL` to every registered group), then `exit(128+sig)` **with the lock still held** | 428-431, `kill_all` 295 |
-| CLI second signal → Exited | non-blocking `try_kill_registered` (`LIVE.try_lock()` -> `kill_all` if unlocked), then `std::process::exit` at once without waiting for in-flight spawns | `exit_on_interrupt` 395-402, `try_kill_registered` 439-448 |
-| TUI second signal → Exited | `kill_and_exit`, which does kill | `forward_interrupts` 476-478 |
-| TUI first signal | recorded, then acted on by the view's thread through `restore_and_exit`, which calls `kill_and_exit` | `received` 489; `tui.rs` 1523, 1669-1671 |
+| Running → Interrupted (`interrupted = true`) | the first stop signal | `kill_and_exit` 424-426 |
+| Interrupted: wait | `wait_timeout_while(spawning > 0, SPAWN_GRACE = 2 s)` | 428-430 (`SPAWN_GRACE` 420) |
+| Interrupted → Exited | `kill_all` (`SIGKILL` to every registered group), then `exit(128+sig)` **with the lock still held** | 431-434, `kill_all` 295 |
+| CLI second signal → Exited | non-blocking `try_kill_registered` (`LIVE.try_lock()` -> `kill_all` if unlocked), then `std::process::exit` at once without waiting for in-flight spawns | `exit_on_interrupt` 392-403, `try_kill_registered` 442-455 |
+| TUI second signal → Exited | `kill_and_exit`, which does kill | `forward_interrupts` 490-504 |
+| TUI first signal | recorded, then acted on by the view's thread through `restore_and_exit`, which calls `kill_and_exit` | `received` 511; `tui.rs` 1523, 1671 |
 
 **Invariants**, model-checked in `formal/ProcessRegistry.tla`:
 

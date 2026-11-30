@@ -2671,12 +2671,13 @@ CASES = (
         tests=("process::tests::second_signal_try_kill_kills_registered_groups_and_never_blocks_when_locked",),
         marker="PV process/second-signal-kill",
     ),
-    # Accepting a trailing slash or `/.` on `gitdir:` lets POSIX
-    # `open(..., O_NOFOLLOW)` traverse a symlinked worktree gitdir.
+    # Accepting a trailing slash, `/.` or `/..` on `gitdir:` lets POSIX
+    # `open(..., O_NOFOLLOW)` traverse a symlinked worktree gitdir, or opens the
+    # entry's parent while the path still reads as `worktrees/<name>`.
     Case(
         name="worktrees/gitdir-trailing-slash",
         relative_path="src/worktrees.rs",
-        before="    if has_trailing_slash_or_dot(&gitdir) {\n        return Err(not_ours);\n    }\n",
+        before="    if ends_with_non_normal_component(&gitdir) {\n        return Err(not_ours);\n    }\n",
         after="",
         tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
         marker="PV worktrees/gitdir-trailing-slash",

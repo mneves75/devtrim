@@ -262,7 +262,7 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
         .ok_or(not_ours)?;
     let gitdir = project::gitfile_target(&bytes).ok_or(not_ours)?;
     let gitdir = path.join(gitdir);
-    if has_trailing_slash_or_dot(&gitdir) {
+    if ends_with_non_normal_component(&gitdir) {
         return Err(not_ours);
     }
     let registry = gitdir.parent().ok_or(not_ours)?;
@@ -290,8 +290,13 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
     if common_target.is_empty() {
         return Err(not_ours);
     }
+    // A relative `commondir` such as `../..` legitimately ends in `..`, so only
+    // a trailing slash or `/.` is non-normal here; the identity check below
+    // then requires the resolved folder to be the registry's parent.
     let resolved_common = gitdir.join(OsStr::from_bytes(common_target));
-    if has_trailing_slash_or_dot(&resolved_common) {
+    if resolved_common.as_os_str().as_bytes().ends_with(b"/.")
+        || resolved_common.as_os_str().as_bytes().ends_with(b"/")
+    {
         return Err(not_ours);
     }
     if symlink_dir_identity(&resolved_common) != Some(parent_identity) {
@@ -303,9 +308,17 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
     }
 }
 
-fn has_trailing_slash_or_dot(path: &Path) -> bool {
+/// A `gitdir:` or `commondir` pointer must name a directory, so its last
+/// component is a normal name: `open(..., O_NOFOLLOW)` follows a trailing
+/// slash through the leaf symlink, and `.` or `..` opens the pointer's own
+/// folder, which the registry check would still read as `worktrees`.
+fn ends_with_non_normal_component(path: &Path) -> bool {
     let bytes = path.as_os_str().as_bytes();
-    bytes.ends_with(b"/") || bytes.ends_with(b"/.")
+    bytes == b"."
+        || bytes == b".."
+        || bytes.ends_with(b"/")
+        || bytes.ends_with(b"/.")
+        || bytes.ends_with(b"/..")
 }
 
 fn symlink_dir_identity(path: &Path) -> Option<(u64, u64)> {
@@ -489,6 +502,22 @@ worktree /w/\xffraw\0HEAD 3333\0branch refs/heads/topic\0locked on usb\0prunable
             leads_back(&linked, std::slice::from_ref(&scan_root), common).is_err(),
             "PV worktrees/gitdir-trailing-slash: trailing-slash symlink gitdir was accepted"
         );
+
+        // A final `..` opens the entry's parent (`<repo>/.git`) while the
+        // registry check still sees `worktrees` on the path: the pointer must
+        // name the worktree directory itself, never its folder.
+        std::fs::create_dir_all(main_git.join("refs")).unwrap();
+        std::fs::write(main_git.join("commondir"), "refs/..\n").unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}/..\n", worktrees_dir.display()),
+        )
+        .unwrap();
+        assert!(
+            leads_back(&linked, std::slice::from_ref(&scan_root), common).is_err(),
+            "PV worktrees/gitdir-trailing-slash: final `..` gitdir was accepted"
+        );
+        std::fs::remove_file(main_git.join("commondir")).unwrap();
 
         // A commondir pointing at a symlink to the common .git dir must be refused.
         let symlink_common = root.join("common-link");

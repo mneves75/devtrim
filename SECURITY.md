@@ -670,9 +670,17 @@ Non-negotiable boundaries:
   `exec-cmd.c` `setup_path`), while an unset one becomes the system default.
   `GIT_EXEC_PATH` is removed for the same reason: Git makes a relative one
   absolute against the repository `-C` moved into, in every version. A
-  relative `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` or
-  `GIT_CONFIG_SYSTEM` is removed too, since it would name a configuration file
-  inside the repository; an absolute one is the caller's own and is read.
+  relative or empty `HOME` or `XDG_CONFIG_HOME` is removed, since it would
+  name a configuration file inside the repository; `GIT_CONFIG_GLOBAL` and
+  `GIT_CONFIG_SYSTEM` are pointed at `/dev/null` instead, because removing an
+  empty or relative one would make Git fall back to the caller's default
+  global or system configuration rather than disabling it. An absolute value
+  is the caller's own and is read. Every variable `git rev-parse
+  --local-env-vars` reports is removed as well, along with `GIT_ATTR_SOURCE`,
+  and `--no-replace-objects` is passed explicitly, so `GIT_SHALLOW_FILE`,
+  `GIT_GRAFT_FILE`, `GIT_REPLACE_REF_BASE` and `GIT_IMPLICIT_WORK_TREE` in the
+  caller's environment cannot change what Git reports for a scanned
+  repository.
 
 - Feature evals use disposable homes and controlled external-tool output.
   Named mutation controls prove individual assertions, not every feature or
