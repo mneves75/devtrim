@@ -372,8 +372,10 @@ const STOP_SIGNALS: [i32; 3] = [
 ///
 /// Nothing between the signal and the exit can block on the outside world: no
 /// message is written, since a full or unread stderr would stall the write
-/// while the run kept deleting. A second signal exits at once, without
-/// waiting for the first kill to finish.
+/// while the run kept deleting. A second signal kills every already-registered
+/// group immediately if the registry lock is not held (for example while the
+/// first signal is waiting out [`SPAWN_GRACE`]) and exits at once without
+/// waiting for the first kill or blocking on the lock.
 ///
 /// Installing the handler replaces a SIGINT that was ignored at startup, as in
 /// a background job of a non-interactive shell: such a run now stops on SIGINT.
@@ -395,6 +397,7 @@ pub(crate) fn exit_on_interrupt() -> io::Result<()> {
             let mut stopping = false;
             for signal in signals.forever() {
                 if stopping {
+                    let _registry = try_kill_registered();
                     std::process::exit(128 + signal);
                 }
                 stopping = true;
@@ -429,6 +432,25 @@ pub(crate) fn kill_and_exit(signal: i32) -> ! {
     // The lock stays held: no command can be reaped, registered or started
     // between the kill and the exit.
     std::process::exit(128 + signal)
+}
+
+/// Best-effort immediate kill for a second CLI stop signal: if `LIVE` is not
+/// currently held (for example while the first signal is waiting out
+/// [`SPAWN_GRACE`]), kills every already-registered group and returns the guard
+/// so the caller keeps the lock until [`std::process::exit`]. Returns `None`
+/// without blocking if another thread holds `LIVE`.
+fn try_kill_registered() -> Option<MutexGuard<'static, Registry>> {
+    try_kill_registered_in(&LIVE)
+}
+
+fn try_kill_registered_in(live_registry: &Mutex<Registry>) -> Option<MutexGuard<'_, Registry>> {
+    let registry = match live_registry.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    registry.kill_all();
+    Some(registry)
 }
 
 /// Kills the child's whole process group and waits for the child, for at most
@@ -836,6 +858,80 @@ mod tests {
         assert!(
             error.to_string().contains("still held open"),
             "the held-open branch was not reached: {error}"
+        );
+        crate::ops::remove_test_path(directory);
+    }
+
+    #[test]
+    fn second_signal_try_kill_kills_registered_groups_and_never_blocks_when_locked() {
+        let directory = temp("process-second-signal");
+        let leader_file = directory.join("leader");
+        let descendant_file = directory.join("descendant");
+        let script_path = script(
+            &directory,
+            "family",
+            &format!(
+                "echo $$ > '{}'\nsleep 600 &\necho $! > '{}'\nwait",
+                leader_file.display(),
+                descendant_file.display()
+            ),
+        );
+        let mut child = Command::new(script_path)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let leader = pid_from(&leader_file);
+        let descendant = pid_from(&descendant_file);
+        let group = i32::try_from(child.id()).unwrap();
+        assert!(alive(&leader), "control: leader runs before kill");
+        assert!(alive(&descendant), "control: descendant runs before kill");
+
+        let isolated = Mutex::new(Registry {
+            groups: BTreeSet::from([group]),
+            spawning: 1,
+            interrupted: true,
+        });
+
+        // When another holder owns the registry lock, a second signal returns
+        // immediately without blocking.
+        {
+            let _held = isolated.lock().unwrap();
+            assert!(
+                try_kill_registered_in(&isolated).is_none(),
+                "must not block or acquire when registry lock is held"
+            );
+        }
+
+        // When the lock is free (such as during SPAWN_GRACE wait), a second
+        // signal kills every already-registered group while holding the lock.
+        let guard = try_kill_registered_in(&isolated);
+        assert!(
+            guard.is_some(),
+            "PV process/second-signal-kill: second signal did not acquire unlocked registry"
+        );
+        drop(guard);
+
+        let started = Instant::now();
+        let mut gone = false;
+        while started.elapsed() < Duration::from_secs(60) {
+            if !alive(&descendant) {
+                gone = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        child.kill().ok();
+        child.wait().ok();
+        Command::new("/bin/kill")
+            .args(["-9", &descendant])
+            .output()
+            .ok();
+        assert!(
+            gone,
+            "PV process/second-signal-kill: registered child {descendant} survived second-signal kill"
         );
         crate::ops::remove_test_path(directory);
     }

@@ -262,6 +262,9 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
         .ok_or(not_ours)?;
     let gitdir = project::gitfile_target(&bytes).ok_or(not_ours)?;
     let gitdir = path.join(gitdir);
+    if has_trailing_slash_or_dot(&gitdir) {
+        return Err(not_ours);
+    }
     let registry = gitdir.parent().ok_or(not_ours)?;
     if registry.file_name() != Some(OsStr::new("worktrees")) {
         return Err(not_ours);
@@ -272,7 +275,17 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let gitdir_file =
         std::fs::File::from(open(&gitdir, dir_flags, Mode::empty()).map_err(|_| not_ours)?);
-    let parent_identity = registry.parent().and_then(identity).ok_or(not_ours)?;
+    let canonical_gitdir = std::fs::canonicalize(&gitdir).map_err(|_| not_ours)?;
+    if !scan_roots
+        .iter()
+        .any(|root| canonical_gitdir.starts_with(root))
+    {
+        return Err(not_ours);
+    }
+    let parent_identity = registry
+        .parent()
+        .and_then(symlink_dir_identity)
+        .ok_or(not_ours)?;
     let commondir_path = gitdir.join("commondir");
     let common_bytes = project::read_bounded_pointer_at(&gitdir_file, "commondir", &commondir_path)
         .map_err(|_| not_ours)?
@@ -285,13 +298,28 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
         return Err(not_ours);
     }
     let resolved_common = gitdir.join(OsStr::from_bytes(common_target));
-    if identity(&resolved_common) != Some(parent_identity) {
+    if has_trailing_slash_or_dot(&resolved_common) {
         return Err(not_ours);
     }
-    match registry.parent().and_then(identity) {
+    if symlink_dir_identity(&resolved_common) != Some(parent_identity) {
+        return Err(not_ours);
+    }
+    match registry.parent().and_then(symlink_dir_identity) {
         Some(found) if found == common => Ok(()),
         _ => Err(not_ours),
     }
+}
+
+fn has_trailing_slash_or_dot(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.")
+}
+
+fn symlink_dir_identity(path: &Path) -> Option<(u64, u64)> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    metadata
+        .is_dir()
+        .then_some((metadata.dev(), metadata.ino()))
 }
 
 fn identity(path: &Path) -> Option<(u64, u64)> {
@@ -409,5 +437,79 @@ worktree /w/\xffraw\0HEAD 3333\0branch refs/heads/topic\0locked on usb\0prunable
         for broken in [&b"worktree /w/main\0HEAD 1111\0"[..], b"HEAD 1111\0\0", b""] {
             assert!(parse_porcelain(broken).is_err(), "{broken:?}");
         }
+    }
+
+    #[test]
+    fn leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "devtrim-worktrees-leads-back-{}",
+            std::process::id()
+        ));
+        crate::ops::remove_test_path(&root);
+        let main_git = root.join("main/.git");
+        let worktrees_dir = main_git.join("worktrees");
+        let outside = root.join("outside-gitdir");
+        let linked = root.join("linked");
+        std::fs::create_dir_all(&worktrees_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(
+            outside.join("commondir"),
+            format!("{}\n", main_git.display()),
+        )
+        .unwrap();
+        let symlink_entry = worktrees_dir.join("evil");
+        symlink(&outside, &symlink_entry).unwrap();
+
+        let scan_root = std::fs::canonicalize(&root).unwrap();
+        let common = identity(&main_git).unwrap();
+
+        // Positive control: a real gitdir entry inside worktrees/ passes.
+        let real_entry = worktrees_dir.join("good");
+        std::fs::create_dir_all(&real_entry).unwrap();
+        std::fs::write(real_entry.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", real_entry.display()),
+        )
+        .unwrap();
+        assert!(
+            leads_back(&linked, std::slice::from_ref(&scan_root), common).is_ok(),
+            "control: real linked worktree gitdir must pass"
+        );
+
+        // Trailing slash on a symlinked gitdir entry must be refused instead of
+        // letting POSIX open(..., O_NOFOLLOW) traverse the leaf symlink.
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}/\n", symlink_entry.display()),
+        )
+        .unwrap();
+        assert!(
+            leads_back(&linked, std::slice::from_ref(&scan_root), common).is_err(),
+            "PV worktrees/gitdir-trailing-slash: trailing-slash symlink gitdir was accepted"
+        );
+
+        // A commondir pointing at a symlink to the common .git dir must be refused.
+        let symlink_common = root.join("common-link");
+        symlink(&main_git, &symlink_common).unwrap();
+        std::fs::write(
+            real_entry.join("commondir"),
+            format!("{}\n", symlink_common.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", real_entry.display()),
+        )
+        .unwrap();
+        assert!(
+            leads_back(&linked, std::slice::from_ref(&scan_root), common).is_err(),
+            "PV worktrees/commondir-symlink: symlinked commondir target was accepted"
+        );
+
+        crate::ops::remove_test_path(&root);
     }
 }

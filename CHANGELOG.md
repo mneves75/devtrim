@@ -2,7 +2,18 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.19.1] - 2026-11-30
+
+### Security
+- **Clear every Git repository-local environment variable (`src/ops/project.rs`):** `hardened_git` now removes the full set reported by `git rev-parse --local-env-vars` (`GIT_IMPLICIT_WORK_TREE`, `GIT_GRAFT_FILE`, `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`, `GIT_PREFIX`, and `GIT_SHALLOW_FILE`, alongside the nine variables it already cleared) plus `GIT_ATTR_SOURCE`, preventing caller-inherited overrides from altering what Git reports for a scanned repository (planted `git/local-env-vars`).
+- **Neutralize empty or relative `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` to `/dev/null` (`src/ops/project.rs`):** `confine_git_config` previously removed non-absolute values, which let Git fall back to the caller's default global or system configuration when a caller had disabled config with an empty value or passed a relative path. Both variables now point at `/dev/null` instead of being unset (planted `git/config-no-fallback`, and `git/relative-config` mutant updated to compile without warnings).
+- **Refuse trailing-slash symlink `gitdir:` and symlinked `commondir` targets in `worktrees` (`src/worktrees.rs`):** `leads_back` now rejects trailing `/` or `/.` on `gitdir:` and `commondir` (closing POSIX `open(..., O_NOFOLLOW)` trailing-slash symlink traversal), verifies real-directory identity via `symlink_metadata` on `commondir` and the parent `.git` folder, and confirms `gitdir` stays inside `scan_roots` (incident D-16, planted `worktrees/gitdir-trailing-slash`, `worktrees/commondir-symlink`). Found by the 0.19.1 security audit of unread surfaces.
+- **Kill already-registered command groups on a second CLI stop signal (`src/process.rs`, `formal/ProcessRegistry.tla`, `docs/state-machines.md`):** `exit_on_interrupt` now calls non-blocking `try_kill_registered` (`LIVE.try_lock()`) before `std::process::exit(128 + signal)`, so a second Ctrl-C arriving while the first signal is waiting out `SPAWN_GRACE` kills every already-registered process group while holding the lock, without ever blocking if another thread holds it (planted `process/second-signal-kill`; all 29 TLA+ formal configurations re-verified).
+- **Retire stale `.gitleaksignore` waiver (`.gitleaksignore`):** removed the single-line waiver for unreachable unmerged PR #83 commit `6a038a9c…` (`src/secrets.rs:556`); full-history `gitleaks` and `trufflehog` scans pass with zero waivers.
+
+### Fixed
+- **Hermetic `simulators/protect-apply` mutation test (`src/ops/simulators.rs`):** `configured_protect_skips_preview_and_refuses_apply_for_simulator_device` now caps subprocess timeouts to 1 s via `process::LimitCap`, so the `simulators/protect-apply` mutant fails in ~1 s instead of hanging 120+ s on the host's `xcrun simctl` service (incident D-15).
+- **Tooling hygiene (`scripts/video-audit.py`, `scripts/verify.sh`):** `video-audit.py` now refuses `"url": null` cleanly via `Refused` instead of raising `TypeError` (covered in `scripts/tests/video-audit-controls.py`, 29 cases); `verify.sh` unsets ambient `RUSTC` and `RUSTDOC` before selecting the pinned and MSRV toolchains.
 
 ## [0.19.0] - 2026-11-29
 

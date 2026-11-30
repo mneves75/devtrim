@@ -541,6 +541,11 @@ mod tests {
                 udid: protected_udid.to_string(),
             },
         );
+        // The refusal comes before any `simctl` call. Should it ever not, the
+        // real `xcrun simctl` this test reaches is killed within a second, so
+        // the failure below names the missing refusal instead of hanging on a
+        // runner whose simulator service is slow to answer.
+        let _cap = crate::process::LimitCap::new(std::time::Duration::from_secs(1));
         let outcome = Simulators.apply(&[protected_finding], &ctx).unwrap();
         assert_eq!(outcome.summary.items_touched, 0);
         let errors = format!("{:?}", outcome.errors);

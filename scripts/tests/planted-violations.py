@@ -2633,10 +2633,63 @@ CASES = (
     Case(
         name="git/relative-config",
         relative_path="src/ops/project.rs",
-        before="            command.env_remove(name);\n",
-        after="            let _ = name;\n",
+        before="            match neutralize {\n                Some(path) => command.env(name, path),\n                None => command.env_remove(name),\n            };\n",
+        after="            let _ = (&mut *command, name, neutralize);\n",
         tests=("ops::project::tests::git_never_reads_configuration_a_relative_setting_names",),
         marker="PV git/relative-config",
+    ),
+    # Removing an empty or relative GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM
+    # instead of pointing it at /dev/null lets Git fall back to the caller's
+    # default global or system config.
+    Case(
+        name="git/config-no-fallback",
+        relative_path="src/ops/project.rs",
+        before='        ("GIT_CONFIG_GLOBAL", Some("/dev/null")),\n        ("GIT_CONFIG_SYSTEM", Some("/dev/null")),\n',
+        after='        ("GIT_CONFIG_GLOBAL", None),\n        ("GIT_CONFIG_SYSTEM", None),\n',
+        tests=("ops::project::tests::git_never_reads_configuration_a_relative_setting_names",),
+        marker="PV git/relative-config",
+    ),
+    # Inheriting any `git rev-parse --local-env-vars` setting (such as
+    # GIT_SHALLOW_FILE, GIT_GRAFT_FILE, or GIT_IMPLICIT_WORK_TREE) lets the
+    # caller's environment alter what Git reports for a scanned repository.
+    Case(
+        name="git/local-env-vars",
+        relative_path="src/ops/project.rs",
+        before="    for var in LOCAL_GIT_ENV_VARS {\n        command.env_remove(var);\n    }\n",
+        after="    let _ = LOCAL_GIT_ENV_VARS;\n",
+        tests=("ops::project::tests::hardened_git_removes_every_git_local_env_var",),
+        marker="PV git/local-env-vars",
+    ),
+    # A second CLI stop signal that skips the non-blocking registered-group
+    # kill leaves already-registered commands alive when arriving during
+    # SPAWN_GRACE.
+    Case(
+        name="process/second-signal-kill",
+        relative_path="src/process.rs",
+        before="    registry.kill_all();\n    Some(registry)\n",
+        after="    Some(registry)\n",
+        tests=("process::tests::second_signal_try_kill_kills_registered_groups_and_never_blocks_when_locked",),
+        marker="PV process/second-signal-kill",
+    ),
+    # Accepting a trailing slash or `/.` on `gitdir:` lets POSIX
+    # `open(..., O_NOFOLLOW)` traverse a symlinked worktree gitdir.
+    Case(
+        name="worktrees/gitdir-trailing-slash",
+        relative_path="src/worktrees.rs",
+        before="    if has_trailing_slash_or_dot(&gitdir) {\n        return Err(not_ours);\n    }\n",
+        after="",
+        tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
+        marker="PV worktrees/gitdir-trailing-slash",
+    ),
+    # Reading `commondir` through `metadata` instead of `symlink_metadata`
+    # accepts a symlinked `commondir` target in `worktrees`.
+    Case(
+        name="worktrees/commondir-symlink",
+        relative_path="src/worktrees.rs",
+        before="    if symlink_dir_identity(&resolved_common) != Some(parent_identity) {\n",
+        after="    if identity(&resolved_common) != Some(parent_identity) {\n",
+        tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
+        marker="PV worktrees/commondir-symlink",
     ),
     # Without SwiftPM's own process names, a `swift build` working in a
     # repository is not a running build, and its output reads as idle.

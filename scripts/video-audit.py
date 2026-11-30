@@ -92,7 +92,8 @@ def advisories(report: object) -> set[str]:
                     raise Refused(f"{name}: depends on {entry}, which is not in the report")
                 paths[name].append(entry)
                 continue
-            match = ADVISORY_URL.fullmatch(entry.get("url", "")) if isinstance(entry, dict) else None
+            url = entry.get("url") if isinstance(entry, dict) else None
+            match = ADVISORY_URL.fullmatch(url) if isinstance(url, str) else None
             if match is None:
                 raise Refused(f"{name}: an advisory without a GitHub advisory URL cannot be waived by ID")
             if entry.get("name") != name or entry.get("dependency") != name:

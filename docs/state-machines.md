@@ -52,7 +52,7 @@ The exits are `Refused` and `Killed`.
 | Running → Interrupted (`interrupted = true`) | the first stop signal | `kill_and_exit` 421-423 |
 | Interrupted: wait | `wait_timeout_while(spawning > 0, SPAWN_GRACE = 2 s)` | 424-427 (`SPAWN_GRACE` 417) |
 | Interrupted → Exited | `kill_all` (`SIGKILL` to every registered group), then `exit(128+sig)` **with the lock still held** | 428-431, `kill_all` 295 |
-| CLI second signal → Exited | `std::process::exit` at once, **without** `kill_all` | `exit_on_interrupt` 395-398 |
+| CLI second signal → Exited | non-blocking `try_kill_registered` (`LIVE.try_lock()` -> `kill_all` if unlocked), then `std::process::exit` at once without waiting for in-flight spawns | `exit_on_interrupt` 395-402, `try_kill_registered` 439-448 |
 | TUI second signal → Exited | `kill_and_exit`, which does kill | `forward_interrupts` 476-478 |
 | TUI first signal | recorded, then acted on by the view's thread through `restore_and_exit`, which calls `kill_and_exit` | `received` 489; `tui.rs` 1523, 1669-1671 |
 
@@ -65,7 +65,7 @@ The exits are `Refused` and `Killed`.
 **Limits the model shows** (the `_Limit*` controls):
 
 - a spawn that takes longer than `SPAWN_GRACE`;
-- a second signal in the CLI.
+- a second signal in the CLI while a command is mid-fork (not yet registered) or while `LIVE` is held.
 
 In both cases a live child can outlive devtrim.
 

@@ -790,7 +790,10 @@ Non-negotiable boundaries:
   later spawns, kills every registered group while holding the lock and exits
   130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP). It writes no message, because a write to a
   full or unread stderr would stall the exit while the run kept deleting, and
-  a second signal exits at once without waiting for the first kill. It cannot reap the leaders, whose handles belong to other threads;
+  a second signal kills every already-registered group via non-blocking
+  `try_lock` if the registry is unlocked (such as during the two-second spawn
+  grace) and exits at once without waiting for the first kill or blocking on the
+  lock. It cannot reap the leaders, whose handles belong to other threads;
   the kernel reparents and reaps them at exit. An apply attempt in flight
   stays in the journal without a result, and `history` reports it as
   interrupted. The TUI runs in raw mode, where Ctrl-C is a key, and only its

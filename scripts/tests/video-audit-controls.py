@@ -132,6 +132,14 @@ CASES = [
     ("no-metadata", report(MINIMATCH, {}), [WAIVER], "2026-10-31", 1, "metadata"),
     ("old-format", {"vulnerabilities": {}}, [], "2026-10-31", 1, "auditReportVersion"),
     ("npm-error", {"error": {"code": "ENOLOCK", "summary": "no lockfile"}}, [], "2026-10-31", 1, "ENOLOCK"),
+    (
+        "null-url",
+        report({"minimatch": {"name": "minimatch", "severity": "moderate", "via": [{"name": "minimatch", "dependency": "minimatch", "url": None}]}}),
+        [],
+        "2026-10-31",
+        1,
+        "GitHub advisory URL",
+    ),
     ("not-json", report({}), "[", "2026-10-31", 1, "JSON"),
 ]
 
