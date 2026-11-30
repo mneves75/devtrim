@@ -371,6 +371,7 @@ impl Artifacts {
         // for the whole plan and again just before its own removal with a
         // fresh build-process probe.
         let check_with = |path: &Path, active_cwds: &[ProcessCwd]| -> Result<()> {
+            super::reject_non_normal_raw_path(path, "artifact")?;
             if has_git_marker(path)? {
                 anyhow::bail!(
                     "target gained its own Git marker after preview; refusing {}",
@@ -385,6 +386,20 @@ impl Artifacts {
             }
             let owner = owning_repo(path, &ctx.home)?
                 .ok_or_else(|| anyhow::anyhow!("cannot prove Git owner for {}", path.display()))?;
+            super::reject_non_normal_raw_path(&owner, "artifact")?;
+            let canonical_owner = owner
+                .canonicalize()
+                .with_context(|| format!("cannot resolve Git owner {}", owner.display()))?;
+            let canonical_target = path
+                .canonicalize()
+                .with_context(|| format!("cannot resolve artifact target {}", path.display()))?;
+            if !canonical_target.starts_with(&canonical_owner) {
+                anyhow::bail!(
+                    "artifact target resolves outside its owning repository: {} -> {}",
+                    path.display(),
+                    canonical_target.display()
+                );
+            }
             if artifact_evidence(path)?.is_none() {
                 anyhow::bail!(
                     "artifact corroboration changed after preview; refusing {}",
@@ -2143,6 +2158,61 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("build process active")),
             "expected active-build refusal for item 2: {:?}",
+            outcome.errors
+        );
+        crate::ops::remove_test_path(root);
+    }
+
+    #[test]
+    fn artifacts_apply_refuses_non_normal_dotdot_target_from_stale_to_active_repo() {
+        let root = std::env::temp_dir().join(format!(
+            "devtrim-artifacts-non-normal-{}",
+            std::process::id()
+        ));
+        crate::ops::remove_test_path(&root);
+        let home = root.join("home");
+        let stale_repo = home.join("stale_repo");
+        let active_repo = home.join("active_repo");
+        std::fs::create_dir_all(stale_repo.join("sub")).unwrap();
+        crate::ops::project::init_old_git_repo(&stale_repo).unwrap();
+        std::fs::create_dir_all(active_repo.join("target")).unwrap();
+        std::fs::write(active_repo.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        std::fs::write(active_repo.join("target/artifact.bin"), vec![1u8; 4096]).unwrap();
+
+        let home = home.canonicalize().unwrap();
+        let forged_path = home.join("stale_repo/sub/../../active_repo/target");
+        let actual_target = home.join("active_repo/target");
+        let metadata = std::fs::symlink_metadata(&actual_target).unwrap();
+        let identity = crate::safety::FileIdentity::from_std_metadata(&metadata);
+        let finding = Finding::new(
+            "Rust target",
+            Some(forged_path),
+            4096,
+            "test",
+            8,
+            Action::Shred,
+        )
+        .with_identity(identity);
+
+        let ctx = context(home);
+        let outcome = Artifacts
+            .apply_with_process_probe(&[finding], &ctx, || Ok(Vec::new()))
+            .unwrap();
+        assert_eq!(
+            outcome.summary.items_touched, 0,
+            "PV artifacts/non-normal-target: non-normal .. artifact path was deleted: {:?}",
+            outcome.errors
+        );
+        assert!(
+            actual_target.exists(),
+            "PV artifacts/non-normal-target: active_repo/target was removed via stale_repo/sub/.."
+        );
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|error| error.contains("non-normal")),
+            "PV artifacts/non-normal-target: expected non-normal refusal, got {:?}",
             outcome.errors
         );
         crate::ops::remove_test_path(root);

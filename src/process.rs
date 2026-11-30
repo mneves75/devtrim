@@ -923,12 +923,11 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(100));
         }
+        if !gone && let Some(pid) = rustix::process::Pid::from_raw(group) {
+            rustix::process::kill_process_group(pid, rustix::process::Signal::KILL).ok();
+        }
         child.kill().ok();
         child.wait().ok();
-        Command::new("/bin/kill")
-            .args(["-9", &descendant])
-            .output()
-            .ok();
         assert!(
             gone,
             "PV process/second-signal-kill: registered child {descendant} survived second-signal kill"

@@ -651,6 +651,7 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
             // (`handle_alias`). Where `refs` is a builtin, aliases never apply.
             "-c",
             "alias.refs=",
+            "--no-replace-objects",
             "--no-optional-locks",
             "--no-lazy-fetch",
             "--no-pager",
@@ -1878,6 +1879,12 @@ mod tests {
         assert!(
             missing.is_empty(),
             "PV git/local-env-vars: hardened_git left Git local env vars inherited: {missing:?}"
+        );
+        assert!(
+            command
+                .get_args()
+                .any(|argument| argument == "--no-replace-objects"),
+            "hardened_git must pass --no-replace-objects explicitly after clearing GIT_NO_REPLACE_OBJECTS"
         );
     }
 

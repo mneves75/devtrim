@@ -275,13 +275,6 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let gitdir_file =
         std::fs::File::from(open(&gitdir, dir_flags, Mode::empty()).map_err(|_| not_ours)?);
-    let canonical_gitdir = std::fs::canonicalize(&gitdir).map_err(|_| not_ours)?;
-    if !scan_roots
-        .iter()
-        .any(|root| canonical_gitdir.starts_with(root))
-    {
-        return Err(not_ours);
-    }
     let parent_identity = registry
         .parent()
         .and_then(symlink_dir_identity)
@@ -475,9 +468,14 @@ worktree /w/\xffraw\0HEAD 3333\0branch refs/heads/topic\0locked on usb\0prunable
             format!("gitdir: {}\n", real_entry.display()),
         )
         .unwrap();
+        let linked_root = std::fs::canonicalize(&linked).unwrap();
         assert!(
             leads_back(&linked, std::slice::from_ref(&scan_root), common).is_ok(),
             "control: real linked worktree gitdir must pass"
+        );
+        assert!(
+            leads_back(&linked, std::slice::from_ref(&linked_root), common).is_ok(),
+            "control: linked worktree must stay measurable when --root targets it directly"
         );
 
         // Trailing slash on a symlinked gitdir entry must be refused instead of

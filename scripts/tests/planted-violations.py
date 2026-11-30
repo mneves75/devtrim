@@ -2691,6 +2691,36 @@ CASES = (
         tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
         marker="PV worktrees/commondir-symlink",
     ),
+    # Accepting a non-normal `..` path in `authorize_xcode_target` lets
+    # `DerivedData/<pkg>/..` resolve to the DerivedData root itself.
+    Case(
+        name="xcode/non-normal-target",
+        relative_path="src/ops/xcode.rs",
+        before='    super::reject_non_normal_raw_path(path, "Xcode")?;\n',
+        after="",
+        tests=("ops::xcode::tests::xcode_apply_refuses_non_normal_paths_and_apfs_folded_source_packages",),
+        marker="PV xcode/non-normal-target",
+    ),
+    # Matching `SourcePackages` with ASCII case-folding alone lets APFS Unicode
+    # full-casefold spellings (`ſourcePackages`) slip past scan and apply.
+    Case(
+        name="xcode/apfs-source-packages-fold",
+        relative_path="src/ops/xcode.rs",
+        before='        Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "sourcepackages",\n',
+        after='        Some(text) => text.eq_ignore_ascii_case("SourcePackages"),\n',
+        tests=("ops::xcode::tests::xcode_apply_refuses_non_normal_paths_and_apfs_folded_source_packages",),
+        marker="PV xcode/apfs-source-packages-fold",
+    ),
+    # Accepting a non-normal `..` path in `Artifacts::apply` lets a target path
+    # be judged against one repository while deleting a target in another.
+    Case(
+        name="artifacts/non-normal-target",
+        relative_path="src/ops/artifacts.rs",
+        before='            super::reject_non_normal_raw_path(path, "artifact")?;\n',
+        after="",
+        tests=("ops::artifacts::tests::artifacts_apply_refuses_non_normal_dotdot_target_from_stale_to_active_repo",),
+        marker="PV artifacts/non-normal-target",
+    ),
     # Without SwiftPM's own process names, a `swift build` working in a
     # repository is not a running build, and its output reads as idle.
     Case(

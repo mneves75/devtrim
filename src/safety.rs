@@ -2226,9 +2226,9 @@ fn private_or_nothing(metadata: &std::fs::Metadata, path: &Path) -> u64 {
 }
 
 /// Bytes under a directory (`DiskUsage`) for a report, and how many entries could
-/// not be read. It follows no link, stays on the directory's device, and does
-/// not enter `skip` (other worktrees nested inside this one), so a byte is
-/// counted once.
+/// not be read. It follows no link below the root, stays on the directory's
+/// device, and does not enter `skip` (other worktrees nested inside this one),
+/// so a byte is counted once.
 pub(crate) struct Measured {
     pub(crate) bytes: u64,
     pub(crate) unread: usize,

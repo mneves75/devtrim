@@ -646,11 +646,15 @@ fn package_folder_children(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(children)
 }
 
-/// `SourcePackages` in any ASCII case, which names the same directory on a
-/// case-insensitive volume.
+/// `SourcePackages` under APFS Unicode full-casefolding (ASCII case plus
+/// `U+017F` long s, which APFS folds onto `s`).
 fn is_source_packages(name: &OsStr) -> bool {
-    name.as_encoded_bytes()
-        .eq_ignore_ascii_case(b"SourcePackages")
+    match name.to_str() {
+        Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "sourcepackages",
+        None => name
+            .as_encoded_bytes()
+            .eq_ignore_ascii_case(b"SourcePackages"),
+    }
 }
 
 /// Refuses `SourcePackages` in a DerivedData folder: its checkouts are Git
@@ -686,6 +690,7 @@ fn is_package_folder_child(path: &Path, derived_data: &Path) -> Result<bool> {
 }
 
 fn authorize_xcode_target(path: &Path, home: &Path) -> Result<XcodeTargetKind> {
+    super::reject_non_normal_raw_path(path, "Xcode")?;
     let derived_data = home.join("Library/Developer/Xcode/DerivedData");
     refuse_package_checkouts(path, &derived_data)?;
     let device_support = TARGETS
@@ -1785,5 +1790,46 @@ mod tests {
                 && message.ends_with(", belong to workspaces that no longer exist")),
             "{diagnostics:?}"
         );
+    }
+
+    #[test]
+    fn xcode_apply_refuses_non_normal_paths_and_apfs_folded_source_packages() {
+        let root = tempfile::Builder::new()
+            .prefix("devtrim-xcode-non-normal")
+            .tempdir()
+            .unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let derived_data = home.join("Library/Developer/Xcode/DerivedData");
+        let package = derived_data.join("Pkg-abc");
+        let checkouts = package.join("SourcePackages/checkouts/dep");
+        let build = package.join("Build");
+        std::fs::create_dir_all(&checkouts).unwrap();
+        std::fs::create_dir_all(&build).unwrap();
+
+        // Positive control: a normal sibling directory inside a package folder is authorized.
+        assert!(
+            authorize_xcode_target(&build, &home).is_ok(),
+            "control: normal DerivedData package child must be authorized"
+        );
+
+        // Non-normal `..` escaping back to DerivedData root must be refused.
+        let dotdot = package.join("..");
+        assert!(
+            authorize_xcode_target(&dotdot, &home).is_err(),
+            "PV xcode/non-normal-target: DerivedData/<pkg>/.. escaped to DerivedData root"
+        );
+
+        // APFS Unicode full-casefold spellings of SourcePackages (`ſ`, U+017F)
+        // must be recognized and refused just like ASCII SourcePackages.
+        for folded in ["\u{017f}ourcePackages", "SourcePackage\u{017f}"] {
+            assert!(
+                is_source_packages(OsStr::new(folded)),
+                "PV xcode/apfs-source-packages-fold: {folded:?} was not matched as SourcePackages"
+            );
+            assert!(
+                authorize_xcode_target(&package.join(folded), &home).is_err(),
+                "PV xcode/apfs-source-packages-fold: {folded:?} was authorized"
+            );
+        }
     }
 }
