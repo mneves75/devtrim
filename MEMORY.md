@@ -1,6 +1,12 @@
 # Project Memory
 
-## Current production state (0.19.0)
+## Current production state (0.19.1)
+
+0.19.1 ships the follow-up security hardening from the full-repo audit of the surfaces the 0.19.0 audit had not read: `hardened_git` clears every `git rev-parse --local-env-vars` name plus `GIT_ATTR_SOURCE` and passes `--no-replace-objects`, with empty/relative `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` pointed at `/dev/null` instead of removed (`git/local-env-vars`, `git/config-no-fallback`); `worktrees::leads_back` refuses a trailing `/`, `/.` or `/..` on `gitdir:` and a symlinked `commondir`, keeping a legitimate relative `commondir` (`worktrees/gitdir-trailing-slash`, `worktrees/commondir-symlink`); `Xcode::apply` and `Artifacts::apply` refuse non-normal `..` targets through the shared `reject_non_normal_raw_path`, and `is_source_packages` folds APFS `ſ` (`xcode/non-normal-target`, `xcode/apfs-source-packages-fold`, `artifacts/non-normal-target`); the CLI's second stop signal kills registered process groups with a non-blocking `try_lock` (`process/second-signal-kill`); `tui::run_apply` refuses every read-only operation; and the simulators mutation test caps its subprocess time so it no longer reaches a real `simctl` (D-15). The planted table is 295 cases / 298 runs.
+
+Source `cb43c5709aaba41ac3241d6974e9201026b00c8b` (tree `65d924ec`). Immutable `v0.19.1-beta1` (hosted run `46501934048`) and stable `v0.19.1` (hosted run `46518114188`) pass `scripts/verify-live.sh 0.19.1`; Homebrew publishes `devtrim 0.19.1` at `/opt/homebrew/bin/devtrim`. Security gate: **PASS** with **zero waivers** and independent acceptance **pass** (`.scratch/security-gate/cb43c57…/`); reviewers: fresh-context adversarial review of `4893bac..6d08536` (no P0/P1/P2, two P3 fixed), Codex `gpt-6.2-sol` high autoreview of `99eb991` (one P3 fixed) and of `cb43c57` (clean). Claude and Gemini reviewers were unavailable on quota.
+
+## Previous production state (0.19.0)
 
 0.19.0 ships APFS sharing-flag private-size lower-bound walks (`BulkMode::Unshared`, ~2.5× fewer retired instructions on `scan`/`purge`/`node-modules`), 12 `proptest` bug-history properties (`src/properties.rs`, `docs/bug-properties.md`), 5 TLA+ state-machine models (`formal/`, `docs/state-machines.md`, `scripts/formal/check.py`), 4-shard CI planted-violation runs, and Git/`lsof`/SwiftPM security hardening (`git/alias-refs-override`, `git/absolute-path`, `git/no-absolute-path`, `git/exec-path`, `git/relative-config`, `liveness/swift-package`, `liveness/lsof-file-set-reset`, `liveness/lsof-unnamed-file`, `hdiutil` retry D-12, release planted budget 7800 s D-14). PRs #129, #130, #131, #132.
 
