@@ -2181,6 +2181,10 @@ mod tests {
 
         let home = home.canonicalize().unwrap();
         let forged_path = home.join("stale_repo/sub/../../active_repo/target");
+        let expected_error = format!(
+            "refusing non-normal artifact target: {}",
+            forged_path.display()
+        );
         let actual_target = home.join("active_repo/target");
         let metadata = std::fs::symlink_metadata(&actual_target).unwrap();
         let identity = crate::safety::FileIdentity::from_std_metadata(&metadata);
@@ -2211,8 +2215,8 @@ mod tests {
             outcome
                 .errors
                 .iter()
-                .any(|error| error.contains("non-normal")),
-            "PV artifacts/non-normal-target: expected non-normal refusal, got {:?}",
+                .any(|error| error.contains(&expected_error)),
+            "PV artifacts/non-normal-target: expected raw-target refusal {expected_error:?}, got {:?}",
             outcome.errors
         );
         crate::ops::remove_test_path(root);

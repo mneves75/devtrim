@@ -550,12 +550,13 @@ fn confine_git_path(command: &mut Command, path: Option<&std::ffi::OsStr>) -> Re
 /// caller's default global or system configuration instead of disabling it.
 /// An absolute value is the caller's own and stays.
 fn confine_git_config(command: &mut Command, var: impl Fn(&str) -> Option<std::ffi::OsString>) {
-    for (name, neutralize) in [
+    let rules: [(&str, Option<&str>); 4] = [
         ("HOME", None),
         ("XDG_CONFIG_HOME", None),
         ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
         ("GIT_CONFIG_SYSTEM", Some("/dev/null")),
-    ] {
+    ];
+    for (name, neutralize) in rules {
         if var(name).is_some_and(|value| !Path::new(&value).is_absolute()) {
             match neutralize {
                 Some(path) => command.env(name, path),
