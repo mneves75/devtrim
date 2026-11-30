@@ -33,6 +33,6 @@ nothing noticed until this ledger.
 | D-09 | 0.17.2 | An invalid `.git` marker let `hardened_git` walk upward into an ancestor repository (including `$HOME`) to judge project staleness | 2d2989d | git/discovery-ceiling |
 | D-10 | 0.17.2 | `clean simulators` ignored configured `protect` entries covering simulator device folders at preview and apply | 2d2989d | simulators/protect-apply |
 | D-11 | 0.17.2 | Documented `git config core.hooksPath .githooks` let any checked-out branch supply and run Git hooks before review | 2d2989d | eval_local_hooks_installer_keeps_hooks_outside_working_tree |
-| D-12 | 0.19.0 | A busy disk-image helper (`hdiutil create` → `Resource busy`) failed the device-boundary test on hosted runners, blocking two release gates | — | a_busy_disk_image_create_is_retried |
-| D-13 | 0.19.0 | On Git 2.44–2.45, which lack the `refs` builtin, the new-repository check's `git refs verify` ran a scanned repository's `alias.refs` shell alias during a preview | — | git/alias-refs-override |
-| D-14 | 0.19.0 | The planted-violation table outgrew the harness's fixed 3600-second budget, so the hosted release gate for `v0.19.0-beta1` stopped with 200 of 290 test runs done | — | the_planted_table_fits_its_budget_and_the_budget_fits_the_release_job |
+| D-12 | 0.19.0 | A busy disk-image helper (`hdiutil create` → `Resource busy`) failed the device-boundary test on hosted runners, blocking two release gates | 7186f00 | a_busy_disk_image_create_is_retried |
+| D-13 | 0.19.0 | On Git 2.44–2.45, which lack the `refs` builtin, the new-repository check's `git refs verify` ran a scanned repository's `alias.refs` shell alias during a preview | 7186f00 | git/alias-refs-override |
+| D-14 | 0.19.0 | The planted-violation table outgrew the harness's fixed 3600-second budget, so the hosted release gate for `v0.19.0-beta1` stopped with 200 of 290 test runs done | 7186f00 | the_planted_table_fits_its_budget_and_the_budget_fits_the_release_job |

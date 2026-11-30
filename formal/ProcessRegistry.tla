@@ -13,7 +13,7 @@
 (* without the lock (the fork itself).                                     *)
 (*                                                                         *)
 (* Flags select the code (all TRUE/FALSE as in ProcessRegistry.cfg) or a   *)
-(* mutation of it; scripts/formal/check.sh requires each mutation to fail. *)
+(* mutation of it; scripts/formal/check.py requires each mutation to fail. *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
