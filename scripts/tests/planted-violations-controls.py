@@ -298,7 +298,6 @@ def main() -> int:
 
     def clone_only_take(self, worker, previous):
         if worker.index == 0:
-            worker0_target_dir.append(worker.target_dir)
             return None
         return orig_take(self, worker, previous)
 
@@ -306,6 +305,8 @@ def main() -> int:
         nonlocal worker1_test_builds
         if workspace.parent.name == "w1":
             worker1_test_builds += 1
+        elif workspace.name == "src-copy" and not worker0_target_dir:
+            worker0_target_dir.append(target_dir)
         return orig_test_build(workspace, target_dir, deadline, target, package)
 
     def tracking_bin_build(workspace, target_dir, deadline, cached_test_binary):

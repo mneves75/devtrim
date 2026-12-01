@@ -764,6 +764,12 @@ fn configured_protect(entries: Vec<String>, home: &Path) -> Result<(Vec<PathBuf>
             })?;
             resolved_snapshot = clean(&resolved);
         } else {
+            // Resolve the longest existing ancestor so an unresolved protected
+            // descendant still protects an existing symlinked or Unicode-spelled
+            // ancestor against cleanup.
+            if let Some(prefix_resolved) = resolve_existing_prefix(&cleaned) {
+                resolved_snapshot = prefix_resolved;
+            }
             warnings.push(format!(
                 "protect entry `{entry}` does not currently resolve to an existing path"
             ));
@@ -1240,15 +1246,47 @@ fn path_is_or_under_protect_entry(path: &Path, entry: &Path) -> bool {
     true
 }
 
+fn resolve_existing_prefix(path: &Path) -> Option<PathBuf> {
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cursor = path;
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            tail.push(name);
+        }
+        if parent.exists() {
+            let mut resolved = parent.canonicalize().ok()?;
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return Some(clean(&resolved));
+        }
+        cursor = parent;
+    }
+    None
+}
+
 fn fold_protect_component(input: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     let mut folded = String::with_capacity(input.len());
     for ch in input.nfd() {
         match ch {
+            '\u{00b5}' => folded.push('\u{03bc}'),
             '\u{00df}' | '\u{1e9e}' => folded.push_str("ss"),
+            '\u{0130}' => folded.push_str("i\u{0307}"),
             '\u{017f}' => folded.push('s'),
-            '\u{212a}' => folded.push('k'),
+            '\u{0345}' | '\u{1fbe}' => folded.push('\u{03b9}'),
             '\u{03c2}' => folded.push('\u{03c3}'),
+            '\u{03d0}' => folded.push('\u{03b2}'),
+            '\u{03d1}' => folded.push('\u{03b8}'),
+            '\u{03d5}' => folded.push('\u{03c6}'),
+            '\u{03d6}' => folded.push('\u{03c0}'),
+            '\u{03f0}' => folded.push('\u{03ba}'),
+            '\u{03f1}' => folded.push('\u{03c1}'),
+            '\u{03f5}' => folded.push('\u{03b5}'),
+            '\u{1e9b}' => folded.push_str("s\u{0307}"),
+            '\u{2126}' => folded.push('\u{03c9}'),
+            '\u{212a}' => folded.push('k'),
+            '\u{212b}' => folded.push_str("a\u{030a}"),
             '\u{fb00}' => folded.push_str("ff"),
             '\u{fb01}' => folded.push_str("fi"),
             '\u{fb02}' => folded.push_str("fl"),
@@ -4314,6 +4352,20 @@ mod tests {
             ),
             "PV protect/unicode-casefold: eszett failed to match SS"
         );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("\u{00b5}s"),
+                std::ffi::OsStr::new("\u{03bc}s")
+            ),
+            "PV protect/unicode-casefold: micro sign failed to match Greek mu"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("a\u{0345}"),
+                std::ffi::OsStr::new("a\u{03b9}")
+            ),
+            "PV protect/unicode-casefold: ypogegrammeni failed to match Greek iota"
+        );
         assert!(!protect_component_matches(
             std::ffi::OsStr::new("cafes"),
             std::ffi::OsStr::new(nfc)
@@ -4330,6 +4382,17 @@ mod tests {
         assert!(is_config_protected(&on_disk, &protect));
         let error = validate_path_for_deletion(&on_disk, &home, &protect).unwrap_err();
         assert!(error.to_string().contains("protected"));
+
+        // An unresolved descendant under an existing symlinked parent must
+        // resolve its existing prefix so the real parent stays protected.
+        let real_parent = home.join("real-workspace");
+        std::fs::create_dir_all(&real_parent).unwrap();
+        let alias_parent = home.join("alias-workspace");
+        symlink(&real_parent, &alias_parent).unwrap();
+        let (unresolved_protect, warnings) =
+            configured_protect(vec!["~/alias-workspace/future/leaf".into()], &home).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(is_config_protected(&real_parent, &unresolved_protect));
         crate::ops::remove_test_path(home);
     }
 

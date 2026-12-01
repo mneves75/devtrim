@@ -153,9 +153,11 @@ Retarget(s) ==
                    seq, collision, prunedLog>>
 
 \* Same-user adversary replaces the container behind an existing local selector
-\* with a new container ID under the same name and socket.
+\* with a new container ID under the same name and socket. Pre-verification
+\* swaps are always enabled so Verify is proven to catch them; post-verification
+\* swaps are gated on AllowSameSelectorReplacement (documented runtime limit).
 ReplaceWorkerSameSelector(s, w) ==
-    /\ AllowSameSelectorReplacement
+    /\ (AllowSameSelectorReplacement \/ (\A a \in Attempts : apc[a] \notin {"verified", "pinned"}))
     /\ IsLocal(s)
     /\ selectorWorker[s] /= w
     /\ selectorWorker' = [selectorWorker EXCEPT ![s] = w]

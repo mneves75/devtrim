@@ -242,4 +242,24 @@ fuzz_target!(|data: &[u8]| {
         &candidate,
         std::slice::from_ref(&protected)
     ));
+
+    // Also fuzz Unicode component strings in configured protect matching so
+    // normalization and full case folding never panic or fail self-match.
+    let utf8_tail: String = String::from_utf8_lossy(rest)
+        .chars()
+        .filter(|ch| *ch != '/' && *ch != '\0' && *ch != '.')
+        .take(32)
+        .collect();
+    if !utf8_tail.is_empty() {
+        let unicode_protected = PathBuf::from("/Users/fuzz/dev").join(&utf8_tail);
+        let unicode_upper = PathBuf::from("/Users/fuzz/dev").join(utf8_tail.to_uppercase());
+        let _ = devtrim::fuzz_api::is_config_protected(
+            &unicode_upper,
+            std::slice::from_ref(&unicode_protected),
+        );
+        assert!(devtrim::fuzz_api::is_config_protected(
+            &unicode_protected,
+            std::slice::from_ref(&unicode_protected),
+        ));
+    }
 });
