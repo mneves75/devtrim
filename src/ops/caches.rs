@@ -302,47 +302,41 @@ impl Op for Caches {
                     join_branch(go_handle, "go"),
                 )
             });
-        let (mut findings, mut unread) = static_result?;
+        let (mut other_findings, mut unread) = static_result?;
         let (npm_reported, mut npm_branch) = npm_result?;
         let mut pnpm_branch = pnpm_branch?;
         let mut brew_branch = brew_branch?;
         let (gradle_home, mut gradle_branch) = gradle_branch?;
         let mut go_branch = go_branch?;
         let mut diagnostics = Vec::new();
-        let mut other_findings = Vec::new();
-        other_findings.append(&mut findings);
         for branch in [&mut pnpm_branch, &mut npm_branch, &mut brew_branch] {
             other_findings.append(&mut branch.findings);
+        }
+        let mut go_findings = std::mem::take(&mut go_branch.findings);
+        for branch in [
+            &mut pnpm_branch,
+            &mut npm_branch,
+            &mut brew_branch,
+            &mut gradle_branch,
+            &mut go_branch,
+        ] {
             unread.append(&mut branch.unread);
             diagnostics.append(&mut branch.diagnostics);
         }
-        unread.append(&mut gradle_branch.unread);
-        diagnostics.append(&mut gradle_branch.diagnostics);
-        let mut go_findings = Vec::new();
-        go_findings.append(&mut go_branch.findings);
-        unread.append(&mut go_branch.unread);
-        diagnostics.append(&mut go_branch.diagnostics);
 
         let gradle_home_ref = gradle_home.as_ref().map(|path| path.as_deref());
         let mut gradle_running: Option<Result<Vec<u32>, String>> = None;
-        filter_non_gradle_findings(
-            &mut other_findings,
-            &ctx.home,
-            gradle_home_ref,
-            &mut gradle_running,
-            gradle_processes,
-            &mut unread,
-            &mut diagnostics,
-        );
-        filter_non_gradle_findings(
-            &mut go_findings,
-            &ctx.home,
-            gradle_home_ref,
-            &mut gradle_running,
-            gradle_processes,
-            &mut unread,
-            &mut diagnostics,
-        );
+        for list in [&mut other_findings, &mut go_findings] {
+            filter_non_gradle_findings(
+                list,
+                &ctx.home,
+                gradle_home_ref,
+                &mut gradle_running,
+                gradle_processes,
+                &mut unread,
+                &mut diagnostics,
+            );
+        }
 
         let mut findings = other_findings;
         findings.append(&mut gradle_branch.findings);
@@ -843,23 +837,19 @@ fn paths_overlap(target: &Path, candidate: &Path) -> Result<bool> {
     if real_target.starts_with(&real_candidate) || real_candidate.starts_with(&real_target) {
         return Ok(true);
     }
-    for folder in real_candidate.ancestors() {
-        match stat_id(folder) {
-            Ok(id) if id == target_id => return Ok(true),
-            Ok(_) => {}
-            Err(error) if not_found(&error) => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot inspect {}", folder.display()));
-            }
-        }
-    }
-    for folder in real_target.ancestors() {
-        match stat_id(folder) {
-            Ok(id) if id == candidate_id => return Ok(true),
-            Ok(_) => {}
-            Err(error) if not_found(&error) => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot inspect {}", folder.display()));
+    for (start, id) in [
+        (real_candidate.as_path(), target_id),
+        (real_target.as_path(), candidate_id),
+    ] {
+        for folder in start.ancestors() {
+            match stat_id(folder) {
+                Ok(found) if found == id => return Ok(true),
+                Ok(_) => {}
+                Err(error) if not_found(&error) => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot inspect {}", folder.display()));
+                }
             }
         }
     }
@@ -1409,7 +1399,17 @@ fn owner_cache_path(
     let Some(path) = command_path(program, args, &ctx.home, envs)? else {
         return Ok(None);
     };
-    eligible_owner_root(program, resolved_owner_path(program, path)?, ctx)
+    let mut diagnostics = Vec::new();
+    let eligible = eligible_owner_root_into(
+        program,
+        resolved_owner_path(program, path)?,
+        &ctx.home,
+        &mut diagnostics,
+    );
+    for (level, message) in diagnostics {
+        ctx.diagnostic(level, message);
+    }
+    Ok(eligible)
 }
 
 fn eligible_owner_root_into(
@@ -1429,16 +1429,6 @@ fn eligible_owner_root_into(
         return None;
     }
     Some(path)
-}
-
-/// The reported root, when it lies in the owner's own cache namespace.
-fn eligible_owner_root(program: &str, path: PathBuf, ctx: &Ctx) -> Result<Option<PathBuf>> {
-    let mut diagnostics = Vec::new();
-    let eligible = eligible_owner_root_into(program, path, &ctx.home, &mut diagnostics);
-    for (level, message) in diagnostics {
-        ctx.diagnostic(level, message);
-    }
-    Ok(eligible)
 }
 
 /// Runs from `$HOME` so a project-level `.npmrc` (or `go.mod`) in whatever

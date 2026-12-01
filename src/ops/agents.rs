@@ -407,37 +407,12 @@ fn executed_by_identity(
     wanted: (u64, u64),
     mappings: &[&crate::safety::MappedExecutable],
 ) -> Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
-    for mapped in mappings {
-        let components = mapped.path.components().collect::<Vec<_>>();
-        for (index, component) in components.iter().enumerate() {
-            let is_releases = match component.as_os_str().to_str() {
-                Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "releases",
-                None => component.as_os_str().eq_ignore_ascii_case("releases"),
-            };
-            if !is_releases || index + 1 >= components.len() {
-                continue;
-            }
-            let child = components[..=index + 1].iter().collect::<PathBuf>();
-            match fs::metadata(&child) {
-                Ok(metadata) if (metadata.dev(), metadata.ino()) == wanted => {
-                    return Ok(true);
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| {
-                        format!(
-                            "cannot inspect the folder of an executing file {}",
-                            child.display()
-                        )
-                    });
-                }
-            }
-        }
-    }
-    Ok(false)
+    super::xcode::matches_folder_child_identity(
+        wanted,
+        mappings.iter().map(|mapped| mapped.path.as_path()),
+        "releases",
+        "an executing file",
+    )
 }
 
 fn codex_package_version(path: &Path) -> Result<Option<[u64; 3]>> {

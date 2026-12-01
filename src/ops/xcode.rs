@@ -560,26 +560,29 @@ fn derived_data_in_use(
 /// path up to the component after each `DerivedData` in it — are looked up and
 /// compared with `folder` by device and inode. One that no longer exists names no
 /// folder; any other failure to look it up refuses.
-fn held_open_by_identity(folder: &Path, open_files: &[&OpenFile]) -> Result<bool> {
+/// Whether any path in `paths` passes through a folder matching `parent_fold`
+/// (case/APFS-folded) whose immediate child resolves by `(dev, ino)` to `wanted`.
+pub(super) fn matches_folder_child_identity<'a>(
+    wanted: (u64, u64),
+    paths: impl IntoIterator<Item = &'a Path>,
+    parent_fold: &str,
+    context_noun: &str,
+) -> Result<bool> {
     use std::os::unix::fs::MetadataExt;
 
-    let wanted = std::fs::symlink_metadata(folder)
-        .with_context(|| format!("cannot inspect DerivedData folder {}", folder.display()))?;
-    for file in open_files {
-        let components = file.path.components().collect::<Vec<_>>();
-        // Every component named `DerivedData` is a candidate, not only the
-        // first: the path may pass through another folder of that name.
+    for candidate in paths {
+        let components = candidate.components().collect::<Vec<_>>();
         for (index, component) in components.iter().enumerate() {
-            if !component.as_os_str().eq_ignore_ascii_case("DerivedData")
-                || index + 1 >= components.len()
-            {
+            let is_parent = match component.as_os_str().to_str() {
+                Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == parent_fold,
+                None => component.as_os_str().eq_ignore_ascii_case(parent_fold),
+            };
+            if !is_parent || index + 1 >= components.len() {
                 continue;
             }
             let child = components[..=index + 1].iter().collect::<PathBuf>();
             match std::fs::metadata(&child) {
-                Ok(metadata)
-                    if (metadata.dev(), metadata.ino()) == (wanted.dev(), wanted.ino()) =>
-                {
+                Ok(metadata) if (metadata.dev(), metadata.ino()) == wanted => {
                     return Ok(true);
                 }
                 Ok(_) => {}
@@ -587,7 +590,7 @@ fn held_open_by_identity(folder: &Path, open_files: &[&OpenFile]) -> Result<bool
                 Err(error) => {
                     return Err(error).with_context(|| {
                         format!(
-                            "cannot inspect the folder of an open file {}",
+                            "cannot inspect the folder of {context_noun} {}",
                             child.display()
                         )
                     });
@@ -596,6 +599,19 @@ fn held_open_by_identity(folder: &Path, open_files: &[&OpenFile]) -> Result<bool
         }
     }
     Ok(false)
+}
+
+fn held_open_by_identity(folder: &Path, open_files: &[&OpenFile]) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let wanted = std::fs::symlink_metadata(folder)
+        .with_context(|| format!("cannot inspect DerivedData folder {}", folder.display()))?;
+    matches_folder_child_identity(
+        (wanted.dev(), wanted.ino()),
+        open_files.iter().map(|file| file.path.as_path()),
+        "deriveddata",
+        "an open file",
+    )
 }
 
 /// Whether a DerivedData folder is offered directory by directory: it holds

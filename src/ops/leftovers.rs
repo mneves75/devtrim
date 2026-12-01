@@ -291,6 +291,31 @@ fn has_trailing_slash_or_dot(path: &Path) -> bool {
     bytes.ends_with(b"/") || bytes.ends_with(b"/.")
 }
 
+enum CommondirState {
+    Absent,
+    Empty,
+    Path(PathBuf),
+}
+
+fn read_commondir_target(gitdir_file: &std::fs::File, gitdir: &Path) -> Result<CommondirState> {
+    let commondir_path = gitdir.join("commondir");
+    let Some(common_bytes) =
+        project::read_bounded_pointer_at(gitdir_file, "commondir", &commondir_path)?
+    else {
+        return Ok(CommondirState::Absent);
+    };
+    let mut common_target = common_bytes.as_slice();
+    while let [rest @ .., b'\n' | b'\r'] = common_target {
+        common_target = rest;
+    }
+    if common_target.is_empty() {
+        return Ok(CommondirState::Empty);
+    }
+    Ok(CommondirState::Path(
+        gitdir.join(OsStr::from_bytes(common_target)),
+    ))
+}
+
 /// Returns `true` when `repository/.git` is anything other than a real `.git`
 /// directory or a valid bounded gitfile whose `gitdir` (and `commondir`, when
 /// present — for BOTH directory-form and file-form `.git` markers, since Git's
@@ -331,20 +356,10 @@ fn has_out_of_scope_gitfile(repository: &Path, scoped_roots: &[(PathBuf, PathBuf
     };
     let gitdir_file = std::fs::File::from(gitdir_fd);
     if statat(&gitdir_file, "commondir", AtFlags::SYMLINK_NOFOLLOW).is_ok() {
-        let commondir_path = gitdir.join("commondir");
-        let Ok(Some(common_bytes)) =
-            project::read_bounded_pointer_at(&gitdir_file, "commondir", &commondir_path)
-        else {
-            return true;
+        let resolved_common = match read_commondir_target(&gitdir_file, &gitdir) {
+            Ok(CommondirState::Path(path)) => path,
+            _ => return true,
         };
-        let mut common_target = common_bytes.as_slice();
-        while let [rest @ .., b'\n' | b'\r'] = common_target {
-            common_target = rest;
-        }
-        if common_target.is_empty() {
-            return true;
-        }
-        let resolved_common = gitdir.join(OsStr::from_bytes(common_target));
         if has_trailing_slash_or_dot(&resolved_common)
             || !std::fs::symlink_metadata(&resolved_common).is_ok_and(|entry| entry.is_dir())
             || !in_scope_without_symlinks(
@@ -407,21 +422,8 @@ fn tmp_objdir_findings(
         };
         let gitdir_file = std::fs::File::from(gitdir_fd);
         objects_dirs.push(gitdir.join("objects"));
-        let commondir_file = gitdir.join("commondir");
-        if let Some(common_bytes) =
-            project::read_bounded_pointer_at(&gitdir_file, "commondir", &commondir_file)?
-        {
-            let mut common_target = common_bytes.as_slice();
-            while let [rest @ .., b'\n' | b'\r'] = common_target {
-                common_target = rest;
-            }
-            if !common_target.is_empty() {
-                objects_dirs.push(
-                    gitdir
-                        .join(OsStr::from_bytes(common_target))
-                        .join("objects"),
-                );
-            }
+        if let CommondirState::Path(common_dir) = read_commondir_target(&gitdir_file, &gitdir)? {
+            objects_dirs.push(common_dir.join("objects"));
         }
     } else {
         return Ok(());
@@ -509,37 +511,34 @@ fn local_model_store_findings(home: &Path, findings: &mut Vec<Finding>) {
         if !metadata.is_dir() {
             continue;
         }
-        let measured = measure_lenient(&path, &Default::default());
-        if measured.bytes == 0 && measured.unread == 0 {
-            continue;
-        }
-        let mut full_note = (*note).to_owned();
-        if let Some(lower_bound) = measured.lower_bound_note() {
-            full_note.push_str(&format!("; {lower_bound}"));
-        }
-        let error = measured.partial_read_error(&path);
-        findings.push(Finding::new(
-            *label,
-            Some(path),
-            measured.bytes,
-            &full_note,
-            1,
-            Action::Info,
-        ));
-        if let Some(error) = error {
-            findings.push(project::error_finding(
-                format!("{label}: partial size"),
-                error,
-            ));
-        }
+        push_measured_row(findings, (*label).to_owned(), &path, note, EmptyRow::Skip);
     }
+}
+
+#[derive(Clone, Copy)]
+enum EmptyRow {
+    Keep,
+    Skip,
 }
 
 /// One report-only row for `path`, measured leniently: a folder read only in
 /// part keeps its row as a disclosed lower bound and adds one error, so the
 /// run exits nonzero.
 fn push_measured(findings: &mut Vec<Finding>, label: String, path: &Path, note: &str) {
+    push_measured_row(findings, label, path, note, EmptyRow::Keep);
+}
+
+fn push_measured_row(
+    findings: &mut Vec<Finding>,
+    label: String,
+    path: &Path,
+    note: &str,
+    empty_row: EmptyRow,
+) {
     let measured = measure_lenient(path, &Default::default());
+    if matches!(empty_row, EmptyRow::Skip) && measured.bytes == 0 && measured.unread == 0 {
+        return;
+    }
     let mut note = note.to_owned();
     if let Some(lower_bound) = measured.lower_bound_note() {
         note.push_str(&format!("; {lower_bound}"));
