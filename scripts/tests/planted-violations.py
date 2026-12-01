@@ -497,8 +497,8 @@ CASES = (
         name="sink/restored-modes",
         relative_path="src/ops/mod.rs",
         # A refused removal hands back folders whose permissions it repaired.
-        before="                .filter(|(dir, _, mode)| rustix::fs::fchmod(dir, *mode).is_err())\n",
-        after="                .filter(|(_, _, _)| false)\n",
+        before="            .filter(|(dir, _, mode)| rustix::fs::fchmod(dir, *mode).is_err())\n",
+        after="            .filter(|(_, _, _)| false)\n",
         tests=("ops::tests::a_refused_removal_restores_the_permissions_it_repaired",),
         marker="PV sink/restored-modes",
     ),
@@ -970,8 +970,8 @@ CASES = (
         relative_path="src/ops/mod.rs",
         # The sink counts a removal as started before anything is removed, so
         # a refusal at the first entry leaves the target under its quarantine name.
-        before="        let mut removal_started = false;\n",
-        after="        let mut removal_started = true;\n",
+        before="        let mut cleanup = QuarantineCleanup::new();\n",
+        after="        let mut cleanup = QuarantineCleanup::Removing;\n",
         tests=("ops::tests::a_removal_refused_before_anything_is_deleted_is_restored",),
         marker="PV sink/refused-removal-restored",
     ),
@@ -2408,7 +2408,7 @@ CASES = (
     Case(
         name="process/unregister",
         relative_path="src/process.rs",
-        before="        registry.groups.remove(&group);\n",
+        before="        let _ = registry.unregister(group);\n",
         after="        let _ = group;\n",
         tests=("process::tests::a_command_is_registered_while_it_runs_and_unregistered_once_reaped",),
         marker="PV process/unregister",

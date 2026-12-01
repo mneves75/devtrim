@@ -4,7 +4,7 @@ This page lists the safety invariants behind the state machines in
 `docs/state-machines.md`. For each invariant it gives:
 
 - what it says;
-- where the code enforces it (file:line on `feat/0.19-formal`, base `06ddf0f`);
+- where the code enforces it (file:line on `overhaul/track-b-formal`);
 - how it is proven.
 
 ## Status legend
@@ -33,36 +33,36 @@ exist, both are listed.
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| P1 | No process group is signalled after its leader was reaped, so a reused id is never killed. | `poll_exit` 344-353 (reap and unregister under one lock); `kill_and_reap` 441 (kill before reap) | model-checked (formal/ProcessRegistry `NoSignalAfterReap`; `_MutantSplitReap` fails) | mutation-proven `process/unregister` |
-| P2 | On an interrupt with no spawn outliving `SPAWN_GRACE` and no second CLI signal, every child still alive at exit was killed. | `kill_and_exit` 421-431; `kill_all` 295 | model-checked (formal/ProcessRegistry `NoOrphanOnExit`; `_MutantNoSpawnCount` fails) | mutation-proven `process/interrupt-kill`, `process/hangup` |
-| P3 | No command starts after the interrupt flag is set. | `spawn_registered` 313-318; exit holds the lock (431) | model-checked (formal/ProcessRegistry `NoStartAfterInterrupt`; `_MutantNoInterruptCheck` fails) | — |
-| P4 | Every child alive at a signal exit was killed, unconditionally. | — | COUNTEREXAMPLE (formal/ProcessRegistry_LimitGraceExpires: a spawn outliving the 2 s grace; formal/ProcessRegistry_LimitCliSecondSignal: the CLI's second signal exits at 398 without `kill_all`) | documented in AGENTS.md ("a second signal exits at once") |
-| P5 | A timed-out command is killed with its whole group and reported as `TimedOut`, never `NotFound` or empty. | `output_within` 84; `kill_and_reap` 441 | mutation-proven `process/command-timeout`, `process/descendants` | — |
+| P1 | No process group is signalled after its leader was reaped, so a reused id is never killed. | `poll_exit` 424-433 (reap and `Registry::unregister` 342 under one lock); `kill_and_reap` 543 (kill before reap) | model-checked (formal/ProcessRegistry `NoSignalAfterReap`; `_MutantSplitReap` fails) | mutation-proven `process/unregister` |
+| P2 | On an interrupt with no spawn outliving `SPAWN_GRACE` and no second CLI signal, every child still alive at exit was killed. | `kill_and_exit` 504-514; `Registry::kill_all` 374 | model-checked (formal/ProcessRegistry `NoOrphanOnExit`; `_MutantNoSpawnCount` fails) | mutation-proven `process/interrupt-kill`, `process/hangup` |
+| P3 | No command starts after the interrupt flag is set. | `Registry::try_begin_spawn` 313-324 (`Interrupted \| Exited` refused); exit holds the lock (510) | model-checked (formal/ProcessRegistry `NoStartAfterInterrupt`; `_MutantNoInterruptCheck` fails) | unit-tested `registry_state_machine_enforces_phase_transitions` |
+| P4 | Every child alive at a signal exit was killed, unconditionally. | — | COUNTEREXAMPLE (formal/ProcessRegistry_LimitGraceExpires: a spawn outliving the 2 s grace; formal/ProcessRegistry_LimitCliSecondSignal: the CLI's second signal exits at 481 without `kill_all`) | documented in AGENTS.md ("a second signal exits at once") |
+| P5 | A timed-out command is killed with its whole group and reported as `TimedOut`, never `NotFound` or empty. | `output_within` 84; `kill_and_reap` 543 | mutation-proven `process/command-timeout`, `process/descendants` | — |
 | P6 | Each output stream holds at most `OUTPUT_LIMIT`. | `output_within` 84 | mutation-proven `process/output-limit` | — |
-| P7 | An interrupt exits without writing to stderr, which could block. | 428-431 | mutation-proven `process/interrupt-prompt` | — |
+| P7 | An interrupt exits without writing to stderr, which could block. | 510-514 | mutation-proven `process/interrupt-prompt` | — |
 
 ## TUI (`src/tui.rs`)
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| T1 | An apply runs only the plan approved at that keystroke, and only while it still equals the displayed selection, operation and mode. | `approve` 1470-1478; `approved_plan_matches` 1863-1867; loop 1609-1632 | model-checked (formal/PreviewApply `RemovesOnlySelected`; `_MutantNoPlanMatch` fails) | unit-tested `approval_must_match_current_plan_and_operation` |
-| T2 | A deselected finding never reaches the approved plan. | `effective_findings` 624 | mutation-proven `tui/selection-plan` | — |
-| T3 | Changing the selection or the permanent mode invalidates an earlier approval. | 1863-1867 (recomputed, never stored) | unit-tested `changing_the_selection_invalidates_an_earlier_approval`, `approval_is_invalidated_when_shred_mode_changes` | — |
-| T4 | A key with a modifier other than Shift never approves. | `handle_key` 1149 | mutation-proven `tui/modified-key-approval` | — |
-| T5 | A typed answer stops at 32 characters; a mismatch is reported on the confirmation itself. | `type_answer` 1452; 1419-1446 | mutation-proven `tui/input-limit`, `tui/confirmation-feedback` | — |
-| T6 | A scan failure stays a failure on every results route for the session. | `show_results` 892-915 | mutation-proven `review013/tui-scan-error` | — |
-| T7 | During an apply no key quits; a bare `x` asks for a stop once, and the stop acts only between attempts. | `in_background` 1680-1690; `request_stop` 762-769 | unit-tested `only_a_bare_x_during_an_apply_stops_it`, `a_stopped_apply_reports_what_was_not_attempted`; PTY `scripts/tests/tui.py` | stop semantics: J10 |
-| T8 | Keys typed before a plan is displayed never toggle permanent mode or approve. | `settle` 1725-1731 | unit-tested (PTY `scripts/tests/tui.py`, with a positive control) | — |
+| T1 | An apply runs only the plan approved at that keystroke, and only while it still equals the displayed selection, operation and mode. | `approve` 1546-1554; `approved_plan_matches` 1938-1942; loop 1685-1709 | model-checked (formal/PreviewApply `RemovesOnlySelected`; `_MutantNoPlanMatch` fails) | unit-tested `approval_must_match_current_plan_and_operation` |
+| T2 | A deselected finding never reaches the approved plan. | `effective_findings` 700 | mutation-proven `tui/selection-plan` | — |
+| T3 | Changing the selection or the permanent mode invalidates an earlier approval. | 1938-1942 (recomputed, never stored) | unit-tested `changing_the_selection_invalidates_an_earlier_approval`, `approval_is_invalidated_when_shred_mode_changes` | — |
+| T4 | A key with a modifier other than Shift never approves. | `handle_key` 1225 | mutation-proven `tui/modified-key-approval` | — |
+| T5 | A typed answer stops at 32 characters; a mismatch is reported on the confirmation itself. | `type_answer` 1528; 1495-1522 | mutation-proven `tui/input-limit`, `tui/confirmation-feedback` | — |
+| T6 | A scan failure stays a failure on every results route for the session. | `show_results` 967-990 | mutation-proven `review013/tui-scan-error` | — |
+| T7 | During an apply no key quits; a bare `x` asks for a stop once, and the stop acts only between attempts. | `BackgroundWork::Applying` 294; `in_background` 1756-1767; `request_stop` 840-857 | unit-tested `only_a_bare_x_during_an_apply_stops_it`, `a_stopped_apply_reports_what_was_not_attempted`, `background_work_enum_enforces_exclusive_states_and_transitions`; PTY `scripts/tests/tui.py` | stop semantics: J10 |
+| T8 | Keys typed before a plan is displayed never toggle permanent mode or approve. | `settle` 1800-1806 | unit-tested (PTY `scripts/tests/tui.py`, with a positive control) | — |
 
 ## Finding lifecycle (`src/app.rs`, `src/ops/mod.rs`, `src/safety.rs`)
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
 | F1 | Apply consumes only the previewed findings and never rescans after consent. | `run_op` `app.rs` 611-687 | model-checked (formal/PreviewApply `RemovesOnlyPreviewed`; `_MutantRescan` fails) | mutation-proven `eval/drift-new-target` |
-| F2 | The sink removes only the object with the preview identity, rechecked through the parent handle. | `remove_path` 780-786; `checked_removal_root` 1202 | model-checked (formal/PreviewApply; `_MutantPathOnly` fails) | mutation-proven `eval/drift-swapped-target` |
-| F3 | A Trash move removes only the previewed object. | 839-856 (last identity check, then a path-based move) | COUNTEREXAMPLE (formal/PreviewApply_LimitTrashWindow: a same-user rename between 841 and 856) | documented in SECURITY.md and at 854-855 |
-| F4 | A filesystem finding without a preview identity is refused. | `apply_verified_finding` 572-574 | unit-tested `shared_sink_refuses_finding_without_preview_identity` | — |
-| F5 | Protected targets are dropped at preview and refused at the sink. | `filter_protected_findings` 492; `validate_path_for_deletion` `safety.rs` 995 | mutation-proven `protect/built-in-preview`, `protect/home-ancestors` | — |
+| F2 | The sink removes only the object with the preview identity, rechecked through the parent handle. | `remove_path` 860-892; `checked_removal_root` 1276 | model-checked (formal/PreviewApply; `_MutantPathOnly` fails) | mutation-proven `eval/drift-swapped-target` |
+| F3 | A Trash move removes only the previewed object. | 942-962 (last identity check, then a path-based move) | COUNTEREXAMPLE (formal/PreviewApply_LimitTrashWindow: a same-user rename between 943 and 962) | documented in SECURITY.md and at 960-961 |
+| F4 | A filesystem finding without a preview identity is refused. | `apply_verified_finding` 595-597 | unit-tested `shared_sink_refuses_finding_without_preview_identity` | — |
+| F5 | Protected targets are dropped at preview and refused at the sink. | `filter_protected_findings` 515; `validate_path_for_deletion` `safety.rs` 995 | mutation-proven `protect/built-in-preview`, `protect/home-ancestors` | — |
 | F6 | Only `validate_path_for_deletion` makes a `VerifiedTarget`, and only the sink deletes. | type privacy; ast-grep `no-direct-filesystem-delete` | unit-tested (`rule-tests/no-direct-filesystem-delete-test.yml`) | — |
 | F7 | A confirmation flag never adds or widens an action; `--shred` only maps Trash to Shred. | `effective_actions` `report.rs` 621 | review-only | — |
 | F8 | A removal root on a device other than its parent's is refused in both modes. | `checked_removal_root` 1202 | mutation-proven `sink/removal-root-device` | — |
@@ -87,41 +87,57 @@ exist, both are listed.
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| Q1 | Only the approved object is deleted; a mismatch at the quarantine name restores the original name. | `verify_quarantined_target` 1519-1584 | model-checked (formal/Quarantine `DeletesOnlyApproved`; `_MutantNoVerify` fails) | unit-tested `quarantine_identity_mismatch_restores_the_original_name` |
-| Q2 | Quarantine and restore renames never replace an occupied name. | `rename_no_replace` 1118 (`RENAME_EXCL`) | model-checked (formal/Quarantine `NothingClobbered`; `_MutantPlainRename` fails) | mutation-proven `sink/rename-no-replace` |
-| Q3 | A removal refused before anything was removed puts the target back at its name. | `removal_started` 890, 1030, 1060; 1067-1098 | mutation-proven `sink/refused-removal-restored` | model: Quarantine `NoObjectVanishes` |
-| Q4 | That restore also puts back every permission it added. | 1071-1075 | mutation-proven `sink/restored-modes` | — |
-| Q5 | A restore that cannot happen keeps both names and reports the quarantine path. | `restore_quarantined_target` 1604-1631 | unit-tested `quarantine_restore_failure_preserves_both_names_and_reports_quarantine_path` | — |
-| Q6 | A file's final unlink removes the verified object. | `dir.remove_file(quarantine_name)` 1103 | COUNTEREXAMPLE (formal/Quarantine_LimitKnowsQuarantine: a same-user process that learns the random name swaps the file between 865 and 1103) | stated in the comment at 1100-1102 |
-| Q7 | Directory recursion stays bound to the verified tree. | open handle 871-904; walk 926-1064 | review-only (AGENTS.md: the walk's repeated checks are not deterministically reachable; not to be described as proven) | — |
+| Q1 | Only the approved object is deleted; a mismatch at the quarantine name restores the original name. | `verify_quarantined_target` 1593-1658 | model-checked (formal/Quarantine `DeletesOnlyApproved`; `_MutantNoVerify` fails) | unit-tested `quarantine_identity_mismatch_restores_the_original_name` |
+| Q2 | Quarantine and restore renames never replace an occupied name. | `rename_no_replace` 1192 (`NOREPLACE`) | model-checked (formal/Quarantine `NothingClobbered`; `_MutantPlainRename` fails) | mutation-proven `sink/rename-no-replace` |
+| Q3 | A removal refused before anything was removed puts the target back at its name. | `QuarantineCleanup::Preparing` 779-855; 996, 1130, 1159, 1165 | mutation-proven `sink/refused-removal-restored` | model: Quarantine `NoObjectVanishes`; unit-tested `quarantine_cleanup_state_machine_prevents_restore_after_removal` |
+| Q4 | That restore also puts back every permission it added. | `QuarantineCleanup::finish_or_restore` 812-855 | mutation-proven `sink/restored-modes` | — |
+| Q5 | A restore that cannot happen keeps both names and reports the quarantine path. | `restore_quarantined_target` 1678-1705 | unit-tested `quarantine_restore_failure_preserves_both_names_and_reports_quarantine_path` | — |
+| Q6 | A file's final unlink removes the verified object. | `dir.remove_file(quarantine_name)` 1177 | COUNTEREXAMPLE (formal/Quarantine_LimitKnowsQuarantine: a same-user process that learns the random name swaps the file between 972 and 1177) | stated in the comment at 1174-1176 |
+| Q7 | Directory recursion stays bound to the verified tree. | open handle 978-1007; walk 1009-1163 | review-only (AGENTS.md: the walk's repeated checks are not deterministically reachable; not to be described as proven) | — |
 
 ## `trash-empty --only-devtrim` matching (`src/ops/mod.rs`, `src/journal.rs`)
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| O1 | Only entries whose current incarnation devtrim moved (identity **and** entry ctime) are listed. | `trash_findings_moved_by_devtrim` 1652-1670 | model-checked (formal/TrashOwnership `PurgesOnlyOwnEntries`; `_MutantIdentityOnly` fails) | mutation-proven `trash/only-devtrim-identity`, `trash/move-provenance` |
-| O2 | A pinned entry whose ctime changed after the preview is refused at apply. | `remove_path` 787-797; `require_trash_entry` `safety.rs` 877 | model-checked (formal/TrashOwnership; `_MutantNoApplyRecheck` fails) | mutation-proven `trash/apply-entry`; reached only by tests today (see O9) |
-| O3 | The sink journals only the identity of the object the finding approved. | `apply_verified_finding` 553-557 | mutation-proven `trash/journal-approved-identity`, `trash/journal-identity` | — |
+| O1 | Only entries whose current incarnation devtrim moved (identity **and** entry ctime) are listed. | `trash_findings_moved_by_devtrim` 1726-1744 | model-checked (formal/TrashOwnership `PurgesOnlyOwnEntries`; `_MutantIdentityOnly` fails) | mutation-proven `trash/only-devtrim-identity`, `trash/move-provenance` |
+| O2 | A pinned entry whose ctime changed after the preview is refused at apply. | `remove_path` 869-879; `require_trash_entry` `safety.rs` 877 | model-checked (formal/TrashOwnership; `_MutantNoApplyRecheck` fails) | mutation-proven `trash/apply-entry`; reached only by tests today (see O9) |
+| O3 | The sink journals only the identity of the object the finding approved. | `apply_verified_finding` 576-580 | mutation-proven `trash/journal-approved-identity`, `trash/journal-identity` | — |
 | O4 | An entry ctime is recorded only on an ok result that carries an identity. | `finish_trashed` 458-473 | mutation-proven `trash/entry-time-record` | — |
 | O5 | A history that cannot be read whole (malformed, oversized, unreadable) refuses everything. | `read_complete_history` 942 | mutation-proven `trash/incomplete-history`, `review013/trash-complete-owned`, `-malformed`, `-budget` | — |
-| O6 | The held-descriptor ctime counts only for a folder or a single-link file. | 806-822 | mutation-proven `trash/single-link`, `trash/held-single-link` | — |
-| O7 | An item replaced after it was judged is never purged; each item is read once. | `trash_findings_where` 1710-1737 | mutation-proven `trash/judged-identity` | — |
-| O8 | A Trash move is refused under a folder another account could change (mode, ACL, sticky shared parent, parent identity). | `refuse_shared_trash_ancestors` 670 | mutation-proven `trash/ancestor-mode`, `trash/ancestor-acl`, `trash/parent-sticky`, `trash/parent-identity` | — |
+| O6 | The held-descriptor ctime counts only for a folder or a single-link file. | 886-902 | mutation-proven `trash/single-link`, `trash/held-single-link` | — |
+| O7 | An item replaced after it was judged is never purged; each item is read once. | `trash_findings_where` 1785-1812 | mutation-proven `trash/judged-identity` | — |
+| O8 | A Trash move is refused under a folder another account could change (mode, ACL, sticky shared parent, parent identity). | `refuse_shared_trash_ancestors` 693 | mutation-proven `trash/ancestor-mode`, `trash/ancestor-acl`, `trash/parent-sticky`, `trash/parent-identity` | — |
 | O9 | `--only-devtrim` never purges. | `app.rs` 460-470 | mutation-proven `eval/trash-only-apply` | — |
 | O10 | A purge on the narrowed list would remove only devtrim's own entries, unconditionally. | — | COUNTEREXAMPLE (formal/TrashOwnership_LimitApplyWindow: a re-trash between the recheck and the quarantine rename) | a second gap, between the move and the ctime capture, is not modelled; it is why O9 exists |
-| O11 | One refused Trash item does not block the rest. | `purge_trash` 1771-1777 | mutation-proven `trash/continue-past-refusal` | — |
+| O11 | One refused Trash item does not block the rest. | `purge_trash` 1845-1851 | mutation-proven `trash/continue-past-refusal` | — |
+
+## Local Docker `buildx` pinning (`src/ops/docker.rs`, `src/ops/mod.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| B1 | Remote `buildx` endpoints are never pruned. | `is_local_docker_host` 149; `is_local_buildx_node` 284; `write_pinned_buildx_config` 1640 | model-checked (formal/BuildxPin `NoRemotePrune`; `_MutantAllowRemote` fails) | — |
+| B2 | Concurrent apply attempts never collide on or overwrite a pin directory. | `allocate_private_docker_config` 1496 (`0700` `O_EXCL` `attempt-<pid>-<seq>`, `0600` `O_CREAT\|O_EXCL` files) | model-checked (formal/BuildxPin `NoCrossAttemptCollision`; `_MutantSharedPinDir` fails) | — |
+| B3 | Every `buildx` prune runs only against backing nodes re-verified live at apply time. | `verify_local_buildx_builder` 530-574; `Docker::apply` 1938-1944; `run_command_authority` `ops/mod.rs` 130-144 | model-checked (formal/BuildxPin `NoUnverifiedNodePrune`; `_MutantNoReverify` fails) | — |
+
+## `uv` cache lock and stop admission (`src/ops/caches.rs`, `src/safety.rs`, `src/journal.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| U1 | The `uv` cache is never moved while a `uv` process holds its shared `flock`. | `lock_uv_cache` `safety.rs` 944-993 (`NonBlockingLockExclusive`); `apply_uv_cache_finding` `ops/mod.rs` 536 | model-checked (formal/UvLockStop `NoMoveWhileUvRunning`; `_MutantNoLock` fails) | mutation-proven `caches/uv-lock` |
+| U2 | After a stop request (`x`), `<uv cache>/.lock` is never created or opened without an active admission carrying it into a journaled attempt. | `journal::admit` `journal.rs` 413 before `lock_uv_cache` (`caches.rs` 420-421); `journal::begin` 422 | model-checked (formal/UvLockStop `NoLockWithoutJournalAfterStop`; `_MutantCheckStopAfterLock` fails) | mutation-proven `journal-stop/uv-lock` |
+| U3 | A `uv` cache move in flight never overlaps with a running `uv` process. | `UvCacheLock` held across `apply_uv_cache_finding` until return (`caches.rs` 421-422) | model-checked (formal/UvLockStop `NoConcurrentMoveAndUv`; `_MutantNoLock` fails) | — |
 
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 13 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 |
+| model-checked | 19 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 |
 | mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 0 | (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
 | review-only | 2 | F7 Q7 |
 | COUNTEREXAMPLE | 4 | P4 F3 Q6 O10 |
-| **total** | **52** | |
+| **total** | **58** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new
