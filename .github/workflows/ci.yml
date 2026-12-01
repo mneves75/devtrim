@@ -30,17 +30,6 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --component rustfmt
           rustup default 1.100.0
 
-      - name: Cache Cargo crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
       - name: Install pinned Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -161,17 +150,6 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
           rustup default 1.100.0
           rustup target add aarch64-apple-darwin
-
-      - name: Cache Cargo crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
 
       - name: Install checksum-verified ShellCheck
         shell: bash
@@ -335,17 +313,6 @@ jobs:
           rustup default 1.100.0
           rustup target add aarch64-apple-darwin
 
-      - name: Cache Cargo crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
       - name: Planted violations
         if: steps.scope.outputs.rust == 'true'
         run: |
@@ -398,17 +365,6 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
           rustup default 1.100.0
           rustup target add aarch64-apple-darwin
-
-      - name: Cache Cargo crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
 
       - name: Planted violations
         if: steps.scope.outputs.rust == 'true'
@@ -463,17 +419,6 @@ jobs:
           rustup default 1.100.0
           rustup target add aarch64-apple-darwin
 
-      - name: Cache Cargo crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
       - name: Planted violations
         if: steps.scope.outputs.rust == 'true'
         run: |
@@ -526,17 +471,6 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
           rustup default 1.100.0
           rustup target add aarch64-apple-darwin
-
-      - name: Cache Cargo crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
 
       - name: Planted violations
         if: steps.scope.outputs.rust == 'true'

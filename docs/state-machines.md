@@ -314,6 +314,15 @@ pin directory on drop.
 - concurrent attempts never collide on or overwrite a pin directory (`NoCrossAttemptCollision`);
 - every prune runs only against backing nodes verified live at apply time (`NoUnverifiedNodePrune`).
 
+**Known limit**, exhibited as a counterexample:
+
+- **Same-selector container swap (`_LimitSameSelectorReplacement`).** The
+  private buildx config pins the node name and local socket (`docker.rs`
+  1628-1670), not a Docker container ID. A same-user replacement that swaps the
+  backing container under the same name and local socket between
+  `verify_local_buildx_builder` and `docker buildx prune` falls outside the
+  runtime pin.
+
 ---
 
 ## 8. `uv` cache lock and stop admission (`src/ops/caches.rs`, `src/safety.rs`, `src/journal.rs`)
@@ -322,7 +331,8 @@ pin directory on drop.
 lock creates `<cache>/.lock` before `journal::begin`, `journal::admit` decides
 stop refusal first, `lock_uv_cache` acquires a non-blocking exclusive `flock`
 blocking concurrent `uv` shared-`flock` holders, `journal::begin` consumes the
-admission token, the Trash sink moves the cache, `attempt.finish_trashed` writes
+admission token (releasing the lock without moving if opening or appending the
+journal fails), the Trash sink moves the cache, `attempt.finish_trashed` writes
 the result, and `UvCacheLock::drop` unlocks explicitly.
 
 **States of one `uv` cache attempt:** `Idle → Admitted → Locked → Begun → Moving → Moved → Resulted → Done`
@@ -332,14 +342,14 @@ the result, and `UvCacheLock::drop` unlocks explicitly.
 |---|---|---|
 | Idle → Admitted | `journal::admit` checks `refuse_if_stopped` before touching `.lock` and sets `ApplyMonitor.admitted = true` inside `Admission` | `caches.rs` 420; `journal.rs` 403-420 |
 | Admitted → Locked | `lock_uv_cache` resolves symlink-free root, opens `.lock` with `O_CREAT\|O_NOFOLLOW`, and takes `NonBlockingLockExclusive` (`WOULDBLOCK` refuses and drops `Admission`) | `caches.rs` 421; `safety.rs` 944-993 |
-| Locked → Begun | `journal::begin` swaps `admitted` to `false`; if not admitted and stopped, refuses; otherwise writes and syncs the attempt record | `ops/mod.rs` 581; `journal.rs` 422-449 |
+| Locked → Begun | `journal::begin` swaps `admitted` to `false`; if not admitted and stopped, or if opening/appending the journal fails, refuses and drops `UvCacheLock`; otherwise writes and syncs the attempt record | `ops/mod.rs` 581; `journal.rs` 422-449 |
 | Begun → Moving → Moved | `apply_uv_cache_finding` grants `uv` marker on proof of `UvCacheLock` and `remove_path` moves `.cache/uv` to Trash while exclusive `flock` is held | `caches.rs` 422; `ops/mod.rs` 536-604, 962 |
 | Moved → Resulted → Done | `finish_trashed` records the outcome; `UvCacheLock::drop` explicitly unlocks `flock` | `ops/mod.rs` 604; `safety.rs` 926-933 |
 
 **Invariants**, model-checked in `formal/UvLockStop.tla`:
 
 - `.cache/uv` is never moved while a `uv` process holds its shared `flock` (`NoMoveWhileUvRunning`);
-- after a stop request (`x`), `.lock` is never created or opened without an active admission carrying it into a journaled attempt (`NoLockWithoutJournalAfterStop`);
+- after a stop request (`x`), `.lock` is never created or opened without an active admission obtained before stop (`NoLockWithoutAdmissionAfterStop`);
 - a move in flight never overlaps with a running `uv` process (`NoConcurrentMoveAndUv`).
 
 ---
@@ -372,4 +382,4 @@ requires the result each cfg's first line declares:
 
 The script fails when any model lacks an ok cfg, a mutant or a reach control.
 
-**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-01 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 38 configurations of the 7 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.
+**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-01 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 39 configurations of the 7 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.

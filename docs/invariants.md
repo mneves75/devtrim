@@ -117,14 +117,15 @@ exist, both are listed.
 |---|---|---|---|---|
 | B1 | Remote `buildx` endpoints are never pruned. | `is_local_docker_host` 149; `is_local_buildx_node` 284; `write_pinned_buildx_config` 1640 | model-checked (formal/BuildxPin `NoRemotePrune`; `_MutantAllowRemote` fails) | — |
 | B2 | Concurrent apply attempts never collide on or overwrite a pin directory. | `allocate_private_docker_config` 1496 (`0700` `O_EXCL` `attempt-<pid>-<seq>`, `0600` `O_CREAT\|O_EXCL` files) | model-checked (formal/BuildxPin `NoCrossAttemptCollision`; `_MutantSharedPinDir` fails) | — |
-| B3 | Every `buildx` prune runs only against backing nodes re-verified live at apply time. | `verify_local_buildx_builder` 530-574; `Docker::apply` 1938-1944; `run_command_authority` `ops/mod.rs` 130-144 | model-checked (formal/BuildxPin `NoUnverifiedNodePrune`; `_MutantNoReverify` fails) | — |
+| B3 | Every `buildx` prune runs only against backing nodes re-verified live at apply time, assuming no same-user container swap under the pinned name and socket after verification. | `verify_local_buildx_builder` 530-574; `Docker::apply` 1938-1944; `run_command_authority` `ops/mod.rs` 130-144 | model-checked (formal/BuildxPin `NoUnverifiedNodePrune`; `_MutantNoReverify` fails) | — |
+| B4 | Every `buildx` prune hits only the exact container ID verified at apply, unconditionally. | `write_pinned_buildx_config` 1640 (pins node name and local socket only) | COUNTEREXAMPLE (formal/BuildxPin_LimitSameSelectorReplacement: same-user container replacement reusing the pinned node name and local socket between verification and prune) | documented in `docs/state-machines.md` |
 
 ## `uv` cache lock and stop admission (`src/ops/caches.rs`, `src/safety.rs`, `src/journal.rs`)
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
 | U1 | The `uv` cache is never moved while a `uv` process holds its shared `flock`. | `lock_uv_cache` `safety.rs` 944-993 (`NonBlockingLockExclusive`); `apply_uv_cache_finding` `ops/mod.rs` 536 | model-checked (formal/UvLockStop `NoMoveWhileUvRunning`; `_MutantNoLock` fails) | mutation-proven `caches/uv-lock` |
-| U2 | After a stop request (`x`), `<uv cache>/.lock` is never created or opened without an active admission carrying it into a journaled attempt. | `journal::admit` `journal.rs` 413 before `lock_uv_cache` (`caches.rs` 420-421); `journal::begin` 422 | model-checked (formal/UvLockStop `NoLockWithoutJournalAfterStop`; `_MutantCheckStopAfterLock` fails) | mutation-proven `journal-stop/uv-lock` |
+| U2 | After a stop request (`x`), `<uv cache>/.lock` is never created or opened without an active admission obtained before stop (`journal::admit`). | `journal::admit` `journal.rs` 413 before `lock_uv_cache` (`caches.rs` 420-421); `journal::begin` 422 | model-checked (formal/UvLockStop `NoLockWithoutAdmissionAfterStop`; `_MutantCheckStopAfterLock` fails) | mutation-proven `journal-stop/uv-lock` |
 | U3 | A `uv` cache move in flight never overlaps with a running `uv` process. | `UvCacheLock` held across `apply_uv_cache_finding` until return (`caches.rs` 421-422) | model-checked (formal/UvLockStop `NoConcurrentMoveAndUv`; `_MutantNoLock` fails) | — |
 
 ## Counts by primary status
@@ -136,8 +137,8 @@ exist, both are listed.
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
 | review-only | 1 | Q7 |
-| COUNTEREXAMPLE | 4 | P4 F3 Q6 O10 |
-| **total** | **58** | |
+| COUNTEREXAMPLE | 5 | P4 F3 Q6 O10 B4 |
+| **total** | **59** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

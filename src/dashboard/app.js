@@ -222,7 +222,7 @@ info(current);
 };
 foldersEl.addEventListener("click",event=>{const button=event.target.closest("button.folder-row");const node=button&&rowNodes.get(button);if(node)navigate(node)});
 backEl.addEventListener("click",()=>{const parent=parents.get(current);if(parent)navigate(parent)});
-searchEl.addEventListener("input",()=>{limit=100;cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(renderList)});
+searchEl.addEventListener("input",()=>{++searchSeq;limit=100;cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(renderList)});
 sortEl.addEventListener("change",renderList);
 moreEl.addEventListener("click",()=>{limit+=100;renderList()});
 const recommendations=byId("recommendations");

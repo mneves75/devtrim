@@ -105,6 +105,16 @@ JournalBegin ==
             /\ UNCHANGED devtrimLocked
     /\ UNCHANGED <<stopRequested, uvHolders, cacheInTrash, lockAfterStop, movedWhileUv>>
 
+\* journal::begin fails while opening or appending the journal; UvCacheLock drops
+\* without moving the cache or recording an attempt.
+JournalBeginFail ==
+    /\ pc = "locked"
+    /\ admitted' = FALSE
+    /\ devtrimLocked' = FALSE
+    /\ pc' = "refused"
+    /\ UNCHANGED <<stopRequested, uvHolders, cacheInTrash, attemptWritten,
+                   lockAfterStop, movedWhileUv>>
+
 \* Trash move begins and completes while UvCacheLock is held.
 StartMove ==
     /\ pc = "begun"
@@ -138,7 +148,7 @@ UnlockUv ==
 
 Next ==
     \/ UserStop \/ UvAcquireShared \/ UvReleaseShared
-    \/ Admit \/ LockUv \/ JournalBegin \/ StartMove \/ FinishMove
+    \/ Admit \/ LockUv \/ JournalBegin \/ JournalBeginFail \/ StartMove \/ FinishMove
     \/ JournalResult \/ UnlockUv
 
 Spec == Init /\ [][Next]_vars
@@ -154,8 +164,8 @@ TypeOK ==
 NoMoveWhileUvRunning == ~movedWhileUv
 
 (* After a stop request, `.lock` is never created/opened without an active  *)
-(* admission carrying it into a journaled attempt.                          *)
-NoLockWithoutJournalAfterStop == ~lockAfterStop
+(* admission obtained before stop (`journal::admit`).                       *)
+NoLockWithoutAdmissionAfterStop == ~lockAfterStop
 
 (* A move in flight never overlaps with a running uv process.               *)
 NoConcurrentMoveAndUv == (pc = "moving") => (uvHolders = 0)

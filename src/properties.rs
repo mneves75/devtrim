@@ -471,23 +471,44 @@ const KNOWN_VOLUME_UNITS: &[&str] = &[
     "", "b", "k", "kib", "kb", "m", "mib", "mb", "g", "gib", "gb", "t", "tib", "tb",
 ];
 
-const PROTECT_WORDS: &[&str] = &["Café", "Naïve", "Résumé", "Project", "Alpha"];
+const PROTECT_WORDS: &[&str] = &[
+    "Café", "Naïve", "Résumé", "Project", "Alpha", "Src", "Key", "Strasse",
+];
 
-fn toggle_ascii_case(text: &str, mask: u64) -> String {
-    text.chars()
-        .enumerate()
-        .map(|(index, character)| {
-            if character.is_ascii_alphabetic() && ((mask >> (index % 64)) & 1) == 1 {
-                if character.is_ascii_lowercase() {
-                    character.to_ascii_uppercase()
-                } else {
-                    character.to_ascii_lowercase()
+fn toggle_protect_case(text: &str, mask: u64) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        let bit = ((mask >> (index % 64)) & 1) == 1;
+        if bit && index + 1 < chars.len() && chars[index] == 's' && chars[index + 1] == 's' {
+            out.push('\u{00df}');
+            index += 2;
+            continue;
+        }
+        let character = chars[index];
+        if bit {
+            match character {
+                's' | 'S' => out.push('\u{017f}'),
+                'k' | 'K' => out.push('\u{212a}'),
+                other if other.is_lowercase() => {
+                    for upper in other.to_uppercase() {
+                        out.push(upper);
+                    }
                 }
-            } else {
-                character
+                other if other.is_uppercase() => {
+                    for lower in other.to_lowercase() {
+                        out.push(lower);
+                    }
+                }
+                other => out.push(other),
             }
-        })
-        .collect()
+        } else {
+            out.push(character);
+        }
+        index += 1;
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -1339,7 +1360,7 @@ proptest! {
             .iter()
             .enumerate()
             .map(|(index, word)| {
-                let cased = toggle_ascii_case(word, case_mask.rotate_left(index as u32));
+                let cased = toggle_protect_case(word, case_mask.rotate_left(index as u32));
                 if use_nfd_in_protect {
                     cased.nfc().collect::<String>()
                 } else {

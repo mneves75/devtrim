@@ -534,25 +534,15 @@ IFS= read -r -d '' workflow_rules <<'RUBY' || true
     shards.each { |job_name, k, _| errors << "CI shard #{k}/#{n} must run in job planted-#{k}, not #{job_name}" unless job_name == "planted-#{k}" }
     want_jobs = ["checks", "verify"] + (1..n).map { |k| "planted-#{k}" }
     errors << "CI jobs must be exactly #{want_jobs.join(", ")}; found #{ci_jobs.keys.join(", ")}" unless ci_jobs.keys.sort == want_jobs.sort
-    # Every shard job is the same job: verify's checkout, scope step, toolchain, and
-    # checksum-verified Cargo crate cache, then the fetch its offline builds need and its
-    # one shard, under the scope rule alone.
-    want_cache = {
-      "name" => "Cache Cargo crates",
-      "uses" => "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
-      "with" => {
-        "path" => "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n",
-        "key" => "${{ runner.os }}-cargo-${{ hashFiles(\x27Cargo.lock\x27) }}",
-        "restore-keys" => "${{ runner.os }}-cargo-\n",
-      },
-    }
-    prep = steps.first(4)
-    unless prep.size == 4 && prep[1]["id"] == "scope" && prep[2]["name"] == "Install pinned Rust" && prep[3] == want_cache
-      errors << "CI verify job must open with its checkout, the scope step, Install pinned Rust, and the pinned Cargo crate cache"
+    # Every shard job is the same job: verify's checkout, scope step and toolchain, then
+    # the fetch its offline builds need and its one shard, under the scope rule alone.
+    prep = steps.first(3)
+    unless prep.size == 3 && prep[1]["id"] == "scope" && prep[2]["name"] == "Install pinned Rust"
+      errors << "CI verify job must open with its checkout, the scope step and Install pinned Rust"
     end
     ci_jobs.each do |job_name, job|
-      (job["steps"] || []).select { |s| s["uses"].to_s.match?(%r{\Aactions/cache(/|@)}i) }.each do |s|
-        errors << "CI job #{job_name} cache step differs from the pinned Cargo crate cache" unless s == want_cache
+      (job["steps"] || []).each do |s|
+        errors << "CI job #{job_name} must not use actions/cache" if s["uses"].to_s.match?(%r{\Aactions/cache(/|@)}i)
       end
     end
     (1..n).each do |k|
@@ -751,10 +741,8 @@ plant_workflow ci 'CI verify checkout must come first and fetch full history for
   'j = t.index("fetch-depth: 0", t.index("  verify:\n")); t[j, 14] = "fetch-depth: 1"'
 plant_workflow ci 'CI job verify must run on macos-15' \
   't.sub!("  verify:\n    runs-on: macos-15\n", "  verify:\n    runs-on: macos-26\n")'
-plant_workflow ci 'CI job planted-2 cache step differs from the pinned Cargo crate cache' \
-  'j = t.index("~/.cargo/git/db", t.index("  planted-2:\n")); t[j, 15] = "target/"'
-plant_workflow ci 'CI verify job must open with its checkout, the scope step, Install pinned Rust, and the pinned Cargo crate cache' \
-  'j = t.index("~/.cargo/git/db", t.index("  verify:\n")); t[j, 15] = "target/"'
+plant_workflow ci 'CI job verify must not use actions/cache' \
+  't.sub!("      - name: Install checksum-verified ShellCheck\n", "      - name: Cache\n        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n      - name: Install checksum-verified ShellCheck\n")'
 plant_workflow release 'release must run planted violations unsharded, as exactly python3 scripts/tests/planted-violations.py' \
   't.sub!("          python3 scripts/tests/planted-violations.py\n", "          python3 scripts/tests/planted-violations.py --shard 1/4\n")'
 plant_workflow release 'release job gate must not use actions/cache' \

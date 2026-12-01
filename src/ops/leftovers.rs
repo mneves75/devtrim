@@ -137,8 +137,8 @@ impl Op for Leftovers {
                 for supergoal in &scanned.supergoal_dirs {
                     collect_supergoal_findings(supergoal, &mut unread, &mut findings);
                 }
-                for nm_dir in &scanned.depth0_node_modules_dirs {
-                    walk_supergoal_dirs(nm_dir, 1, &mut unread, &mut findings);
+                for pruned_dir in &scanned.depth0_pruned_dirs {
+                    walk_supergoal_dirs(pruned_dir, 1, false, &mut unread, &mut findings);
                 }
             } else {
                 for result in std::fs::read_dir(root)
@@ -164,7 +164,7 @@ impl Op for Leftovers {
                         );
                     }
                 }
-                walk_supergoal_dirs(root, 2, &mut unread, &mut findings);
+                walk_supergoal_dirs(root, 2, true, &mut unread, &mut findings);
             }
         }
         local_model_store_findings(&ctx.home, &mut findings);
@@ -216,12 +216,14 @@ fn collect_supergoal_findings(
 fn walk_supergoal_dirs(
     root: &Path,
     max_depth: usize,
+    follow_root_links: bool,
     unread: &mut Vec<project::UnreadFolder>,
     findings: &mut Vec<Finding>,
 ) {
     for entry in walkdir::WalkDir::new(root)
         .max_depth(max_depth)
         .follow_links(false)
+        .follow_root_links(follow_root_links)
         .into_iter()
     {
         // A folder the walk cannot read is named once, beside the
@@ -801,6 +803,59 @@ mod tests {
         assert_eq!(
             reported, expected,
             "only real .supergoal children and valid in-scope gitdirs may be reported: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn supplemental_walk_never_follows_symlinked_child_and_reports_unreadable_direct_git() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let fixture = crate::ops::TestFixture::new("devtrim-leftovers-supplemental-edges");
+        let home = fixture.path().to_path_buf();
+        let root = home.join("dev");
+        let outside = home.join("outside-secret");
+        let outside_evidence = outside.join(".supergoal/evidence");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside_evidence).unwrap();
+        std::fs::write(outside_evidence.join("leak.txt"), "secret").unwrap();
+
+        // If a discovered child turns into a symlink before the supplemental
+        // walk runs, `follow_root_links(false)` must never traverse outside.
+        let link = root.join("node_modules");
+        symlink(&outside, &link).unwrap();
+        let mut unread = Vec::new();
+        let mut findings = Vec::new();
+        walk_supergoal_dirs(&link, 1, false, &mut unread, &mut findings);
+        assert!(
+            findings.is_empty(),
+            "symlinked supplemental child must not be traversed outside root: {findings:?}"
+        );
+        std::fs::remove_file(&link).unwrap();
+
+        // An unreadable direct `.git` directory under a project root must still
+        // surface as a named `leftovers` unread-folder finding even when reusing
+        // the bulk `ProjectRootScan`.
+        let direct_git = root.join(".git");
+        std::fs::create_dir_all(&direct_git).unwrap();
+        std::fs::set_permissions(&direct_git, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let ctx = Ctx {
+            roots: vec![root.clone()],
+            roots_origin: crate::safety::RootsOrigin::Flag,
+            ..Ctx::for_test(home)
+        };
+        let findings = Leftovers.scan(&ctx, &Default::default()).unwrap();
+        std::fs::set_permissions(&direct_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let has_unread_git = findings.iter().any(|finding| {
+            matches!(finding.action, Action::Info)
+                && finding.scan_error().is_some()
+                && finding.label.contains("leftovers")
+                && finding.note.contains(".git")
+        });
+        assert!(
+            has_unread_git,
+            "unreadable direct .git must be named as an unread leftovers folder: {findings:?}"
         );
     }
 }

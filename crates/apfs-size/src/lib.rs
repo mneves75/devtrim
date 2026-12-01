@@ -344,6 +344,9 @@ const VREG: u32 = 1;
 const VDIR: u32 = 2;
 const UF_COMPRESSED: u32 = 0x0000_0020;
 const SF_FIRMLINK: u32 = 0x0080_0000;
+/// `SF_DATALESS` in `<sys/stat.h>`: File Provider / dataless placeholder whose
+/// children may not yet be enumerated.
+const SF_DATALESS: u32 = 0x4000_0000;
 
 const COMMON: u32 = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
 const FILE: u32 = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE;
@@ -923,12 +926,15 @@ fn parse_bulk_batch_with_layout<E>(
                             == (USERACCESS_R_OK | USERACCESS_X_OK)
                     })
             });
-            let not_firmlink = spec.flags_offset.is_some_and(|offset| {
+            let not_firmlink_or_dataless = spec.flags_offset.is_some_and(|offset| {
                 common & ATTR_CMN_FLAGS != 0
-                    && u32_at(record, offset).is_some_and(|flags| flags & SF_FIRMLINK == 0)
+                    && u32_at(record, offset)
+                        .is_some_and(|flags| flags & (SF_FIRMLINK | SF_DATALESS) == 0)
             });
-            let skippable =
-                entry_count == Some(0) && readable_searchable && !mountpoint && not_firmlink;
+            let skippable = entry_count == Some(0)
+                && readable_searchable
+                && !mountpoint
+                && not_firmlink_or_dataless;
             (entry_count, skippable)
         } else {
             (None, false)
@@ -2256,33 +2262,39 @@ mod tests {
             Err(BulkError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied
         ));
 
-        // Synthetic VDIR with SF_FIRMLINK must never set can_skip_empty.
-        let spec = BulkLayout::Names.spec();
-        let dir_end = spec.common_end + DIR_ATTRS_LEN;
-        let name = b"firm\0";
-        let mut record = vec![0u8; dir_end + name.len()];
-        let total = record.len() as u32;
-        record[0..4].copy_from_slice(&total.to_ne_bytes());
-        record[RETURNED_COMMON..RETURNED_COMMON + 4]
-            .copy_from_slice(&(ATTR_CMN_RETURNED_ATTRS | BULK_COMMON_NAMES).to_ne_bytes());
-        record[RETURNED_DIR..RETURNED_DIR + 4]
-            .copy_from_slice(&(ATTR_DIR_ENTRYCOUNT | ATTR_DIR_MOUNTSTATUS).to_ne_bytes());
-        let name_offset = (dir_end - BULK_NAME_REF) as i32;
-        record[BULK_NAME_REF..BULK_NAME_REF + 4].copy_from_slice(&name_offset.to_ne_bytes());
-        record[BULK_NAME_REF + 4..BULK_NAME_REF + 8]
-            .copy_from_slice(&(name.len() as u32).to_ne_bytes());
-        record[BULK_OBJTYPE..BULK_OBJTYPE + 4].copy_from_slice(&VDIR.to_ne_bytes());
-        record[spec.flags_offset.unwrap()..spec.flags_offset.unwrap() + 4]
-            .copy_from_slice(&SF_FIRMLINK.to_ne_bytes());
-        record[spec.useraccess_offset.unwrap()..spec.useraccess_offset.unwrap() + 4]
-            .copy_from_slice(&(USERACCESS_R_OK | USERACCESS_X_OK).to_ne_bytes());
-        record[dir_end..].copy_from_slice(name);
-        let mut firm_skip = None;
-        parse_bulk_batch_with_layout(&record, 1, BulkLayout::Names, &mut |entry| {
-            firm_skip = Some((entry.dir_entry_count, entry.can_skip_empty));
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .unwrap();
-        assert_eq!(firm_skip, (Some((Some(0), false))));
+        // Synthetic VDIR with SF_FIRMLINK or SF_DATALESS must never set can_skip_empty.
+        for special_flag in [SF_FIRMLINK, SF_DATALESS] {
+            let spec = BulkLayout::Names.spec();
+            let dir_end = spec.common_end + DIR_ATTRS_LEN;
+            let name = b"firm\0";
+            let mut record = vec![0u8; dir_end + name.len()];
+            let total = record.len() as u32;
+            record[0..4].copy_from_slice(&total.to_ne_bytes());
+            record[RETURNED_COMMON..RETURNED_COMMON + 4]
+                .copy_from_slice(&(ATTR_CMN_RETURNED_ATTRS | BULK_COMMON_NAMES).to_ne_bytes());
+            record[RETURNED_DIR..RETURNED_DIR + 4]
+                .copy_from_slice(&(ATTR_DIR_ENTRYCOUNT | ATTR_DIR_MOUNTSTATUS).to_ne_bytes());
+            let name_offset = (dir_end - BULK_NAME_REF) as i32;
+            record[BULK_NAME_REF..BULK_NAME_REF + 4].copy_from_slice(&name_offset.to_ne_bytes());
+            record[BULK_NAME_REF + 4..BULK_NAME_REF + 8]
+                .copy_from_slice(&(name.len() as u32).to_ne_bytes());
+            record[BULK_OBJTYPE..BULK_OBJTYPE + 4].copy_from_slice(&VDIR.to_ne_bytes());
+            record[spec.flags_offset.unwrap()..spec.flags_offset.unwrap() + 4]
+                .copy_from_slice(&special_flag.to_ne_bytes());
+            record[spec.useraccess_offset.unwrap()..spec.useraccess_offset.unwrap() + 4]
+                .copy_from_slice(&(USERACCESS_R_OK | USERACCESS_X_OK).to_ne_bytes());
+            record[dir_end..].copy_from_slice(name);
+            let mut flag_skip = None;
+            parse_bulk_batch_with_layout(&record, 1, BulkLayout::Names, &mut |entry| {
+                flag_skip = Some((entry.dir_entry_count, entry.can_skip_empty));
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .unwrap();
+            assert_eq!(
+                flag_skip,
+                Some((Some(0), false)),
+                "flag {special_flag:#x} must disable empty-dir skip"
+            );
+        }
     }
 }

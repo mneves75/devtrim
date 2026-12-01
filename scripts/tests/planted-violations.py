@@ -389,6 +389,16 @@ CASES = (
         marker="PV protect/home-ancestors",
     ),
     Case(
+        name="protect/unicode-casefold",
+        relative_path="src/safety.rs",
+        # Reverts protect matching to pre-0.20 NFC + ASCII-only comparison,
+        # which misses CafÉ/CafE\u{301} and APFS full-casefold equivalents.
+        before="        (Some(actual), Some(expected)) => {\n            fold_protect_component(actual) == fold_protect_component(expected)\n        }\n",
+        after="        (Some(actual), Some(expected)) => {\n            use unicode_normalization::UnicodeNormalization;\n            let actual: String = actual.nfc().collect();\n            let expected: String = expected.nfc().collect();\n            actual.as_bytes().eq_ignore_ascii_case(expected.as_bytes())\n        }\n",
+        tests=("safety::tests::configured_protect_matches_across_unicode_normalization_forms",),
+        marker="PV protect/unicode-casefold",
+    ),
+    Case(
         name="journal/bounded-error",
         relative_path="src/journal.rs",
         # A result record keeps the whole failure message again, so a long

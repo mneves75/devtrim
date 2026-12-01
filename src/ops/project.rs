@@ -32,7 +32,7 @@ pub(crate) struct ProjectRootScan {
     pub(crate) repo_unread: Vec<UnreadFolder>,
     pub(crate) agent_scratch_dirs: Vec<PathBuf>,
     pub(crate) supergoal_dirs: Vec<PathBuf>,
-    pub(crate) depth0_node_modules_dirs: Vec<PathBuf>,
+    pub(crate) depth0_pruned_dirs: Vec<PathBuf>,
     pub(crate) leftover_unread: Vec<UnreadFolder>,
     pub(crate) leftovers_covered: bool,
     pub(super) artifacts_stopped: bool,
@@ -48,8 +48,7 @@ impl ProjectRootScan {
         self.repo_unread.extend(other.repo_unread);
         self.agent_scratch_dirs.extend(other.agent_scratch_dirs);
         self.supergoal_dirs.extend(other.supergoal_dirs);
-        self.depth0_node_modules_dirs
-            .extend(other.depth0_node_modules_dirs);
+        self.depth0_pruned_dirs.extend(other.depth0_pruned_dirs);
         self.leftover_unread.extend(other.leftover_unread);
     }
 
@@ -67,7 +66,7 @@ impl ProjectRootScan {
             .dedup_by(|left, right| left.path == right.path);
         self.agent_scratch_dirs.sort();
         self.supergoal_dirs.sort();
-        self.depth0_node_modules_dirs.sort();
+        self.depth0_pruned_dirs.sort();
         self.leftover_unread
             .sort_by(|left, right| left.path.cmp(&right.path));
         self.leftover_unread

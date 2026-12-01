@@ -1240,13 +1240,35 @@ fn path_is_or_under_protect_entry(path: &Path, entry: &Path) -> bool {
     true
 }
 
-fn protect_component_matches(actual: &std::ffi::OsStr, expected: &std::ffi::OsStr) -> bool {
+fn fold_protect_component(input: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
+    let mut folded = String::with_capacity(input.len());
+    for ch in input.nfd() {
+        match ch {
+            '\u{00df}' | '\u{1e9e}' => folded.push_str("ss"),
+            '\u{017f}' => folded.push('s'),
+            '\u{212a}' => folded.push('k'),
+            '\u{03c2}' => folded.push('\u{03c3}'),
+            '\u{fb00}' => folded.push_str("ff"),
+            '\u{fb01}' => folded.push_str("fi"),
+            '\u{fb02}' => folded.push_str("fl"),
+            '\u{fb03}' => folded.push_str("ffi"),
+            '\u{fb04}' => folded.push_str("ffl"),
+            '\u{fb05}' | '\u{fb06}' => folded.push_str("st"),
+            other => {
+                for lower in other.to_lowercase() {
+                    folded.push(lower);
+                }
+            }
+        }
+    }
+    folded.nfc().collect()
+}
+
+fn protect_component_matches(actual: &std::ffi::OsStr, expected: &std::ffi::OsStr) -> bool {
     match (actual.to_str(), expected.to_str()) {
         (Some(actual), Some(expected)) => {
-            let actual: String = actual.nfc().collect();
-            let expected: String = expected.nfc().collect();
-            actual.as_bytes().eq_ignore_ascii_case(expected.as_bytes())
+            fold_protect_component(actual) == fold_protect_component(expected)
         }
         _ => actual
             .as_encoded_bytes()
@@ -2550,9 +2572,9 @@ fn walk_stats_bulk<S>(
             }
             match entry.kind {
                 apfs_size::EntryKind::Directory => {
-                    if !(entry.can_skip_empty && entry.dev == directory_dev) {
-                        pending.push((directory.join(entry.name), entry.dev, depth + 1));
-                    }
+                    // Fail-closed measurement always enumerates every child
+                    // directory rather than relying on bulk `can_skip_empty`.
+                    pending.push((directory.join(entry.name), entry.dev, depth + 1));
                 }
                 apfs_size::EntryKind::File => {
                     if need_modtime {
@@ -4254,12 +4276,44 @@ mod tests {
             std::ffi::OsStr::new(nfc),
             std::ffi::OsStr::new(nfd)
         ));
-        // ASCII letters stay case-insensitive; non-ASCII case folding is out of
-        // scope, matching the ASCII-only folding of the protected-path denylist.
+        // Full Unicode and APFS case folding must match across NFC and NFD so
+        // `CafÉ`, `CafE\u{301}`, `ſ`, `K`, and `Straße` never bypass protect.
         assert!(protect_component_matches(
             std::ffi::OsStr::new("CAFe\u{301}"),
             std::ffi::OsStr::new(nfc)
         ));
+        assert!(
+            protect_component_matches(std::ffi::OsStr::new("Caf\u{c9}"), std::ffi::OsStr::new(nfc)),
+            "PV protect/unicode-casefold: accented uppercase NFC failed to match lowercase NFC"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("CafE\u{301}"),
+                std::ffi::OsStr::new(nfc)
+            ),
+            "PV protect/unicode-casefold: accented uppercase NFD failed to match lowercase NFC"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("\u{017f}rc"),
+                std::ffi::OsStr::new("src")
+            ),
+            "PV protect/unicode-casefold: APFS long-s failed to match ASCII s"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("\u{212a}ey"),
+                std::ffi::OsStr::new("key")
+            ),
+            "PV protect/unicode-casefold: Kelvin sign failed to match ASCII k"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("Stra\u{00df}e"),
+                std::ffi::OsStr::new("STRASSE")
+            ),
+            "PV protect/unicode-casefold: eszett failed to match SS"
+        );
         assert!(!protect_component_matches(
             std::ffi::OsStr::new("cafes"),
             std::ffi::OsStr::new(nfc)

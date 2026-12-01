@@ -620,19 +620,18 @@ fn authored_entry_under(path: &Path) -> Result<Option<Authored>> {
     if !metadata.file_type().is_dir() {
         return Ok(None);
     }
-    use std::os::unix::fs::MetadataExt as _;
-    match authored_entry_under_bulk(path, metadata.dev())? {
+    match authored_entry_under_bulk(path)? {
         BulkAuthored::Found(authored) => Ok(Some(authored)),
         BulkAuthored::Clean => Ok(None),
         BulkAuthored::Unsupported => authored_entry_under_walkdir(path),
     }
 }
 
-fn authored_entry_under_bulk(path: &Path, root_dev: u64) -> Result<BulkAuthored> {
+fn authored_entry_under_bulk(path: &Path) -> Result<BulkAuthored> {
     let mut buffer = apfs_size::BulkBuffer::new();
-    let mut pending = vec![(path.to_path_buf(), 1usize, root_dev)];
+    let mut pending = vec![(path.to_path_buf(), 1usize)];
     let mut subdirs = Vec::new();
-    while let Some((directory, depth, directory_dev)) = pending.pop() {
+    while let Some((directory, depth)) = pending.pop() {
         subdirs.clear();
         let mut found = None;
         match apfs_size::visit_dir_names(&directory, &mut buffer, |entry| {
@@ -649,10 +648,11 @@ fn authored_entry_under_bulk(path: &Path, root_dev: u64) -> Result<BulkAuthored>
                 found = Some(authored);
                 return;
             }
-            if entry.kind == apfs_size::EntryKind::Directory
-                && !(entry.can_skip_empty && entry.dev == directory_dev)
-            {
-                subdirs.push((entry.name.to_os_string(), entry.dev));
+            // Authored-file inspection is a fail-closed deletion veto: always
+            // enumerate child directories without skipping empty ones so MAC or
+            // enumeration-time read failures still refuse the target.
+            if entry.kind == apfs_size::EntryKind::Directory {
+                subdirs.push(entry.name.to_os_string());
             }
         }) {
             Ok(()) => {}
@@ -667,8 +667,8 @@ fn authored_entry_under_bulk(path: &Path, root_dev: u64) -> Result<BulkAuthored>
         if let Some(authored) = found {
             return Ok(BulkAuthored::Found(authored));
         }
-        for (child, child_dev) in subdirs.drain(..) {
-            pending.push((directory.join(child), depth + 1, child_dev));
+        for child in subdirs.drain(..) {
+            pending.push((directory.join(child), depth + 1));
         }
     }
     Ok(BulkAuthored::Clean)

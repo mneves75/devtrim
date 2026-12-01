@@ -806,7 +806,7 @@ mod tests {
         // each `kill` takes seconds to start, and the `sleep` outlives it.
         let started = Instant::now();
         let mut gone = false;
-        while started.elapsed() < Duration::from_secs(10) {
+        while started.elapsed() < Duration::from_secs(15) {
             if !alive(&descendant) {
                 gone = true;
                 break;
@@ -995,7 +995,7 @@ mod tests {
 
         let started = Instant::now();
         let mut gone = false;
-        while started.elapsed() < Duration::from_secs(10) {
+        while started.elapsed() < Duration::from_secs(15) {
             if !alive(&descendant) {
                 gone = true;
                 break;
