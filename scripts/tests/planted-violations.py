@@ -2379,6 +2379,17 @@ CASES = (
         tests=("process::tests::a_timed_out_command_takes_its_descendants_with_it",),
         marker="PV process/descendants",
     ),
+    # The interrupt must exit without waiting on anything outside devtrim: a
+    # message written to a full, unread stderr stalled it while the run went on.
+    Case(
+        name="process/interrupt-prompt",
+        relative_path="src/process.rs",
+        before="    registry.kill_all();\n    // The lock stays held",
+        after="    registry.kill_all();\n    io::Write::write_all(&mut io::stderr(), b\"interrupted\\n\").ok();\n    // The lock stays held",
+        tests=("an_interrupt_with_a_full_unread_stderr_still_exits_promptly_and_stops_deleting",),
+        marker="PV process/interrupt-prompt",
+        target="cli",
+    ),
     # An interrupted devtrim must kill every command it started, and must
     # never signal a group whose leader was already reaped.
     Case(
@@ -2392,17 +2403,6 @@ CASES = (
             "an_interrupted_apply_kills_the_prune_and_leaves_an_interrupted_journal_entry",
         ),
         marker="PV process/interrupt-kill",
-        target="cli",
-    ),
-    # The interrupt must exit without waiting on anything outside devtrim: a
-    # message written to a full, unread stderr stalled it while the run went on.
-    Case(
-        name="process/interrupt-prompt",
-        relative_path="src/process.rs",
-        before="    registry.kill_all();\n    // The lock stays held",
-        after="    registry.kill_all();\n    io::Write::write_all(&mut io::stderr(), b\"interrupted\\n\").ok();\n    // The lock stays held",
-        tests=("an_interrupt_with_a_full_unread_stderr_still_exits_promptly_and_stops_deleting",),
-        marker="PV process/interrupt-prompt",
         target="cli",
     ),
     Case(
@@ -2660,16 +2660,15 @@ CASES = (
         tests=("ops::project::tests::hardened_git_removes_every_git_local_env_var",),
         marker="PV git/local-env-vars",
     ),
-    # A second CLI stop signal that skips the non-blocking registered-group
-    # kill leaves already-registered commands alive when arriving during
-    # SPAWN_GRACE.
+    # Reading `commondir` through `metadata` instead of `symlink_metadata`
+    # accepts a symlinked `commondir` target in `worktrees`.
     Case(
-        name="process/second-signal-kill",
-        relative_path="src/process.rs",
-        before="    registry.kill_all();\n    Some(registry)\n",
-        after="    Some(registry)\n",
-        tests=("process::tests::second_signal_try_kill_kills_registered_groups_and_never_blocks_when_locked",),
-        marker="PV process/second-signal-kill",
+        name="worktrees/commondir-symlink",
+        relative_path="src/worktrees.rs",
+        before="    if symlink_dir_identity(&resolved_common) != Some(parent_identity) {\n",
+        after="    if identity(&resolved_common) != Some(parent_identity) {\n",
+        tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
+        marker="PV worktrees/commondir-symlink",
     ),
     # Accepting a trailing slash, `/.` or `/..` on `gitdir:` lets POSIX
     # `open(..., O_NOFOLLOW)` traverse a symlinked worktree gitdir, or opens the
@@ -2682,15 +2681,16 @@ CASES = (
         tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
         marker="PV worktrees/gitdir-trailing-slash",
     ),
-    # Reading `commondir` through `metadata` instead of `symlink_metadata`
-    # accepts a symlinked `commondir` target in `worktrees`.
+    # A second CLI stop signal that skips the non-blocking registered-group
+    # kill leaves already-registered commands alive when arriving during
+    # SPAWN_GRACE.
     Case(
-        name="worktrees/commondir-symlink",
-        relative_path="src/worktrees.rs",
-        before="    if symlink_dir_identity(&resolved_common) != Some(parent_identity) {\n",
-        after="    if identity(&resolved_common) != Some(parent_identity) {\n",
-        tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
-        marker="PV worktrees/commondir-symlink",
+        name="process/second-signal-kill",
+        relative_path="src/process.rs",
+        before="    registry.kill_all();\n    Some(registry)\n",
+        after="    Some(registry)\n",
+        tests=("process::tests::second_signal_try_kill_kills_registered_groups_and_never_blocks_when_locked",),
+        marker="PV process/second-signal-kill",
     ),
     # Accepting a non-normal `..` path in `authorize_xcode_target` lets
     # `DerivedData/<pkg>/..` resolve to the DerivedData root itself.
@@ -2966,12 +2966,24 @@ class Supervisor:
         self.children: set[subprocess.Popen] = set()
         self.threads: list[threading.Thread] = []
 
-    def run(self, command: list[str], cwd: Path, env_target: Path, timeout: int):
+    def run(
+        self,
+        command: list[str],
+        cwd: Path,
+        env_target: Path,
+        timeout: int,
+        extra_env: dict[str, str] | None = None,
+    ):
         env = dict(os.environ)
         env["CARGO_TARGET_DIR"] = str(env_target)
         # Verdicts read panic text and its source location, which need no
         # debug info; leaving it out cut mutant build time by a quarter.
         env["CARGO_PROFILE_DEV_DEBUG"] = "0"
+        # Fewer codegen units cut both `--lib` non-incremental compiles and
+        # `--bin devtrim` incremental rebuilds substantially.
+        env["CARGO_PROFILE_DEV_CODEGEN_UNITS"] = "16"
+        if extra_env:
+            env.update(extra_env)
         with self.lock:
             # Checked under the lock `stop` takes, so no child starts after it.
             if self.stopping:
@@ -3050,17 +3062,19 @@ def build_test_binary(
     deadline: float,
     target: str,
     package: str = "devtrim",
-) -> tuple[Path | None, subprocess.CompletedProcess]:
-    """Compile one test target and return the executable cargo produced.
+) -> tuple[Path | None, subprocess.CompletedProcess, bool]:
+    """Compile one test target and return `(executable, result, rebuilt_target)`.
 
     An integration test target also rebuilds the `devtrim` binary it runs
     (`CARGO_BIN_EXE_devtrim`), so a mutant is exercised through the real
-    entry point, not a stale build. The caller decides whether a build failure
-    is an error and shows its reason, so it also gets cargo's result.
+    entry point, not a stale build. `rebuilt_target` records whether Cargo
+    actually recompiled `target` in `target_dir` (needed before a cloned
+    worker may later reuse that test binary with `--bin devtrim` rebuilds).
     """
     remaining = int(max(1, deadline - time.monotonic()))
     selection = ["--lib"] if target == "lib" else ["--test", target]
     kind = ["lib"] if target == "lib" else ["test"]
+    incremental = "0" if target == "lib" else "1"
     result = SUPERVISOR.run(
         [
             "rustup", "run", TOOLCHAIN, "cargo", "test",
@@ -3071,10 +3085,12 @@ def build_test_binary(
         workspace,
         target_dir,
         remaining,
+        {"CARGO_INCREMENTAL": incremental},
     )
     if result.returncode != 0:
-        return None, result
+        return None, result, False
     executable = None
+    rebuilt_target = False
     for line in result.stdout.splitlines():
         try:
             message = json.loads(line)
@@ -3084,7 +3100,48 @@ def build_test_binary(
             built = message.get("target", {})
             if built.get("kind") == kind and (target == "lib" or built.get("name") == target):
                 executable = message["executable"]
-    return (Path(executable) if executable else None), result
+                rebuilt_target = message.get("fresh") is False
+    return (Path(executable) if executable else None), result, rebuilt_target
+
+
+def build_devtrim_binary(
+    workspace: Path,
+    target_dir: Path,
+    deadline: float,
+    cached_test_binary: Path,
+) -> tuple[Path | None, subprocess.CompletedProcess]:
+    """Rebuild only the `devtrim` binary when `cached_test_binary` already
+    bakes this worker's `CARGO_BIN_EXE_devtrim` path and imports no `devtrim::`
+    library symbols.
+    """
+    remaining = int(max(1, deadline - time.monotonic()))
+    result = SUPERVISOR.run(
+        [
+            "rustup", "run", TOOLCHAIN, "cargo", "build",
+            "--locked", "--offline", "--package", "devtrim", "--bin", "devtrim",
+            "--all-features", "--message-format=json",
+        ],
+        workspace,
+        target_dir,
+        remaining,
+        {"CARGO_INCREMENTAL": "1"},
+    )
+    if result.returncode != 0:
+        return None, result
+    expected_bin = (target_dir / "debug" / "devtrim").resolve()
+    built_bin = None
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if message.get("reason") == "compiler-artifact" and message.get("executable"):
+            built = message.get("target", {})
+            if built.get("kind") == ["bin"] and built.get("name") == "devtrim":
+                built_bin = Path(message["executable"]).resolve()
+    if built_bin != expected_bin:
+        return None, result
+    return cached_test_binary, result
 
 
 def build_error_tail(result: subprocess.CompletedProcess) -> str:
@@ -3119,11 +3176,18 @@ class Worker:
         workspace: Path,
         target_dir: Path,
         last_target: tuple[str, str],
+        built_test_binaries: dict[tuple[str, str], Path] | None = None,
     ) -> None:
         self.index = index
         self.workspace = workspace
         self.target_dir = target_dir
         self.last_target = last_target
+        # Integration test binaries compiled in this worker's own `target_dir`
+        # (whose baked `CARGO_BIN_EXE_devtrim` points at `target_dir/debug/devtrim`).
+        # Cloned workers start empty so they never execute worker 0's binary.
+        self.built_test_binaries: dict[tuple[str, str], Path] = (
+            dict(built_test_binaries) if built_test_binaries else {}
+        )
         # Counted on a clone's first build: how much of the cloned cargo
         # target directory cargo trusted.
         self.rebuilt_dependencies: int | None = None
@@ -3135,6 +3199,15 @@ class Outcome:
         self.failure = failure
         self.build_seconds = 0.0
         self.test_seconds = 0.0
+
+
+def can_rebuild_bin_only(case: Case, worker: Worker) -> bool:
+    return (
+        case.target != "lib"
+        and case.package == "devtrim"
+        and case.relative_path.startswith(("src/", "crates/"))
+        and (case.package, case.target) in worker.built_test_binaries
+    )
 
 
 def prove_case(
@@ -3149,10 +3222,21 @@ def prove_case(
     original = pristine[case.relative_path]
     path.write_text(original.replace(case.before, case.after, 1))
     started = time.monotonic()
+    target_key = (case.package, case.target)
     try:
-        mutant, build = build_test_binary(
-            worker.workspace, worker.target_dir, deadline, case.target, case.package
-        )
+        if can_rebuild_bin_only(case, worker):
+            mutant, build = build_devtrim_binary(
+                worker.workspace,
+                worker.target_dir,
+                deadline,
+                worker.built_test_binaries[target_key],
+            )
+        else:
+            mutant, build, rebuilt_target = build_test_binary(
+                worker.workspace, worker.target_dir, deadline, case.target, case.package
+            )
+            if mutant is not None and case.target != "lib" and (worker.index == 0 or rebuilt_target):
+                worker.built_test_binaries[target_key] = mutant
     except subprocess.TimeoutExpired:
         return Outcome(f"ERROR {case.name}: total deadline exceeded while building the mutant")
     finally:
@@ -3225,21 +3309,52 @@ class MutationStage:
         self.remaining: dict[tuple[str, str], deque[int]] = {}
         for index, case in enumerate(cases):
             self.remaining.setdefault((case.package, case.target), deque()).append(index)
+        self.active_targets: dict[tuple[str, str], int] = {}
         self.outcomes: list[Outcome | None] = [None] * len(cases)
         self.printed = 0
         self.fatal: list[str] = []
 
-    def take(self, last_target: tuple[str, str]) -> int | None:
+    def take(self, worker: Worker, previous: tuple[str, str] | None) -> int | None:
         with self.lock:
-            # The same target reuses the worker's last build of everything but
-            # the mutated crate; otherwise drain the longest queue first.
-            if self.remaining.get(last_target):
-                return self.remaining[last_target].popleft()
+            if previous is not None and self.active_targets.get(previous, 0) > 0:
+                self.active_targets[previous] -= 1
             pending = [target for target in sorted(self.remaining) if self.remaining[target]]
             if not pending:
                 return None
-            target = max(pending, key=lambda name: len(self.remaining[name]))
-            return self.remaining[target].popleft()
+
+            chosen: tuple[str, str]
+            if worker.index == 0:
+                # Worker 0 already holds every baseline integration test binary
+                # pointing at its own target dir, so drain integration targets
+                # before `lib` to avoid unnecessary test-binary recompiles on clones.
+                integration = [t for t in pending if t[1] != "lib"]
+                if worker.last_target in integration:
+                    chosen = worker.last_target
+                elif integration:
+                    chosen = min(integration, key=lambda name: len(self.remaining[name]))
+                elif self.remaining.get(worker.last_target):
+                    chosen = worker.last_target
+                else:
+                    chosen = max(pending, key=lambda name: len(self.remaining[name]))
+            else:
+                already_built = [t for t in pending if t in worker.built_test_binaries]
+                lib_targets = [t for t in pending if t[1] == "lib"]
+                if self.remaining.get(worker.last_target):
+                    chosen = worker.last_target
+                elif already_built:
+                    chosen = max(already_built, key=lambda name: len(self.remaining[name]))
+                elif lib_targets:
+                    chosen = max(lib_targets, key=lambda name: len(self.remaining[name]))
+                else:
+                    chosen = min(
+                        pending,
+                        key=lambda name: (
+                            self.active_targets.get(name, 0),
+                            -len(self.remaining[name]),
+                        ),
+                    )
+            self.active_targets[chosen] = self.active_targets.get(chosen, 0) + 1
+            return self.remaining[chosen].popleft()
 
     def record(self, index: int, outcome: Outcome) -> None:
         with self.lock:
@@ -3250,9 +3365,11 @@ class MutationStage:
                 self.printed += 1
 
     def work(self, worker: Worker) -> None:
+        current_target: tuple[str, str] | None = None
         try:
-            while (index := self.take(worker.last_target)) is not None:
+            while (index := self.take(worker, current_target)) is not None:
                 case = self.cases[index]
+                current_target = (case.package, case.target)
                 if time.monotonic() > self.deadline:
                     self.record(index, Outcome(f"ERROR {case.name}: total deadline exceeded before mutation"))
                     continue
@@ -3268,6 +3385,11 @@ class MutationStage:
             # Even a failure after every result was stored fails the run.
             with self.lock:
                 self.fatal.append(f"ERROR: worker {worker.index} failed: {error}")
+        finally:
+            if current_target is not None:
+                with self.lock:
+                    if self.active_targets.get(current_target, 0) > 0:
+                        self.active_targets[current_target] -= 1
 
 
 def main() -> int:
@@ -3428,10 +3550,20 @@ def run_cases(
                 f"found {occurrences} — the guarded code moved or changed shape"
             )
 
+    # Binary-only rebuilds for integration tests are sound only when no
+    # integration test imports `devtrim` crate symbols directly.
+    for test_source in sorted((REPOSITORY / "tests").rglob("*.rs")):
+        test_text = test_source.read_text()
+        if re.search(r"\bdevtrim::|^\s*(?:use|extern\s+crate)\s+devtrim\b", test_text, re.MULTILINE):
+            fail(
+                f"ERROR: integration test {test_source.relative_to(REPOSITORY)} "
+                "imports `devtrim` symbols, violating binary-only rebuild isolation"
+            )
+
     targets = sorted({(case.package, case.target) for case in cases})
     baselines = {}
     for package, target in targets:
-        baselines[(package, target)], build = build_test_binary(
+        baselines[(package, target)], build, _ = build_test_binary(
             workspace, target_dir, deadline, target, package
         )
         if baselines[(package, target)] is None:
@@ -3476,7 +3608,10 @@ def run_cases(
     # Each further worker starts from a clone of the built baseline, so only
     # the mutated crate recompiles there. APFS clones share blocks until a file
     # changes; `cp -c` copies where cloning is unsupported.
-    workers = [Worker(0, workspace, target_dir, targets[-1])]
+    baseline_integration = {
+        key: path for key, path in baselines.items() if key[1] != "lib"
+    }
+    workers = [Worker(0, workspace, target_dir, targets[-1], baseline_integration)]
     cloning_started = time.monotonic()
     for index in range(1, jobs):
         root = scratch / f"w{index}"
