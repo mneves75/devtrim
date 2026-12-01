@@ -6,6 +6,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Security
 - Update the video build's `ws` to 8.23.0 and `terser` to 5.51.3 for [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) and [GHSA-6jpm-p5cq-9q44](https://github.com/advisories/GHSA-6jpm-p5cq-9q44). This supersedes the 0.20.0 production candidate, whose hosted audit rejected both advisories before publication.
+- Apply those two patches and the [cross-spawn patch](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) to the separate toolchain used to rebuild the historical demo.
 
 ## [0.20.0] - 2026-12-01
 
