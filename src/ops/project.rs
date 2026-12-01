@@ -11,7 +11,15 @@ use crate::process::{BoundedCommand as _, QUERY_TIMEOUT};
 use crate::report::{Action, Finding};
 use crate::safety::is_git_metadata_name;
 
-type ActivityObservation = Arc<OnceLock<std::result::Result<String, String>>>;
+#[derive(Clone)]
+enum CachedActivity {
+    /// HEAD's commit date alone already exceeded `cutoff`; reflog was not needed.
+    CommitOnly(String),
+    /// Exact `commit.max(reflog)` date.
+    Exact(String),
+}
+
+type ActivityObservation = Arc<OnceLock<std::result::Result<CachedActivity, String>>>;
 type ProjectRootObservation = Arc<OnceLock<std::result::Result<Arc<ProjectRootScan>, String>>>;
 type TrackedObservation = Arc<OnceLock<std::result::Result<Arc<Mutex<TrackedIndex>>, String>>>;
 
@@ -85,11 +93,24 @@ impl ScanObservations {
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
-    pub(crate) fn last_activity(&self, root: &Path) -> Result<String> {
-        let commit = observation_slot(&self.commits, root);
-        match commit.get_or_init(|| repo_last_activity(root).map_err(|error| format!("{error:#}")))
-        {
-            Ok(last_activity) => Ok(last_activity.clone()),
+    /// Returns `Ok(None)` when HEAD's commit or reflog activity is newer than
+    /// `cutoff`, or `Ok(Some(last_activity))` when stale. Skips the reflog
+    /// `git log -g` spawn whenever HEAD's commit date alone proves `> cutoff`.
+    pub(crate) fn activity_if_stale(&self, root: &Path, cutoff: &str) -> Result<Option<String>> {
+        let slot = observation_slot(&self.commits, root);
+        let cached = slot.get_or_init(|| {
+            repo_activity_for_cutoff(root, cutoff).map_err(|error| format!("{error:#}"))
+        });
+        match cached {
+            Ok(CachedActivity::Exact(date)) => Ok((date.as_str() <= cutoff).then(|| date.clone())),
+            Ok(CachedActivity::CommitOnly(commit)) => {
+                if commit.as_str() > cutoff {
+                    Ok(None)
+                } else {
+                    let exact = repo_last_activity(root)?;
+                    Ok((exact.as_str() <= cutoff).then_some(exact))
+                }
+            }
             Err(error) => Err(anyhow::anyhow!("{error}")),
         }
     }
@@ -480,6 +501,48 @@ pub(crate) fn commit_old_git_fixture(repo: &Path, tracked: &[&str]) -> Result<()
 /// HEAD is read on its own rather than through the reflog walk: the commit a
 /// newest reflog entry names need not be HEAD once an entry is deleted or HEAD
 /// moves without logging, and the walk would then answer for an older commit.
+fn parse_reflog_date(reflog: &str, root: &Path) -> Result<Option<String>> {
+    if reflog.is_empty() {
+        return Ok(None);
+    }
+    let entry = reflog
+        .strip_prefix("HEAD@{")
+        .and_then(|selector| selector.strip_suffix('}'))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Git returned an invalid reflog entry for {}",
+                root.display()
+            )
+        })?;
+    Ok(Some(iso_date(entry, root)?))
+}
+
+fn repo_activity_for_cutoff(root: &Path, cutoff: &str) -> Result<CachedActivity> {
+    repo_activity_for_cutoff_with(root, cutoff, "git")
+}
+
+fn repo_activity_for_cutoff_with(root: &Path, cutoff: &str, git: &str) -> Result<CachedActivity> {
+    if !has_git_marker(root)? {
+        anyhow::bail!("not a Git repository: {}", root.display());
+    }
+    let commit_raw =
+        hardened_git_log(root, git, &["--date=format-local:%Y-%m-%d", "--format=%cd"])?;
+    let commit = iso_date(&commit_raw, root)?;
+    if commit.as_str() > cutoff {
+        return Ok(CachedActivity::CommitOnly(commit));
+    }
+    let reflog_raw = hardened_git_log(
+        root,
+        git,
+        &["-g", "--date=format-local:%Y-%m-%d", "--format=%gd"],
+    )?;
+    let exact = match parse_reflog_date(&reflog_raw, root)? {
+        Some(reflog) => commit.max(reflog),
+        None => commit,
+    };
+    Ok(CachedActivity::Exact(exact))
+}
+
 fn repo_last_activity_with(root: &Path, git: &str) -> Result<String> {
     if !has_git_marker(root)? {
         anyhow::bail!("not a Git repository: {}", root.display());
@@ -507,19 +570,10 @@ fn repo_last_activity_with(root: &Path, git: &str) -> Result<String> {
     });
     let commit = iso_date(&commit_raw?, root)?;
     let reflog = reflog_raw?;
-    if reflog.is_empty() {
-        return Ok(commit);
-    }
-    let entry = reflog
-        .strip_prefix("HEAD@{")
-        .and_then(|selector| selector.strip_suffix('}'))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Git returned an invalid reflog entry for {}",
-                root.display()
-            )
-        })?;
-    Ok(commit.max(iso_date(entry, root)?))
+    Ok(match parse_reflog_date(&reflog, root)? {
+        Some(entry) => commit.max(entry),
+        None => commit,
+    })
 }
 
 /// Gives Git only the absolute entries of the caller's `path`, and no `PATH`
@@ -2307,6 +2361,79 @@ mod tests {
             repo_last_activity(&repo).unwrap(),
             iso_days_ago(0),
             "PV git/head-commit: a fresh HEAD was judged by an older reflog entry"
+        );
+        crate::ops::remove_test_path(base);
+    }
+
+    #[test]
+    fn activity_if_stale_skips_reflog_for_recent_commit_and_reads_reflog_for_old_commit() {
+        let base = temp("git-cutoff-fastpath");
+        let recent = base.join("recent");
+        std::fs::create_dir_all(&recent).unwrap();
+        git_in(&recent, &["init", "-q"]);
+        git_in(
+            &recent,
+            &[
+                "-c",
+                "user.name=devtrim-test",
+                "-c",
+                "user.email=devtrim@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "recent",
+            ],
+        );
+        // A wrapper that fails on `-g` proves `repo_activity_for_cutoff_with`
+        // never spawns the reflog query when the commit date alone exceeds cutoff.
+        use std::os::unix::fs::PermissionsExt as _;
+        let wrapper = base.join("git-no-reflog.sh");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *' -g '*) echo 'unexpected reflog spawn' >&2; exit 1 ;;\n  *) printf '%s\\n' '{}' ;;\nesac\n",
+                iso_days_ago(0)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(repo_last_activity_with(&recent, wrapper.to_str().unwrap()).is_err());
+        assert!(matches!(
+            repo_activity_for_cutoff_with(&recent, &iso_days_ago(30), wrapper.to_str().unwrap())
+                .unwrap(),
+            CachedActivity::CommitOnly(_)
+        ));
+        let observations = ScanObservations::default();
+        assert_eq!(
+            observations
+                .activity_if_stale(&recent, &iso_days_ago(30))
+                .unwrap(),
+            None
+        );
+
+        let old_checked_out = base.join("old-checked-out");
+        init_old_git_repo(&old_checked_out).unwrap();
+        git_in(&old_checked_out, &["checkout", "-q", "-b", "fresh-branch"]);
+        assert_eq!(
+            observations
+                .activity_if_stale(&old_checked_out, &iso_days_ago(30))
+                .unwrap(),
+            None
+        );
+
+        let truly_stale = base.join("truly-stale");
+        init_old_git_repo(&truly_stale).unwrap();
+        std::fs::remove_dir_all(truly_stale.join(".git/logs")).unwrap();
+        assert_eq!(
+            observations
+                .activity_if_stale(&truly_stale, &iso_days_ago(30))
+                .unwrap(),
+            Some("2000-01-01".to_string())
         );
         crate::ops::remove_test_path(base);
     }

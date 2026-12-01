@@ -144,14 +144,15 @@ impl Op for Artifacts {
                 if repo_has_active_build(owner, process_cwds, &ctx.home)? {
                     return Ok(ArtifactRepoOutcome::Busy(candidates.len()));
                 }
-                let last_activity = match observations.last_activity(owner) {
-                    Ok(last_activity) => last_activity,
-                    Err(_) if unborn_branch(owner) => return Ok(ArtifactRepoOutcome::Unborn),
-                    Err(error) => return Err(error),
-                };
-                if last_activity.as_str() > cutoff.as_str() {
+                let Some(last_activity) =
+                    (match observations.activity_if_stale(owner, cutoff.as_str()) {
+                        Ok(last_activity) => last_activity,
+                        Err(_) if unborn_branch(owner) => return Ok(ArtifactRepoOutcome::Unborn),
+                        Err(error) => return Err(error),
+                    })
+                else {
                     return Ok(ArtifactRepoOutcome::Active(candidates.len()));
-                }
+                };
                 for candidate in candidates {
                     match std::fs::symlink_metadata(&candidate.path) {
                         Ok(_) => {}
