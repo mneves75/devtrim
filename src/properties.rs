@@ -8,12 +8,14 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, RngSeed};
 use ratatui::style::Style;
 use ratatui::text::Span;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::report::{Action, Finding};
 
@@ -271,6 +273,290 @@ const DOCKER_UNITS: &[(&str, u64)] = &[
 const KNOWN_DOCKER_UNITS: &[&str] = &[
     "b", "kb", "mb", "gb", "tb", "pb", "eb", "kib", "mib", "gib", "tib", "pib", "eib",
 ];
+
+#[derive(Debug, Clone)]
+enum ActionChoice {
+    Trash,
+    Shred,
+    Command(String, Vec<String>),
+    Info,
+    None,
+}
+
+fn action_choice() -> impl Strategy<Value = ActionChoice> {
+    prop_oneof![
+        Just(ActionChoice::Trash),
+        Just(ActionChoice::Shred),
+        (
+            "[a-z]{3,8}",
+            proptest::collection::vec("[a-z0-9-]{1,8}", 0..4)
+        )
+            .prop_map(|(program, arguments)| ActionChoice::Command(program, arguments)),
+        Just(ActionChoice::Info),
+        Just(ActionChoice::None),
+    ]
+}
+
+fn finding_spec() -> impl Strategy<Value = (bool, String, u64, u8, ActionChoice)> {
+    (
+        any::<bool>(),
+        "[a-z0-9_-]{1,12}",
+        0u64..1_000_000_000,
+        1u8..=10,
+        action_choice(),
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RawPathDamage {
+    InsertCurDir(usize),
+    InsertParentDir(usize),
+    DoubleSlash(usize),
+    TrailingSlash,
+    EmptyPath,
+    BareRoot,
+}
+
+fn raw_path_damage() -> impl Strategy<Value = RawPathDamage> {
+    prop_oneof![
+        any::<usize>().prop_map(RawPathDamage::InsertCurDir),
+        any::<usize>().prop_map(RawPathDamage::InsertParentDir),
+        any::<usize>().prop_map(RawPathDamage::DoubleSlash),
+        Just(RawPathDamage::TrailingSlash),
+        Just(RawPathDamage::EmptyPath),
+        Just(RawPathDamage::BareRoot),
+    ]
+}
+
+const NORMAL_SEGMENTS: &[&str] = &[
+    "a",
+    "build",
+    "target",
+    "DerivedData",
+    ".git",
+    "a..b",
+    "v1.0",
+    "café",
+];
+
+#[derive(Debug, Clone)]
+enum PathEntry {
+    Absolute(&'static str),
+    Relative(&'static str),
+}
+
+fn path_entry() -> impl Strategy<Value = PathEntry> {
+    prop_oneof![
+        proptest::sample::select(&[
+            "/usr/bin",
+            "/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/a b/tools",
+        ])
+        .prop_map(PathEntry::Absolute),
+        proptest::sample::select(&[
+            "",
+            ".",
+            "..",
+            "bin",
+            "./tools",
+            "../bin",
+            "node_modules/.bin",
+        ])
+        .prop_map(PathEntry::Relative),
+    ]
+}
+
+const TERMINAL_SAFE_PIECES: &[&str] = &[
+    "hello",
+    " ",
+    "world",
+    "John's \"app\"",
+    "/tmp/cache",
+    "café",
+    "cafe\u{301}",
+    "日本語",
+];
+
+const TERMINAL_HOSTILE_PIECES: &[&str] = &[
+    "\x00",
+    "\x07",
+    "\x08",
+    "\t",
+    "\n",
+    "\r",
+    "\x1b",
+    "\x7f",
+    "\u{0080}",
+    "\u{009b}",
+    "\u{009d}",
+    "\u{009f}",
+    "\x1b[2J",
+    "\x1b[31m",
+    "\x1b]8;;https://example.com\x07",
+    "\u{009b}31m",
+    "\u{061c}",
+    "\u{200e}",
+    "\u{200f}",
+    "\u{202a}",
+    "\u{202b}",
+    "\u{202c}",
+    "\u{202d}",
+    "\u{202e}",
+    "\u{2066}",
+    "\u{2067}",
+    "\u{2068}",
+    "\u{2069}",
+    "\u{034f}",
+];
+
+fn is_forbidden_terminal_char(character: char, allow_newline: bool) -> bool {
+    if allow_newline && character == '\n' {
+        return false;
+    }
+    character.is_control()
+        || matches!(
+            character,
+            '\u{034f}'
+                | '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BuilderNameDamage {
+    Empty,
+    TooLong,
+    BadFirst(char),
+    BadRest(char),
+}
+
+fn builder_name_damage() -> impl Strategy<Value = BuilderNameDamage> {
+    prop_oneof![
+        Just(BuilderNameDamage::Empty),
+        Just(BuilderNameDamage::TooLong),
+        proptest::sample::select(&['_', '.', '-', '/', ' ', 'é'])
+            .prop_map(BuilderNameDamage::BadFirst),
+        proptest::sample::select(&['/', ':', ' ', '\n', 'é', '\0'])
+            .prop_map(BuilderNameDamage::BadRest),
+    ]
+}
+
+const VOLUME_UNITS: &[(&str, u128)] = &[
+    ("", 1),
+    ("B", 1),
+    ("b", 1),
+    ("K", 1 << 10),
+    ("k", 1 << 10),
+    ("KiB", 1 << 10),
+    ("kib", 1 << 10),
+    ("KB", 1_000),
+    ("kb", 1_000),
+    ("M", 1 << 20),
+    ("MiB", 1 << 20),
+    ("MB", 1_000_000),
+    ("G", 1 << 30),
+    ("GiB", 1 << 30),
+    ("GB", 1_000_000_000),
+    ("T", 1 << 40),
+    ("TiB", 1 << 40),
+    ("TB", 1_000_000_000_000),
+];
+
+const KNOWN_VOLUME_UNITS: &[&str] = &[
+    "", "b", "k", "kib", "kb", "m", "mib", "mb", "g", "gib", "gb", "t", "tib", "tb",
+];
+
+const PROTECT_WORDS: &[&str] = &["Café", "Naïve", "Résumé", "Project", "Alpha"];
+
+fn toggle_ascii_case(text: &str, mask: u64) -> String {
+    text.chars()
+        .enumerate()
+        .map(|(index, character)| {
+            if character.is_ascii_alphabetic() && ((mask >> (index % 64)) & 1) == 1 {
+                if character.is_ascii_lowercase() {
+                    character.to_ascii_uppercase()
+                } else {
+                    character.to_ascii_lowercase()
+                }
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+enum LsofEntry {
+    PathFile {
+        file_descriptor: u32,
+        kind: &'static str,
+        device: u64,
+        segments: Vec<&'static str>,
+    },
+    NonPathFile {
+        file_descriptor: u32,
+        kind: &'static str,
+        name: &'static str,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LsofOpenFilesDamage {
+    None,
+    UnnamedMiddle,
+    UnnamedTrailing,
+    StaleDeviceLeak,
+    DoubleType,
+    NonAbsoluteName,
+    NonZeroExit,
+}
+
+fn lsof_entry() -> impl Strategy<Value = LsofEntry> {
+    prop_oneof![
+        3 => (
+            3u32..64,
+            proptest::sample::select(&["REG", "DIR", "CHR"]),
+            1u64..0x10_0000,
+            proptest::collection::vec(
+                proptest::sample::select(&["Users", "me", "DerivedData", "Pkg", "Build", "a.o"]),
+                1..5,
+            ),
+        )
+            .prop_map(|(file_descriptor, kind, device, segments)| LsofEntry::PathFile {
+                file_descriptor,
+                kind,
+                device,
+                segments,
+            }),
+        1 => (
+            3u32..64,
+            proptest::sample::select(&["unix", "IPv4", "PIPE", "KQUEUE", "FSEVENT"]),
+            proptest::sample::select(&["->0x1", "127.0.0.1:8080", "count=0"]),
+        )
+            .prop_map(|(file_descriptor, kind, name)| LsofEntry::NonPathFile {
+                file_descriptor,
+                kind,
+                name,
+            }),
+    ]
+}
+
+fn lsof_damage() -> impl Strategy<Value = LsofOpenFilesDamage> {
+    prop_oneof![
+        3 => Just(LsofOpenFilesDamage::None),
+        1 => Just(LsofOpenFilesDamage::UnnamedMiddle),
+        1 => Just(LsofOpenFilesDamage::UnnamedTrailing),
+        1 => Just(LsofOpenFilesDamage::StaleDeviceLeak),
+        1 => Just(LsofOpenFilesDamage::DoubleType),
+        1 => Just(LsofOpenFilesDamage::NonAbsoluteName),
+        1 => Just(LsofOpenFilesDamage::NonZeroExit),
+    ]
+}
 
 proptest! {
     #![proptest_config(ProptestConfig {
@@ -608,5 +894,599 @@ proptest! {
                 "a total of {} that fits was left out", total
             ),
         }
+    }
+
+    /// Invariant F7 (`docs/invariants.md`): `effective_actions` preserves
+    /// finding count and targets, leaves findings untouched when `shred` is
+    /// false, only maps `Trash` -> `Shred` (raising danger to at least 9) when
+    /// `shred` is true, never changes `Info`/`None`/`Command`, and never
+    /// lowers any finding's danger.
+    #[test]
+    fn effective_actions_never_widens_or_adds_targets(
+        specs in proptest::collection::vec(finding_spec(), 0..20),
+        shred in any::<bool>(),
+    ) {
+        let mut findings: Vec<Finding> = specs
+            .iter()
+            .map(|(has_path, label, size_bytes, danger, choice)| {
+                let path = has_path.then(|| {
+                    PathBuf::from(format!("/nonexistent-devtrim-properties/{label}"))
+                });
+                let action = match choice {
+                    ActionChoice::Trash => Action::Trash,
+                    ActionChoice::Shred => Action::Shred,
+                    ActionChoice::Command(program, arguments) => Action::Command {
+                        program: program.clone(),
+                        args: arguments.clone(),
+                    },
+                    ActionChoice::Info => Action::Info,
+                    ActionChoice::None => Action::None,
+                };
+                Finding::new(label.clone(), path, *size_bytes, "note", *danger, action)
+            })
+            .collect();
+        let before = findings.clone();
+
+        crate::report::effective_actions(&mut findings, shred);
+
+        prop_assert_eq!(findings.len(), before.len());
+        for (updated, original) in findings.iter().zip(before.iter()) {
+            prop_assert_eq!(&updated.label, &original.label);
+            prop_assert_eq!(&updated.path, &original.path);
+            prop_assert_eq!(updated.target(), original.target());
+            prop_assert_eq!(updated.size_bytes, original.size_bytes);
+            prop_assert_eq!(&updated.note, &original.note);
+            prop_assert!(updated.danger >= original.danger);
+            if !shred {
+                prop_assert_eq!(&updated.action, &original.action);
+                prop_assert_eq!(updated.danger, original.danger);
+            } else {
+                match &original.action {
+                    Action::Trash => {
+                        prop_assert_eq!(&updated.action, &Action::Shred);
+                        prop_assert_eq!(updated.danger, original.danger.max(9));
+                    }
+                    other => {
+                        prop_assert_eq!(&updated.action, other);
+                        prop_assert_eq!(updated.danger, original.danger);
+                    }
+                }
+            }
+        }
+    }
+
+    /// ce9f107 (D-17): APFS full-casefolding maps `U+017F` (long s) onto `s`,
+    /// so `is_source_packages` matches any ASCII-case or long-s spelling of
+    /// `SourcePackages` and rejects prefixed, suffixed, or single-char edits.
+    #[test]
+    fn source_packages_matches_apfs_full_casefold(
+        spelling in "sourcepackages"
+            .chars()
+            .map(|letter| {
+                let mut options = vec![letter, letter.to_ascii_uppercase()];
+                if letter == 's' {
+                    options.push('\u{017f}');
+                }
+                proptest::sample::select(options).boxed()
+            })
+            .collect::<Vec<_>>(),
+        prefix in "[A-Za-z0-9._-]{1,6}",
+        suffix in "[A-Za-z0-9._-]{1,6}",
+        position in 0usize..14,
+        replacement in proptest::sample::select(
+            "abcdefghijklmnopqrstuvwxyz0123456789._-".chars().collect::<Vec<_>>(),
+        ),
+    ) {
+        let exact: String = spelling.iter().collect();
+        prop_assert!(
+            crate::ops::xcode::is_source_packages(OsStr::new(&exact)),
+            "{:?} is an APFS SourcePackages spelling but did not match", exact
+        );
+        prop_assert!(
+            !crate::ops::xcode::is_source_packages(OsStr::new(&format!("{prefix}{exact}"))),
+            "prefixed {:?} matched as SourcePackages", format!("{prefix}{exact}")
+        );
+        prop_assert!(
+            !crate::ops::xcode::is_source_packages(OsStr::new(&format!("{exact}{suffix}"))),
+            "suffixed {:?} matched as SourcePackages", format!("{exact}{suffix}")
+        );
+        let original = "sourcepackages".chars().nth(position).unwrap_or('s');
+        prop_assume!(replacement != original);
+        let mut altered = spelling.clone();
+        altered[position] = replacement;
+        let altered: String = altered.iter().collect();
+        prop_assert!(
+            !crate::ops::xcode::is_source_packages(OsStr::new(&altered)),
+            "{:?} matched though no APFS fold makes it SourcePackages", altered
+        );
+    }
+
+    /// ce9f107 (D-17, D-18): `reject_non_normal_raw_path` accepts pure normal
+    /// paths (absolute or relative, including dot-containing names like `.git`)
+    /// and refuses any path containing `.`, `..`, or empty interior/trailing
+    /// segments.
+    #[test]
+    fn non_normal_raw_paths_are_always_refused(
+        segments in proptest::collection::vec(proptest::sample::select(NORMAL_SEGMENTS), 1..6),
+        absolute in any::<bool>(),
+        damage in raw_path_damage(),
+    ) {
+        let joined = segments.join("/");
+        let normal = if absolute {
+            format!("/{joined}")
+        } else {
+            joined
+        };
+        prop_assert!(
+            crate::ops::reject_non_normal_raw_path(Path::new(&normal), "target").is_ok(),
+            "normal path {:?} was refused", normal
+        );
+
+        let damaged = match damage {
+            RawPathDamage::InsertCurDir(at) => {
+                let mut parts: Vec<&str> = segments.clone();
+                parts.insert(at % (parts.len() + 1), ".");
+                if absolute {
+                    format!("/{}", parts.join("/"))
+                } else {
+                    parts.join("/")
+                }
+            }
+            RawPathDamage::InsertParentDir(at) => {
+                let mut parts: Vec<&str> = segments.clone();
+                parts.insert(at % (parts.len() + 1), "..");
+                if absolute {
+                    format!("/{}", parts.join("/"))
+                } else {
+                    parts.join("/")
+                }
+            }
+            RawPathDamage::DoubleSlash(at) => {
+                let mut parts: Vec<&str> = segments.clone();
+                let index = if absolute {
+                    at % (parts.len() + 1)
+                } else {
+                    1 + (at % parts.len())
+                };
+                parts.insert(index, "");
+                if absolute {
+                    format!("/{}", parts.join("/"))
+                } else {
+                    parts.join("/")
+                }
+            }
+            RawPathDamage::TrailingSlash => format!("{normal}/"),
+            RawPathDamage::EmptyPath => String::new(),
+            RawPathDamage::BareRoot => "/".into(),
+        };
+        prop_assert!(
+            crate::ops::reject_non_normal_raw_path(Path::new(&damaged), "target").is_err(),
+            "non-normal path {:?} was accepted", damaged
+        );
+    }
+
+    /// 9cfb9f7 (D-13): `confine_git_path` strips every relative or empty
+    /// `PATH` entry, removes `PATH` entirely when none are absolute, and
+    /// preserves all absolute entries in order.
+    #[test]
+    fn confine_git_path_keeps_only_absolute_entries(
+        entries in proptest::collection::vec(path_entry(), 0..10),
+    ) {
+        let joined = entries
+            .iter()
+            .map(|entry| match entry {
+                PathEntry::Absolute(path) | PathEntry::Relative(path) => *path,
+            })
+            .collect::<Vec<_>>()
+            .join(":");
+        let expected_absolute: Vec<PathBuf> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                PathEntry::Absolute(path) => Some(PathBuf::from(path)),
+                PathEntry::Relative(_) => None,
+            })
+            .collect();
+
+        let mut command = Command::new("git");
+        crate::ops::project::confine_git_path(&mut command, Some(OsStr::new(&joined)))
+            .map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
+        let path_setting = command
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .map(|(_, value)| value.map(OsStr::to_owned));
+
+        if expected_absolute.is_empty() {
+            prop_assert_eq!(path_setting, Some(None));
+        } else {
+            let Some(Some(confined)) = path_setting else {
+                return Err(TestCaseError::fail("expected confined PATH to be set"));
+            };
+            let actual: Vec<PathBuf> = std::env::split_paths(&confined).collect();
+            prop_assert!(actual.iter().all(|entry| entry.is_absolute()));
+            prop_assert_eq!(actual, expected_absolute);
+        }
+
+        let mut unset = Command::new("git");
+        crate::ops::project::confine_git_path(&mut unset, None)
+            .map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
+        prop_assert_eq!(unset.get_envs().count(), 0);
+    }
+
+    /// 09b10a9, 728ec4f: terminal sanitization escapes all C0, DEL, C1, ANSI
+    /// CSI/OSC starters, and Unicode bidi overrides/isolates while preserving
+    /// safe ASCII and UTF-8 text verbatim.
+    #[test]
+    fn terminal_sanitization_strips_all_controls_and_bidi(
+        mixed in proptest::collection::vec(
+            prop_oneof![
+                proptest::sample::select(TERMINAL_SAFE_PIECES),
+                proptest::sample::select(TERMINAL_HOSTILE_PIECES),
+            ],
+            0..24,
+        ),
+        safe_only in proptest::collection::vec(proptest::sample::select(TERMINAL_SAFE_PIECES), 0..16),
+    ) {
+        let hostile_input = mixed.concat();
+        let sanitized = crate::report::terminal_safe(&hostile_input);
+        prop_assert!(
+            !sanitized.chars().any(|character| is_forbidden_terminal_char(character, false)),
+            "raw control/bidi remained in terminal_safe({:?}) -> {:?}", hostile_input, sanitized
+        );
+
+        let sanitized_multiline = crate::report::terminal_safe_text(&hostile_input);
+        prop_assert!(
+            !sanitized_multiline
+                .chars()
+                .any(|character| is_forbidden_terminal_char(character, true)),
+            "raw control/bidi remained in terminal_safe_text({:?}) -> {:?}",
+            hostile_input,
+            sanitized_multiline
+        );
+
+        let safe_input = safe_only.concat();
+        prop_assert_eq!(crate::report::terminal_safe(&safe_input), safe_input);
+    }
+
+    /// 5f8e505, 0.16.0: Docker builder names follow `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`
+    /// and local Docker hosts must be normalized absolute `unix://` socket paths
+    /// with a filename, refusing `tcp://`, `ssh://`, `http://`, relative paths,
+    /// and `..`.
+    #[test]
+    fn docker_builder_name_and_local_host_grammar(
+        first in proptest::sample::select(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+                .chars()
+                .collect::<Vec<_>>(),
+        ),
+        rest in proptest::collection::vec(
+            proptest::sample::select(
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"
+                    .chars()
+                    .collect::<Vec<_>>(),
+            ),
+            0..127,
+        ),
+        builder_damage in builder_name_damage(),
+        socket_segments in proptest::collection::vec("[a-z0-9._-]{1,10}", 1..5),
+    ) {
+        let mut valid_name = String::with_capacity(1 + rest.len());
+        valid_name.push(first);
+        valid_name.extend(rest);
+        prop_assert!(
+            crate::ops::docker::is_valid_builder_name(&valid_name),
+            "valid builder name {:?} was rejected", valid_name
+        );
+
+        let invalid_name = match builder_damage {
+            BuilderNameDamage::Empty => String::new(),
+            BuilderNameDamage::TooLong => "a".repeat(129),
+            BuilderNameDamage::BadFirst(bad) => format!("{bad}{valid_name}").chars().take(128).collect(),
+            BuilderNameDamage::BadRest(bad) => format!("{first}{bad}"),
+        };
+        prop_assert!(
+            !crate::ops::docker::is_valid_builder_name(&invalid_name),
+            "invalid builder name {:?} was accepted", invalid_name
+        );
+
+        let socket_segments: Vec<String> = socket_segments
+            .into_iter()
+            .map(|segment| {
+                if segment == "." || segment == ".." {
+                    "sock".to_string()
+                } else {
+                    segment
+                }
+            })
+            .collect();
+        let valid_host = format!("unix:///{}", socket_segments.join("/"));
+        prop_assert!(
+            crate::ops::docker::is_local_docker_host(&valid_host),
+            "valid local docker host {:?} was rejected", valid_host
+        );
+
+        for rejected in [
+            format!("tcp://{}", socket_segments.join("/")),
+            format!("ssh://{}", socket_segments.join("/")),
+            format!("http://{}", socket_segments.join("/")),
+            format!("unix://{}", socket_segments.join("/")),
+            format!("unix://./{}", socket_segments.join("/")),
+            format!("unix:///../{}", socket_segments.join("/")),
+            format!("unix:///{}/..", socket_segments.join("/")),
+            "unix:///".to_string(),
+            "unix://".to_string(),
+        ] {
+            prop_assert!(
+                !crate::ops::docker::is_local_docker_host(&rejected),
+                "non-local or non-normal docker host {:?} was accepted", rejected
+            );
+        }
+    }
+
+    /// `src/volume.rs`: valid byte sizes with binary and decimal units parse
+    /// accurately without overflow or panic, while negative, blank, malformed,
+    /// unknown-unit, overlong, and overflowing inputs are refused.
+    #[test]
+    fn volume_size_parsing_roundtrips_and_rejects_malformed(
+        whole in 0u64..100_000,
+        fraction_digits in "[0-9]{0,6}",
+        unit in proptest::sample::select(VOLUME_UNITS),
+        unknown_unit in "[A-Za-z]{1,4}",
+        arbitrary in "\\PC{0,48}",
+    ) {
+        let _ = crate::volume::parse_size(&arbitrary);
+
+        let (spelling, multiplier) = unit;
+        let text = if fraction_digits.is_empty() {
+            format!("{whole}{spelling}")
+        } else {
+            format!("{whole}.{fraction_digits}{spelling}")
+        };
+        let scale = 1_000_000_000_000_000_000u128;
+        let padding = u32::try_from(18 - fraction_digits.len()).unwrap_or(0);
+        let fraction_value: u128 = if fraction_digits.is_empty() {
+            0
+        } else {
+            fraction_digits.parse::<u128>().unwrap_or(0) * 10u128.pow(padding)
+        };
+        let expected = u128::from(whole)
+            .checked_mul(scale)
+            .and_then(|scaled| scaled.checked_add(fraction_value))
+            .and_then(|scaled| scaled.checked_mul(multiplier))
+            .map(|scaled| scaled / scale)
+            .and_then(|bytes| u64::try_from(bytes).ok());
+
+        if text.chars().count() <= 32 {
+            match expected {
+                Some(expected_bytes) => {
+                    let parsed = crate::volume::parse_size(&text)
+                        .map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+                    prop_assert_eq!(parsed.bytes, expected_bytes);
+                    prop_assert_eq!(parsed.spelled, text);
+                }
+                None => prop_assert!(
+                    crate::volume::parse_size(&text).is_err(),
+                    "overflowing size {:?} was accepted", text
+                ),
+            }
+        }
+
+        let negative = format!("-{whole}{spelling}");
+        prop_assert!(crate::volume::parse_size(&negative).is_err());
+        prop_assert!(crate::volume::parse_size("").is_err());
+        prop_assert!(crate::volume::parse_size("16777216TiB").is_err());
+        prop_assert!(crate::volume::parse_size("18446744073709551616").is_err());
+        prop_assert!(crate::volume::parse_size(".5G").is_err());
+        prop_assert!(crate::volume::parse_size("5.G").is_err());
+        prop_assert!(crate::volume::parse_size("+5").is_err());
+
+        prop_assume!(!KNOWN_VOLUME_UNITS.contains(&unknown_unit.to_ascii_lowercase().as_str()));
+        prop_assert!(
+            crate::volume::parse_size(&format!("{whole}{unknown_unit}")).is_err(),
+            "unknown unit {}{} was accepted", whole, unknown_unit
+        );
+    }
+
+    /// `src/safety.rs` (`clean`, `is_config_protected`): `clean` eliminates all
+    /// `.` and `..` components, keeps rooted paths rooted, and `protect`
+    /// matching is invariant across ASCII case and Unicode NFC vs NFD forms.
+    #[test]
+    fn clean_path_eliminates_parent_and_current_components(
+        raw_segments in proptest::collection::vec(
+            proptest::sample::select(&["a", "b", "c", ".", "..", "café", "cafe\u{301}"]),
+            1..8,
+        ),
+        absolute in any::<bool>(),
+        protect_segments in proptest::collection::vec(
+            proptest::sample::select(PROTECT_WORDS),
+            1..4,
+        ),
+        case_mask in any::<u64>(),
+        use_nfd_in_protect in any::<bool>(),
+        descendant in proptest::option::of("[a-z]{1,6}"),
+    ) {
+        let raw_joined = raw_segments.join("/");
+        let raw_path = PathBuf::from(if absolute {
+            format!("/{raw_joined}")
+        } else {
+            raw_joined
+        });
+        let cleaned = crate::safety::clean(&raw_path);
+        prop_assert!(
+            cleaned
+                .components()
+                .all(|component| !matches!(component, Component::CurDir | Component::ParentDir)),
+            "clean({:?}) kept dot component: {:?}", raw_path, cleaned
+        );
+        if raw_path.is_absolute() {
+            prop_assert!(cleaned.is_absolute());
+        }
+        prop_assert_eq!(crate::safety::clean(&cleaned), cleaned.clone());
+
+        let base = "/nonexistent-devtrim-properties";
+        let protect_entry = PathBuf::from(format!(
+            "{base}/{}",
+            protect_segments
+                .iter()
+                .map(|word| if use_nfd_in_protect {
+                    word.nfd().collect::<String>()
+                } else {
+                    word.nfc().collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+        ));
+        let query_segments: Vec<String> = protect_segments
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                let cased = toggle_ascii_case(word, case_mask.rotate_left(index as u32));
+                if use_nfd_in_protect {
+                    cased.nfc().collect::<String>()
+                } else {
+                    cased.nfd().collect::<String>()
+                }
+            })
+            .collect();
+        let mut query = PathBuf::from(format!("{base}/{}", query_segments.join("/")));
+        if let Some(child) = descendant {
+            query.push(child);
+        }
+        prop_assert!(
+            crate::safety::is_config_protected(&query, std::slice::from_ref(&protect_entry)),
+            "{:?} failed to match protect entry {:?}", query, protect_entry
+        );
+
+        let mut sibling = PathBuf::from(base);
+        for segment in query_segments.iter().take(query_segments.len() - 1) {
+            sibling.push(segment);
+        }
+        sibling.push("unrelated-other-folder");
+        prop_assert!(
+            !crate::safety::is_config_protected(&sibling, std::slice::from_ref(&protect_entry)),
+            "unrelated sibling {:?} matched protect entry {:?}", sibling, protect_entry
+        );
+    }
+
+    /// 9cfb9f7: `parse_lsof_open_files` parses valid `-F tDn` listings into
+    /// their exact `(dev, path)` pairs, refuses any unnamed path-type file,
+    /// resets state across `p`/`f` records so devices never leak, and refuses
+    /// non-zero exit codes.
+    #[test]
+    fn lsof_open_file_parser_refuses_unnamed_and_resets_sets(
+        entries in proptest::collection::vec(lsof_entry(), 1..6),
+        damage in lsof_damage(),
+        target_index in any::<usize>(),
+    ) {
+        let has_path_file = entries
+            .iter()
+            .any(|entry| matches!(entry, LsofEntry::PathFile { .. }));
+        prop_assume!(has_path_file);
+
+        let path_indices: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                matches!(entry, LsofEntry::PathFile { .. }).then_some(index)
+            })
+            .collect();
+        let chosen = path_indices[target_index % path_indices.len()];
+
+        let mut listing = String::from("p501\n");
+        let mut expected = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            match entry {
+                LsofEntry::PathFile {
+                    file_descriptor,
+                    kind,
+                    device,
+                    segments,
+                } => {
+                    let path = format!("/{}", segments.join("/"));
+                    if matches!(damage, LsofOpenFilesDamage::StaleDeviceLeak) && index == chosen {
+                        listing.push_str("f98\nD0xdead\n");
+                        listing.push_str(&format!("f{file_descriptor}\nt{kind}\nn{path}\n"));
+                        continue;
+                    }
+                    listing.push_str(&format!("f{file_descriptor}\nt{kind}\n"));
+                    if matches!(damage, LsofOpenFilesDamage::DoubleType) && index == chosen {
+                        listing.push_str(&format!("t{kind}\n"));
+                    }
+                    listing.push_str(&format!("D0x{device:x}\n"));
+                    if matches!(damage, LsofOpenFilesDamage::UnnamedMiddle) && index == chosen {
+                        if index + 1 == entries.len() {
+                            listing.push_str("f99\ntREG\nD0x1\nn/ok\n");
+                        }
+                        continue;
+                    }
+                    if matches!(damage, LsofOpenFilesDamage::NonAbsoluteName) && index == chosen {
+                        listing.push_str("n(revoked)\n");
+                        continue;
+                    }
+                    listing.push_str(&format!("n{path}\n"));
+                    expected.push((*device, PathBuf::from(path)));
+                }
+                LsofEntry::NonPathFile {
+                    file_descriptor,
+                    kind,
+                    name,
+                } => {
+                    listing.push_str(&format!("f{file_descriptor}\nt{kind}\nn{name}\n"));
+                }
+            }
+        }
+        if matches!(damage, LsofOpenFilesDamage::UnnamedTrailing) {
+            listing.push_str("f99\ntREG\nD0x1\n");
+        }
+
+        let exit_code = if matches!(damage, LsofOpenFilesDamage::NonZeroExit) {
+            Some(1)
+        } else {
+            Some(0)
+        };
+        let parsed = crate::safety::parse_lsof_open_files(listing.as_bytes(), exit_code);
+        match damage {
+            LsofOpenFilesDamage::None => {
+                let files = parsed.map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
+                let actual: Vec<(u64, PathBuf)> = files
+                    .into_iter()
+                    .map(|file| (file.dev, file.path))
+                    .collect();
+                prop_assert_eq!(actual, expected);
+            }
+            _ => {
+                prop_assert!(
+                    parsed.is_err(),
+                    "damaged lsof listing ({:?}) was accepted:\n{}", damage, listing
+                );
+            }
+        }
+    }
+
+    /// 99eb991 (D-16): `ends_with_non_normal_component` refuses `.`, `..`,
+    /// trailing `/`, `/.`, and `/..` on `gitdir:` pointers while accepting any
+    /// normal leaf component.
+    #[test]
+    fn worktree_gitdir_rejects_non_normal_endings(
+        segments in proptest::collection::vec(proptest::sample::select(NORMAL_SEGMENTS), 1..5),
+        absolute in any::<bool>(),
+        ending in proptest::sample::select(&["/", "/.", "/.."]),
+    ) {
+        let joined = segments.join("/");
+        let normal = if absolute {
+            format!("/{joined}")
+        } else {
+            joined
+        };
+        prop_assert!(
+            !crate::worktrees::ends_with_non_normal_component(Path::new(&normal)),
+            "normal gitdir {:?} was rejected", normal
+        );
+        let non_normal = format!("{normal}{ending}");
+        prop_assert!(
+            crate::worktrees::ends_with_non_normal_component(Path::new(&non_normal)),
+            "non-normal gitdir {:?} was accepted", non_normal
+        );
+        prop_assert!(crate::worktrees::ends_with_non_normal_component(Path::new(".")));
+        prop_assert!(crate::worktrees::ends_with_non_normal_component(Path::new("..")));
     }
 }
