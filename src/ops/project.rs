@@ -178,36 +178,43 @@ pub(crate) fn repositories_under(
     root: &Path,
     unread: &mut Vec<UnreadFolder>,
 ) -> Result<Vec<PathBuf>> {
-    match std::fs::symlink_metadata(root) {
+    let root_dev = match std::fs::symlink_metadata(root) {
         // `walkdir` follows a symlink at the root itself while refusing links
         // below it; delegate symlink roots there for exact parity.
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return repositories_under_walkdir(root, unread);
         }
         Ok(metadata) if !metadata.file_type().is_dir() => return Ok(Vec::new()),
-        Ok(_) => {}
+        Ok(metadata) => {
+            use std::os::unix::fs::MetadataExt as _;
+            metadata.dev()
+        }
         Err(error) => {
             return Err(error)
                 .with_context(|| format!("cannot look for repositories under {}", root.display()));
         }
-    }
+    };
     if root
         .file_name()
         .is_some_and(|name| is_git_metadata_name(name) || super::is_node_modules_name(name))
     {
         return Ok(Vec::new());
     }
-    repositories_under_bulk(root, unread)
+    repositories_under_bulk(root, root_dev, unread)
 }
 
 /// Batched `getattrlistbulk(2)` repository discovery, falling back to `walkdir`
 /// on volumes that do not support it.
-fn repositories_under_bulk(root: &Path, unread: &mut Vec<UnreadFolder>) -> Result<Vec<PathBuf>> {
+fn repositories_under_bulk(
+    root: &Path,
+    root_dev: u64,
+    unread: &mut Vec<UnreadFolder>,
+) -> Result<Vec<PathBuf>> {
     let unread_start = unread.len();
     let mut found = Vec::new();
     let mut buffer = apfs_size::BulkBuffer::new();
     let supported = collect_repositories_in_subtrees(
-        vec![(root.to_path_buf(), 0usize)],
+        vec![(root.to_path_buf(), 0usize, root_dev)],
         &mut buffer,
         &mut found,
         unread,
@@ -221,16 +228,17 @@ fn repositories_under_bulk(root: &Path, unread: &mut Vec<UnreadFolder>) -> Resul
     Ok(found)
 }
 
-/// Walks `pending` `(directory, depth)` roots for repositories and worktrees
-/// using `buffer`, returning `false` if any directory lacks bulk support.
+/// Walks `pending` `(directory, depth, directory_dev)` roots for repositories
+/// and worktrees using `buffer`, returning `false` if any directory lacks bulk
+/// support.
 pub(super) fn collect_repositories_in_subtrees(
-    mut pending: Vec<(PathBuf, usize)>,
+    mut pending: Vec<(PathBuf, usize, u64)>,
     buffer: &mut apfs_size::BulkBuffer,
     found: &mut Vec<PathBuf>,
     unread: &mut Vec<UnreadFolder>,
 ) -> Result<bool> {
-    let mut subdirs: Vec<std::ffi::OsString> = Vec::new();
-    while let Some((directory, depth)) = pending.pop() {
+    let mut subdirs: Vec<(std::ffi::OsString, u64)> = Vec::new();
+    while let Some((directory, depth, directory_dev)) = pending.pop() {
         subdirs.clear();
         let mut saw_git_marker = false;
         let visit = apfs_size::visit_dir_names(&directory, buffer, |entry| {
@@ -240,8 +248,9 @@ pub(super) fn collect_repositories_in_subtrees(
             }
             if entry.kind == apfs_size::EntryKind::Directory
                 && !super::is_node_modules_name(entry.name)
+                && !(entry.can_skip_empty && entry.dev == directory_dev)
             {
-                subdirs.push(entry.name.to_os_string());
+                subdirs.push((entry.name.to_os_string(), entry.dev));
             }
         });
         match visit {
@@ -270,8 +279,8 @@ pub(super) fn collect_repositories_in_subtrees(
                 }
             }
         }
-        for child in subdirs.drain(..) {
-            pending.push((directory.join(child), depth + 1));
+        for (child, child_dev) in subdirs.drain(..) {
+            pending.push((directory.join(child), depth + 1, child_dev));
         }
     }
     Ok(true)

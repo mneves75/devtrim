@@ -2550,7 +2550,9 @@ fn walk_stats_bulk<S>(
             }
             match entry.kind {
                 apfs_size::EntryKind::Directory => {
-                    pending.push((directory.join(entry.name), entry.dev, depth + 1));
+                    if !(entry.can_skip_empty && entry.dev == directory_dev) {
+                        pending.push((directory.join(entry.name), entry.dev, depth + 1));
+                    }
                 }
                 apfs_size::EntryKind::File => {
                     if need_modtime {
@@ -5200,6 +5202,8 @@ mod tests {
             private_unknown: false,
             modified: None,
             mountpoint: false,
+            dir_entry_count: None,
+            can_skip_empty: false,
         };
         let allocated =
             usage.add_bulk(entry, &tree, apfs_size::BulkMode::SizeOnly, &mut Vec::new());
