@@ -94,6 +94,29 @@ struct Culprit {
     lower_bound: bool,
 }
 
+impl Culprit {
+    fn from_chain(
+        root_chain: Option<(Vec<OsString>, u64, bool)>,
+        lower_bound: bool,
+    ) -> Option<Self> {
+        root_chain.map(|(chain, bytes, last_is_dir)| Self {
+            chain,
+            bytes,
+            last_is_dir,
+            lower_bound,
+        })
+    }
+}
+
+fn sort_entries_by_size(entries: &mut [Entry]) {
+    entries.sort_by(|left, right| {
+        right
+            .size
+            .cmp(&left.size)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+}
+
 /// A chain stops at a folder that is one thing to the operator: an install,
 /// a bundle, or a Git repository (judged by a `.git` child, see [`Frame`]).
 fn is_whole_unit(name: &OsStr) -> bool {
@@ -350,12 +373,7 @@ fn measure_tree_bulk(
         }
     }
 
-    let culprit = root_chain.map(|(chain, bytes, last_is_dir)| Culprit {
-        chain,
-        bytes,
-        last_is_dir,
-        lower_bound: state.partial || state.linked,
-    });
+    let culprit = Culprit::from_chain(root_chain, state.partial || state.linked);
     Ok((state.total, state.partial, culprit))
 }
 
@@ -467,12 +485,7 @@ fn measure_tree_walkdir(
             }
         }
     }
-    let culprit = root_chain.map(|(chain, bytes, last_is_dir)| Culprit {
-        chain,
-        bytes,
-        last_is_dir,
-        lower_bound: partial || linked,
-    });
+    let culprit = Culprit::from_chain(root_chain, partial || linked);
     (total, partial, culprit)
 }
 
@@ -948,6 +961,10 @@ impl Explorer {
         shown.get(self.selected).map(|index| &self.entries[*index])
     }
 
+    fn highlighted_path(&self) -> Option<PathBuf> {
+        self.highlighted().map(|entry| entry.path.clone())
+    }
+
     fn verdict(&self, entry: &Entry) -> Option<&Verdict> {
         match &self.verdicts {
             VerdictState::Loaded(verdicts) => verdicts.judged.get(&entry.path)?.as_ref(),
@@ -1010,7 +1027,7 @@ impl Explorer {
                 }
                 // Read before the swap: with the filter on, the rows on
                 // screen change with the verdicts.
-                let anchor = self.highlighted().map(|entry| entry.path.clone());
+                let anchor = self.highlighted_path();
                 self.verdicts = VerdictState::Loaded(verdicts);
                 self.shown_second = None;
                 self.reposition(anchor);
@@ -1034,7 +1051,7 @@ impl Explorer {
     /// Keeps the cursor on `anchor`, or on the row it was on, after the rows
     /// on screen changed; the first row when that row is gone.
     fn reposition(&mut self, anchor: Option<PathBuf>) {
-        let anchor = anchor.or_else(|| self.highlighted().map(|entry| entry.path.clone()));
+        let anchor = anchor.or_else(|| self.highlighted_path());
         let shown = self.shown();
         self.selected = anchor
             .and_then(|anchor| {
@@ -1050,7 +1067,7 @@ impl Explorer {
             self.notice = Some("press v first to load devtrim's verdicts.".into());
             return;
         }
-        let anchor = self.highlighted().map(|entry| entry.path.clone());
+        let anchor = self.highlighted_path();
         self.filter = !self.filter;
         self.reposition(anchor);
     }
@@ -1146,13 +1163,8 @@ impl Explorer {
         if arrived.is_some() {
             self.reselect = None;
         }
-        let anchor = arrived.or_else(|| self.highlighted().map(|entry| entry.path.clone()));
-        self.entries.sort_by(|left, right| {
-            right
-                .size
-                .cmp(&left.size)
-                .then_with(|| left.path.cmp(&right.path))
-        });
+        let anchor = arrived.or_else(|| self.highlighted_path());
+        sort_entries_by_size(&mut self.entries);
         let shown = self.shown();
         if let Some(anchor) = anchor
             && let Some(index) = shown
@@ -1709,12 +1721,7 @@ fn run_json(ctx: &Ctx, requested: Option<&str>) -> Result<ExitCode> {
         Err(error) => vec![format!("{error:#}")],
     };
     errors.extend(lower_bound_errors(&entries));
-    entries.sort_by(|left, right| {
-        right
-            .size
-            .cmp(&left.size)
-            .then_with(|| left.path.cmp(&right.path))
-    });
+    sort_entries_by_size(&mut entries);
     let findings = entries
         .into_iter()
         .map(|entry| {

@@ -49,7 +49,7 @@ pub(crate) fn has_node_modules_ancestor(path: &Path) -> bool {
 /// Refuses raw paths containing `.`, `..`, or empty interior/trailing segments
 /// so `Op::apply` checks and the sink's `clean(path)` always judge the exact
 /// same path.
-pub(super) fn reject_non_normal_raw_path(path: &Path, kind: &str) -> Result<()> {
+pub(crate) fn reject_non_normal_raw_path(path: &Path, kind: &str) -> Result<()> {
     for (index, segment) in path
         .as_os_str()
         .as_bytes()
@@ -771,6 +771,92 @@ fn refuse_shared_trash_ancestors(
     Ok(())
 }
 
+/// Explicit state machine for a quarantined directory undergoing permanent
+/// removal: repairs made before the first deletion are tracked so a refusal
+/// before any unlink/rmdir restores both permissions and the original name;
+/// once deletion begins, the machine transitions irreversibly to `Removing`,
+/// making post-deletion restoration unrepresentable.
+enum QuarantineCleanup {
+    Preparing {
+        repaired: Vec<(cap_std::fs::Dir, PathBuf, rustix::fs::Mode)>,
+    },
+    Removing,
+}
+
+impl QuarantineCleanup {
+    fn new() -> Self {
+        Self::Preparing {
+            repaired: Vec::new(),
+        }
+    }
+
+    fn record_repair(
+        &mut self,
+        dir: &cap_std::fs::Dir,
+        path: &Path,
+        mode: rustix::fs::Mode,
+    ) -> Result<()> {
+        match self {
+            Self::Preparing { repaired } => {
+                repaired.push((dir.try_clone()?, path.to_path_buf(), mode));
+                Ok(())
+            }
+            Self::Removing => Ok(()),
+        }
+    }
+
+    fn mark_removal_started(&mut self) {
+        *self = Self::Removing;
+    }
+
+    fn finish_or_restore(
+        self,
+        result: Result<()>,
+        dir: &cap_std::fs::Dir,
+        leaf: &Path,
+        quarantine_name: &Path,
+        quarantine_path: &Path,
+        path: &Path,
+    ) -> Result<()> {
+        let Err(error) = result else {
+            return Ok(());
+        };
+        let Self::Preparing { repaired } = self else {
+            return Err(error);
+        };
+        // Rename the quarantined directory back while it still has owner write
+        // permission (XNU on macOS 15 checks VWRITE on a moved directory), then
+        // restore every repaired mode through its open descriptor.
+        let restore_result =
+            restore_quarantined_target(dir, leaf, quarantine_name, quarantine_path);
+        let unrestored_modes = repaired
+            .iter()
+            .rev()
+            .filter(|(dir, _, mode)| rustix::fs::fchmod(dir, *mode).is_err())
+            .map(|(_, path, _)| path.display().to_string())
+            .collect::<Vec<_>>();
+        if let Err(restore_error) = restore_result {
+            anyhow::bail!(
+                "permanent deletion preparation refused {}; restore failed and nothing was deleted: {restore_error:#} (preparation error: {error:#})",
+                quarantine_path.display()
+            );
+        }
+        if !unrestored_modes.is_empty() {
+            anyhow::bail!(
+                "permanent deletion preparation refused {}; nothing was deleted and the name was restored, but the permissions of {} could not be restored (preparation error: {error:#})",
+                path.display(),
+                unrestored_modes.join(", ")
+            );
+        }
+        Err(restored_error(
+            &format!("permanent deletion preparation refused {}", path.display()),
+            path,
+            quarantine_path,
+            &format!("{error:#}"),
+        ))
+    }
+}
+
 /// Removes the verified target. A move to the Trash returns when the entry it
 /// left there last changed ([`crate::journal::EntryChanged`]), when that can
 /// be read for it.
@@ -910,11 +996,7 @@ fn remove_path(
                 ));
             }
         };
-        let mut removal_started = false;
-        // Folders whose owner permissions were repaired, kept only until the
-        // first removal: a removal refused before then restores the tree as it
-        // was, modes included.
-        let mut repaired: Vec<(cap_std::fs::Dir, PathBuf, rustix::fs::Mode)> = Vec::new();
+        let mut cleanup = QuarantineCleanup::new();
         let removal_result = (|| -> Result<()> {
             let handle_identity = file_identity_for_dir(&target_dir).with_context(|| {
                 format!(
@@ -944,7 +1026,7 @@ fn remove_path(
             )
             .context("permanent deletion preflight failed")?;
             if let Some(mode) = make_removable(&target_dir, &quarantine_path, writability)? {
-                repaired.push((target_dir.try_clone()?, quarantine_path.clone(), mode));
+                cleanup.record_repair(&target_dir, &quarantine_path, mode)?;
             }
             struct RemovalFrame {
                 dir: cap_std::fs::Dir,
@@ -1022,10 +1104,8 @@ fn remove_path(
                             let names = directory_entry_names(&child, &child_path)?;
                             let scope = git_marker_scope(rules, child_depth, &name);
                             refuse_git_repository_root_names(&child, &names, &child_path, scope)?;
-                            if let Some(mode) = make_removable(&child, &child_path, writability)?
-                                && !removal_started
-                            {
-                                repaired.push((child.try_clone()?, child_path.clone(), mode));
+                            if let Some(mode) = make_removable(&child, &child_path, writability)? {
+                                cleanup.record_repair(&child, &child_path, mode)?;
                             }
                             RemovalStep::Descend(RemovalFrame {
                                 dir: child,
@@ -1050,8 +1130,7 @@ fn remove_path(
                             frame.dir.remove_file(&name).with_context(|| {
                                 format!("cannot delete entry: {}", child_path.display())
                             })?;
-                            removal_started = true;
-                            repaired.clear();
+                            cleanup.mark_removal_started();
                             RemovalStep::Continue
                         }
                     } else {
@@ -1080,45 +1159,20 @@ fn remove_path(
                         frame.dir.remove_open_dir().with_context(|| {
                             format!("cannot delete open directory: {}", frame.path.display())
                         })?;
-                        removal_started = true;
-                        repaired.clear();
+                        cleanup.mark_removal_started();
                     }
                 }
             }
             Ok(())
         })();
-        if let Err(error) = removal_result {
-            if removal_started {
-                return Err(error);
-            }
-            let unrestored_modes = repaired
-                .iter()
-                .rev()
-                .filter(|(dir, _, mode)| rustix::fs::fchmod(dir, *mode).is_err())
-                .map(|(_, path, _)| path.display().to_string())
-                .collect::<Vec<_>>();
-            if let Err(restore_error) =
-                restore_quarantined_target(&dir, leaf, &quarantine_name, &quarantine_path)
-            {
-                anyhow::bail!(
-                    "permanent deletion preparation refused {}; restore failed and nothing was deleted: {restore_error:#} (preparation error: {error:#})",
-                    quarantine_path.display()
-                );
-            }
-            if !unrestored_modes.is_empty() {
-                anyhow::bail!(
-                    "permanent deletion preparation refused {}; nothing was deleted and the name was restored, but the permissions of {} could not be restored (preparation error: {error:#})",
-                    path.display(),
-                    unrestored_modes.join(", ")
-                );
-            }
-            return Err(restored_error(
-                &format!("permanent deletion preparation refused {}", path.display()),
-                &path,
-                &quarantine_path,
-                &format!("{error:#}"),
-            ));
-        }
+        cleanup.finish_or_restore(
+            removal_result,
+            &dir,
+            leaf,
+            &quarantine_name,
+            &quarantine_path,
+            &path,
+        )?;
     } else {
         // An unlink names an entry, not an object, so the final single-entry
         // removal is by the private, unpredictable quarantine name after
@@ -3755,5 +3809,89 @@ mod tests {
         let dir = cap_std::fs::Dir::open_ambient_dir(fixture.path(), cap_std::ambient_authority())
             .unwrap();
         assert!(on_apple_fs(&dir), "an APFS folder qualifies for the Trash");
+    }
+
+    #[test]
+    fn quarantine_cleanup_state_machine_prevents_restore_after_removal() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = TestFixture::new("quarantine-cleanup-sm");
+        let root = fixture.path();
+        std::fs::create_dir_all(root.join("quarantine-a")).unwrap();
+        std::fs::create_dir_all(root.join("quarantine-b")).unwrap();
+        let parent =
+            cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority()).unwrap();
+
+        // Pre-removal abort in `Preparing` restores both repaired permissions
+        // and the quarantined name back to the original leaf.
+        let quarantined_a = parent.open_dir("quarantine-a").unwrap();
+        let original_mode = rustix::fs::Mode::from_raw_mode(0o555);
+        rustix::fs::fchmod(&quarantined_a, rustix::fs::Mode::from_raw_mode(0o755)).unwrap();
+        let mut preparing = QuarantineCleanup::new();
+        preparing
+            .record_repair(&quarantined_a, &root.join("quarantine-a"), original_mode)
+            .unwrap();
+        let restored = preparing
+            .finish_or_restore(
+                Err(anyhow::anyhow!("preflight refused")),
+                &parent,
+                Path::new("leaf-a"),
+                Path::new("quarantine-a"),
+                &root.join("quarantine-a"),
+                &root.join("leaf-a"),
+            )
+            .unwrap_err();
+        assert!(restored.to_string().contains("restored"), "{restored:#}");
+        assert!(root.join("leaf-a").exists());
+        assert!(!root.join("quarantine-a").exists());
+        assert_eq!(
+            std::fs::symlink_metadata(root.join("leaf-a"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o555
+        );
+        rustix::fs::fchmod(
+            parent.open_dir("leaf-a").unwrap(),
+            rustix::fs::Mode::from_raw_mode(0o755),
+        )
+        .unwrap();
+
+        // Once `mark_removal_started` transitions to `Removing`, repaired modes
+        // are dropped, later repairs are ignored, and `finish_or_restore` leaves
+        // the target in quarantine without restoring it or its mode.
+        let quarantined_b = parent.open_dir("quarantine-b").unwrap();
+        rustix::fs::fchmod(&quarantined_b, rustix::fs::Mode::from_raw_mode(0o755)).unwrap();
+        let mut removing = QuarantineCleanup::new();
+        removing
+            .record_repair(&quarantined_b, &root.join("quarantine-b"), original_mode)
+            .unwrap();
+        removing.mark_removal_started();
+        assert!(matches!(removing, QuarantineCleanup::Removing));
+        removing
+            .record_repair(&quarantined_b, &root.join("quarantine-b"), original_mode)
+            .unwrap();
+        let failed = removing
+            .finish_or_restore(
+                Err(anyhow::anyhow!("partial failure")),
+                &parent,
+                Path::new("leaf-b"),
+                Path::new("quarantine-b"),
+                &root.join("quarantine-b"),
+                &root.join("leaf-b"),
+            )
+            .unwrap_err();
+        assert!(failed.to_string().contains("partial failure"), "{failed:#}");
+        assert!(root.join("quarantine-b").exists());
+        assert!(!root.join("leaf-b").exists());
+        assert_eq!(
+            std::fs::symlink_metadata(root.join("quarantine-b"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
     }
 }

@@ -205,6 +205,72 @@ struct InventoryState<'a> {
     coverage: &'a mut Coverage,
 }
 
+fn is_retained(depth: usize, node_count: usize) -> bool {
+    depth <= MAX_DEPTH
+        && node_count < MAX_NODES
+        && (depth == 1 || node_count < MAX_NODES - ROOT_RESERVE)
+}
+
+fn metadata_kind(metadata: &fs::Metadata) -> &'static str {
+    if metadata.is_symlink() {
+        "symlink"
+    } else if metadata.is_dir() {
+        "directory"
+    } else if metadata.is_file() {
+        "file"
+    } else {
+        "special"
+    }
+}
+
+fn record_metadata_entry(
+    child_path: &Path,
+    metadata: &fs::Metadata,
+    parent: usize,
+    retained: bool,
+    state: &mut InventoryState<'_>,
+) -> usize {
+    let current = allocate_node_or_summarize(
+        retained,
+        parent,
+        || child_path.to_path_buf(),
+        metadata_kind(metadata),
+        state.nodes,
+        state.parents,
+        state.coverage,
+    );
+    if metadata.dev() != state.device {
+        state.nodes[current].partial = true;
+        state.coverage.issue(format!(
+            "foreign filesystem not traversed: {}",
+            child_path.display()
+        ));
+    } else if metadata.is_file() || metadata.is_symlink() {
+        match state
+            .usage
+            .add(metadata, child_path)
+            .ok()
+            .and_then(|bytes| {
+                let total = state.nodes[current].bytes.checked_add(bytes)?;
+                Some(total)
+            }) {
+            Some(total) => {
+                state.nodes[current].bytes = total;
+                if !retained {
+                    state.nodes[current].summarized_bytes = total;
+                }
+            }
+            None => {
+                state.nodes[current].partial = true;
+                state
+                    .coverage
+                    .issue(format!("cannot size {}", child_path.display()));
+            }
+        }
+    }
+    current
+}
+
 fn process_other_entry(
     child_path: &Path,
     parent: usize,
@@ -221,46 +287,16 @@ fn process_other_entry(
             return;
         }
     };
-    let kind = if metadata.is_symlink() {
-        "symlink"
-    } else if metadata.is_dir() {
-        "directory"
-    } else if metadata.is_file() {
-        "file"
-    } else {
-        "special"
-    };
-    let current = allocate_node_or_summarize(
-        retained,
-        parent,
-        || child_path.to_path_buf(),
-        kind,
-        state.nodes,
-        state.parents,
-        state.coverage,
-    );
-    if metadata.dev() != state.device {
-        state.nodes[current].partial = true;
-        state.coverage.issue(format!(
-            "foreign filesystem not traversed: {}",
-            child_path.display()
-        ));
-    } else if metadata.is_file() || metadata.is_symlink() {
-        let Some(bytes) = state.usage.add(&metadata, child_path).ok() else {
-            state.nodes[current].partial = true;
-            state
-                .coverage
-                .issue(format!("cannot size {}", child_path.display()));
-            return;
-        };
-        add_node_bytes(
-            &mut state.nodes[current],
-            bytes,
-            retained,
-            || child_path.to_path_buf(),
-            state.coverage,
-        );
-    }
+    record_metadata_entry(child_path, &metadata, parent, retained, state);
+}
+
+fn sort_children(node: &mut Node) {
+    node.children.sort_by(|left, right| {
+        right
+            .bytes
+            .cmp(&left.bytes)
+            .then_with(|| left.path.cmp(&right.path))
+    });
 }
 
 fn fold_inventory_nodes(
@@ -274,12 +310,7 @@ fn fold_inventory_nodes(
     // it. Memory was already bounded during the walk, by `MAX_NODES`.
     while nodes.len() > 1 {
         if let (Some(mut child), Some(parent)) = (nodes.pop(), parents.pop()) {
-            child.children.sort_by(|left, right| {
-                right
-                    .bytes
-                    .cmp(&left.bytes)
-                    .then_with(|| left.path.cmp(&right.path))
-            });
+            sort_children(&mut child);
             let owner = &mut nodes[parent];
             owner.partial |= child.partial;
             if let Some(bytes) = owner.bytes.checked_add(child.bytes) {
@@ -292,12 +323,7 @@ fn fold_inventory_nodes(
         }
     }
     let mut root = nodes.pop().context("inventory root missing")?;
-    root.children.sort_by(|left, right| {
-        right
-            .bytes
-            .cmp(&left.bytes)
-            .then_with(|| left.path.cmp(&right.path))
-    });
+    sort_children(&mut root);
     Ok((root, coverage))
 }
 
@@ -349,9 +375,7 @@ fn inventory_bulk(
             stack.pop();
             continue;
         };
-        let retained = frame.child_depth <= MAX_DEPTH
-            && state.nodes.len() < MAX_NODES
-            && (frame.child_depth == 1 || state.nodes.len() < MAX_NODES - ROOT_RESERVE);
+        let retained = is_retained(frame.child_depth, state.nodes.len());
         if let Some(child_frame) = visit_bulk_entry(
             entry,
             &frame.path,
@@ -468,6 +492,13 @@ fn inventory_walkdir(root: &Path) -> Result<(Node, Coverage)> {
         max_nodes: MAX_NODES,
         ..Coverage::default()
     };
+    let mut state = InventoryState {
+        device,
+        nodes: &mut nodes,
+        parents: &mut parents,
+        usage: &mut usage,
+        coverage: &mut coverage,
+    };
     for result in walkdir::WalkDir::new(root)
         .follow_links(false)
         .follow_root_links(false)
@@ -480,8 +511,8 @@ fn inventory_walkdir(root: &Path) -> Result<(Node, Coverage)> {
             Ok(entry) => entry,
             Err(error) => {
                 let parent = ancestors.last().copied().unwrap_or(0);
-                nodes[parent].partial = true;
-                coverage.issue(error.to_string());
+                state.nodes[parent].partial = true;
+                state.coverage.issue(error.to_string());
                 continue;
             }
         };
@@ -490,8 +521,8 @@ fn inventory_walkdir(root: &Path) -> Result<(Node, Coverage)> {
         let metadata = match fs::symlink_metadata(entry.path()) {
             Ok(metadata) => metadata,
             Err(error) => {
-                nodes[parent].partial = true;
-                coverage.issue(format!(
+                state.nodes[parent].partial = true;
+                state.coverage.issue(format!(
                     "cannot inspect {}: {error}",
                     entry.path().display()
                 ));
@@ -501,48 +532,8 @@ fn inventory_walkdir(root: &Path) -> Result<(Node, Coverage)> {
                 continue;
             }
         };
-        let kind = if metadata.is_symlink() {
-            "symlink"
-        } else if metadata.is_dir() {
-            "directory"
-        } else if metadata.is_file() {
-            "file"
-        } else {
-            "special"
-        };
-        let retained = entry.depth() <= MAX_DEPTH
-            && nodes.len() < MAX_NODES
-            && (entry.depth() == 1 || nodes.len() < MAX_NODES - ROOT_RESERVE);
-        let current = if retained {
-            nodes.push(Node::new(entry.path(), kind));
-            parents.push(parent);
-            nodes.len() - 1
-        } else {
-            nodes[parent].summarized_entries += 1;
-            coverage.summarized_entries += 1;
-            parent
-        };
-        if metadata.dev() != device {
-            nodes[current].partial = true;
-            coverage.issue(format!(
-                "foreign filesystem not traversed: {}",
-                entry.path().display()
-            ));
-        } else if metadata.is_file() || metadata.is_symlink() {
-            let measured = usage.add(&metadata, entry.path()).ok();
-            match measured.and_then(|bytes| nodes[current].bytes.checked_add(bytes)) {
-                Some(bytes) => {
-                    nodes[current].bytes = bytes;
-                    if !retained {
-                        nodes[current].summarized_bytes = bytes;
-                    }
-                }
-                None => {
-                    nodes[current].partial = true;
-                    coverage.issue(format!("cannot size {}", entry.path().display()));
-                }
-            }
-        }
+        let retained = is_retained(entry.depth(), state.nodes.len());
+        let current = record_metadata_entry(entry.path(), &metadata, parent, retained, &mut state);
         if entry.file_type().is_dir() {
             ancestors.push(current);
         }

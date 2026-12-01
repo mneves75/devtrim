@@ -104,6 +104,15 @@ pub struct BulkEntryRef<'a> {
     /// reports the underlying filesystem's `dev_t` on mount points, so callers
     /// enforcing a single-device boundary must check this flag before descending.
     pub mountpoint: bool,
+    /// Number of entries in a directory excluding `.` and `..` (`ATTR_DIR_ENTRYCOUNT`),
+    /// when returned by the filesystem.
+    pub dir_entry_count: Option<u32>,
+    /// True only when the entry is an accessible (`R_OK | X_OK`), empty
+    /// (`dir_entry_count == Some(0)`), non-mountpoint, non-firmlink
+    /// (`SF_FIRMLINK`) directory; callers still check `entry.dev == parent_dev`
+    /// before skipping descent. Unreadable or ACL-denied empty directories
+    /// leave this `false` so callers still open them and surface `EACCES`.
+    pub can_skip_empty: bool,
 }
 
 /// One directory entry yielded by [`visit_dir_names`], borrowing `name` from the caller's [`BulkBuffer`].
@@ -114,6 +123,14 @@ pub struct NameEntryRef<'a> {
     pub dev: u64,
     /// True when a directory entry is a filesystem mount point or autofs trigger.
     pub mountpoint: bool,
+    /// Number of entries in a directory excluding `.` and `..` (`ATTR_DIR_ENTRYCOUNT`),
+    /// when returned by the filesystem.
+    pub dir_entry_count: Option<u32>,
+    /// True only when the entry is an accessible (`R_OK | X_OK`), empty
+    /// (`dir_entry_count == Some(0)`), non-mountpoint, non-firmlink
+    /// (`SF_FIRMLINK`) directory; callers still check `entry.dev == parent_dev`
+    /// before skipping descent.
+    pub can_skip_empty: bool,
 }
 
 /// One directory entry returned by [`read_dir_bulk`].
@@ -236,6 +253,8 @@ pub fn visit_dir_names(
             kind: entry.kind,
             dev: entry.dev,
             mountpoint: entry.mountpoint,
+            dir_entry_count: entry.dir_entry_count,
+            can_skip_empty: entry.can_skip_empty,
         });
         Ok::<(), std::convert::Infallible>(())
     }) {
@@ -300,12 +319,16 @@ const ATTR_CMN_DEVID: u32 = 0x0000_0002;
 const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
 const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
 const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
+const ATTR_CMN_USERACCESS: u32 = 0x0020_0000;
 const ATTR_CMN_FILEID: u32 = 0x0200_0000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
+const ATTR_DIR_ENTRYCOUNT: u32 = 0x0000_0002;
 const ATTR_DIR_MOUNTSTATUS: u32 = 0x0000_0004;
 const DIR_MNTSTATUS_MNTPOINT: u32 = 0x0000_0001;
 const DIR_MNTSTATUS_TRIGGER: u32 = 0x0000_0002;
+const USERACCESS_X_OK: u32 = 0x0000_0001;
+const USERACCESS_R_OK: u32 = 0x0000_0004;
 const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
 const ATTR_FILE_ALLOCSIZE: u32 = 0x0000_0004;
 const ATTR_FILE_DATAALLOCSIZE: u32 = 0x0000_0400;
@@ -320,6 +343,10 @@ const FSOPT_ATTR_CMN_EXTENDED: u32 = 0x0000_0020;
 const VREG: u32 = 1;
 const VDIR: u32 = 2;
 const UF_COMPRESSED: u32 = 0x0000_0020;
+const SF_FIRMLINK: u32 = 0x0080_0000;
+/// `SF_DATALESS` in `<sys/stat.h>`: File Provider / dataless placeholder whose
+/// children may not yet be enumerated.
+const SF_DATALESS: u32 = 0x4000_0000;
 
 const COMMON: u32 = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
 const FILE: u32 = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE;
@@ -360,55 +387,70 @@ const BULK_COMMON: u32 = ATTR_CMN_NAME
     | ATTR_CMN_OBJTYPE
     | ATTR_CMN_MODTIME
     | ATTR_CMN_FLAGS
+    | ATTR_CMN_USERACCESS
     | ATTR_CMN_FILEID
     | ATTR_CMN_ERROR;
-const BULK_COMMON_STATS_NO_PRIVATE: u32 = ATTR_CMN_NAME
+const BULK_COMMON_STATS_NO_PRIVATE: u32 = BULK_COMMON;
+const BULK_COMMON_SIZE_ONLY: u32 = ATTR_CMN_NAME
     | ATTR_CMN_DEVID
     | ATTR_CMN_OBJTYPE
-    | ATTR_CMN_MODTIME
+    | ATTR_CMN_FLAGS
+    | ATTR_CMN_USERACCESS
     | ATTR_CMN_FILEID
     | ATTR_CMN_ERROR;
-const BULK_COMMON_SIZE_ONLY: u32 =
-    ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_ERROR;
-const BULK_COMMON_NAMES: u32 = ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ERROR;
+const BULK_COMMON_NAMES: u32 = ATTR_CMN_NAME
+    | ATTR_CMN_DEVID
+    | ATTR_CMN_OBJTYPE
+    | ATTR_CMN_FLAGS
+    | ATTR_CMN_USERACCESS
+    | ATTR_CMN_ERROR;
 
 const BULK_ERROR: usize = 24; // u32 (immediately after ATTR_CMN_RETURNED_ATTRS)
 const BULK_NAME_REF: usize = 28; // attrreference_t (i32 offset, u32 length)
 const BULK_DEVID: usize = 36; // dev_t (i32)
 const BULK_OBJTYPE: usize = 40; // fsobj_type_t (u32)
 
-// Full layout offsets
+// Full and StatsNoPrivate common layout offsets
 const BULK_MODTIME_SEC: usize = 44; // timespec.tv_sec (i64 on 64-bit Darwin)
 const BULK_FLAGS: usize = 60; // u32
-const BULK_FILEID: usize = 64; // u64
-const BULK_COMMON_END: usize = 72;
-const BULK_LINKCOUNT: usize = 72; // u32
-const BULK_ALLOCSIZE: usize = 76; // off_t (i64)
-const BULK_PRIVATESIZE: usize = 84; // off_t (i64)
-const BULK_FILE_END: usize = 92;
+const BULK_USERACCESS: usize = 64; // u32
+const BULK_FILEID: usize = 68; // u64
+const BULK_COMMON_END: usize = 76;
+const BULK_LINKCOUNT: usize = 76; // u32
+const BULK_ALLOCSIZE: usize = 80; // off_t (i64)
+const BULK_PRIVATESIZE: usize = 88; // off_t (i64)
+const BULK_FILE_END: usize = 96;
 
 // Unshared layout offsets (Full's common slots; DATAALLOCSIZE and EXT_FLAGS
 // in place of PRIVATESIZE)
-const UNSHARED_DATAALLOCSIZE: usize = 84; // off_t (i64)
-const UNSHARED_EXT_FLAGS: usize = 92; // u64
-const UNSHARED_FILE_END: usize = 100;
+const UNSHARED_DATAALLOCSIZE: usize = 88; // off_t (i64)
+const UNSHARED_EXT_FLAGS: usize = 96; // u64
+const UNSHARED_FILE_END: usize = 104;
 
-// StatsNoPrivate layout offsets (drops FLAGS and PRIVATESIZE)
-const STATS_NO_PRIVATE_FILEID: usize = 60; // u64
-const STATS_NO_PRIVATE_COMMON_END: usize = 68;
-const STATS_NO_PRIVATE_LINKCOUNT: usize = 68; // u32
-const STATS_NO_PRIVATE_ALLOCSIZE: usize = 72; // off_t (i64)
-const STATS_NO_PRIVATE_FILE_END: usize = 80;
+// StatsNoPrivate layout offsets (Full's common slots; drops PRIVATESIZE)
+const STATS_NO_PRIVATE_FILEID: usize = BULK_FILEID;
+const STATS_NO_PRIVATE_COMMON_END: usize = BULK_COMMON_END;
+const STATS_NO_PRIVATE_LINKCOUNT: usize = BULK_LINKCOUNT;
+const STATS_NO_PRIVATE_ALLOCSIZE: usize = BULK_ALLOCSIZE;
+const STATS_NO_PRIVATE_FILE_END: usize = 88;
 
-// SizeOnly layout offsets (drops MODTIME, FLAGS, and PRIVATESIZE)
-const SIZE_ONLY_FILEID: usize = 44; // u64
-const SIZE_ONLY_COMMON_END: usize = 52;
-const SIZE_ONLY_LINKCOUNT: usize = 52; // u32
-const SIZE_ONLY_ALLOCSIZE: usize = 56; // off_t (i64)
-const SIZE_ONLY_FILE_END: usize = 64;
+// SizeOnly layout offsets (drops MODTIME and PRIVATESIZE)
+const SIZE_ONLY_FLAGS: usize = 44; // u32
+const SIZE_ONLY_USERACCESS: usize = 48; // u32
+const SIZE_ONLY_FILEID: usize = 52; // u64
+const SIZE_ONLY_COMMON_END: usize = 60;
+const SIZE_ONLY_LINKCOUNT: usize = 60; // u32
+const SIZE_ONLY_ALLOCSIZE: usize = 64; // off_t (i64)
+const SIZE_ONLY_FILE_END: usize = 72;
 
-// Names layout offsets (drops MODTIME, FLAGS, FILEID, fileattr, and PRIVATESIZE)
-const NAMES_COMMON_END: usize = 44;
+// Names layout offsets (drops MODTIME, FILEID, fileattr, and PRIVATESIZE)
+const NAMES_FLAGS: usize = 44; // u32
+const NAMES_USERACCESS: usize = 48; // u32
+const NAMES_COMMON_END: usize = 52;
+
+const DIR_ENTRYCOUNT_OFFSET: usize = 0; // u32 after common_end
+const DIR_MOUNTSTATUS_OFFSET: usize = 4; // u32 after common_end
+const DIR_ATTRS_LEN: usize = 8;
 
 const BULK_BUFFER_SIZE: usize = 64 * 1024;
 
@@ -428,6 +470,7 @@ struct LayoutSpec {
     file_end: usize,
     modtime_offset: Option<usize>,
     flags_offset: Option<usize>,
+    useraccess_offset: Option<usize>,
     fileid_offset: Option<usize>,
     linkcount_offset: Option<usize>,
     allocsize_offset: Option<usize>,
@@ -447,6 +490,7 @@ const FULL_SPEC: LayoutSpec = LayoutSpec {
     file_end: BULK_FILE_END,
     modtime_offset: Some(BULK_MODTIME_SEC),
     flags_offset: Some(BULK_FLAGS),
+    useraccess_offset: Some(BULK_USERACCESS),
     fileid_offset: Some(BULK_FILEID),
     linkcount_offset: Some(BULK_LINKCOUNT),
     allocsize_offset: Some(BULK_ALLOCSIZE),
@@ -461,7 +505,8 @@ const STATS_NO_PRIVATE_SPEC: LayoutSpec = LayoutSpec {
     common_end: STATS_NO_PRIVATE_COMMON_END,
     file_end: STATS_NO_PRIVATE_FILE_END,
     modtime_offset: Some(BULK_MODTIME_SEC),
-    flags_offset: None,
+    flags_offset: Some(BULK_FLAGS),
+    useraccess_offset: Some(BULK_USERACCESS),
     fileid_offset: Some(STATS_NO_PRIVATE_FILEID),
     linkcount_offset: Some(STATS_NO_PRIVATE_LINKCOUNT),
     allocsize_offset: Some(STATS_NO_PRIVATE_ALLOCSIZE),
@@ -476,7 +521,8 @@ const SIZE_ONLY_SPEC: LayoutSpec = LayoutSpec {
     common_end: SIZE_ONLY_COMMON_END,
     file_end: SIZE_ONLY_FILE_END,
     modtime_offset: None,
-    flags_offset: None,
+    flags_offset: Some(SIZE_ONLY_FLAGS),
+    useraccess_offset: Some(SIZE_ONLY_USERACCESS),
     fileid_offset: Some(SIZE_ONLY_FILEID),
     linkcount_offset: Some(SIZE_ONLY_LINKCOUNT),
     allocsize_offset: Some(SIZE_ONLY_ALLOCSIZE),
@@ -492,6 +538,7 @@ const UNSHARED_SPEC: LayoutSpec = LayoutSpec {
     file_end: UNSHARED_FILE_END,
     modtime_offset: Some(BULK_MODTIME_SEC),
     flags_offset: Some(BULK_FLAGS),
+    useraccess_offset: Some(BULK_USERACCESS),
     fileid_offset: Some(BULK_FILEID),
     linkcount_offset: Some(BULK_LINKCOUNT),
     allocsize_offset: Some(BULK_ALLOCSIZE),
@@ -506,7 +553,8 @@ const NAMES_SPEC: LayoutSpec = LayoutSpec {
     common_end: NAMES_COMMON_END,
     file_end: NAMES_COMMON_END,
     modtime_offset: None,
-    flags_offset: None,
+    flags_offset: Some(NAMES_FLAGS),
+    useraccess_offset: Some(NAMES_USERACCESS),
     fileid_offset: None,
     linkcount_offset: None,
     allocsize_offset: None,
@@ -566,7 +614,7 @@ impl BulkLayout {
                 reserved: 0,
                 commonattr,
                 volattr: 0,
-                dirattr: ATTR_DIR_MOUNTSTATUS,
+                dirattr: ATTR_DIR_ENTRYCOUNT | ATTR_DIR_MOUNTSTATUS,
                 fileattr,
                 forkattr,
             },
@@ -856,14 +904,40 @@ fn parse_bulk_batch_with_layout<E>(
         // `ATTR_DIR_MOUNTSTATUS` is the sole indicator of a mount point because
         // `ATTR_CMN_DEVID` carries the underlying parent filesystem's `dev_t`.
         let mountpoint = if kind == EntryKind::Directory {
-            if dir & ATTR_DIR_MOUNTSTATUS == 0 {
+            if dir & ATTR_DIR_MOUNTSTATUS == 0 || record.len() < spec.common_end + DIR_ATTRS_LEN {
                 return Err(BulkVisitError::Bulk(BulkError::Unsupported));
             }
-            let status = u32_at(record, spec.common_end)
+            let status = u32_at(record, spec.common_end + DIR_MOUNTSTATUS_OFFSET)
                 .ok_or(BulkVisitError::Bulk(BulkError::Unsupported))?;
             status & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER) != 0
         } else {
             false
+        };
+        let (dir_entry_count, can_skip_empty) = if kind == EntryKind::Directory {
+            let entry_count = if dir & ATTR_DIR_ENTRYCOUNT != 0 {
+                u32_at(record, spec.common_end + DIR_ENTRYCOUNT_OFFSET)
+            } else {
+                None
+            };
+            let readable_searchable = spec.useraccess_offset.is_some_and(|offset| {
+                common & ATTR_CMN_USERACCESS != 0
+                    && u32_at(record, offset).is_some_and(|access| {
+                        access & (USERACCESS_R_OK | USERACCESS_X_OK)
+                            == (USERACCESS_R_OK | USERACCESS_X_OK)
+                    })
+            });
+            let not_firmlink_or_dataless = spec.flags_offset.is_some_and(|offset| {
+                common & ATTR_CMN_FLAGS != 0
+                    && u32_at(record, offset)
+                        .is_some_and(|flags| flags & (SF_FIRMLINK | SF_DATALESS) == 0)
+            });
+            let skippable = entry_count == Some(0)
+                && readable_searchable
+                && !mountpoint
+                && not_firmlink_or_dataless;
+            (entry_count, skippable)
+        } else {
+            (None, false)
         };
 
         let (nlink, allocated, private, private_unknown) = if kind == EntryKind::File
@@ -923,6 +997,8 @@ fn parse_bulk_batch_with_layout<E>(
             private_unknown,
             modified,
             mountpoint,
+            dir_entry_count,
+            can_skip_empty,
         })
         .map_err(BulkVisitError::Visitor)?;
     }
@@ -1351,7 +1427,7 @@ mod tests {
 
         for (layout, common_bits) in layouts {
             let spec = layout.spec();
-            let dir_end = spec.common_end + 4;
+            let dir_end = spec.common_end + DIR_ATTRS_LEN;
 
             // Build a VDIR record for `status` and `dir_bits`.
             let make_dir = |name: &[u8], dir_bits: u32, status: u32| {
@@ -1367,7 +1443,8 @@ mod tests {
                 record[BULK_NAME_REF + 4..BULK_NAME_REF + 8]
                     .copy_from_slice(&(name.len() as u32).to_ne_bytes());
                 record[BULK_OBJTYPE..BULK_OBJTYPE + 4].copy_from_slice(&VDIR.to_ne_bytes());
-                record[spec.common_end..dir_end].copy_from_slice(&status.to_ne_bytes());
+                record[spec.common_end + DIR_MOUNTSTATUS_OFFSET..dir_end]
+                    .copy_from_slice(&status.to_ne_bytes());
                 record[dir_end..].copy_from_slice(name);
                 record
             };
@@ -1476,8 +1553,12 @@ mod tests {
         assert_eq!(ATTR_CMN_OBJTYPE, libc::ATTR_CMN_OBJTYPE);
         assert_eq!(ATTR_CMN_MODTIME, libc::ATTR_CMN_MODTIME);
         assert_eq!(ATTR_CMN_FLAGS, libc::ATTR_CMN_FLAGS);
+        assert_eq!(ATTR_CMN_USERACCESS, libc::ATTR_CMN_USERACCESS);
         assert_eq!(ATTR_CMN_FILEID, libc::ATTR_CMN_FILEID);
         assert_eq!(ATTR_CMN_RETURNED_ATTRS, libc::ATTR_CMN_RETURNED_ATTRS);
+        assert_eq!(ATTR_DIR_ENTRYCOUNT, libc::ATTR_DIR_ENTRYCOUNT);
+        assert_eq!(USERACCESS_R_OK, libc::R_OK as u32);
+        assert_eq!(USERACCESS_X_OK, libc::X_OK as u32);
         assert_eq!(ATTR_FILE_LINKCOUNT, libc::ATTR_FILE_LINKCOUNT);
         assert_eq!(ATTR_FILE_ALLOCSIZE, libc::ATTR_FILE_ALLOCSIZE);
         assert_eq!(ATTR_CMNEXT_PRIVATESIZE, libc::ATTR_CMNEXT_PRIVATESIZE);
@@ -2062,5 +2143,158 @@ mod tests {
 
         chmod(&["-N"]);
         assert!(!fd_has_acl_allow(&opened).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn empty_dir_skip_requires_entry_count_zero_access_and_non_firmlink() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let directory = std::env::temp_dir().join(format!(
+            "apfs-size-empty-skip-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let chmod_000 = directory.join("chmod_000");
+        let chmod_111 = directory.join("chmod_111");
+        let chmod_444 = directory.join("chmod_444");
+        let acl_denied = directory.join("acl_denied");
+        let accessible_empty = directory.join("accessible_empty");
+        let non_empty = directory.join("non_empty");
+        for sub in [
+            &chmod_000,
+            &chmod_111,
+            &chmod_444,
+            &acl_denied,
+            &accessible_empty,
+            &non_empty,
+        ] {
+            std::fs::create_dir(sub).unwrap();
+        }
+        std::fs::write(non_empty.join("file.txt"), b"hi").unwrap();
+
+        struct Cleanup {
+            root: std::path::PathBuf,
+            chmod_dirs: Vec<std::path::PathBuf>,
+            acl_dir: std::path::PathBuf,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = Command::new("/bin/chmod")
+                    .arg("-N")
+                    .arg(&self.acl_dir)
+                    .status();
+                for dir in &self.chmod_dirs {
+                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        let _cleanup = Cleanup {
+            root: directory.clone(),
+            chmod_dirs: vec![chmod_000.clone(), chmod_111.clone(), chmod_444.clone()],
+            acl_dir: acl_denied.clone(),
+        };
+
+        std::fs::set_permissions(&chmod_000, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&chmod_111, std::fs::Permissions::from_mode(0o111)).unwrap();
+        std::fs::set_permissions(&chmod_444, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let acl_status = Command::new("/bin/chmod")
+            .args(["+a", "group:everyone deny list,search"])
+            .arg(&acl_denied)
+            .status()
+            .unwrap();
+        assert!(acl_status.success(), "chmod +a failed");
+
+        let mut buffer = BulkBuffer::new();
+        for mode in [
+            BulkMode::Full,
+            BulkMode::SizeOnly,
+            BulkMode::StatsNoPrivate,
+            BulkMode::Unshared,
+        ] {
+            let mut seen = std::collections::BTreeMap::new();
+            visit_dir_bulk(&directory, mode, &mut buffer, |entry| {
+                seen.insert(
+                    entry.name.to_string_lossy().into_owned(),
+                    (entry.dir_entry_count, entry.can_skip_empty),
+                );
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .unwrap();
+            assert_eq!(seen["accessible_empty"], (Some(0), true));
+            assert_eq!(seen["non_empty"], (Some(1), false));
+            assert_eq!(seen["chmod_000"], (Some(0), false));
+            assert_eq!(seen["chmod_111"], (Some(0), false));
+            assert_eq!(seen["chmod_444"], (Some(0), false));
+            assert_eq!(seen["acl_denied"], (Some(0), false));
+        }
+
+        let mut names_seen = std::collections::BTreeMap::new();
+        visit_dir_names(&directory, &mut buffer, |entry| {
+            names_seen.insert(
+                entry.name.to_string_lossy().into_owned(),
+                (entry.dir_entry_count, entry.can_skip_empty),
+            );
+        })
+        .unwrap();
+        assert_eq!(names_seen["accessible_empty"], (Some(0), true));
+        assert_eq!(names_seen["non_empty"], (Some(1), false));
+        assert_eq!(names_seen["chmod_000"], (Some(0), false));
+        assert_eq!(names_seen["chmod_111"], (Some(0), false));
+        assert_eq!(names_seen["chmod_444"], (Some(0), false));
+        assert_eq!(names_seen["acl_denied"], (Some(0), false));
+
+        // Opening the unreadable empty dirs still produces PermissionDenied.
+        assert!(matches!(
+            visit_dir_names(&chmod_000, &mut buffer, |_| {}),
+            Err(BulkError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+        assert!(matches!(
+            visit_dir_names(&acl_denied, &mut buffer, |_| {}),
+            Err(BulkError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+
+        // Synthetic VDIR with SF_FIRMLINK or SF_DATALESS must never set can_skip_empty.
+        for special_flag in [SF_FIRMLINK, SF_DATALESS] {
+            let spec = BulkLayout::Names.spec();
+            let dir_end = spec.common_end + DIR_ATTRS_LEN;
+            let name = b"firm\0";
+            let mut record = vec![0u8; dir_end + name.len()];
+            let total = record.len() as u32;
+            record[0..4].copy_from_slice(&total.to_ne_bytes());
+            record[RETURNED_COMMON..RETURNED_COMMON + 4]
+                .copy_from_slice(&(ATTR_CMN_RETURNED_ATTRS | BULK_COMMON_NAMES).to_ne_bytes());
+            record[RETURNED_DIR..RETURNED_DIR + 4]
+                .copy_from_slice(&(ATTR_DIR_ENTRYCOUNT | ATTR_DIR_MOUNTSTATUS).to_ne_bytes());
+            let name_offset = (dir_end - BULK_NAME_REF) as i32;
+            record[BULK_NAME_REF..BULK_NAME_REF + 4].copy_from_slice(&name_offset.to_ne_bytes());
+            record[BULK_NAME_REF + 4..BULK_NAME_REF + 8]
+                .copy_from_slice(&(name.len() as u32).to_ne_bytes());
+            record[BULK_OBJTYPE..BULK_OBJTYPE + 4].copy_from_slice(&VDIR.to_ne_bytes());
+            record[spec.flags_offset.unwrap()..spec.flags_offset.unwrap() + 4]
+                .copy_from_slice(&special_flag.to_ne_bytes());
+            record[spec.useraccess_offset.unwrap()..spec.useraccess_offset.unwrap() + 4]
+                .copy_from_slice(&(USERACCESS_R_OK | USERACCESS_X_OK).to_ne_bytes());
+            record[dir_end..].copy_from_slice(name);
+            let mut flag_skip = None;
+            parse_bulk_batch_with_layout(&record, 1, BulkLayout::Names, &mut |entry| {
+                flag_skip = Some((entry.dir_entry_count, entry.can_skip_empty));
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .unwrap();
+            assert_eq!(
+                flag_skip,
+                Some((Some(0), false)),
+                "flag {special_flag:#x} must disable empty-dir skip"
+            );
+        }
     }
 }

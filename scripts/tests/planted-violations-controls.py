@@ -281,6 +281,70 @@ def main() -> int:
         ("publication failure reported", "planted publication failure" in publish_errors),
     ]
 
+    # Integration-test mutants reuse the test binary via `--bin devtrim` only
+    # after the worker compiled that test binary in its own `target_dir`, so
+    # a cloned worker never executes worker 0's unmutated binary. Route both
+    # cases deterministically to cloned worker 1 so worker 0 cannot mask a bug.
+    harness = load_harness()
+    orig_take = harness.MutationStage.take
+    orig_test_build = harness.build_test_binary
+    orig_bin_build = harness.build_devtrim_binary
+    orig_run_one = harness.run_one_test
+    worker1_test_builds = 0
+    worker1_bin_builds = 0
+    worker1_ran = 0
+    worker0_target_dir: list[Path] = []
+    wrong_baked_paths: list[str] = []
+
+    def clone_only_take(self, worker, previous):
+        if worker.index == 0:
+            return None
+        return orig_take(self, worker, previous)
+
+    def tracking_test_build(workspace, target_dir, deadline, target, package="devtrim"):
+        nonlocal worker1_test_builds
+        if workspace.parent.name == "w1":
+            worker1_test_builds += 1
+        elif workspace.name == "src-copy" and not worker0_target_dir:
+            worker0_target_dir.append(target_dir)
+        return orig_test_build(workspace, target_dir, deadline, target, package)
+
+    def tracking_bin_build(workspace, target_dir, deadline, cached_test_binary):
+        nonlocal worker1_bin_builds
+        if workspace.parent.name == "w1":
+            worker1_bin_builds += 1
+        return orig_bin_build(workspace, target_dir, deadline, cached_test_binary)
+
+    def checking_run_one(binary, test, target_dir):
+        nonlocal worker1_ran
+        if "dashboard" in binary.name and target_dir.parent.name == "w1":
+            worker1_ran += 1
+            data = binary.read_bytes()
+            expected_bin = str(target_dir / "debug" / "devtrim").encode()
+            worker0_bin = str(worker0_target_dir[0] / "debug" / "devtrim").encode()
+            if expected_bin not in data or worker0_bin in data:
+                wrong_baked_paths.append(f"{binary} baked wrong CARGO_BIN_EXE_devtrim")
+        return orig_run_one(binary, test, target_dir)
+
+    harness.MutationStage.take = clone_only_take
+    harness.build_test_binary = tracking_test_build
+    harness.build_devtrim_binary = tracking_bin_build
+    harness.run_one_test = checking_run_one
+    integration_cases = (
+        real["dashboard/existing-output"],
+        real["dashboard/apply-flag"],
+    )
+    status, integ_output, integ_errors = run_harness(harness, integration_cases, jobs=2)
+    output, errors = output + integ_output, errors + integ_errors
+    expectations += [
+        ("integration bin-only run exits 0", status == 0),
+        ("integration bin-only caught both cases", all(f"CAUGHT {c.name}: " in integ_output for c in integration_cases)),
+        ("cloned worker compiled integration test once", worker1_test_builds == 1),
+        ("cloned worker reused integration test via binary-only rebuild", worker1_bin_builds == 1),
+        ("cloned worker executed both integration tests", worker1_ran == 2),
+        ("cloned worker test binary baked its own CARGO_BIN_EXE_devtrim", not wrong_baked_paths),
+    ]
+
     missing = [label for label, held in expectations if not held]
     if missing:
         print(f"--- stdout\n{output}--- stderr\n{errors}", file=sys.stderr)

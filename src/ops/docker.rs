@@ -96,15 +96,19 @@ struct BuildxUsage {
     reclaimable_bytes: u64,
 }
 
-fn docker(home: &Path, docker_config: &Path, host: &str, args: &[&str]) -> Result<String> {
-    let command = format!("`docker --host {host} {}`", args.join(" "));
+fn docker_command(home: &Path, docker_config: &Path, args: &[&str]) -> Command {
     let mut process = Command::new("docker");
     process
         .current_dir(home)
         .env("DOCKER_CONFIG", docker_config)
-        .arg("--host")
-        .arg(host)
         .args(args);
+    process
+}
+
+fn docker(home: &Path, docker_config: &Path, host: &str, args: &[&str]) -> Result<String> {
+    let command = format!("`docker --host {host} {}`", args.join(" "));
+    let mut process = docker_command(home, docker_config, &[]);
+    process.arg("--host").arg(host).args(args);
     if matches!(args.first().copied(), Some("version" | "system")) {
         process
             .env_remove("DOCKER_CONTEXT")
@@ -120,11 +124,7 @@ fn docker(home: &Path, docker_config: &Path, host: &str, args: &[&str]) -> Resul
 
 fn docker_host(home: &Path, docker_config: &Path) -> Result<Option<String>> {
     let Some(output) = optional_command_stdout(
-        Command::new("docker")
-            .current_dir(home)
-            .env("DOCKER_CONFIG", docker_config)
-            .args(["context", "inspect"])
-            .output_within(QUERY_TIMEOUT),
+        docker_command(home, docker_config, &["context", "inspect"]).output_within(QUERY_TIMEOUT),
         "`docker context inspect`",
     )?
     else {
@@ -146,7 +146,7 @@ fn parse_docker_host(output: &str) -> Result<String> {
     Ok(host.to_string())
 }
 
-fn is_local_docker_host(host: &str) -> bool {
+pub(crate) fn is_local_docker_host(host: &str) -> bool {
     let Some(socket) = host.strip_prefix("unix://") else {
         return false;
     };
@@ -158,7 +158,7 @@ fn is_local_docker_host(host: &str) -> bool {
             .all(|component| !matches!(component, Component::CurDir | Component::ParentDir))
 }
 
-fn is_valid_builder_name(name: &str) -> bool {
+pub(crate) fn is_valid_builder_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     let Some((first, rest)) = bytes.split_first() else {
         return false;
@@ -172,11 +172,12 @@ fn is_valid_builder_name(name: &str) -> bool {
 
 fn local_docker_contexts(home: &Path, docker_config: &Path) -> Result<BTreeMap<String, String>> {
     let output = command_stdout(
-        Command::new("docker")
-            .current_dir(home)
-            .env("DOCKER_CONFIG", docker_config)
-            .args(["context", "ls", "--format", "{{json .}}"])
-            .output_within(QUERY_TIMEOUT),
+        docker_command(
+            home,
+            docker_config,
+            &["context", "ls", "--format", "{{json .}}"],
+        )
+        .output_within(QUERY_TIMEOUT),
         "`docker context ls --format '{{json .}}'`",
     )?;
     parse_local_docker_contexts(&output)
@@ -208,9 +209,7 @@ fn is_buildx_unavailable(stderr: &str) -> bool {
 }
 
 fn buildx_ls(home: &Path, docker_config: &Path, host: &str) -> Result<Option<String>> {
-    let output = Command::new("docker")
-        .current_dir(home)
-        .env("DOCKER_CONFIG", docker_config)
+    let output = docker_command(home, docker_config, &[])
         .env("BUILDX_CONFIG", docker_config.join("buildx"))
         .env_remove("BUILDX_BUILDER")
         .arg("--host")
@@ -296,10 +295,13 @@ fn is_local_buildx_node(node: &BuildxNode, local_contexts: &BTreeMap<String, Str
     is_local_docker_host(endpoint) || local_contexts.contains_key(endpoint)
 }
 
+fn is_local_container_builder(builder: &BuildxBuilder) -> bool {
+    builder.driver.trim() == "docker-container" && is_valid_builder_name(&builder.name)
+}
+
 fn needs_context_lookup(builders: &[BuildxBuilder]) -> bool {
     builders.iter().any(|builder| {
-        builder.driver.trim() == "docker-container"
-            && is_valid_builder_name(&builder.name)
+        is_local_container_builder(builder)
             && builder.nodes.as_deref().is_some_and(|nodes| {
                 !nodes.is_empty()
                     && nodes.iter().any(|node| {
@@ -357,8 +359,7 @@ fn deduplicate_local_buildx_builders(
 ) -> Vec<BuildxBuilder> {
     let mut winners: BTreeMap<Vec<(String, Vec<String>)>, BuildxBuilder> = BTreeMap::new();
     for candidate in builders {
-        if candidate.driver.trim() != "docker-container" || !is_valid_builder_name(&candidate.name)
-        {
+        if !is_local_container_builder(candidate) {
             continue;
         }
         let Some(nodes) = candidate.nodes.as_deref() else {
@@ -400,7 +401,7 @@ fn local_buildx_probe_error(
     local_contexts: &BTreeMap<String, String>,
 ) -> Option<String> {
     for builder in builders {
-        if builder.driver.trim() != "docker-container" || !is_valid_builder_name(&builder.name) {
+        if !is_local_container_builder(builder) {
             continue;
         }
         let Some(nodes) = builder.nodes.as_deref() else {
@@ -605,6 +606,29 @@ struct TrustPolicy {
     /// A symlink chain ending at a missing entry reads as absent (`Ok(None)`)
     /// under the same writer checks as `allow_missing`.
     allow_dangling: bool,
+}
+
+impl TrustPolicy {
+    const fn strict_dir(allow_missing: bool) -> Self {
+        Self {
+            expect_dir: true,
+            allow_missing,
+            allow_leaf_symlink: false,
+            allow_sticky_leaf: false,
+            allow_dangling: false,
+        }
+    }
+}
+
+fn config_field<'a>(
+    map: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    map.get(name).or_else(|| {
+        map.iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    })
 }
 
 fn read_docker_config_json(
@@ -972,13 +996,7 @@ fn validate_docker_config_from(
     let source_config = resolve_trusted_path(
         &candidate,
         current_uid,
-        TrustPolicy {
-            expect_dir: true,
-            allow_missing: true,
-            allow_leaf_symlink: false,
-            allow_sticky_leaf: false,
-            allow_dangling: false,
-        },
+        TrustPolicy::strict_dir(true),
         "DOCKER_CONFIG",
     )?;
     let mut plugin_dirs = Vec::new();
@@ -1005,26 +1023,14 @@ fn validate_docker_config_from(
     // neither scan probes nor isolated prunes load untrusted plugins.
     if let Some(source_config) = source_config.as_deref() {
         if let Some(map) = read_docker_config_json(source_config)? {
-            if let Some(value) = map
-                .get("currentContext")
-                .or_else(|| {
-                    map.iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case("currentContext"))
-                        .map(|(_, value)| value)
-                })
-                .and_then(|value| value.as_str())
+            if let Some(value) =
+                config_field(&map, "currentContext").and_then(|value| value.as_str())
                 && !value.is_empty()
             {
                 current_context = Some(value.to_owned());
             }
-            if let Some(extra) = map
-                .get("cliPluginsExtraDirs")
-                .or_else(|| {
-                    map.iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case("cliPluginsExtraDirs"))
-                        .map(|(_, value)| value)
-                })
-                .and_then(|value| value.as_array())
+            if let Some(extra) =
+                config_field(&map, "cliPluginsExtraDirs").and_then(|value| value.as_array())
             {
                 for entry in extra {
                     let Some(text) = entry.as_str() else {
@@ -1058,25 +1064,12 @@ fn validate_docker_config_from(
 /// acquiring `journal.lock` or writing a journal `attempt` record.
 pub(crate) fn resolve_docker_cli_plugin_dirs(home: &Path) -> Result<Vec<String>> {
     let raw_docker_config = std::env::var_os("DOCKER_CONFIG");
-    resolve_docker_cli_plugin_dirs_from(raw_docker_config.as_deref(), home)
-}
-
-fn resolve_docker_cli_plugin_dirs_from(
-    raw_docker_config: Option<&std::ffi::OsStr>,
-    home: &Path,
-) -> Result<Vec<String>> {
-    Ok(validate_docker_config_from(raw_docker_config, home)?.plugin_dirs)
+    Ok(validate_docker_config_from(raw_docker_config.as_deref(), home)?.plugin_dirs)
 }
 
 fn validated_docker_state_subdir(source_config: &Path, name: &str) -> Result<Option<PathBuf>> {
     let current_uid = rustix::process::geteuid().as_raw();
-    let policy = TrustPolicy {
-        expect_dir: true,
-        allow_missing: true,
-        allow_leaf_symlink: false,
-        allow_sticky_leaf: false,
-        allow_dangling: false,
-    };
+    let policy = TrustPolicy::strict_dir(true);
     let Some(canonical) = resolve_trusted_path(
         &source_config.join(name),
         current_uid,
@@ -1121,9 +1114,9 @@ fn isolated_docker_scan_dir_from(
     home: &Path,
     base: &Path,
 ) -> Result<PathBuf> {
-    use rustix::fs::{Mode, OFlags, fchmod, mkdirat, open, openat};
+    use rustix::fs::{Mode, OFlags, open};
     use sha2::{Digest as _, Sha256};
-    use std::io::{Read as _, Write as _};
+    use std::io::Read as _;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
     let validated = validate_docker_config_from(raw_docker_config, home)?;
@@ -1199,32 +1192,14 @@ fn isolated_docker_scan_dir_from(
             canonical_base.display()
         );
     }
-    match mkdirat(&base_file, &dir_name, Mode::from(0o700)) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-        Err(errno) => {
-            return Err(std::io::Error::from(errno))
-                .with_context(|| format!("cannot create Docker scan directory `{dir_name}`"));
-        }
-    }
-    let scan_descriptor = openat(&base_file, &dir_name, dir_flags, Mode::empty())
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot open Docker scan directory `{dir_name}`"))?;
-    let scan_file = std::fs::File::from(scan_descriptor);
-    if super::project::fd_ignores_ownership(&scan_file, &dir_name)? {
-        anyhow::bail!("refusing Docker scan directory `{dir_name}`: its volume ignores ownership");
-    }
-    let scan_metadata = scan_file
-        .metadata()
-        .with_context(|| format!("cannot inspect Docker scan directory `{dir_name}`"))?;
-    if !scan_metadata.is_dir()
-        || scan_metadata.uid() != current_uid
-        || scan_metadata.permissions().mode() & 0o077 != 0
-    {
-        anyhow::bail!("refusing untrusted Docker scan directory `{dir_name}`");
-    }
-    fchmod(&scan_file, Mode::from(0o700))
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot tighten permissions on `{dir_name}`"))?;
+    let (scan_file, _) = open_private_dir_at(
+        &base_file,
+        &dir_name,
+        current_uid,
+        PrivateDirOpen::Reuse,
+        &format!("Docker scan directory `{dir_name}`"),
+    )?
+    .ok_or_else(|| anyhow::anyhow!("cannot open Docker scan directory `{dir_name}`"))?;
 
     let scan_dir = canonical_base.join(&dir_name);
     super::project::refuse_path_acl_grants(
@@ -1232,68 +1207,43 @@ fn isolated_docker_scan_dir_from(
         &scan_dir,
         "Docker scan directory",
     )?;
-    let config_flags =
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match openat(&scan_file, "config.json", config_flags, Mode::from(0o600)) {
-        Ok(descriptor) => {
-            let mut file = std::fs::File::from(descriptor);
-            if super::project::fd_ignores_ownership(&file, "isolated Docker scan config.json")? {
-                anyhow::bail!(
-                    "refusing isolated Docker scan config.json: its volume ignores ownership"
-                );
-            }
-            let metadata = file
-                .metadata()
-                .context("cannot inspect isolated Docker scan config.json")?;
-            if !metadata.is_file() || metadata.uid() != current_uid {
-                anyhow::bail!("isolated Docker scan config.json is not owned by the current user");
-            }
-            fchmod(&file, Mode::from(0o600))
-                .map_err(std::io::Error::from)
-                .context("cannot tighten isolated Docker scan config.json permissions")?;
-            file.write_all(&config_bytes)
-                .context("cannot write isolated Docker scan config.json")?;
-            file.sync_all()
-                .context("cannot sync isolated Docker scan config.json")?;
+    if !try_write_new_private_file_at(
+        &scan_file,
+        "config.json",
+        &config_bytes,
+        current_uid,
+        "isolated Docker scan config.json",
+    )? {
+        let existing = rustix::fs::openat(
+            &scan_file,
+            "config.json",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)
+        .context("cannot open existing isolated Docker scan config.json")?;
+        let file = std::fs::File::from(existing);
+        if super::project::fd_ignores_ownership(&file, "existing isolated Docker scan config.json")?
+        {
+            anyhow::bail!(
+                "refusing existing isolated Docker scan config.json: its volume ignores ownership"
+            );
         }
-        Err(rustix::io::Errno::EXIST) => {
-            let existing = openat(
-                &scan_file,
-                "config.json",
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(std::io::Error::from)
-            .context("cannot open existing isolated Docker scan config.json")?;
-            let file = std::fs::File::from(existing);
-            if super::project::fd_ignores_ownership(
-                &file,
-                "existing isolated Docker scan config.json",
-            )? {
-                anyhow::bail!(
-                    "refusing existing isolated Docker scan config.json: its volume ignores ownership"
-                );
-            }
-            let metadata = file
-                .metadata()
-                .context("cannot inspect existing isolated Docker scan config.json")?;
-            if !metadata.is_file()
-                || metadata.uid() != current_uid
-                || metadata.permissions().mode() & 0o077 != 0
-            {
-                anyhow::bail!("refusing untrusted isolated Docker scan config.json");
-            }
-            let mut actual = Vec::new();
-            std::io::Read::take(file, MAX_DOCKER_CONFIG_BYTES + 1)
-                .read_to_end(&mut actual)
-                .context("cannot read existing isolated Docker scan config.json")?;
-            if actual != config_bytes {
-                anyhow::bail!("refusing modified isolated Docker scan config.json");
-            }
+        let metadata = file
+            .metadata()
+            .context("cannot inspect existing isolated Docker scan config.json")?;
+        if !metadata.is_file()
+            || metadata.uid() != current_uid
+            || metadata.permissions().mode() & 0o077 != 0
+        {
+            anyhow::bail!("refusing untrusted isolated Docker scan config.json");
         }
-        Err(errno) => {
-            return Err(std::io::Error::from(errno))
-                .context("cannot create isolated Docker scan config.json");
+        let mut actual = Vec::new();
+        std::io::Read::take(file, MAX_DOCKER_CONFIG_BYTES + 1)
+            .read_to_end(&mut actual)
+            .context("cannot read existing isolated Docker scan config.json")?;
+        if actual != config_bytes {
+            anyhow::bail!("refusing modified isolated Docker scan config.json");
         }
     }
 
@@ -1417,42 +1367,104 @@ struct PrivateDockerConfigAttempt {
     current_uid: u32,
 }
 
+#[derive(Clone, Copy)]
+enum PrivateDirOpen {
+    Reuse,
+    Exclusive,
+}
+
+fn open_private_dir_at(
+    parent: &std::fs::File,
+    name: &str,
+    current_uid: u32,
+    open_mode: PrivateDirOpen,
+    label: &str,
+) -> Result<Option<(std::fs::File, std::fs::Metadata)>> {
+    use rustix::fs::{Mode, OFlags, fchmod, mkdirat, openat};
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    match mkdirat(parent, name, Mode::from(0o700)) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::EXIST) if matches!(open_mode, PrivateDirOpen::Reuse) => {}
+        Err(rustix::io::Errno::EXIST) => return Ok(None),
+        Err(errno) => {
+            return Err(std::io::Error::from(errno))
+                .with_context(|| format!("cannot create {label}"));
+        }
+    }
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let descriptor = openat(parent, name, dir_flags, Mode::empty())
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot open {label}"))?;
+    let directory = std::fs::File::from(descriptor);
+    if super::project::fd_ignores_ownership(&directory, label)? {
+        anyhow::bail!("refusing {label}: its volume ignores ownership");
+    }
+    let metadata = directory
+        .metadata()
+        .with_context(|| format!("cannot inspect {label}"))?;
+    if !metadata.is_dir()
+        || metadata.uid() != current_uid
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        anyhow::bail!("refusing untrusted {label}");
+    }
+    fchmod(&directory, Mode::from(0o700))
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot tighten permissions on {label}"))?;
+    Ok(Some((directory, metadata)))
+}
+
+fn try_write_new_private_file_at(
+    parent: &std::fs::File,
+    name: &str,
+    bytes: &[u8],
+    current_uid: u32,
+    label: &str,
+) -> Result<bool> {
+    use rustix::fs::{Mode, OFlags, fchmod, openat};
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let file_flags =
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let descriptor = match openat(parent, name, file_flags, Mode::from(0o600)) {
+        Ok(descriptor) => descriptor,
+        Err(rustix::io::Errno::EXIST) => return Ok(false),
+        Err(errno) => {
+            return Err(std::io::Error::from(errno))
+                .with_context(|| format!("cannot create {label}"));
+        }
+    };
+    let mut file = std::fs::File::from(descriptor);
+    if super::project::fd_ignores_ownership(&file, label)? {
+        anyhow::bail!("refusing {label}: its volume ignores ownership");
+    }
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("cannot inspect {label}"))?;
+    if !metadata.is_file() || metadata.uid() != current_uid {
+        anyhow::bail!("{label} is not owned by the current user");
+    }
+    fchmod(&file, Mode::from(0o600))
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot tighten permissions on {label}"))?;
+    file.write_all(bytes)
+        .with_context(|| format!("cannot write {label}"))?;
+    file.sync_all()
+        .with_context(|| format!("cannot sync {label}"))?;
+    Ok(true)
+}
+
 fn open_private_dir_child(
     parent: &std::fs::File,
     name: &str,
     current_uid: u32,
 ) -> Result<std::fs::File> {
-    use rustix::fs::{Mode, OFlags, fchmod, mkdirat, openat};
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match mkdirat(parent, name, Mode::from(0o700)) {
-        Ok(()) => {}
-        Err(rustix::io::Errno::EXIST) => {}
-        Err(errno) => {
-            return Err(std::io::Error::from(errno))
-                .with_context(|| format!("cannot create private buildx directory `{name}`"));
-        }
-    }
-    let descriptor = openat(parent, name, dir_flags, Mode::empty())
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot open private buildx directory `{name}`"))?;
-    let directory = std::fs::File::from(descriptor);
-    if super::project::fd_ignores_ownership(&directory, name)? {
-        anyhow::bail!("refusing private buildx directory `{name}`: its volume ignores ownership");
-    }
-    let metadata = directory
-        .metadata()
-        .with_context(|| format!("cannot inspect private buildx directory `{name}`"))?;
-    if !metadata.is_dir()
-        || metadata.uid() != current_uid
-        || metadata.permissions().mode() & 0o077 != 0
-    {
-        anyhow::bail!("refusing untrusted private buildx directory `{name}`");
-    }
-    fchmod(&directory, Mode::from(0o700))
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot tighten permissions on `{name}`"))?;
+    let label = format!("private buildx directory `{name}`");
+    let (directory, _) =
+        open_private_dir_at(parent, name, current_uid, PrivateDirOpen::Reuse, &label)?
+            .ok_or_else(|| anyhow::anyhow!("cannot open {label}"))?;
     Ok(directory)
 }
 
@@ -1462,34 +1474,12 @@ fn write_private_json_file(
     payload: &serde_json::Value,
     current_uid: u32,
 ) -> Result<()> {
-    use rustix::fs::{Mode, OFlags, fchmod, openat};
-    use std::io::Write as _;
-    use std::os::unix::fs::MetadataExt as _;
-
-    let file_flags =
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let descriptor = openat(parent, name, file_flags, Mode::from(0o600))
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot write private buildx file `{name}`"))?;
-    let mut file = std::fs::File::from(descriptor);
-    if super::project::fd_ignores_ownership(&file, name)? {
-        anyhow::bail!("refusing private buildx file `{name}`: its volume ignores ownership");
-    }
-    let metadata = file
-        .metadata()
-        .with_context(|| format!("cannot inspect private buildx file `{name}`"))?;
-    if !metadata.is_file() || metadata.uid() != current_uid {
-        anyhow::bail!("private buildx file `{name}` is not owned by the current user");
-    }
-    fchmod(&file, Mode::from(0o600))
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot tighten permissions on `{name}`"))?;
     let encoded =
         serde_json::to_vec(payload).with_context(|| format!("cannot serialize `{name}`"))?;
-    file.write_all(&encoded)
-        .with_context(|| format!("cannot write `{name}`"))?;
-    file.sync_all()
-        .with_context(|| format!("cannot sync `{name}`"))?;
+    let label = format!("private buildx file `{name}`");
+    if !try_write_new_private_file_at(parent, name, &encoded, current_uid, &label)? {
+        anyhow::bail!("cannot write {label}: already exists");
+    }
     Ok(())
 }
 
@@ -1497,8 +1487,7 @@ fn allocate_private_docker_config(
     ctx: &Ctx,
     plugin_dirs: &[String],
 ) -> Result<PrivateDockerConfigAttempt> {
-    use rustix::fs::{Mode, OFlags, fchmod, mkdirat, open, openat};
-    use std::os::unix::fs::MetadataExt as _;
+    use rustix::fs::{Mode, OFlags, open};
 
     let state_dir = ctx
         .journal_path
@@ -1508,13 +1497,7 @@ fn allocate_private_docker_config(
     let canonical_state_dir = resolve_trusted_path(
         state_dir,
         current_uid,
-        TrustPolicy {
-            expect_dir: true,
-            allow_missing: false,
-            allow_leaf_symlink: false,
-            allow_sticky_leaf: false,
-            allow_dangling: false,
-        },
+        TrustPolicy::strict_dir(false),
         "Docker private state directory",
     )?
     .ok_or_else(|| anyhow::anyhow!("missing state directory {}", state_dir.display()))?;
@@ -1552,40 +1535,17 @@ fn allocate_private_docker_config(
         for _ in 0..64 {
             let sequence = PIN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let candidate = format!("attempt-{pid}-{sequence}");
-            match mkdirat(&pin_base, &candidate, Mode::from(0o700)) {
-                Ok(()) => {
-                    let descriptor = openat(&pin_base, &candidate, dir_flags, Mode::empty())
-                        .map_err(std::io::Error::from)
-                        .with_context(|| {
-                            format!("cannot open private buildx directory `{candidate}`")
-                        })?;
-                    let directory = std::fs::File::from(descriptor);
-                    if super::project::fd_ignores_ownership(&directory, &candidate)? {
-                        anyhow::bail!(
-                            "refusing private buildx directory `{candidate}`: its volume ignores ownership"
-                        );
-                    }
-                    let metadata = directory.metadata().with_context(|| {
-                        format!("cannot inspect private buildx directory `{candidate}`")
-                    })?;
-                    if !metadata.is_dir() || metadata.uid() != current_uid {
-                        anyhow::bail!(
-                            "private buildx directory `{candidate}` is not owned by the current user"
-                        );
-                    }
-                    fchmod(&directory, Mode::from(0o700))
-                        .map_err(std::io::Error::from)
-                        .with_context(|| format!("cannot tighten permissions on `{candidate}`"))?;
-                    let identity = crate::safety::FileIdentity::from_std_metadata(&metadata);
-                    chosen = Some((candidate, directory, identity));
-                    break;
-                }
-                Err(rustix::io::Errno::EXIST) => continue,
-                Err(errno) => {
-                    return Err(std::io::Error::from(errno)).with_context(|| {
-                        format!("cannot create private buildx directory `{candidate}`")
-                    });
-                }
+            let label = format!("private buildx directory `{candidate}`");
+            if let Some((directory, metadata)) = open_private_dir_at(
+                &pin_base,
+                &candidate,
+                current_uid,
+                PrivateDirOpen::Exclusive,
+                &label,
+            )? {
+                let identity = crate::safety::FileIdentity::from_std_metadata(&metadata);
+                chosen = Some((candidate, directory, identity));
+                break;
             }
         }
         chosen.ok_or_else(|| {
@@ -1696,7 +1656,7 @@ pub(crate) fn write_pinned_buildx_config(
 /// why every devtrim size is allocated bytes. Returns `None` when the path is
 /// absent or is not a regular file; a stat failure for a path that does exist
 /// fails closed.
-fn allocated_bytes(path: &Path) -> Result<Option<u64>> {
+fn allocated_bytes(path: &Path) -> Result<Option<(u64, u64)>> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1707,7 +1667,8 @@ fn allocated_bytes(path: &Path) -> Result<Option<u64>> {
     if !metadata.file_type().is_file() {
         return Ok(None);
     }
-    crate::safety::allocated_bytes(&metadata, path).map(Some)
+    let allocated = crate::safety::allocated_bytes(&metadata, path)?;
+    Ok(Some((allocated, metadata.len())))
 }
 
 /// Report-only disclosure of the host cost of each present runtime disk image.
@@ -1719,15 +1680,12 @@ fn vm_disk_findings(home: &Path) -> Result<Vec<Finding>> {
     let mut findings = Vec::new();
     for (runtime, relative) in VM_DISK_IMAGES {
         let path = home.join(relative);
-        let Some(allocated) = allocated_bytes(&path)? else {
+        let Some((allocated, logical)) = allocated_bytes(&path)? else {
             continue;
         };
         if allocated == 0 {
             continue;
         }
-        let logical = std::fs::symlink_metadata(&path)
-            .with_context(|| format!("cannot inspect {}", path.display()))?
-            .len();
         findings.push(Finding::new(
             format!("{runtime} VM disk image"),
             Some(path),
@@ -2084,7 +2042,7 @@ mod tests {
         file.sync_all().unwrap();
 
         let logical = std::fs::symlink_metadata(&path).unwrap().len();
-        let allocated = allocated_bytes(&path).unwrap().unwrap();
+        let (allocated, _) = allocated_bytes(&path).unwrap().unwrap();
 
         assert_eq!(logical, 1024 * 1024 * 1024);
         assert!(

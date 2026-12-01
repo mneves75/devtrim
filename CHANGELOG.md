@@ -4,6 +4,26 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-01
+
+### Performance
+- **Skip empty accessible directories during discovery walks via `ATTR_DIR_ENTRYCOUNT` (`crates/apfs-size`, `src/largest.rs`, `src/ops/node_modules.rs`, `src/ops/project.rs`):** `getattrlistbulk(2)` layouts now request `ATTR_DIR_ENTRYCOUNT`, `ATTR_CMN_USERACCESS`, and `ATTR_CMN_FLAGS`, setting `can_skip_empty` only when a directory has zero entries, `R_OK | X_OK` user access, is not a mount point, and carries neither `SF_FIRMLINK` nor `SF_DATALESS`. Fail-closed deletion vetoes (`artifacts::authored_entry_under_bulk`) and target measurements (`safety::walk_tree_bulk`) still enumerate every child with `O_NOFOLLOW`.
+- **Skip redundant Git reflog spawns and reuse project root scans (`src/ops/project.rs`, `src/ops/leftovers.rs`, `src/ops/node_modules.rs`):** `ScanObservations::activity_if_stale` avoids spawning `git log -g` when HEAD's UTC commit date already proves the repository active past the cutoff (while apply keeps full fresh checks); `Leftovers` reuses the shared `ProjectRootScan` and canonicalizes each repository once while keeping `follow_root_links(false)` on supplemental child walks and preserving unread-folder reporting for direct `.git` directories. Over the benchmark corpus (`scripts/perf/counters.py --runs 7`, byte-identical stdout): `scan --json` 5.07B → 712M instructions (−86.0%, 14 → 9 spawns), `purge --json` 5.13B → 279M (−94.6%, 11 → 6 spawns), `largest --json` 6.22B → 325M (−94.8%), `worktrees --json` 5.71B → 322M (−94.4%); over the zero-noise file-heavy corpus: `scan --json` 204M → 185M (−9.6%), `purge --json` 72M → 63M (−12.8%), `largest --json` 135M → 129M (−4.4%).
+- **Offline dashboard & manual responsiveness (`src/dashboard/style.css`, `src/dashboard/app.js`, `MANUAL.html`):** deduplicated dark-mode CSS tokens (−2,762 B in `style.css`, −1,843 B in generated HTML, pixel-identical across desktop/mobile dark/light), added `Intl.Collator` sorting, `WeakMap` click delegation, `rAF`-coalesced `ResizeObserver`, and `scheduler.yield()` search chunking with synchronous sequence invalidation; deferred `MANUAL.html` search text indexing until first filter.
+- **CI & mutation-harness acceleration (`scripts/tests/planted-violations.py`, `scripts/tests/planted-violations-controls.py`, `scripts/tests/release-policy.sh`, `src/process.rs`, `tests/cli.rs`):** binary-only `--bin devtrim` rebuilds on CLI-only integration mutants (with deterministic cloned-worker `CARGO_BIN_EXE_devtrim` isolation control), `CARGO_PROFILE_DEV_CODEGEN_UNITS=16` and `CARGO_INCREMENTAL=0` on mutant lib rebuilds, balanced slow `process/*` cases across CI shards, tightened orphan-reap waits to 15 s, and single-process Ruby workflow-policy planting (`release-policy.sh` 102.9 s → 21.7 s, `planted-violations-controls.py` 160.9 s → 43.5 s, `process/` mutants 419 s build → 99.7 s total wall).
+
+### Security
+- **APFS full Unicode casefold for configured `protect` entries (`src/safety.rs`, `src/properties.rs`):** `protect_component_matches` previously ran NFC before ASCII-only case comparison, letting `CafÉ` / `CafE\u{301}` and APFS full-casefold equivalents (`ſ`, `K`, `ß`, ligatures, Greek `ς`) bypass a configured `protect` entry. It now normalizes NFD → full Unicode/APFS casefold → NFC (incident D-19, planted `protect/unicode-casefold`).
+- **Remediate `video/` `cross-spawn` advisory (`video/package.json`, `video/package-lock.json`):** pinned `cross-spawn` `7.1.2` via `overrides` to resolve `GHSA-ghv9-86vm-4v8m` (0 advisories).
+- **Forbid `actions/cache` across both CI and release workflows (`scripts/tests/release-policy.sh`):** prevents un-rehashed `.crate` archive reuse in hosted runners.
+
+### Formal Verification & Tests
+- **Explicit state machines & two new TLA+ models (`src/process.rs`, `src/ops/mod.rs`, `src/tui.rs`, `formal/BuildxPin.tla`, `formal/UvLockStop.tla`, `docs/state-machines.md`, `docs/invariants.md`):** refactored `Registry`, `QuarantineCleanup`, and `BackgroundWork` into explicit Rust enums making invalid phase combinations unrepresentable; added `BuildxPin` (including documented `_LimitSameSelectorReplacement` counterexample) and `UvLockStop` (`NoLockWithoutAdmissionAfterStop` + `JournalBeginFail`), bringing `scripts/formal/check.py` to 39/39 passing configs across 7 models and 59 documented invariants.
+- **Bug-history property suites (`src/properties.rs`, `docs/bug-properties.md`):** expanded from 12 to 22 fixed-seed `proptest` suites (256 cases each, verified red against pre-fix mutations on both Rust 1.100.0 and MSRV 1.88.0), including `effective_actions` non-widening (upgrading invariant F7 from review-only to property-tested), Unicode/APFS `protect` invariance, `SourcePackages` folding, non-normal path refusal, and Git env confinement.
+
+### Refactoring
+- **Codebase simplification (`src/app.rs`, `src/ops/`, `src/analyze.rs`, `src/app_storage.rs`, `src/dashboard.rs`, `src/status.rs`, `src/uninstall.rs`, `src/safety.rs`):** deduplicated private config I/O, path containment checks, inventory walks, and process formatting (−126 net production LOC) and made `safety::tests::the_home_folder_is_recognized_under_any_spelling` independent of ambient `TMPDIR` symlinks.
+
 ## [0.19.1] - 2026-11-30
 
 ### Security

@@ -365,8 +365,9 @@ echo "planted violations and MSRV run: $rust"
 SCOPE
 )
 IFS= read -r -d '' workflow_rules <<'RUBY' || true
-  ci = YAML.safe_load(File.read(ARGV[0]), aliases: false)
-  release = YAML.safe_load(File.read(ARGV[1]), aliases: false)
+  def workflow_errors_for(ci_text, release_text)
+  ci = YAML.safe_load(ci_text, aliases: false)
+  release = YAML.safe_load(release_text, aliases: false)
   wanted = "steps.scope.outputs.rust == \x27true\x27"
   planted = "python3 scripts/tests/planted-violations.py"
   msrv = "rustup run 1.88.0 cargo test --locked --all-targets --all-features"
@@ -398,8 +399,8 @@ IFS= read -r -d '' workflow_rules <<'RUBY' || true
   # The key is read as written before YAML turns on, true and yes alike into true; GitHub
   # requires the literal `on`.
   # An explicit tag (`!!bool on`) is not the string GitHub looks for either.
-  raw_keys = ARGV.first(2).map do |path|
-    Psych.parse(File.read(path)).root.children.each_slice(2).map { |key, _| key.tag.nil? && key.plain ? key.value : nil }
+  raw_keys = [ci_text, release_text].map do |text|
+    Psych.parse(text).root.children.each_slice(2).map { |key, _| key.tag.nil? && key.plain ? key.value : nil }
   end
   { "CI" => ci, "release" => release }.each_with_index do |(label, doc), index|
     triggers = doc.key?(true) ? doc[true] : doc["on"]
@@ -539,6 +540,11 @@ IFS= read -r -d '' workflow_rules <<'RUBY' || true
     unless prep.size == 3 && prep[1]["id"] == "scope" && prep[2]["name"] == "Install pinned Rust"
       errors << "CI verify job must open with its checkout, the scope step and Install pinned Rust"
     end
+    ci_jobs.each do |job_name, job|
+      (job["steps"] || []).each do |s|
+        errors << "CI job #{job_name} must not use actions/cache" if s["uses"].to_s.match?(%r{\Aactions/cache(/|@)}i)
+      end
+    end
     (1..n).each do |k|
       job = ci_jobs["planted-#{k}"]
       next unless job.is_a?(Hash)
@@ -558,6 +564,7 @@ IFS= read -r -d '' workflow_rules <<'RUBY' || true
   jobs = release.fetch("jobs")
   jobs.each do |job_name, job|
     (job["steps"] || []).each do |step|
+      errors << "release job #{job_name} must not use actions/cache" if step["uses"].to_s.match?(%r{\Aactions/cache(/|@)}i)
       lines.(step).grep(planted_call).each do |l|
         errors << "release must run planted violations unsharded, as exactly #{planted}: #{l}" unless l == planted
       end
@@ -593,7 +600,28 @@ IFS= read -r -d '' workflow_rules <<'RUBY' || true
   else
     errors << "release lacks the publish job"
   end
-  puts errors
+  errors
+  end
+
+  if ARGV[0] == "--plant"
+    ci_orig = File.read(ARGV[1])
+    rel_orig = File.read(ARGV[2])
+    unchanged = workflow_errors_for(ci_orig, rel_orig)
+    abort "copied workflows fail the rules: #{unchanged.join("\n")}" unless unchanged.empty?
+    ARGV.drop(3).each_slice(3) do |which, expected, edit|
+      t = (which == "ci" ? ci_orig : rel_orig).dup
+      before = t.dup
+      eval(edit)
+      abort "the plant changed nothing: #{edit}" if t == before
+      ci_text, rel_text = which == "ci" ? [t, rel_orig] : [ci_orig, t]
+      output = workflow_errors_for(ci_text, rel_text).join("\n")
+      unless output.include?(expected)
+        abort "planted workflow violation was not refused as: #{expected}; got: #{output.empty? ? "no error" : output}"
+      end
+    end
+  else
+    puts workflow_errors_for(File.read(ARGV[0]), File.read(ARGV[1]))
+  end
 RUBY
 # workflow_errors <ci workflow> <release workflow>: one line per broken rule.
 workflow_errors() {
@@ -665,33 +693,11 @@ trap cleanup EXIT
 
 # Each workflow rule above refuses its planted violation on throwaway copies of both
 # workflows, naming that violation; the unchanged copies pass, so a refusal is the plant's.
-workflow_fixture="$test_root/workflows"
-mkdir -p "$workflow_fixture"
-reset_workflow_fixture() {
-  cp "$ci_workflow" "$workflow_fixture/ci.yml"
-  cp "$release_workflow" "$workflow_fixture/release.yml"
-}
-reset_workflow_fixture
-unchanged_errors=$(workflow_errors "$workflow_fixture/ci.yml" "$workflow_fixture/release.yml") ||
-  fail "cannot parse the copied workflows"
-[[ -z "$unchanged_errors" ]] || fail "copied workflows fail the rules: $unchanged_errors"
 # plant_workflow <ci|release> <expected error> <Ruby edit of the workflow text t>
-# The edit is evaluated as Ruby; every one is a literal written below, never input.
+# The edit is evaluated as Ruby in one process; every one is a literal written below, never input.
+planted_workflow_cases=()
 plant_workflow() {
-  local planted_output
-  reset_workflow_fixture
-  ruby -e '
-    path, edit = ARGV
-    t = File.read(path)
-    before = t.dup
-    eval(edit)
-    abort "the plant changed nothing: #{edit}" if t == before
-    File.write(path, t)
-  ' "$workflow_fixture/$1.yml" "$3" || fail "cannot plant the workflow violation: $2"
-  planted_output=$(workflow_errors "$workflow_fixture/ci.yml" "$workflow_fixture/release.yml") ||
-    fail "cannot parse the planted workflow: $2"
-  grep -Fq -- "$2" <<<"$planted_output" ||
-    fail "planted workflow violation was not refused as: $2; got: ${planted_output:-no error}"
+  planted_workflow_cases+=("$1" "$2" "$3")
 }
 plant_workflow ci 'CI planted-violation shards must be 1/4 to 4/4, each once; found 1/4, 2/4, 3/4' \
   't = t[0...t.index("\n  planted-4:\n")] + "\n"'
@@ -735,8 +741,15 @@ plant_workflow ci 'CI verify checkout must come first and fetch full history for
   'j = t.index("fetch-depth: 0", t.index("  verify:\n")); t[j, 14] = "fetch-depth: 1"'
 plant_workflow ci 'CI job verify must run on macos-15' \
   't.sub!("  verify:\n    runs-on: macos-15\n", "  verify:\n    runs-on: macos-26\n")'
+plant_workflow ci 'CI job verify must not use actions/cache' \
+  't.sub!("      - name: Install checksum-verified ShellCheck\n", "      - name: Cache\n        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n      - name: Install checksum-verified ShellCheck\n")'
 plant_workflow release 'release must run planted violations unsharded, as exactly python3 scripts/tests/planted-violations.py' \
   't.sub!("          python3 scripts/tests/planted-violations.py\n", "          python3 scripts/tests/planted-violations.py --shard 1/4\n")'
+plant_workflow release 'release job gate must not use actions/cache' \
+  't.sub!("      - name: Install pinned Rust toolchains\n", "      - name: Cache\n        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n      - name: Install pinned Rust toolchains\n")'
+SCOPE_RUN="$scope_run" ruby -ryaml -rset -e "$workflow_rules" -- \
+  --plant "$ci_workflow" "$release_workflow" "${planted_workflow_cases[@]}" ||
+  fail "planted workflow violation check failed"
 
 gitleaks_mock="$test_root/gitleaks-positive"
 cat > "$gitleaks_mock" <<'EOF'

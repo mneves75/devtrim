@@ -764,6 +764,12 @@ fn configured_protect(entries: Vec<String>, home: &Path) -> Result<(Vec<PathBuf>
             })?;
             resolved_snapshot = clean(&resolved);
         } else {
+            // Resolve the longest existing ancestor so an unresolved protected
+            // descendant still protects an existing symlinked or Unicode-spelled
+            // ancestor against cleanup.
+            if let Some(prefix_resolved) = resolve_existing_prefix(&cleaned) {
+                resolved_snapshot = prefix_resolved;
+            }
             warnings.push(format!(
                 "protect entry `{entry}` does not currently resolve to an existing path"
             ));
@@ -1103,9 +1109,19 @@ fn revalidate_configured_protect_aliases(protect: &[PathBuf]) -> Result<()> {
         let literal = &pair[0];
         let expected = &pair[1];
         let resolved = match literal.canonicalize() {
-            Ok(resolved) => resolved,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && literal == expected => {
-                continue;
+            Ok(resolved) => clean(&resolved),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if literal == expected
+                    || resolve_existing_prefix(literal).as_ref() == Some(expected)
+                {
+                    continue;
+                }
+                return Err(error).with_context(|| {
+                    format!(
+                        "cannot re-resolve protect symlink alias: {}",
+                        literal.display()
+                    )
+                });
             }
             Err(error) => {
                 return Err(error).with_context(|| {
@@ -1116,7 +1132,6 @@ fn revalidate_configured_protect_aliases(protect: &[PathBuf]) -> Result<()> {
                 });
             }
         };
-        let resolved = clean(&resolved);
         if &resolved != expected {
             bail!(
                 "protect symlink alias changed: {} resolved to {}, expected {}; refusing deletion",
@@ -1240,13 +1255,67 @@ fn path_is_or_under_protect_entry(path: &Path, entry: &Path) -> bool {
     true
 }
 
-fn protect_component_matches(actual: &std::ffi::OsStr, expected: &std::ffi::OsStr) -> bool {
+fn resolve_existing_prefix(path: &Path) -> Option<PathBuf> {
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cursor = path;
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            tail.push(name);
+        }
+        if parent.exists() {
+            let mut resolved = parent.canonicalize().ok()?;
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return Some(clean(&resolved));
+        }
+        cursor = parent;
+    }
+    None
+}
+
+fn fold_protect_component(input: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
+    let mut folded = String::with_capacity(input.len());
+    for ch in input.nfd() {
+        match ch {
+            '\u{00b5}' => folded.push('\u{03bc}'),
+            '\u{00df}' | '\u{1e9e}' => folded.push_str("ss"),
+            '\u{0130}' => folded.push_str("i\u{0307}"),
+            '\u{017f}' => folded.push('s'),
+            '\u{0345}' | '\u{1fbe}' => folded.push('\u{03b9}'),
+            '\u{03c2}' => folded.push('\u{03c3}'),
+            '\u{03d0}' => folded.push('\u{03b2}'),
+            '\u{03d1}' => folded.push('\u{03b8}'),
+            '\u{03d5}' => folded.push('\u{03c6}'),
+            '\u{03d6}' => folded.push('\u{03c0}'),
+            '\u{03f0}' => folded.push('\u{03ba}'),
+            '\u{03f1}' => folded.push('\u{03c1}'),
+            '\u{03f5}' => folded.push('\u{03b5}'),
+            '\u{1e9b}' => folded.push_str("s\u{0307}"),
+            '\u{2126}' => folded.push('\u{03c9}'),
+            '\u{212a}' => folded.push('k'),
+            '\u{212b}' => folded.push_str("a\u{030a}"),
+            '\u{fb00}' => folded.push_str("ff"),
+            '\u{fb01}' => folded.push_str("fi"),
+            '\u{fb02}' => folded.push_str("fl"),
+            '\u{fb03}' => folded.push_str("ffi"),
+            '\u{fb04}' => folded.push_str("ffl"),
+            '\u{fb05}' | '\u{fb06}' => folded.push_str("st"),
+            other => {
+                for lower in other.to_lowercase() {
+                    folded.push(lower);
+                }
+            }
+        }
+    }
+    folded.nfc().collect()
+}
+
+fn protect_component_matches(actual: &std::ffi::OsStr, expected: &std::ffi::OsStr) -> bool {
     match (actual.to_str(), expected.to_str()) {
         (Some(actual), Some(expected)) => {
-            let actual: String = actual.nfc().collect();
-            let expected: String = expected.nfc().collect();
-            actual.as_bytes().eq_ignore_ascii_case(expected.as_bytes())
+            fold_protect_component(actual) == fold_protect_component(expected)
         }
         _ => actual
             .as_encoded_bytes()
@@ -2550,6 +2619,8 @@ fn walk_stats_bulk<S>(
             }
             match entry.kind {
                 apfs_size::EntryKind::Directory => {
+                    // Fail-closed measurement always enumerates every child
+                    // directory rather than relying on bulk `can_skip_empty`.
                     pending.push((directory.join(entry.name), entry.dev, depth + 1));
                 }
                 apfs_size::EntryKind::File => {
@@ -4078,24 +4149,26 @@ mod tests {
     #[test]
     fn the_home_folder_is_recognized_under_any_spelling() {
         let base = temp("home-alias");
-        let home = base.join("home");
+        let real = base.join("real");
+        let home = real.join("home");
         std::fs::create_dir_all(home.join("dev")).unwrap();
-        std::fs::create_dir_all(base.join("elsewhere")).unwrap();
-        let resolved = base.canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("elsewhere")).unwrap();
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
         assert!(
-            !home.starts_with(&resolved),
+            !home.starts_with(&alias),
             "the fixture needs two spellings: {} and {}",
             home.display(),
-            resolved.display()
+            alias.display()
         );
 
         assert!(
-            holds_home(&resolved, &home),
+            holds_home(&alias, &home),
             "PV roots/default-home-identity: a respelled ancestor of home was not recognized"
         );
-        assert!(holds_home(&resolved.join("home"), &home));
-        assert!(!holds_home(&resolved.join("elsewhere"), &home));
-        assert!(!holds_home(&resolved.join("home/dev"), &home));
+        assert!(holds_home(&alias.join("home"), &home));
+        assert!(!holds_home(&alias.join("elsewhere"), &home));
+        assert!(!holds_home(&alias.join("home/dev"), &home));
         crate::ops::remove_test_path(base);
     }
 
@@ -4250,12 +4323,58 @@ mod tests {
             std::ffi::OsStr::new(nfc),
             std::ffi::OsStr::new(nfd)
         ));
-        // ASCII letters stay case-insensitive; non-ASCII case folding is out of
-        // scope, matching the ASCII-only folding of the protected-path denylist.
+        // Full Unicode and APFS case folding must match across NFC and NFD so
+        // `CafÉ`, `CafE\u{301}`, `ſ`, `K`, and `Straße` never bypass protect.
         assert!(protect_component_matches(
             std::ffi::OsStr::new("CAFe\u{301}"),
             std::ffi::OsStr::new(nfc)
         ));
+        assert!(
+            protect_component_matches(std::ffi::OsStr::new("Caf\u{c9}"), std::ffi::OsStr::new(nfc)),
+            "PV protect/unicode-casefold: accented uppercase NFC failed to match lowercase NFC"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("CafE\u{301}"),
+                std::ffi::OsStr::new(nfc)
+            ),
+            "PV protect/unicode-casefold: accented uppercase NFD failed to match lowercase NFC"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("\u{017f}rc"),
+                std::ffi::OsStr::new("src")
+            ),
+            "PV protect/unicode-casefold: APFS long-s failed to match ASCII s"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("\u{212a}ey"),
+                std::ffi::OsStr::new("key")
+            ),
+            "PV protect/unicode-casefold: Kelvin sign failed to match ASCII k"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("Stra\u{00df}e"),
+                std::ffi::OsStr::new("STRASSE")
+            ),
+            "PV protect/unicode-casefold: eszett failed to match SS"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("\u{00b5}s"),
+                std::ffi::OsStr::new("\u{03bc}s")
+            ),
+            "PV protect/unicode-casefold: micro sign failed to match Greek mu"
+        );
+        assert!(
+            protect_component_matches(
+                std::ffi::OsStr::new("a\u{0345}"),
+                std::ffi::OsStr::new("a\u{03b9}")
+            ),
+            "PV protect/unicode-casefold: ypogegrammeni failed to match Greek iota"
+        );
         assert!(!protect_component_matches(
             std::ffi::OsStr::new("cafes"),
             std::ffi::OsStr::new(nfc)
@@ -4272,6 +4391,34 @@ mod tests {
         assert!(is_config_protected(&on_disk, &protect));
         let error = validate_path_for_deletion(&on_disk, &home, &protect).unwrap_err();
         assert!(error.to_string().contains("protected"));
+
+        // An unresolved descendant under an existing symlinked parent must
+        // resolve its existing prefix so the real parent stays protected, while
+        // unrelated apply targets still validate as long as the symlink prefix
+        // has not drifted, and fail closed if the symlink retargets.
+        let real_parent = home.join("real-workspace");
+        let other_parent = home.join("other-workspace");
+        let unrelated = home.join("unrelated/node_modules");
+        std::fs::create_dir_all(&real_parent).unwrap();
+        std::fs::create_dir_all(&other_parent).unwrap();
+        std::fs::create_dir_all(&unrelated).unwrap();
+        let alias_parent = home.join("alias-workspace");
+        symlink(&real_parent, &alias_parent).unwrap();
+        let (unresolved_protect, warnings) =
+            configured_protect(vec!["~/alias-workspace/future/leaf".into()], &home).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(is_config_protected(&real_parent, &unresolved_protect));
+        assert!(validate_path_for_deletion(&real_parent, &home, &unresolved_protect).is_err());
+        assert!(
+            validate_path_for_deletion(&unrelated, &home, &unresolved_protect).is_ok(),
+            "unrelated target must still validate while missing protect suffix stays absent"
+        );
+        std::fs::remove_file(&alias_parent).unwrap();
+        symlink(&other_parent, &alias_parent).unwrap();
+        assert!(
+            validate_path_for_deletion(&unrelated, &home, &unresolved_protect).is_err(),
+            "retargeting the existing prefix of a missing protect path must fail closed"
+        );
         crate::ops::remove_test_path(home);
     }
 
@@ -5200,6 +5347,8 @@ mod tests {
             private_unknown: false,
             modified: None,
             mountpoint: false,
+            dir_entry_count: None,
+            can_skip_empty: false,
         };
         let allocated =
             usage.add_bulk(entry, &tree, apfs_size::BulkMode::SizeOnly, &mut Vec::new());

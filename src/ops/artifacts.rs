@@ -144,14 +144,15 @@ impl Op for Artifacts {
                 if repo_has_active_build(owner, process_cwds, &ctx.home)? {
                     return Ok(ArtifactRepoOutcome::Busy(candidates.len()));
                 }
-                let last_activity = match observations.last_activity(owner) {
-                    Ok(last_activity) => last_activity,
-                    Err(_) if unborn_branch(owner) => return Ok(ArtifactRepoOutcome::Unborn),
-                    Err(error) => return Err(error),
-                };
-                if last_activity.as_str() > cutoff.as_str() {
+                let Some(last_activity) =
+                    (match observations.activity_if_stale(owner, cutoff.as_str()) {
+                        Ok(last_activity) => last_activity,
+                        Err(_) if unborn_branch(owner) => return Ok(ArtifactRepoOutcome::Unborn),
+                        Err(error) => return Err(error),
+                    })
+                else {
                     return Ok(ArtifactRepoOutcome::Active(candidates.len()));
-                }
+                };
                 for candidate in candidates {
                     match std::fs::symlink_metadata(&candidate.path) {
                         Ok(_) => {}
@@ -647,6 +648,9 @@ fn authored_entry_under_bulk(path: &Path) -> Result<BulkAuthored> {
                 found = Some(authored);
                 return;
             }
+            // Authored-file inspection is a fail-closed deletion veto: always
+            // enumerate child directories without skipping empty ones so MAC or
+            // enumeration-time read failures still refuse the target.
             if entry.kind == apfs_size::EntryKind::Directory {
                 subdirs.push(entry.name.to_os_string());
             }
@@ -862,6 +866,38 @@ impl DirHints {
             self.has_cachedir_tag = true;
         }
     }
+}
+
+pub(super) fn could_be_empty_artifact_name(name: &OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            "target"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".tox"
+                | ".nox"
+                | ".next"
+                | ".nuxt"
+                | ".turbo"
+                | ".parcel-cache"
+                | ".svelte-kit"
+                | ".astro"
+                | ".expo"
+                | ".angular"
+                | "Pods"
+                | ".gradle"
+                | ".build"
+                | ".dart_tool"
+                | ".zig-cache"
+                | "zig-out"
+                | ".cxx"
+                | ".terragrunt-cache"
+                | ".output"
+        )
+    )
 }
 
 fn required_sibling_hint(name: &str) -> Option<SiblingHints> {

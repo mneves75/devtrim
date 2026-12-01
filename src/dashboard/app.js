@@ -5,6 +5,9 @@ const text=(id,value)=>{byId(id).textContent=value};
 const make=(tag,value,className)=>{const element=document.createElement(tag);if(value!==undefined)element.textContent=value;if(className)element.className=className;return element};
 const fmt0=new Intl.NumberFormat(undefined,{maximumFractionDigits:0});
 const fmt1=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
+const collator=new Intl.Collator();
+const yieldToMain=()=>"scheduler"in window&&"yield"in window.scheduler?scheduler.yield():new Promise(resolve=>setTimeout(resolve,0));
+const rowNodes=new WeakMap();
 const units=["B","KiB","MiB","GiB","TiB","PiB","EiB"];
 const size=value=>{if(value===null||value===undefined)return"Unavailable";let unit=0;while(value>=1024&&unit<units.length-1){value/=1024;unit++}return`${(unit?fmt1:fmt0).format(value)} ${units[unit]}`};
 const root=snapshot.inventory;
@@ -14,6 +17,7 @@ index(root,null);
 let current=root;
 let limit=100;
 let searchFrame=0;
+let searchSeq=0;
 const findingByPath=new Map();
 let order=0;
 for(const category of snapshot.recommendations.categories){
@@ -98,7 +102,7 @@ if(width>=height){partition(items.slice(0,split),x,y,width*fraction,height,draw)
 else{partition(items.slice(0,split),x,y,width,height*fraction,draw);partition(items.slice(split),x,y+height*fraction,width,height*(1-fraction),draw)}
 };
 const visibleItems=(node,budget)=>{
-const children=node.children.filter(child=>child.bytes>0).sort((left,right)=>right.bytes-left.bytes||left.path.localeCompare(right.path));
+const children=node.children.filter(child=>child.bytes>0).sort((left,right)=>right.bytes-left.bytes||collator.compare(left.path,right.path));
 if(children.length<=budget&&!node.summarized_bytes)return children;
 const shown=children.slice(0,Math.max(0,budget-1));
 const other=node.summarized_bytes+children.slice(shown.length).reduce((sum,child)=>sum+child.bytes,0);
@@ -153,22 +157,30 @@ svgFrag.append(folder);
 svg.append(svgFrag);
 mapEl.replaceChildren(svg);
 };
-const renderList=()=>{
+const renderList=async()=>{
+const seq=++searchSeq;
 const query=searchEl.value.trim().toLocaleLowerCase();
 let entries;
 if(query){
 entries=[];
 const stack=[current];
+let deadline=performance.now()+40;
+let visited=0;
 while(stack.length){
 const node=stack.pop();
 for(const child of node.children){
 const[lowerName,lowerPath]=keyOf(child);
 if(lowerName.includes(query)||lowerPath.includes(query))entries.push(child);
 if(child.children.length)stack.push(child);
+if((++visited&255)===0&&performance.now()>=deadline){
+await yieldToMain();
+if(seq!==searchSeq)return;
+deadline=performance.now()+40;
+}
 }
 }
 }else{entries=current.children.slice()}
-entries.sort(sortEl.value==="name"?(left,right)=>left.name.localeCompare(right.name)||left.path.localeCompare(right.path):(left,right)=>right.bytes-left.bytes||left.path.localeCompare(right.path));
+entries.sort(sortEl.value==="name"?(left,right)=>collator.compare(left.name,right.name)||collator.compare(left.path,right.path):(left,right)=>right.bytes-left.bytes||collator.compare(left.path,right.path));
 text("list-count",`${entries.length.toLocaleString()} ${query?"matching retained entries in this subtree":"retained entries in this folder"}${current.summarized_entries?" · additional measured detail summarized":""}`);
 const listFrag=document.createDocumentFragment();
 for(const node of entries.slice(0,limit)){
@@ -178,7 +190,7 @@ button.type="button";
 const name=make("span",node.name,"folder-name");
 name.append(make("span",`${node.kind}${node.partial?" · partial":""}`,`folder-type ${color(node)}`));
 button.append(name,make("span",`${node.partial?"≥ ":""}${size(node.bytes)}`,"folder-size"),make("span",node.path,"folder-path"));
-button.addEventListener("click",()=>navigate(node));
+rowNodes.set(button,node);
 item.append(button);
 listFrag.append(item);
 }
@@ -208,8 +220,9 @@ drawMap();
 renderList();
 info(current);
 };
+foldersEl.addEventListener("click",event=>{const button=event.target.closest("button.folder-row");const node=button&&rowNodes.get(button);if(node)navigate(node)});
 backEl.addEventListener("click",()=>{const parent=parents.get(current);if(parent)navigate(parent)});
-searchEl.addEventListener("input",()=>{limit=100;cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(renderList)});
+searchEl.addEventListener("input",()=>{++searchSeq;limit=100;cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(renderList)});
 sortEl.addEventListener("change",renderList);
 moreEl.addEventListener("click",()=>{limit+=100;renderList()});
 const recommendations=byId("recommendations");
@@ -247,6 +260,6 @@ recFrag.append(section);
 if(!snapshot.recommendations.categories.length)recFrag.append(make("p",snapshot.recommendations.errors.length?"Category probes are incomplete. No matching rows are available; this does not establish that no candidates exist.":"No category findings inside this map. Everything shown in the explorer remains inventory only."));
 recommendations.append(recFrag);
 render();
-let lastWidth=mapEl.clientWidth;
-new ResizeObserver(()=>{const width=mapEl.clientWidth;if(width!==lastWidth){lastWidth=width;drawMap()}}).observe(mapEl);
+let lastWidth=mapEl.clientWidth,resizeFrame=0;
+new ResizeObserver(()=>{const width=mapEl.clientWidth;if(width!==lastWidth){lastWidth=width;cancelAnimationFrame(resizeFrame);resizeFrame=requestAnimationFrame(drawMap)}}).observe(mapEl);
 })();

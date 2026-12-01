@@ -1,8 +1,10 @@
 # Fixed bugs as properties
 
-Every `fix` commit reachable from `main` (66 at `5806b4e`,
-`git log --oneline main | grep -E '^[0-9a-f]+ fix'`), classified by what
-would catch the bug again. The properties live in `src/properties.rs`
+Every `fix` commit reachable from `main` (69 at `9de1dbe`,
+`git log --oneline main | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
+and safety invariants (`docs/invariants.md` `F7`, `9cfb9f7` D-13/`lsof`,
+`src/volume.rs`, and `src/safety.rs`), classified by what would catch the bug
+again. The 22 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
 - **property**: a property in `src/properties.rs` guards it, and was run red
@@ -25,16 +27,19 @@ exists at HEAD.
 
 | Class | Commits |
 |---|---|
-| property | 14 |
-| covered | 9 |
+| property | 18 |
+| covered | 7 |
 | not-pure | 34 |
-| docs/ci-only | 9 |
-| **total** | **66** |
+| docs/ci-only | 10 |
+| **total** | **69** |
 
 ## Commits
 
 | sha | subject | class | catcher | reason |
 |---|---|---|---|---|
+| 99eb991 | fix(worktrees): refuse a final `..` gitdir and align the security docs | property | worktree_gitdir_rejects_non_normal_endings (also worktrees/gitdir-trailing-slash, worktrees/commondir-symlink) | the trailing-segment predicate is pure; symlinked `commondir` is filesystem identity (incident D-16) |
+| ce9f107 | fix(security): devtrim v0.19.1 hardening and full-audit fixes (#133) | property | source_packages_matches_apfs_full_casefold, non_normal_raw_paths_are_always_refused (also xcode/apfs-source-packages-fold, xcode/non-normal-target, artifacts/non-normal-target, git/config-no-fallback, git/local-env-vars, process/second-signal-kill) | `is_source_packages` and `reject_non_normal_raw_path` are pure; Git env/signals/canonical containment are process and filesystem state (incidents D-15, D-17, D-18) |
+| 7186f00 | fix(release): give the planted table a budget that fits the release runner (#131) | docs/ci-only | the_planted_table_fits_its_budget_and_the_budget_fits_the_release_job | release workflow budget and budget test only (incident D-14) |
 | 06ddf0f | fix(safety): read Trash ancestor ACLs before modes and refuse a shared parent (#126) | not-pure | trash/parent-identity, trash/parent-sticky, refuse_shared_trash_ancestors | ACL and ownership of real folders above the Trash target |
 | f744916 | fix(release): gate budget and Trash move ancestor check (#117) | not-pure | trash/ancestor-mode, trash/ancestor-acl, trash_refuses_a_folder_above_another_account_could_change | folder modes and ACLs read through descriptors; the gate budget is CI |
 | 8452aca | fix: devtrim 0.17.1, the 0.17.0 gate's findings (#108) | not-pure | trash/apply-entry, trash/entry-time-record, trash/held-single-link, process/output-limit, git/probe-ownership | Trash entry times, link counts, pipe limits and probe-folder ownership are filesystem and process state |
@@ -75,7 +80,7 @@ exists at HEAD.
 | f1ae56b | fix(simulators): refuse an overflowing disclosure total; prepare 0.9.7 | property | simulator_disclosure_is_the_exact_total_or_absent | pure sum over simctl's JSON; no test at HEAD covered the overflow |
 | 2d00795 | fix(liveness): stop refusing when a build tool exits mid-probe; prepare 0.9.6 | not-pure | liveness/lsof-unreported-running, liveness/lsof-successor, lsof_exit_one_passes_only_when_every_unreported_process_is_gone | a process exiting between `pgrep` and `lsof` |
 | d019459 | fix(scan): match what holds the disk on a real low-space Mac; prepare 0.9.5 | not-pure | xcode/non-directory-target, scan_offers_only_real_directories_as_xcode_support_children, apply_refuses_a_non_directory_xcode_support_child | file types of real directory entries |
-| 728ec4f | fix(security): close preview execution and unread approval paths; prepare 0.9.4 | property | lsof_names_decode_to_their_bytes_or_refuse, netstat_totals_are_exact_or_refused; git/signature-program, git/lazy-fetch-transport, sink/rename-no-replace | the lsof name decoding and netstat width rule are pure; the Git and rename hardening is covered by planted cases (incident D-03) |
+| 728ec4f | fix(security): close preview execution and unread approval paths; prepare 0.9.4 | property | lsof_names_decode_to_their_bytes_or_refuse, netstat_totals_are_exact_or_refused, terminal_sanitization_strips_all_controls_and_bidi; git/signature-program, git/lazy-fetch-transport, sink/rename-no-replace | the lsof name decoding, netstat width rule, and terminal escaping are pure; the Git and rename hardening is covered by planted cases (incident D-03) |
 | d82c8af | fix(safety): the release that required evidence had shipped false evidence | not-pure | every_agent_entry_carries_evidence | the defect was a vendor fact (where `gh` keeps its cache); only review against vendor sources settles it |
 | af8d7b1 | fix(agents): verify every closed-list entry against its vendor's documentation | not-pure | every_agent_entry_carries_evidence | as d82c8af: evidence truth is a vendor fact, not logic |
 | ad1047a | fix(agents): retire the ~/.claude/projects root instead of narrowing it | not-pure | the_retired_claude_trees_can_never_become_roots_again | which trees on disk are history roots |
@@ -92,8 +97,8 @@ exists at HEAD.
 | 33fe4e2 | fix(docker,tui): unbreak clean docker apply and make installers reachable | covered | eval_clean_docker_prunes_images_and_build_cache_never_volumes, every_home_row_names_its_effect_in_words_and_every_operation_fits | incidents D-01, D-02 |
 | 28336a0 | fix(docker): disclose the host-side VM disk image that guest pruning never reclaims | not-pure | allocated_bytes_measures_allocation_not_logical_length | allocated blocks of a sparse file |
 | ecbd9c7 | fix(safety,ci): close case-insensitive namespace gaps and gate secret scans | covered | deletion_validation_refuses_git_metadata_case_variants, apply_rejects_artifact_under_case_variant_node_modules_ancestor | the ASCII-case name predicates are pinned case by case; the secret scans are CI |
-| 09b10a9 | fix: harden cleanup authority and release checks | covered | apply_rejects_forged_nested_toolchain_target, human_command_action_escapes_controls_without_changing_json | target-shape checks and terminal escaping, pinned by those tests |
-| 5f8e505 | fix: harden cleanup authority boundaries | covered | docker_context_must_resolve_to_an_absolute_local_socket | a pure endpoint predicate with a table test |
+| 09b10a9 | fix: harden cleanup authority and release checks | property | terminal_sanitization_strips_all_controls_and_bidi (also apply_rejects_forged_nested_toolchain_target, human_command_action_escapes_controls_without_changing_json) | terminal escaping is pure; target-shape checks are pinned by unit tests |
+| 5f8e505 | fix: harden cleanup authority boundaries | property | docker_builder_name_and_local_host_grammar (also docker_context_must_resolve_to_an_absolute_local_socket) | endpoint and builder-name predicates are pure |
 | 2dcca48 | fix: retry concurrent journal creation | not-pure | concurrent_writers_preserve_every_record | two processes creating the journal at once |
 | bf07ad0 | fix: avoid unsupported release settings check | docs/ci-only | scripts/tests/release-policy.sh | release workflow |
 | 571152f | fix: harden cleanup and release boundaries | not-pure | journal_paths_never_follow_symlinks, rejects_malformed_docker_system_df_output, quarantine_rename_never_replaces_an_occupied_name | symlinks, rotation locks and device boundaries |
@@ -102,14 +107,29 @@ exists at HEAD.
 | 49d3043 | fix(ci): select production beta safely | docs/ci-only | scripts/tests/release-policy.sh | release workflow |
 | 15bf6af | fix: fail closed on uncertain cleanup inputs | property | docker_sizes_are_exact_or_refused; rejects_ambiguous_or_out_of_range_docker_sizes | pure size parser |
 
+## Invariant and security-hardening properties
+
+Properties covering uncovered pure safety invariants (`docs/invariants.md`)
+and security fixes shipped outside `fix:`-prefixed commits:
+
+| Source | Subject | Property | Scope |
+|---|---|---|---|
+| `docs/invariants.md` `F7` | `effective_actions` flag gating | `effective_actions_never_widens_or_adds_targets` | upgrades `F7` from `review-only`: `--shred` maps only `Trash -> Shred` (danger >= 9), never adds/widens `Info`/`None`/`Command`, never lowers danger |
+| `9cfb9f7` (D-13) | Git `PATH` confinement | `confine_git_path_keeps_only_absolute_entries` | strips relative/empty `PATH` entries, removes `PATH` when none are absolute, preserves absolute entries in order |
+| `9cfb9f7` | `lsof` open-file parser | `lsof_open_file_parser_refuses_unnamed_and_resets_sets` | refuses unnamed path files and non-zero exits, resets `file_type`/`device` across `p`/`f` records |
+| `src/volume.rs` | CLI byte-size grammar | `volume_size_parsing_roundtrips_and_rejects_malformed` | binary/decimal units round-trip without overflow; negative/blank/malformed/overflowing inputs refuse |
+| `src/safety.rs` | path normalization & `protect` matching | `clean_path_eliminates_parent_and_current_components` | `clean` removes `.`/`..` and preserves root; `is_config_protected` is invariant to ASCII case and NFC/NFD normalization |
+
 ## Red evidence
 
 Each property runs 256 cases from the fixed seed `0xB06_F1C5` with no
-persistence file, so a run is reproducible. Green: all 12 pass on the fixed
-code (`test result: ok. 12 passed`). Red: the pre-fix logic of each commit was
-put back in a throwaway tree, `git show <fix>^:<file>`, in three batches. In
-every batch each mutation sits in a different function, so a failure belongs to
-one fix. Then the tree was restored and `git diff --stat` was checked. The
+persistence file, so a run is reproducible. Green: all 22 pass on the fixed
+code (`test result: ok. 22 passed`). Red: the pre-fix logic of each commit
+or invariant mutant was put back temporarily in the working tree in isolated
+disjoint-function batches (3 initial batches for the original 12 properties;
+2 additional disjoint batches for the 10 new properties). In every batch each
+mutation sits in a different function, so a failure belongs to one fix or
+invariant. Then the tree was restored and `git diff --stat` was checked. The
 counterexamples below are proptest's shrunk minimal inputs.
 
 | Property | Reverted to | Minimal counterexample | Failure |
@@ -129,6 +149,16 @@ counterexamples below are proptest's shrunk minimal inputs.
 | apply_results_join_each_item_by_its_exact_path | 0c761f8^: join by lossy text | three targets ending `aa`, `0xfe`, `0xff`; only the `0xff` one has a result | the `0xfe` item reported `ok` from the `0xff` record, since both are shown as `U+FFFD` |
 | docker_sizes_are_exact_or_refused | `parse_size` at 15bf6af^ (permissive) | `-1B` | a negative size read as a byte count |
 | simulator_disclosure_is_the_exact_total_or_absent | f1ae56b^: saturating total | sizes `[18446744073708551615, 1000001]` | disclosure shown with a saturated total |
+| effective_actions_never_widens_or_adds_targets | mutant: `effective_actions` widens `Action::Info` alongside `Trash` | `specs = [(false, "0", 0, 1, Info)], shred = true` | `assertion failed: (left == right) left: Shred, right: Info` |
+| source_packages_matches_apfs_full_casefold | `is_source_packages` at `ce9f107^` (ASCII case only) | `spelling = "ſourcepackages"` (long s `U+017F`) | `"ſourcepackages" is an APFS SourcePackages spelling but did not match` |
+| non_normal_raw_paths_are_always_refused | pre-`ce9f107` absence of `reject_non_normal_raw_path` (`Ok(())`) | `segments = ["a"], absolute = false, damage = InsertCurDir(0)` (`"./a"`) | `non-normal path "./a" was accepted` |
+| confine_git_path_keeps_only_absolute_entries | `confine_git_path` at `9cfb9f7^` without `.filter(\|entry\| entry.is_absolute())` | `entries = [Relative("")]` (`PATH=""`) | `assertion failed: (left == right) left: Some(Some("")), right: Some(None)` |
+| terminal_sanitization_strips_all_controls_and_bidi | mutant: `escape_for_terminal` raw passthrough (`value.to_string()`) | `mixed = ["\0"], safe_only = []` | `raw control/bidi remained in terminal_safe("\0") -> "\0"` |
+| docker_builder_name_and_local_host_grammar | mutant: `is_local_docker_host` without `CurDir`/`ParentDir` check | `socket_segments = ["0"]` (`"unix:///../0"`) | `non-local or non-normal docker host "unix:///../0" was accepted` |
+| volume_size_parsing_roundtrips_and_rejects_malformed | mutant: `parse_size` clamps overflow via `u64::try_from(scaled).unwrap_or(u64::MAX)` | `whole = 0, fraction_digits = "", unit = ("", 1)` (`"16777216TiB"` check) | `assertion failed: crate::volume::parse_size("16777216TiB").is_err()` |
+| clean_path_eliminates_parent_and_current_components | mutant: `protect_component_matches` without `.nfc()` (raw ASCII case bytes) | `protect_segments = ["Café"], use_nfd_in_protect = false` (`"/nonexistent-devtrim-properties/Cafe\u{301}"`) | `"/nonexistent-devtrim-properties/Cafe\u{301}" failed to match protect entry "/nonexistent-devtrim-properties/Café"` |
+| lsof_open_file_parser_refuses_unnamed_and_resets_sets | `parse_lsof_open_files` at `9cfb9f7^` (omits `refuse_unnamed(file_type)?;` and `device = None;`) | `entries = [PathFile { file_descriptor: 3, kind: "REG", device: 1, segments: ["Users"] }], damage = UnnamedMiddle, target_index = 0` | `damaged lsof listing (UnnamedMiddle) was accepted` |
+| worktree_gitdir_rejects_non_normal_endings | `ends_with_non_normal_component` at `99eb991^` (`/` or `/.` only) | `Path::new(".")` | `assertion failed: crate::worktrees::ends_with_non_normal_component(Path::new("."))` |
 
 The raw runs are kept outside the tree: `.scratch/props/red1.txt` (batch 1:
 036a760, 0a1a9c2, 0e4e8aa, d03e320, cfd066c, 728ec4f lsof, 0c761f8, 15bf6af,
@@ -144,9 +174,8 @@ No property was dropped: every one went red against the fix it guards.
 
 - `parse_lsof_mappings` (9d07549): pure, but the planted case
   `liveness/lsof-mapping-names` already mutation-proves it.
-- The ASCII-case Git and `node_modules` name predicates (ecbd9c7) and the
-  Docker endpoint predicate (5f8e505): pure, but closed table tests already
-  enumerate the whole input space that matters.
+- The ASCII-case Git and `node_modules` name predicates (ecbd9c7): pure, but
+  closed table tests already enumerate the whole input space that matters.
 - Every not-pure row: the bug's input is filesystem, process, Git or timing
   state. A property over generated strings would test a model of that state,
   not the state.

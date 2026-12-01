@@ -127,7 +127,7 @@ fn scan_root_bulk(
         apfs_size::visit_dir_bulk(root, apfs_size::BulkMode::SizeOnly, &mut buffer, |entry| {
             if entry.kind == apfs_size::EntryKind::Directory {
                 let child = root.join(entry.name);
-                if !entry.mountpoint && entry.dev == root_dev {
+                if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
                     top_dirs.push(child);
                 } else {
                     foreign_top_dirs.push(child);
@@ -251,7 +251,7 @@ fn measure_top_dir(
                 apfs_size::EntryKind::Directory => {
                     let sub_index = sub_totals.len();
                     sub_totals.push((top_path.join(entry.name), 0u64));
-                    if !entry.mountpoint && entry.dev == root_dev {
+                    if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
                         walk_indices.push(sub_index);
                     }
                 }
@@ -324,7 +324,7 @@ fn measure_sub_dir(
             apfs_size::visit_dir_bulk(&directory, apfs_size::BulkMode::SizeOnly, buffer, |entry| {
                 match entry.kind {
                     apfs_size::EntryKind::Directory => {
-                        if !entry.mountpoint && entry.dev == root_dev {
+                        if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
                             pending.push(directory.join(entry.name));
                         }
                     }

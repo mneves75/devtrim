@@ -629,13 +629,13 @@ impl BlockingFamily {
         panic!("PV process/interrupt-status: devtrim did not exit within 60 s of {signal}");
     }
 
-    /// Whether the process is gone within forty-five seconds. A killed process is
+    /// Whether the process is gone within fifteen seconds. A killed process is
     /// reaped by launchd, which can take a moment.
     fn gone(pid: &str) -> bool {
         // Wall-clock, not a count: on a loaded machine each `kill` takes
         // seconds to start, and the stub's `sleep` outlives any poll.
         let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(45) {
+        while started.elapsed() < std::time::Duration::from_secs(15) {
             if !Self::alive(pid) {
                 return true;
             }
