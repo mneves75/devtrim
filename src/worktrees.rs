@@ -312,7 +312,7 @@ fn leads_back(path: &Path, scan_roots: &[PathBuf], common: (u64, u64)) -> Result
 /// component is a normal name: `open(..., O_NOFOLLOW)` follows a trailing
 /// slash through the leaf symlink, and `.` or `..` opens the pointer's own
 /// folder, which the registry check would still read as `worktrees`.
-fn ends_with_non_normal_component(path: &Path) -> bool {
+pub(crate) fn ends_with_non_normal_component(path: &Path) -> bool {
     let bytes = path.as_os_str().as_bytes();
     bytes == b"."
         || bytes == b".."

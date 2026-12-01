@@ -146,7 +146,7 @@ fn parse_docker_host(output: &str) -> Result<String> {
     Ok(host.to_string())
 }
 
-fn is_local_docker_host(host: &str) -> bool {
+pub(crate) fn is_local_docker_host(host: &str) -> bool {
     let Some(socket) = host.strip_prefix("unix://") else {
         return false;
     };
@@ -158,7 +158,7 @@ fn is_local_docker_host(host: &str) -> bool {
             .all(|component| !matches!(component, Component::CurDir | Component::ParentDir))
 }
 
-fn is_valid_builder_name(name: &str) -> bool {
+pub(crate) fn is_valid_builder_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     let Some((first, rest)) = bytes.split_first() else {
         return false;

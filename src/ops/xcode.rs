@@ -648,7 +648,7 @@ fn package_folder_children(folder: &Path) -> Result<Vec<PathBuf>> {
 
 /// `SourcePackages` under APFS Unicode full-casefolding (ASCII case plus
 /// `U+017F` long s, which APFS folds onto `s`).
-fn is_source_packages(name: &OsStr) -> bool {
+pub(crate) fn is_source_packages(name: &OsStr) -> bool {
     match name.to_str() {
         Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "sourcepackages",
         None => name

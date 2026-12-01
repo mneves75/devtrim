@@ -522,7 +522,10 @@ fn repo_last_activity_with(root: &Path, git: &str) -> Result<String> {
 /// front of it, `<exec-path>:`, whose empty last entry is `.` again (git
 /// v2.45.0 `exec-cmd.c` `setup_path`), while an unset one becomes the
 /// system's default search path, every entry absolute.
-fn confine_git_path(command: &mut Command, path: Option<&std::ffi::OsStr>) -> Result<()> {
+pub(crate) fn confine_git_path(
+    command: &mut Command,
+    path: Option<&std::ffi::OsStr>,
+) -> Result<()> {
     let Some(path) = path else {
         return Ok(());
     };
