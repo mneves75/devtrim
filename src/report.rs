@@ -113,44 +113,28 @@ impl MaintenanceTask {
 
 impl CommandAuthority {
     pub(crate) fn parts(&self) -> (&'static str, Vec<String>) {
-        match self {
-            Self::DockerImagePrune { host } => (
-                "docker",
-                ["--host", host, "image", "prune", "-a", "-f"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-            ),
+        let (program, args): (&'static str, Vec<&str>) = match self {
+            Self::DockerImagePrune { host } => {
+                ("docker", vec!["--host", host, "image", "prune", "-a", "-f"])
+            }
             Self::DockerBuilderPrune { host } => (
                 "docker",
-                ["--host", host, "builder", "prune", "-a", "-f"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
+                vec!["--host", host, "builder", "prune", "-a", "-f"],
             ),
             Self::DockerBuildxPrune { host, builder, .. } => (
                 "docker",
-                [
+                vec![
                     "--host",
-                    host.as_str(),
+                    host,
                     "buildx",
                     "prune",
                     "--builder",
-                    builder.as_str(),
+                    builder,
                     "-a",
                     "-f",
-                ]
-                .into_iter()
-                .map(String::from)
-                .collect(),
+                ],
             ),
-            Self::DeleteSimulator { udid } => (
-                "xcrun",
-                ["simctl", "delete", udid]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-            ),
+            Self::DeleteSimulator { udid } => ("xcrun", vec!["simctl", "delete", udid]),
             Self::Maintenance(task) => {
                 let (program, args): (&'static str, &[&str]) = match task {
                     MaintenanceTask::QuickLookCache => ("qlmanage", &["-r", "cache"]),
@@ -163,9 +147,10 @@ impl CommandAuthority {
                         &["-gc", "-r", "-f", "-apps", "local,user"],
                     ),
                 };
-                (program, args.iter().map(|arg| (*arg).to_string()).collect())
+                (program, args.to_vec())
             }
-        }
+        };
+        (program, args.into_iter().map(String::from).collect())
     }
 
     pub(crate) fn action(&self) -> Action {
@@ -595,15 +580,11 @@ pub(crate) fn item_results(
 }
 
 pub fn gb(bytes: u64) -> String {
-    let size = bytes as f64;
-    if size >= 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} GB", size / 1024.0 / 1024.0 / 1024.0)
-    } else if size >= 1024.0 * 1024.0 {
-        format!("{:.0} MB", size / 1024.0 / 1024.0)
-    } else if size >= 1024.0 {
-        format!("{:.0} KB", size / 1024.0)
+    let (divisor, decimals, unit) = gb_unit(bytes);
+    if divisor == 1 {
+        format!("{bytes} {unit}")
     } else {
-        format!("{bytes} B")
+        format!("{:.*} {unit}", decimals, bytes as f64 / divisor as f64)
     }
 }
 

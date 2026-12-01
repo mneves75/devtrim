@@ -11,6 +11,14 @@ use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
+fn print_error(message: &str) {
+    eprintln!(
+        "{} {}",
+        "error:".red().bold(),
+        report::terminal_safe(message)
+    );
+}
+
 pub fn main_impl() -> ExitCode {
     let args = std::env::args_os().collect::<Vec<_>>();
     let json_requested = exact_json_flag(&args);
@@ -22,11 +30,7 @@ pub fn main_impl() -> ExitCode {
     if let Some((rejecting, message)) = incompatible_flags(&cli) {
         if cli.json {
             if let Err(error) = report::print_json(rejecting, false, &[], None, &[message]) {
-                eprintln!(
-                    "{} {}",
-                    "error:".red().bold(),
-                    report::terminal_safe(&error.to_string())
-                );
+                print_error(&error.to_string());
             }
         } else {
             eprintln!("{} {}", "error:".red().bold(), message);
@@ -37,11 +41,7 @@ pub fn main_impl() -> ExitCode {
         && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
     {
         if let Err(error) = cli::Cli::command().print_help() {
-            eprintln!(
-                "{} {}",
-                "error:".red().bold(),
-                report::terminal_safe(&error.to_string())
-            );
+            print_error(&error.to_string());
             return ExitCode::from(1);
         }
         let _ = report::write_stdout(b"\n");
@@ -58,18 +58,10 @@ pub fn main_impl() -> ExitCode {
             };
             if json {
                 if let Err(output_error) = report::print_error_json(operation, &message) {
-                    eprintln!(
-                        "{} {}",
-                        "error:".red().bold(),
-                        report::terminal_safe(&output_error.to_string())
-                    );
+                    print_error(&output_error.to_string());
                 }
             } else {
-                eprintln!(
-                    "{} {}",
-                    "error:".red().bold(),
-                    report::terminal_safe(&message)
-                );
+                print_error(&message);
             }
             ExitCode::from(1)
         }
@@ -170,30 +162,37 @@ fn first_positional(args: &[OsString]) -> Option<(&OsStr, &[OsString])> {
 }
 
 fn operation_from_args(args: &[OsString]) -> &'static str {
+    const SUBCOMMANDS: &[&str] = &[
+        "tui",
+        "scan",
+        "analyze",
+        "dashboard",
+        "status",
+        "disk",
+        "optimize",
+        "uninstall",
+        "largest",
+        "explain",
+        "worktrees",
+        "app-storage",
+        "history",
+        "completions",
+        "manpage",
+        "icloud",
+        "trash-empty",
+        "purge",
+    ];
     let Some((argument, remaining)) = first_positional(args.get(1..).unwrap_or_default()) else {
         return "unknown";
     };
     match argument.to_str() {
         Some("clean") => clean_operation_from_args(remaining),
-        Some("tui") => "tui",
-        Some("scan") => "scan",
-        Some("analyze") => "analyze",
-        Some("dashboard") => "dashboard",
-        Some("status") => "status",
-        Some("disk") => "disk",
-        Some("optimize") => "optimize",
-        Some("uninstall") => "uninstall",
-        Some("largest") => "largest",
-        Some("explain") => "explain",
-        Some("worktrees") => "worktrees",
-        Some("app-storage") => "app-storage",
-        Some("history") => "history",
-        Some("completions") => "completions",
-        Some("manpage") => "manpage",
-        Some("icloud") => "icloud",
-        Some("trash-empty") => "trash-empty",
-        Some("purge") => "purge",
-        _ => "unknown",
+        Some(name) => SUBCOMMANDS
+            .iter()
+            .copied()
+            .find(|&candidate| candidate == name)
+            .unwrap_or("unknown"),
+        None => "unknown",
     }
 }
 
@@ -219,11 +218,7 @@ fn clap_error(error: clap::Error, json: bool, operation: &str) -> ExitCode {
         if let Err(output_error) =
             report::print_json(operation, false, &[], None, std::slice::from_ref(&message))
         {
-            eprintln!(
-                "{} {}",
-                "error:".red().bold(),
-                report::terminal_safe(&output_error.to_string())
-            );
+            print_error(&output_error.to_string());
             return ExitCode::from(1);
         }
         return exit_code(code);
@@ -236,12 +231,8 @@ fn clap_error(error: clap::Error, json: bool, operation: &str) -> ExitCode {
         eprint!("{}", report::terminal_safe_text(&error.to_string()));
         return exit_code(code);
     }
-    if let Err(print_error) = error.print() {
-        eprintln!(
-            "{} {}",
-            "error:".red().bold(),
-            report::terminal_safe(&print_error.to_string())
-        );
+    if let Err(print_error_value) = error.print() {
+        print_error(&print_error_value.to_string());
         return ExitCode::from(1);
     }
     exit_code(code)
@@ -722,7 +713,7 @@ fn print_outcome(
             print_non_success_summary(&outcome.summary)?;
         }
         for error in &errors {
-            eprintln!("{} {}", "error:".red().bold(), report::terminal_safe(error));
+            print_error(error);
         }
     }
     Ok(exit_status(&errors))

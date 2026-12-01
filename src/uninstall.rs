@@ -354,7 +354,15 @@ fn locate(app: &Path, identifier: &str, home: &Path) -> Result<(Vec<Finding>, Ve
         &mut errors,
     )?];
 
-    for directory in ID_DIRECTORIES {
+    let roots = ID_DIRECTORIES
+        .iter()
+        .map(|directory| (*directory, None))
+        .chain(
+            ID_FILES
+                .iter()
+                .map(|(directory, extension)| (*directory, Some(*extension))),
+        );
+    for (directory, extension) in roots {
         let root = home.join(directory);
         let entries = match std::fs::read_dir(&root) {
             Ok(entries) => entries,
@@ -369,33 +377,11 @@ fn locate(app: &Path, identifier: &str, home: &Path) -> Result<(Vec<Finding>, Ve
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if matches_identifier(name, identifier) {
-                findings.push(info_finding(
-                    format!("{directory} entry"),
-                    entry.path(),
-                    "report-only; belongs to this bundle identifier",
-                    &mut errors,
-                )?);
-            }
-        }
-    }
-
-    for (directory, extension) in ID_FILES {
-        let root = home.join(directory);
-        let entries = match std::fs::read_dir(&root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", root.display()));
-            }
-        };
-        for entry in entries {
-            let entry = entry.with_context(|| format!("cannot enumerate {}", root.display()))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
+            let matched = match extension {
+                None => matches_identifier(name, identifier),
+                Some(extension) => matches_identifier_file(name, identifier, extension),
             };
-            if matches_identifier_file(name, identifier, extension) {
+            if matched {
                 findings.push(info_finding(
                     format!("{directory} entry"),
                     entry.path(),

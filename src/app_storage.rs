@@ -99,6 +99,15 @@ pub(crate) fn report(home: &Path, roots: &[String]) -> AppStorageReport {
     }
 }
 
+fn walk_same_device(root: &Path) -> walkdir::IntoIter {
+    walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .follow_root_links(false)
+        .same_file_system(true)
+        .sort_by_file_name()
+        .into_iter()
+}
+
 impl Inventory {
     fn error(&mut self, error: String) {
         if self.errors.len() < ERROR_LIMIT {
@@ -112,12 +121,7 @@ impl Inventory {
         let mut totals = [0u64; 5];
         let mut present = [false; 5];
         present[4] = true;
-        let mut entries = walkdir::WalkDir::new(container)
-            .follow_links(false)
-            .follow_root_links(false)
-            .same_file_system(true)
-            .sort_by_file_name()
-            .into_iter();
+        let mut entries = walk_same_device(container);
         let Some(device) = self.device(container) else {
             return;
         };
@@ -222,12 +226,7 @@ impl Inventory {
         let Some(device) = self.device(root) else {
             return;
         };
-        let mut entries = walkdir::WalkDir::new(root)
-            .follow_links(false)
-            .follow_root_links(false)
-            .same_file_system(true)
-            .sort_by_file_name()
-            .into_iter();
+        let mut entries = walk_same_device(root);
         while let Some(result) = entries.next() {
             let entry = match result {
                 Ok(entry) => entry,
@@ -287,12 +286,7 @@ impl Inventory {
 
     fn bundle_size(&mut self, root: &Path, device: u64) -> u64 {
         let mut bytes = 0;
-        let mut entries = walkdir::WalkDir::new(root)
-            .follow_links(false)
-            .follow_root_links(false)
-            .same_file_system(true)
-            .sort_by_file_name()
-            .into_iter();
+        let mut entries = walk_same_device(root);
         while let Some(result) = entries.next() {
             let entry = match result {
                 Ok(entry) => entry,
