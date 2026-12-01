@@ -4078,24 +4078,26 @@ mod tests {
     #[test]
     fn the_home_folder_is_recognized_under_any_spelling() {
         let base = temp("home-alias");
-        let home = base.join("home");
+        let real = base.join("real");
+        let home = real.join("home");
         std::fs::create_dir_all(home.join("dev")).unwrap();
-        std::fs::create_dir_all(base.join("elsewhere")).unwrap();
-        let resolved = base.canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("elsewhere")).unwrap();
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
         assert!(
-            !home.starts_with(&resolved),
+            !home.starts_with(&alias),
             "the fixture needs two spellings: {} and {}",
             home.display(),
-            resolved.display()
+            alias.display()
         );
 
         assert!(
-            holds_home(&resolved, &home),
+            holds_home(&alias, &home),
             "PV roots/default-home-identity: a respelled ancestor of home was not recognized"
         );
-        assert!(holds_home(&resolved.join("home"), &home));
-        assert!(!holds_home(&resolved.join("elsewhere"), &home));
-        assert!(!holds_home(&resolved.join("home/dev"), &home));
+        assert!(holds_home(&alias.join("home"), &home));
+        assert!(!holds_home(&alias.join("elsewhere"), &home));
+        assert!(!holds_home(&alias.join("home/dev"), &home));
         crate::ops::remove_test_path(base);
     }
 
