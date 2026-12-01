@@ -144,14 +144,15 @@ impl Op for Artifacts {
                 if repo_has_active_build(owner, process_cwds, &ctx.home)? {
                     return Ok(ArtifactRepoOutcome::Busy(candidates.len()));
                 }
-                let last_activity = match observations.last_activity(owner) {
-                    Ok(last_activity) => last_activity,
-                    Err(_) if unborn_branch(owner) => return Ok(ArtifactRepoOutcome::Unborn),
-                    Err(error) => return Err(error),
-                };
-                if last_activity.as_str() > cutoff.as_str() {
+                let Some(last_activity) =
+                    (match observations.activity_if_stale(owner, cutoff.as_str()) {
+                        Ok(last_activity) => last_activity,
+                        Err(_) if unborn_branch(owner) => return Ok(ArtifactRepoOutcome::Unborn),
+                        Err(error) => return Err(error),
+                    })
+                else {
                     return Ok(ArtifactRepoOutcome::Active(candidates.len()));
-                }
+                };
                 for candidate in candidates {
                     match std::fs::symlink_metadata(&candidate.path) {
                         Ok(_) => {}
@@ -619,18 +620,19 @@ fn authored_entry_under(path: &Path) -> Result<Option<Authored>> {
     if !metadata.file_type().is_dir() {
         return Ok(None);
     }
-    match authored_entry_under_bulk(path)? {
+    use std::os::unix::fs::MetadataExt as _;
+    match authored_entry_under_bulk(path, metadata.dev())? {
         BulkAuthored::Found(authored) => Ok(Some(authored)),
         BulkAuthored::Clean => Ok(None),
         BulkAuthored::Unsupported => authored_entry_under_walkdir(path),
     }
 }
 
-fn authored_entry_under_bulk(path: &Path) -> Result<BulkAuthored> {
+fn authored_entry_under_bulk(path: &Path, root_dev: u64) -> Result<BulkAuthored> {
     let mut buffer = apfs_size::BulkBuffer::new();
-    let mut pending = vec![(path.to_path_buf(), 1usize)];
+    let mut pending = vec![(path.to_path_buf(), 1usize, root_dev)];
     let mut subdirs = Vec::new();
-    while let Some((directory, depth)) = pending.pop() {
+    while let Some((directory, depth, directory_dev)) = pending.pop() {
         subdirs.clear();
         let mut found = None;
         match apfs_size::visit_dir_names(&directory, &mut buffer, |entry| {
@@ -647,8 +649,10 @@ fn authored_entry_under_bulk(path: &Path) -> Result<BulkAuthored> {
                 found = Some(authored);
                 return;
             }
-            if entry.kind == apfs_size::EntryKind::Directory {
-                subdirs.push(entry.name.to_os_string());
+            if entry.kind == apfs_size::EntryKind::Directory
+                && !(entry.can_skip_empty && entry.dev == directory_dev)
+            {
+                subdirs.push((entry.name.to_os_string(), entry.dev));
             }
         }) {
             Ok(()) => {}
@@ -663,8 +667,8 @@ fn authored_entry_under_bulk(path: &Path) -> Result<BulkAuthored> {
         if let Some(authored) = found {
             return Ok(BulkAuthored::Found(authored));
         }
-        for child in subdirs.drain(..) {
-            pending.push((directory.join(child), depth + 1));
+        for (child, child_dev) in subdirs.drain(..) {
+            pending.push((directory.join(child), depth + 1, child_dev));
         }
     }
     Ok(BulkAuthored::Clean)
@@ -862,6 +866,38 @@ impl DirHints {
             self.has_cachedir_tag = true;
         }
     }
+}
+
+pub(super) fn could_be_empty_artifact_name(name: &OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            "target"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".tox"
+                | ".nox"
+                | ".next"
+                | ".nuxt"
+                | ".turbo"
+                | ".parcel-cache"
+                | ".svelte-kit"
+                | ".astro"
+                | ".expo"
+                | ".angular"
+                | "Pods"
+                | ".gradle"
+                | ".build"
+                | ".dart_tool"
+                | ".zig-cache"
+                | "zig-out"
+                | ".cxx"
+                | ".terragrunt-cache"
+                | ".output"
+        )
+    )
 }
 
 fn required_sibling_hint(name: &str) -> Option<SiblingHints> {
