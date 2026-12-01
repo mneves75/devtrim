@@ -54,19 +54,7 @@ const SYSTEM_TOOL_COUNT: usize = 11;
 
 impl SystemTool {
     const fn index(self) -> usize {
-        match self {
-            Self::BootTime => 0,
-            Self::LoadAverage => 1,
-            Self::LogicalCpuCount => 2,
-            Self::PhysicalMemory => 3,
-            Self::VmStat => 4,
-            Self::DataVolume => 5,
-            Self::RootFilesystem => 6,
-            Self::Battery => 7,
-            Self::Thermal => 8,
-            Self::NetworkInterfaces => 9,
-            Self::Processes => 10,
-        }
+        self as usize
     }
 
     fn parts(self) -> (&'static str, &'static [&'static str]) {
@@ -707,6 +695,13 @@ fn collect() -> StatusReport {
         }
     }
 
+    fn parse_sysctl<T: std::str::FromStr>(output: &str, key: &str) -> Result<T> {
+        let trimmed = output.trim();
+        trimmed
+            .parse::<T>()
+            .map_err(|_| anyhow::anyhow!("invalid {key} `{trimmed}`"))
+    }
+
     let uptime_seconds = read(&mut unavailable, SystemTool::BootTime, |output| {
         parse_boottime_seconds(&output, now_unix()?)
     });
@@ -714,16 +709,10 @@ fn collect() -> StatusReport {
         parse_loadavg(&output)
     });
     let cpu_count = read(&mut unavailable, SystemTool::LogicalCpuCount, |output| {
-        let trimmed = output.trim().to_string();
-        trimmed
-            .parse::<u32>()
-            .with_context(|| format!("invalid hw.logicalcpu `{trimmed}`"))
+        parse_sysctl::<u32>(&output, "hw.logicalcpu")
     });
     let total_memory = read(&mut unavailable, SystemTool::PhysicalMemory, |output| {
-        let trimmed = output.trim().to_string();
-        trimmed
-            .parse::<u64>()
-            .with_context(|| format!("invalid hw.memsize `{trimmed}`"))
+        parse_sysctl::<u64>(&output, "hw.memsize")
     });
     let memory = total_memory.and_then(|total| {
         read(&mut unavailable, SystemTool::VmStat, |output| {
@@ -828,6 +817,16 @@ fn format_uptime(seconds: u64) -> String {
     }
 }
 
+fn format_process_row(process: &Process) -> String {
+    format!(
+        "  {:>7}  {:>6.1}%  {:>9}  {}",
+        process.pid,
+        process.cpu_percent,
+        report::gb(process.resident_bytes),
+        report::terminal_safe(&process.command)
+    )
+}
+
 fn human_text(report: &StatusReport) -> String {
     use std::fmt::Write as _;
 
@@ -852,14 +851,7 @@ fn human_text(report: &StatusReport) -> String {
         let _ = writeln!(output);
         heading(&mut output, "busiest processes");
         for process in &report.top_processes {
-            let _ = writeln!(
-                output,
-                "  {:>7}  {:>6.1}%  {:>9}  {}",
-                process.pid,
-                process.cpu_percent,
-                report::gb(process.resident_bytes),
-                report::terminal_safe(&process.command)
-            );
+            let _ = writeln!(output, "{}", format_process_row(process));
         }
     }
 
@@ -1119,13 +1111,7 @@ fn render_watch(
                     theme.style(Token::AccentSecondary),
                 ));
                 for process in report.top_processes.iter().take(room - 2) {
-                    let row = format!(
-                        "  {:>7}  {:>6.1}%  {:>9}  {}",
-                        process.pid,
-                        process.cpu_percent,
-                        report::gb(process.resident_bytes),
-                        report::terminal_safe(&process.command)
-                    );
+                    let row = format_process_row(process);
                     lines.push(Line::raw(crate::tui::truncate_right(&row, width)));
                 }
             }
