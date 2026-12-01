@@ -262,6 +262,25 @@ fn drain(
     Ok(receiver)
 }
 
+/// Explicit lifecycle phase of the process registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegistryPhase {
+    /// Normal execution: new commands may begin spawning and register groups.
+    Running {
+        /// Commands being spawned right now, not yet registered.
+        spawning: usize,
+    },
+    /// Stop signal received: new spawns are refused while in-flight spawns
+    /// finish and register before `kill_all` runs.
+    Interrupted {
+        /// Commands still in flight during [`SPAWN_GRACE`].
+        spawning: usize,
+    },
+    /// All registered groups have been signalled and devtrim is exiting with
+    /// the registry lock held.
+    Exited,
+}
+
 /// The process groups of commands that are running now, and whether devtrim
 /// has been interrupted. Every command devtrim runs is registered here, and
 /// only [`poll_exit`] reaps one.
@@ -271,16 +290,10 @@ fn drain(
 /// the leader is gone its process id can name an unrelated process.
 struct Registry {
     groups: BTreeSet<i32>,
-    /// Commands being spawned right now, not yet registered.
-    spawning: usize,
-    interrupted: bool,
+    phase: RegistryPhase,
 }
 
-static LIVE: Mutex<Registry> = Mutex::new(Registry {
-    groups: BTreeSet::new(),
-    spawning: 0,
-    interrupted: false,
-});
+static LIVE: Mutex<Registry> = Mutex::new(Registry::new());
 
 /// Signalled when a spawn finishes, for [`exit_on_interrupt`] to wait on.
 static SPAWNED: Condvar = Condvar::new();
@@ -290,14 +303,81 @@ fn live() -> MutexGuard<'static, Registry> {
 }
 
 impl Registry {
-    /// Kills every registered group. Their leaders are unreaped, so each id
-    /// still names the group it was registered for.
-    fn kill_all(&self) {
+    const fn new() -> Self {
+        Self {
+            groups: BTreeSet::new(),
+            phase: RegistryPhase::Running { spawning: 0 },
+        }
+    }
+
+    fn try_begin_spawn(&mut self) -> io::Result<()> {
+        match &mut self.phase {
+            RegistryPhase::Running { spawning } => {
+                *spawning += 1;
+                Ok(())
+            }
+            RegistryPhase::Interrupted { .. } | RegistryPhase::Exited => Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "devtrim was interrupted",
+            )),
+        }
+    }
+
+    fn finish_spawn(&mut self, group: Option<i32>) -> Result<(), &'static str> {
+        match &mut self.phase {
+            RegistryPhase::Running { spawning } | RegistryPhase::Interrupted { spawning } => {
+                if *spawning == 0 {
+                    return Err("cannot finish spawn with no spawn in flight");
+                }
+                *spawning -= 1;
+                if let Some(group) = group {
+                    self.groups.insert(group);
+                }
+                Ok(())
+            }
+            RegistryPhase::Exited => Err("cannot finish spawn after exit kill"),
+        }
+    }
+
+    fn unregister(&mut self, group: i32) -> Result<bool, &'static str> {
+        match self.phase {
+            RegistryPhase::Running { .. } | RegistryPhase::Interrupted { .. } => {
+                Ok(self.groups.remove(&group))
+            }
+            RegistryPhase::Exited => Err("cannot unregister a group after exit kill"),
+        }
+    }
+
+    fn begin_interrupt(&mut self) -> Result<(), &'static str> {
+        match self.phase {
+            RegistryPhase::Running { spawning } => {
+                self.phase = RegistryPhase::Interrupted { spawning };
+                Ok(())
+            }
+            RegistryPhase::Interrupted { .. } => Ok(()),
+            RegistryPhase::Exited => Err("cannot interrupt an already exited registry"),
+        }
+    }
+
+    fn has_spawning(&self) -> bool {
+        match self.phase {
+            RegistryPhase::Running { spawning } | RegistryPhase::Interrupted { spawning } => {
+                spawning > 0
+            }
+            RegistryPhase::Exited => false,
+        }
+    }
+
+    /// Kills every registered group and marks the registry exited. Their
+    /// leaders are unreaped, so each id still names the group it was
+    /// registered for.
+    fn kill_all(&mut self) {
         for group in &self.groups {
             if let Some(group) = rustix::process::Pid::from_raw(*group) {
                 rustix::process::kill_process_group(group, rustix::process::Signal::KILL).ok();
             }
         }
+        self.phase = RegistryPhase::Exited;
     }
 }
 
@@ -311,29 +391,29 @@ impl Registry {
 fn spawn_registered(command: &mut Command) -> io::Result<Child> {
     {
         let mut registry = live();
-        if registry.interrupted {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "devtrim was interrupted",
-            ));
-        }
-        registry.spawning += 1;
+        registry.try_begin_spawn()?;
     }
     let spawned = command.spawn();
     let mut registry = live();
-    registry.spawning = registry.spawning.saturating_sub(1);
-    let registered = spawned.and_then(|mut child| match i32::try_from(child.id()) {
-        Ok(group) => {
-            registry.groups.insert(group);
-            Ok(child)
+    let registered = match spawned {
+        Ok(mut child) => match i32::try_from(child.id()) {
+            Ok(group) => {
+                let _ = registry.finish_spawn(Some(group));
+                Ok(child)
+            }
+            // A group id that does not fit could never be killed on interrupt.
+            Err(_) => {
+                let _ = registry.finish_spawn(None);
+                child.kill().ok();
+                child.wait().ok();
+                Err(io::Error::other("child process id out of range"))
+            }
+        },
+        Err(error) => {
+            let _ = registry.finish_spawn(None);
+            Err(error)
         }
-        // A group id that does not fit could never be killed on interrupt.
-        Err(_) => {
-            child.kill().ok();
-            child.wait().ok();
-            Err(io::Error::other("child process id out of range"))
-        }
-    });
+    };
     drop(registry);
     SPAWNED.notify_all();
     registered
@@ -347,7 +427,7 @@ fn poll_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
     if status.is_some()
         && let Ok(group) = i32::try_from(child.id())
     {
-        registry.groups.remove(&group);
+        let _ = registry.unregister(group);
     }
     Ok(status)
 }
@@ -423,9 +503,9 @@ const SPAWN_GRACE: Duration = Duration::from_secs(2);
 /// [`exit_on_interrupt`] does on a signal.
 pub(crate) fn kill_and_exit(signal: i32) -> ! {
     let mut registry = live();
-    registry.interrupted = true;
+    let _ = registry.begin_interrupt();
     registry = SPAWNED
-        .wait_timeout_while(registry, SPAWN_GRACE, |registry| registry.spawning > 0)
+        .wait_timeout_while(registry, SPAWN_GRACE, |registry| registry.has_spawning())
         .unwrap_or_else(PoisonError::into_inner)
         .0;
     registry.kill_all();
@@ -444,7 +524,7 @@ fn try_kill_registered() -> Option<MutexGuard<'static, Registry>> {
 }
 
 fn try_kill_registered_in(live_registry: &Mutex<Registry>) -> Option<MutexGuard<'_, Registry>> {
-    let registry = match live_registry.try_lock() {
+    let mut registry = match live_registry.try_lock() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return None,
@@ -891,8 +971,7 @@ mod tests {
 
         let isolated = Mutex::new(Registry {
             groups: BTreeSet::from([group]),
-            spawning: 1,
-            interrupted: true,
+            phase: RegistryPhase::Interrupted { spawning: 1 },
         });
 
         // When another holder owns the registry lock, a second signal returns
@@ -933,5 +1012,43 @@ mod tests {
             "PV process/second-signal-kill: registered child {descendant} survived second-signal kill"
         );
         crate::ops::remove_test_path(directory);
+    }
+
+    #[test]
+    fn registry_state_machine_enforces_phase_transitions() {
+        let mut registry = Registry::new();
+        assert!(!registry.has_spawning());
+        assert!(registry.finish_spawn(None).is_err());
+
+        registry.try_begin_spawn().unwrap();
+        assert!(registry.has_spawning());
+        registry.try_begin_spawn().unwrap();
+        registry.finish_spawn(Some(101)).unwrap();
+        assert!(registry.has_spawning());
+        assert!(registry.groups.contains(&101));
+
+        // Interrupting refuses new spawns while permitting the in-flight spawn
+        // and reap unregistration to finish.
+        registry.begin_interrupt().unwrap();
+        assert_eq!(
+            registry.try_begin_spawn().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        registry.finish_spawn(Some(102)).unwrap();
+        assert!(!registry.has_spawning());
+        assert!(registry.unregister(101).unwrap());
+        assert!(!registry.groups.contains(&101));
+        assert!(registry.groups.contains(&102));
+
+        // Once killed/exited, all further mutations are refused.
+        registry.phase = RegistryPhase::Exited;
+        assert!(!registry.has_spawning());
+        assert_eq!(
+            registry.try_begin_spawn().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(registry.finish_spawn(Some(103)).is_err());
+        assert!(registry.unregister(102).is_err());
+        assert!(registry.begin_interrupt().is_err());
     }
 }

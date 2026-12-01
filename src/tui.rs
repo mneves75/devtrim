@@ -282,10 +282,93 @@ struct ApprovedPlan {
 }
 
 /// What runs on the worker thread while the working screen shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Work {
-    Scan,
-    Apply,
+///
+/// An `Applying` worker always carries its [`crate::journal::ApplyMonitor`],
+/// and a `Scanning` worker never does.
+enum BackgroundWork {
+    Idle,
+    Scanning {
+        started: Instant,
+        board: Option<std::sync::Arc<ScanBoard>>,
+    },
+    Applying {
+        started: Instant,
+        monitor: std::sync::Arc<crate::journal::ApplyMonitor>,
+    },
+}
+
+impl BackgroundWork {
+    fn is_active(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    fn is_scanning(&self) -> bool {
+        matches!(self, Self::Scanning { .. })
+    }
+
+    fn is_applying(&self) -> bool {
+        matches!(self, Self::Applying { .. })
+    }
+
+    fn try_start_scan(&mut self, operation: Operation) -> Result<(), &'static str> {
+        if self.is_active() {
+            return Err("cannot start scan while background work is already active");
+        }
+        *self = Self::Scanning {
+            started: Instant::now(),
+            board: (operation == Operation::ScanAll).then(|| std::sync::Arc::new(ScanBoard::new())),
+        };
+        Ok(())
+    }
+
+    fn try_start_apply(
+        &mut self,
+        monitor: std::sync::Arc<crate::journal::ApplyMonitor>,
+    ) -> Result<(), &'static str> {
+        if self.is_active() {
+            return Err("cannot start apply while background work is already active");
+        }
+        *self = Self::Applying {
+            started: Instant::now(),
+            monitor,
+        };
+        Ok(())
+    }
+
+    fn finish(&mut self) {
+        *self = Self::Idle;
+    }
+
+    fn scan_board(&self) -> Option<&std::sync::Arc<ScanBoard>> {
+        match self {
+            Self::Scanning { board, .. } => board.as_ref(),
+            Self::Idle | Self::Applying { .. } => None,
+        }
+    }
+
+    fn apply_monitor(&self) -> Option<&std::sync::Arc<crate::journal::ApplyMonitor>> {
+        match self {
+            Self::Applying { monitor, .. } => Some(monitor),
+            Self::Idle | Self::Scanning { .. } => None,
+        }
+    }
+
+    fn elapsed_seconds(&self) -> Option<u64> {
+        match self {
+            Self::Idle => None,
+            Self::Scanning { started, .. } | Self::Applying { started, .. } => {
+                Some(started.elapsed().as_secs())
+            }
+        }
+    }
+
+    fn progress_version(&self) -> u64 {
+        match self {
+            Self::Idle => 0,
+            Self::Scanning { board, .. } => board.as_ref().map_or(0, |board| board.version()),
+            Self::Applying { monitor, .. } => monitor.version(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,14 +415,9 @@ struct App {
     /// The furthest the detail, outcome or error view can scroll, measured
     /// when it was last drawn, so a key never scrolls past its content.
     scroll_limit: std::cell::Cell<u16>,
-    /// The scan or apply running on the worker thread, and when it started,
-    /// for the working screen's clock.
-    working: Option<(Work, Instant)>,
-    /// How far the apply on the worker thread has gone, read from the journal
-    /// as each attempt begins and finishes; it also carries the stop request.
-    apply_monitor: Option<std::sync::Arc<crate::journal::ApplyMonitor>>,
-    /// Each category of a Scan everything in progress, as it finishes.
-    scan_board: Option<std::sync::Arc<ScanBoard>>,
+    /// The scan or apply running on the worker thread, along with its start
+    /// time and progress state (`ScanBoard` or `ApplyMonitor`).
+    background: BackgroundWork,
     /// The home folder, shown as `~` in the path column; `None` shows paths
     /// as they are.
     home: Option<std::path::PathBuf>,
@@ -606,9 +684,7 @@ impl Default for App {
             theme: Theme::from_env(),
             help: false,
             scroll_limit: std::cell::Cell::new(0),
-            working: None,
-            apply_monitor: None,
-            scan_board: None,
+            background: BackgroundWork::Idle,
             home: None,
             disk: None,
             snapshots: Snapshots::NotAsked,
@@ -726,7 +802,8 @@ impl App {
         self.list_offset.set(0);
     }
 
-    fn begin_load(&mut self, operation: Operation) {
+    fn begin_load(&mut self, operation: Operation) -> Result<(), &'static str> {
+        self.background.try_start_scan(operation)?;
         self.screen = Screen::Loading;
         self.operation = Some(operation);
         self.reset_selection();
@@ -739,12 +816,14 @@ impl App {
         self.confirmation = None;
         self.input.clear();
         self.say(Token::Muted, format!("Scanning {}…", operation.subject()));
-        self.working = Some((Work::Scan, Instant::now()));
-        self.scan_board =
-            (operation == Operation::ScanAll).then(|| std::sync::Arc::new(ScanBoard::new()));
+        Ok(())
     }
 
-    fn begin_apply(&mut self, monitor: std::sync::Arc<crate::journal::ApplyMonitor>) {
+    fn begin_apply(
+        &mut self,
+        monitor: std::sync::Arc<crate::journal::ApplyMonitor>,
+    ) -> Result<(), &'static str> {
+        self.background.try_start_apply(monitor)?;
         // Whatever the apply ends with, the last scan's size for what it
         // touched is no longer what is on disk.
         if let (Some(overview), Some(operation)) = (self.overview.as_mut(), self.operation) {
@@ -752,15 +831,14 @@ impl App {
         }
         self.screen = Screen::Loading;
         self.say(Token::Muted, "Applying only the exact previewed findings…");
-        self.working = Some((Work::Apply, Instant::now()));
-        self.apply_monitor = Some(monitor);
+        Ok(())
     }
 
     /// `x` during an apply: the journal refuses every attempt after the one
     /// in progress, which always runs to its end. Asked once; a second press
     /// changes nothing.
     fn request_stop(&mut self) {
-        let Some(monitor) = self.apply_monitor.as_ref().filter(|_| applying(self)) else {
+        let Some(monitor) = self.background.apply_monitor() else {
             return;
         };
         if monitor.stop_requested() {
@@ -780,7 +858,7 @@ impl App {
 
     /// What `x` would wait for, as the footer names it.
     fn stop_key_label(&self) -> Option<&'static str> {
-        let monitor = self.apply_monitor.as_ref().filter(|_| applying(self))?;
+        let monitor = self.background.apply_monitor()?;
         if monitor.stop_requested() {
             return None;
         }
@@ -793,20 +871,16 @@ impl App {
 
     /// Changes when the working screen has something new to show.
     fn progress_version(&self) -> u64 {
-        let applied = self
-            .apply_monitor
-            .as_ref()
-            .map_or(0, |monitor| monitor.version());
-        let scanned = self.scan_board.as_ref().map_or(0, |board| board.version());
-        applied.wrapping_add(scanned)
+        self.background.progress_version()
     }
 
     /// Whole seconds the scan or apply on the worker thread has run.
     fn elapsed_seconds(&self) -> Option<u64> {
-        self.working.map(|(_, started)| started.elapsed().as_secs())
+        self.background.elapsed_seconds()
     }
 
     fn finish_load(&mut self, operation: Operation, loaded: Loaded) {
+        self.background.finish();
         match loaded {
             Loaded::Scan(result, warnings) => self.finish_scan(result, warnings),
             Loaded::Findings(findings, warnings) => {
@@ -820,6 +894,7 @@ impl App {
     }
 
     fn finish_apply(&mut self, result: Result<ApplyOutcome>) {
+        self.background.finish();
         match result {
             Ok(outcome) => {
                 if !outcome.errors.is_empty() {
@@ -1131,6 +1206,7 @@ impl App {
     }
 
     fn back_to_menu(&mut self) {
+        self.background.finish();
         self.refresh_disk();
         self.screen = Screen::Menu;
         self.operation = None;
@@ -1575,7 +1651,7 @@ fn run_loop(
             terminal.draw(|frame| render(frame, &app))?;
         }
         // Waking only to look for a signal changes nothing on screen.
-        let poll_interval = if app.working.is_some() || snapshots.is_some() {
+        let poll_interval = if app.background.is_active() || snapshots.is_some() {
             ACTIVE_TICK
         } else {
             TICK
@@ -1598,8 +1674,8 @@ fn run_loop(
                 });
             }
             Intent::Load(operation) => {
-                app.begin_load(operation);
-                let board = app.scan_board.clone();
+                app.begin_load(operation).map_err(anyhow::Error::msg)?;
+                let board = app.background.scan_board().cloned();
                 let loaded = in_background(terminal, &mut app, interrupts, || {
                     run_scan(ctx, operation, board.as_deref())
                 })?;
@@ -1615,7 +1691,8 @@ fn run_loop(
                             .count(),
                         report::actionable_bytes(&plan.findings),
                     ));
-                    app.begin_apply(monitor.clone());
+                    app.begin_apply(monitor.clone())
+                        .map_err(anyhow::Error::msg)?;
                     let result = in_background(terminal, &mut app, interrupts, || {
                         run_apply(ctx, plan, &monitor)
                     })?;
@@ -1661,8 +1738,8 @@ fn in_background<T: Send>(
     interrupts: &Interrupts,
     job: impl FnOnce() -> T + Send,
 ) -> Result<T> {
-    let scanning = matches!(app.working, Some((Work::Scan, _)));
-    let applying = matches!(app.working, Some((Work::Apply, _)));
+    let scanning = app.background.is_scanning();
+    let applying = app.background.is_applying();
     let finished = thread::scope(|scope| -> Result<thread::Result<T>> {
         let worker = scope.spawn(job);
         let mut shown = None;
@@ -1692,9 +1769,7 @@ fn in_background<T: Send>(
         }
         Ok(worker.join())
     })?;
-    app.working = None;
-    app.apply_monitor = None;
-    app.scan_board = None;
+    app.background.finish();
     match finished {
         Ok(value) => Ok(value),
         // The panic already restored the terminal through Ratatui's hook; end
@@ -2453,7 +2528,7 @@ fn progress_bar_line(
 fn render_loading(frame: &mut Frame, area: Rect, app: &App) {
     let inner = usize::from(area.width.saturating_sub(2));
     let mut lines = vec![Line::raw(app.status.as_str())];
-    if let Some(monitor) = app.apply_monitor.as_ref().filter(|_| applying(app)) {
+    if let Some(monitor) = app.background.apply_monitor() {
         if let Some(bar) =
             progress_bar_line(app.theme, monitor.finished(), monitor.total_findings, inner)
         {
@@ -2463,7 +2538,7 @@ fn render_loading(frame: &mut Frame, area: Rect, app: &App) {
     }
     // The clock moving is what says the scan is still alive; a probe can take
     // minutes on a loaded machine.
-    let board = app.scan_board.as_ref().map(|board| board.rows());
+    let board = app.background.scan_board().map(|board| board.rows());
     if let Some(rows) = &board {
         let done = rows.iter().filter(|(_, state)| state.is_some()).count();
         if let Some(bar) = progress_bar_line(app.theme, done, rows.len(), inner) {
@@ -3309,7 +3384,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn applying(app: &App) -> bool {
-    matches!(app.working, Some((Work::Apply, _)))
+    app.background.is_applying()
 }
 
 /// What applying `plan` does, in one sentence: how many items each kind of
@@ -3524,7 +3599,10 @@ mod tests {
                 let app = App {
                     screen,
                     help,
-                    working: Some((Work::Scan, Instant::now())),
+                    background: BackgroundWork::Scanning {
+                        started: Instant::now(),
+                        board: None,
+                    },
                     theme: Theme::new(ColorSupport::None),
                     errors: vec!["a scan error".into()],
                     warnings: vec!["a warning".into()],
@@ -4616,7 +4694,8 @@ mod tests {
 
         // Emptying the Trash changes no category the scan measured.
         app.operation = Some(Operation::TrashEmpty);
-        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)));
+        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)))
+            .unwrap();
         app.back_to_menu();
         let rows = screen_rows(&app, 120, 40).concat();
         assert!(
@@ -4625,7 +4704,8 @@ mod tests {
         );
 
         app.operation = Some(Operation::Clean(Target::Caches));
-        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)));
+        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)))
+            .unwrap();
         app.back_to_menu();
         let rows = screen_rows(&app, 120, 40).concat();
         assert!(
@@ -4818,7 +4898,8 @@ mod tests {
     fn an_applied_category_asks_for_a_rescan_instead_of_a_stale_size() {
         let mut app = overview_menu();
         app.operation = Some(Operation::Purge);
-        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)));
+        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)))
+            .unwrap();
         app.back_to_menu();
         for (width, height) in [(MIN_WIDTH, MIN_HEIGHT), (120, 40)] {
             let rows = screen_rows(&menu_with(&app, 0), width, height);
@@ -5367,7 +5448,8 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)));
+        app.begin_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)))
+            .unwrap();
         app.back_to_menu();
         app.handle_key(key(KeyCode::Char('v')));
         assert_ne!(app.screen, Screen::Results);
@@ -5909,9 +5991,11 @@ mod tests {
     #[test]
     fn the_working_screen_names_what_it_scans_in_words() {
         let mut app = App::default();
-        app.begin_load(Operation::ScanAll);
+        app.begin_load(Operation::ScanAll).unwrap();
         assert_eq!(app.status, "Scanning everything…");
-        app.begin_load(Operation::Clean(Target::NodeModules));
+        app.background.finish();
+        app.begin_load(Operation::Clean(Target::NodeModules))
+            .unwrap();
         assert_eq!(app.status, "Scanning node_modules…");
     }
 
@@ -5951,7 +6035,7 @@ mod tests {
             home: Some(std::path::PathBuf::from("/Users/example")),
             ..App::default()
         };
-        app.begin_apply(monitor.clone());
+        app.begin_apply(monitor.clone()).unwrap();
         (app, monitor)
     }
 
@@ -6013,7 +6097,10 @@ mod tests {
         assert!(!is_stop_key(alt));
         assert!(!is_stop_key(key(KeyCode::Char('q'))));
         let (mut app, monitor) = applying_app(false);
-        app.working = Some((Work::Scan, Instant::now()));
+        app.background = BackgroundWork::Scanning {
+            started: Instant::now(),
+            board: None,
+        };
         app.request_stop();
         assert!(
             !monitor.stop_requested(),
@@ -6076,8 +6163,8 @@ mod tests {
     /// long reason, one done with an unjudged finding, the rest waiting.
     fn scanning_app() -> App {
         let mut app = App::default();
-        app.begin_load(Operation::ScanAll);
-        let board = app.scan_board.clone().unwrap();
+        app.begin_load(Operation::ScanAll).unwrap();
+        let board = app.background.scan_board().cloned().unwrap();
         board.record(ops::CategoryDone {
             category: "caches",
             tally: Ok(ops::CategoryTally {
@@ -6137,8 +6224,8 @@ mod tests {
         assert!(frame.contains("q quit"), "the footer survives: {rows:#?}");
 
         let mut single = App::default();
-        single.begin_load(Operation::Clean(Target::Caches));
-        assert!(single.scan_board.is_none());
+        single.begin_load(Operation::Clean(Target::Caches)).unwrap();
+        assert!(single.background.scan_board().is_none());
         let frame = screen_rows(&single, MIN_WIDTH, MIN_HEIGHT).concat();
         assert!(frame.contains("0 s elapsed"));
         assert!(!frame.contains("waiting"));
@@ -6304,5 +6391,44 @@ mod tests {
                 .all(|(text, _)| !text.contains("trash-empty --only-devtrim")),
             "permanent purge must not hint trash-empty"
         );
+    }
+
+    #[test]
+    fn background_work_enum_enforces_exclusive_states_and_transitions() {
+        let mut work = BackgroundWork::Idle;
+        assert!(!work.is_active());
+        assert!(work.scan_board().is_none());
+        assert!(work.apply_monitor().is_none());
+
+        // Idle -> Scanning carries optional ScanBoard and never an ApplyMonitor.
+        work.try_start_scan(Operation::ScanAll).unwrap();
+        assert!(work.is_scanning());
+        assert!(!work.is_applying());
+        assert!(work.scan_board().is_some());
+        assert!(work.apply_monitor().is_none());
+
+        // Starting another scan or apply while active is refused.
+        let monitor = std::sync::Arc::new(crate::journal::ApplyMonitor::new(1, 1024));
+        assert!(work.try_start_scan(Operation::Purge).is_err());
+        assert!(work.try_start_apply(monitor.clone()).is_err());
+
+        // Scanning -> Idle -> Applying always carries ApplyMonitor and never ScanBoard.
+        work.finish();
+        assert!(!work.is_active());
+        work.try_start_apply(monitor).unwrap();
+        assert!(work.is_applying());
+        assert!(!work.is_scanning());
+        assert!(work.apply_monitor().is_some());
+        assert!(work.scan_board().is_none());
+
+        // Starting while Applying is refused until finish() returns to Idle.
+        assert!(work.try_start_scan(Operation::ScanAll).is_err());
+        assert!(
+            work.try_start_apply(std::sync::Arc::new(crate::journal::ApplyMonitor::new(0, 0)))
+                .is_err()
+        );
+        work.finish();
+        assert!(!work.is_active());
+        assert!(work.apply_monitor().is_none());
     }
 }
