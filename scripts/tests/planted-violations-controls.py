@@ -281,6 +281,56 @@ def main() -> int:
         ("publication failure reported", "planted publication failure" in publish_errors),
     ]
 
+    # Integration-test mutants reuse the test binary via `--bin devtrim` only
+    # after the worker compiled that test binary in its own `target_dir`, so
+    # a cloned worker never executes worker 0's unmutated binary.
+    harness = load_harness()
+    orig_test_build = harness.build_test_binary
+    orig_bin_build = harness.build_devtrim_binary
+    orig_run_one = harness.run_one_test
+    worker1_target_dir: list[Path] = []
+    worker0_target_dir: list[Path] = []
+    bin_only_workers: set[str] = set()
+    wrong_baked_paths: list[str] = []
+
+    def tracking_test_build(workspace, target_dir, deadline, target, package="devtrim"):
+        if workspace.parent.name == "w1":
+            worker1_target_dir.append(target_dir)
+        elif workspace.name == "src-copy":
+            worker0_target_dir.append(target_dir)
+        return orig_test_build(workspace, target_dir, deadline, target, package)
+
+    def tracking_bin_build(workspace, target_dir, deadline, cached_test_binary):
+        bin_only_workers.add(str(target_dir))
+        return orig_bin_build(workspace, target_dir, deadline, cached_test_binary)
+
+    def checking_run_one(binary, test, target_dir):
+        if "dashboard" in binary.name and worker0_target_dir and target_dir != worker0_target_dir[0]:
+            data = binary.read_bytes()
+            expected_bin = str(target_dir / "debug" / "devtrim").encode()
+            worker0_bin = str(worker0_target_dir[0] / "debug" / "devtrim").encode()
+            if expected_bin not in data or worker0_bin in data:
+                wrong_baked_paths.append(f"{binary} baked wrong CARGO_BIN_EXE_devtrim")
+        return orig_run_one(binary, test, target_dir)
+
+    harness.build_test_binary = tracking_test_build
+    harness.build_devtrim_binary = tracking_bin_build
+    harness.run_one_test = checking_run_one
+    integration_cases = (
+        real["dashboard/existing-output"],
+        real["dashboard/apply-flag"],
+        real["dashboard/yes-flag"],
+        real["dashboard/yolo-flag"],
+    )
+    status, integ_output, integ_errors = run_harness(harness, integration_cases, jobs=2)
+    output, errors = output + integ_output, errors + integ_errors
+    expectations += [
+        ("integration bin-only run exits 0", status == 0),
+        ("integration bin-only caught all 4 cases", all(f"CAUGHT {c.name}: " in integ_output for c in integration_cases)),
+        ("binary-only rebuild exercised on integration cases", len(bin_only_workers) >= 1),
+        ("cloned worker test binary baked its own CARGO_BIN_EXE_devtrim", not wrong_baked_paths),
+    ]
+
     missing = [label for label, held in expectations if not held]
     if missing:
         print(f"--- stdout\n{output}--- stderr\n{errors}", file=sys.stderr)
