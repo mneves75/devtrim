@@ -1109,9 +1109,19 @@ fn revalidate_configured_protect_aliases(protect: &[PathBuf]) -> Result<()> {
         let literal = &pair[0];
         let expected = &pair[1];
         let resolved = match literal.canonicalize() {
-            Ok(resolved) => resolved,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && literal == expected => {
-                continue;
+            Ok(resolved) => clean(&resolved),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if literal == expected
+                    || resolve_existing_prefix(literal).as_ref() == Some(expected)
+                {
+                    continue;
+                }
+                return Err(error).with_context(|| {
+                    format!(
+                        "cannot re-resolve protect symlink alias: {}",
+                        literal.display()
+                    )
+                });
             }
             Err(error) => {
                 return Err(error).with_context(|| {
@@ -1122,7 +1132,6 @@ fn revalidate_configured_protect_aliases(protect: &[PathBuf]) -> Result<()> {
                 });
             }
         };
-        let resolved = clean(&resolved);
         if &resolved != expected {
             bail!(
                 "protect symlink alias changed: {} resolved to {}, expected {}; refusing deletion",
@@ -4384,15 +4393,32 @@ mod tests {
         assert!(error.to_string().contains("protected"));
 
         // An unresolved descendant under an existing symlinked parent must
-        // resolve its existing prefix so the real parent stays protected.
+        // resolve its existing prefix so the real parent stays protected, while
+        // unrelated apply targets still validate as long as the symlink prefix
+        // has not drifted, and fail closed if the symlink retargets.
         let real_parent = home.join("real-workspace");
+        let other_parent = home.join("other-workspace");
+        let unrelated = home.join("unrelated/node_modules");
         std::fs::create_dir_all(&real_parent).unwrap();
+        std::fs::create_dir_all(&other_parent).unwrap();
+        std::fs::create_dir_all(&unrelated).unwrap();
         let alias_parent = home.join("alias-workspace");
         symlink(&real_parent, &alias_parent).unwrap();
         let (unresolved_protect, warnings) =
             configured_protect(vec!["~/alias-workspace/future/leaf".into()], &home).unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(is_config_protected(&real_parent, &unresolved_protect));
+        assert!(validate_path_for_deletion(&real_parent, &home, &unresolved_protect).is_err());
+        assert!(
+            validate_path_for_deletion(&unrelated, &home, &unresolved_protect).is_ok(),
+            "unrelated target must still validate while missing protect suffix stays absent"
+        );
+        std::fs::remove_file(&alias_parent).unwrap();
+        symlink(&other_parent, &alias_parent).unwrap();
+        assert!(
+            validate_path_for_deletion(&unrelated, &home, &unresolved_protect).is_err(),
+            "retargeting the existing prefix of a missing protect path must fail closed"
+        );
         crate::ops::remove_test_path(home);
     }
 

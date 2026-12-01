@@ -157,7 +157,8 @@ Retarget(s) ==
 \* swaps are always enabled so Verify is proven to catch them; post-verification
 \* swaps are gated on AllowSameSelectorReplacement (documented runtime limit).
 ReplaceWorkerSameSelector(s, w) ==
-    /\ (AllowSameSelectorReplacement \/ (\A a \in Attempts : apc[a] \notin {"verified", "pinned"}))
+    /\ (AllowSameSelectorReplacement
+        \/ (\A a \in Attempts : (apc[a] \in {"verified", "pinned"}) => (verifiedSelector[a] /= s)))
     /\ IsLocal(s)
     /\ selectorWorker[s] /= w
     /\ selectorWorker' = [selectorWorker EXCEPT ![s] = w]

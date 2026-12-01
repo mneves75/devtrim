@@ -824,15 +824,18 @@ impl QuarantineCleanup {
         let Self::Preparing { repaired } = self else {
             return Err(error);
         };
+        // Rename the quarantined directory back while it still has owner write
+        // permission (XNU on macOS 15 checks VWRITE on a moved directory), then
+        // restore every repaired mode through its open descriptor.
+        let restore_result =
+            restore_quarantined_target(dir, leaf, quarantine_name, quarantine_path);
         let unrestored_modes = repaired
             .iter()
             .rev()
             .filter(|(dir, _, mode)| rustix::fs::fchmod(dir, *mode).is_err())
             .map(|(_, path, _)| path.display().to_string())
             .collect::<Vec<_>>();
-        if let Err(restore_error) =
-            restore_quarantined_target(dir, leaf, quarantine_name, quarantine_path)
-        {
+        if let Err(restore_error) = restore_result {
             anyhow::bail!(
                 "permanent deletion preparation refused {}; restore failed and nothing was deleted: {restore_error:#} (preparation error: {error:#})",
                 quarantine_path.display()
