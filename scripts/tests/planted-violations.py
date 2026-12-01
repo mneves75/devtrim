@@ -952,8 +952,8 @@ CASES = (
     Case(
         name="git/head-commit",
         relative_path="src/ops/project.rs",
-        before="    Ok(commit.max(iso_date(entry, root)?))\n",
-        after="    let _ = commit;\n    iso_date(entry, root)\n",
+        before="        Some(entry) => commit.max(entry),\n",
+        after="        Some(entry) => {\n            let _ = commit;\n            entry\n        }\n",
         tests=("ops::project::tests::a_recent_head_commit_counts_even_when_the_reflog_does_not_name_it",),
         marker="PV git/head-commit",
     ),

@@ -4,7 +4,7 @@ This page lists the safety invariants behind the state machines in
 `docs/state-machines.md`. For each invariant it gives:
 
 - what it says;
-- where the code enforces it (file:line on `overhaul/track-b-formal`);
+- where the code enforces it (file:line on `main`);
 - how it is proven.
 
 ## Status legend
@@ -64,7 +64,7 @@ exist, both are listed.
 | F4 | A filesystem finding without a preview identity is refused. | `apply_verified_finding` 595-597 | unit-tested `shared_sink_refuses_finding_without_preview_identity` | — |
 | F5 | Protected targets are dropped at preview and refused at the sink. | `filter_protected_findings` 515; `validate_path_for_deletion` `safety.rs` 995 | mutation-proven `protect/built-in-preview`, `protect/home-ancestors` | — |
 | F6 | Only `validate_path_for_deletion` makes a `VerifiedTarget`, and only the sink deletes. | type privacy; ast-grep `no-direct-filesystem-delete` | unit-tested (`rule-tests/no-direct-filesystem-delete-test.yml`) | — |
-| F7 | A confirmation flag never adds or widens an action; `--shred` only maps Trash to Shred. | `effective_actions` `report.rs` 621 | review-only | — |
+| F7 | A confirmation flag never adds or widens an action; `--shred` only maps Trash to Shred. | `effective_actions` `report.rs` 621 | property-tested (`properties::effective_actions_never_widens_or_adds_targets`) | — |
 | F8 | A removal root on a device other than its parent's is refused in both modes. | `checked_removal_root` 1202 | mutation-proven `sink/removal-root-device` | — |
 | F9 | An unwritable journal refuses an apply before anything starts. | `check_writable` `app.rs` 650, 684, 509 | mutation-proven `eval/safety-journal-preflight`, `eval/trash-journal-preflight` | — |
 
@@ -133,9 +133,9 @@ exist, both are listed.
 |---|---|---|
 | model-checked | 19 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 |
 | mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
-| property-tested | 0 | (`stop_model` backs J10, which is mutation-proven) |
+| property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
-| review-only | 2 | F7 Q7 |
+| review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 4 | P4 F3 Q6 O10 |
 | **total** | **58** | |
 

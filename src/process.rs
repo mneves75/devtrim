@@ -753,7 +753,7 @@ mod tests {
         // The guard and the sleep leave a regression that never times out room
         // to fail here rather than hang. `sleep` starts at once, so the limit
         // depends on no script making progress.
-        let result = within(Duration::from_secs(25), || {
+        let result = within(Duration::from_secs(10), || {
             Command::new("/bin/sleep")
                 .arg("60")
                 .output_within(Duration::from_secs(3))
@@ -806,7 +806,7 @@ mod tests {
         // each `kill` takes seconds to start, and the `sleep` outlives it.
         let started = Instant::now();
         let mut gone = false;
-        while started.elapsed() < Duration::from_secs(60) {
+        while started.elapsed() < Duration::from_secs(10) {
             if !alive(&descendant) {
                 gone = true;
                 break;
@@ -995,7 +995,7 @@ mod tests {
 
         let started = Instant::now();
         let mut gone = false;
-        while started.elapsed() < Duration::from_secs(60) {
+        while started.elapsed() < Duration::from_secs(10) {
             if !alive(&descendant) {
                 gone = true;
                 break;

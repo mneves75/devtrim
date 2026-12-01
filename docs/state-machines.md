@@ -12,7 +12,7 @@ The models in `formal/` check the consequential ones. You run them with
 models" at the end of this page explains how. `docs/invariants.md` lists every
 invariant and how each is proven.
 
-Line numbers refer to the tree on branch `overhaul/track-b-formal`.
+Line numbers refer to the tree on branch `main`.
 
 | Machine | Kind | Model |
 |---|---|---|
