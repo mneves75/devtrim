@@ -29,7 +29,7 @@ const LOCAL_MODEL_STORES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn is_agent_scratch(name: &str) -> bool {
+pub(super) fn is_agent_scratch(name: &str) -> bool {
     let Some((prefix, suffix)) = name.rsplit_once('.') else {
         return false;
     };
@@ -70,30 +70,36 @@ impl Op for Leftovers {
             if !is_directory_if_present(root)? {
                 continue;
             }
-            let scanned;
+            let scanned_opt;
             let fallback;
-            let repositories: &[PathBuf] = if super::has_node_modules_ancestor(root)
-                || root
-                    .components()
-                    .any(|component| crate::safety::is_git_metadata_name(component.as_os_str()))
-            {
-                fallback = project::repositories_under(root, &mut unread)?;
-                &fallback
-            } else {
-                scanned = observations.project_root(root)?;
-                unread.extend(scanned.repo_unread.iter().cloned());
-                &scanned.repositories
-            };
+            let (repositories, leftovers_scan): (&[PathBuf], Option<&project::ProjectRootScan>) =
+                if super::has_node_modules_ancestor(root)
+                    || root
+                        .components()
+                        .any(|component| crate::safety::is_git_metadata_name(component.as_os_str()))
+                {
+                    fallback = project::repositories_under(root, &mut unread)?;
+                    (&fallback, None)
+                } else {
+                    scanned_opt = observations.project_root(root)?;
+                    unread.extend(scanned_opt.repo_unread.iter().cloned());
+                    (&scanned_opt.repositories, Some(&*scanned_opt))
+                };
             for repository in repositories {
                 // Git fails every query in a worktree whose repository is
                 // gone; there is nothing of its own to judge, as in `worktrees`.
                 if project::orphaned_worktree(repository).unwrap_or(false) {
                     continue;
                 }
+                let canonical_repo = std::fs::canonicalize(repository).ok();
                 // Refuse to run Git (`.scratch` check-ignore) or inspect
                 // `tmp_objdir` on a `.git` file pointing outside the repository
                 // or normalized scan roots, or through a symlinked ancestor.
-                if has_out_of_scope_gitfile(repository, &scoped_roots) {
+                if has_out_of_scope_gitfile_with_canonical(
+                    repository,
+                    canonical_repo.as_deref(),
+                    &scoped_roots,
+                ) {
                     continue;
                 }
                 if let Err(error) = scratch_findings(repository, &mut findings) {
@@ -101,6 +107,7 @@ impl Op for Leftovers {
                 }
                 if let Err(error) = tmp_objdir_findings(
                     repository,
+                    canonical_repo.as_deref(),
                     &scoped_roots,
                     &mut seen_objects_dirs,
                     &mut findings,
@@ -112,67 +119,52 @@ impl Op for Leftovers {
                     ));
                 }
             }
-            for result in std::fs::read_dir(root)
-                .with_context(|| format!("cannot scan leftovers under {}", root.display()))?
-            {
-                let entry = result
-                    .with_context(|| format!("cannot scan leftovers under {}", root.display()))?;
-                let path = entry.path();
-                let file_type = entry.file_type().with_context(|| {
-                    format!("cannot inspect leftover candidate {}", path.display())
-                })?;
-                if file_type.is_dir() && is_agent_scratch(&entry.file_name().to_string_lossy()) {
+            if let Some(scanned) = leftovers_scan.filter(|scan| scan.leftovers_covered) {
+                for folder in &scanned.leftover_unread {
+                    if !unread.iter().any(|existing| existing.path == folder.path) {
+                        unread.push(folder.clone());
+                    }
+                }
+                for path in &scanned.agent_scratch_dirs {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
                     push_measured(
                         &mut findings,
-                        format!(
-                            "possible agent scratch `{}`",
-                            entry.file_name().to_string_lossy()
-                        ),
-                        &path,
+                        format!("possible agent scratch `{name}`"),
+                        path,
                         "review manually; worktree staleness cannot be proven",
                     );
                 }
-            }
-            for entry in walkdir::WalkDir::new(root)
-                .max_depth(2)
-                .follow_links(false)
-                .into_iter()
-            {
-                // A folder the walk cannot read is named once, beside the
-                // repositories walk's own unread folders (S8).
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        let path = error.path().unwrap_or(root).to_path_buf();
-                        unread_once(&mut unread, &path, &anyhow::Error::from(error));
-                        continue;
-                    }
-                };
-                if entry.file_name() != ".supergoal" || !entry.file_type().is_dir() {
-                    continue;
+                for supergoal in &scanned.supergoal_dirs {
+                    collect_supergoal_findings(supergoal, &mut unread, &mut findings);
                 }
-                for child in ["evidence", "perf"] {
-                    let path = entry.path().join(child);
-                    // A `.supergoal` that cannot be searched is named as the
-                    // folder the walk could not read, once. Use `symlink_metadata`
-                    // so symlinked `evidence`/`perf` entries are never followed.
-                    match std::fs::symlink_metadata(&path) {
-                        Ok(metadata) if metadata.file_type().is_dir() => push_measured(
+                for nm_dir in &scanned.depth0_node_modules_dirs {
+                    walk_supergoal_dirs(nm_dir, 1, &mut unread, &mut findings);
+                }
+            } else {
+                for result in std::fs::read_dir(root)
+                    .with_context(|| format!("cannot scan leftovers under {}", root.display()))?
+                {
+                    let entry = result.with_context(|| {
+                        format!("cannot scan leftovers under {}", root.display())
+                    })?;
+                    let path = entry.path();
+                    let file_type = entry.file_type().with_context(|| {
+                        format!("cannot inspect leftover candidate {}", path.display())
+                    })?;
+                    if file_type.is_dir() && is_agent_scratch(&entry.file_name().to_string_lossy())
+                    {
+                        push_measured(
                             &mut findings,
-                            format!("supergoal {child} artifacts"),
+                            format!(
+                                "possible agent scratch `{}`",
+                                entry.file_name().to_string_lossy()
+                            ),
                             &path,
-                            "review manually; completion cannot be inferred from a path",
-                        ),
-                        Ok(_) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => {
-                            let error = anyhow::Error::from(error)
-                                .context(format!("cannot inspect {}", path.display()));
-                            unread_once(&mut unread, entry.path(), &error);
-                            break;
-                        }
+                            "review manually; worktree staleness cannot be proven",
+                        );
                     }
                 }
+                walk_supergoal_dirs(root, 2, &mut unread, &mut findings);
             }
         }
         local_model_store_findings(&ctx.home, &mut findings);
@@ -189,6 +181,62 @@ impl Op for Leftovers {
             .notes
             .push("leftovers are report-only; review them manually".into());
         Ok(outcome)
+    }
+}
+
+fn collect_supergoal_findings(
+    supergoal_dir: &Path,
+    unread: &mut Vec<project::UnreadFolder>,
+    findings: &mut Vec<Finding>,
+) {
+    for child in ["evidence", "perf"] {
+        let path = supergoal_dir.join(child);
+        // A `.supergoal` that cannot be searched is named as the
+        // folder the walk could not read, once. Use `symlink_metadata`
+        // so symlinked `evidence`/`perf` entries are never followed.
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_dir() => push_measured(
+                findings,
+                format!("supergoal {child} artifacts"),
+                &path,
+                "review manually; completion cannot be inferred from a path",
+            ),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let error = anyhow::Error::from(error)
+                    .context(format!("cannot inspect {}", path.display()));
+                unread_once(unread, supergoal_dir, &error);
+                break;
+            }
+        }
+    }
+}
+
+fn walk_supergoal_dirs(
+    root: &Path,
+    max_depth: usize,
+    unread: &mut Vec<project::UnreadFolder>,
+    findings: &mut Vec<Finding>,
+) {
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(max_depth)
+        .follow_links(false)
+        .into_iter()
+    {
+        // A folder the walk cannot read is named once, beside the
+        // repositories walk's own unread folders (S8).
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                let path = error.path().unwrap_or(root).to_path_buf();
+                unread_once(unread, &path, &anyhow::Error::from(error));
+                continue;
+            }
+        };
+        if entry.file_name() == ".supergoal" && entry.file_type().is_dir() {
+            collect_supergoal_findings(entry.path(), unread, findings);
+        }
     }
 }
 
@@ -298,7 +346,20 @@ fn has_trailing_slash_or_dot(path: &Path) -> bool {
 /// `scoped_roots` without traversing symlinks. Fails closed on symlinks,
 /// oversized/unreadable pointers, or escaping `commondir` so `.scratch` never
 /// invokes Git on untrusted pointers.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "unit tests call without pre-canonicalized repo")
+)]
 fn has_out_of_scope_gitfile(repository: &Path, scoped_roots: &[(PathBuf, PathBuf)]) -> bool {
+    let canonical_repo = std::fs::canonicalize(repository).ok();
+    has_out_of_scope_gitfile_with_canonical(repository, canonical_repo.as_deref(), scoped_roots)
+}
+
+fn has_out_of_scope_gitfile_with_canonical(
+    repository: &Path,
+    canonical_repo: Option<&Path>,
+    scoped_roots: &[(PathBuf, PathBuf)],
+) -> bool {
     use rustix::fs::{AtFlags, Mode, OFlags, open, statat};
 
     let dot_git = repository.join(".git");
@@ -318,10 +379,9 @@ fn has_out_of_scope_gitfile(repository: &Path, scoped_roots: &[(PathBuf, PathBuf
     } else {
         return true;
     };
-    let canonical_repo = std::fs::canonicalize(repository).ok();
     if has_trailing_slash_or_dot(&gitdir)
         || !std::fs::symlink_metadata(&gitdir).is_ok_and(|entry| entry.is_dir())
-        || !in_scope_without_symlinks(&gitdir, repository, canonical_repo.as_deref(), scoped_roots)
+        || !in_scope_without_symlinks(&gitdir, repository, canonical_repo, scoped_roots)
     {
         return true;
     }
@@ -350,7 +410,7 @@ fn has_out_of_scope_gitfile(repository: &Path, scoped_roots: &[(PathBuf, PathBuf
             || !in_scope_without_symlinks(
                 &resolved_common,
                 repository,
-                canonical_repo.as_deref(),
+                canonical_repo,
                 scoped_roots,
             )
         {
@@ -362,6 +422,7 @@ fn has_out_of_scope_gitfile(repository: &Path, scoped_roots: &[(PathBuf, PathBuf
 
 fn tmp_objdir_findings(
     repository: &Path,
+    canonical_repo: Option<&Path>,
     scoped_roots: &[(PathBuf, PathBuf)],
     seen_objects_dirs: &mut HashSet<(u64, u64)>,
     findings: &mut Vec<Finding>,
@@ -376,7 +437,6 @@ fn tmp_objdir_findings(
             return Err(error).with_context(|| format!("cannot inspect {}", dot_git.display()));
         }
     };
-    let canonical_repo = std::fs::canonicalize(repository).ok();
     let mut objects_dirs: Vec<PathBuf> = Vec::new();
     if metadata.is_dir() {
         objects_dirs.push(dot_git.join("objects"));
@@ -392,12 +452,7 @@ fn tmp_objdir_findings(
         // containment BEFORE opening `commondir` relative to that open handle
         // via `openat`, eliminating ancestor-substitution TOCTOU.
         if has_trailing_slash_or_dot(&gitdir)
-            || !in_scope_without_symlinks(
-                &gitdir,
-                repository,
-                canonical_repo.as_deref(),
-                scoped_roots,
-            )
+            || !in_scope_without_symlinks(&gitdir, repository, canonical_repo, scoped_roots)
         {
             return Ok(());
         }
@@ -446,12 +501,7 @@ fn tmp_objdir_findings(
         if !objects_metadata.is_dir() {
             continue;
         }
-        if !in_scope_without_symlinks(
-            &objects_dir,
-            repository,
-            canonical_repo.as_deref(),
-            scoped_roots,
-        ) {
+        if !in_scope_without_symlinks(&objects_dir, repository, canonical_repo, scoped_roots) {
             continue;
         }
         if !seen_objects_dirs.insert((objects_metadata.dev(), objects_metadata.ino())) {
