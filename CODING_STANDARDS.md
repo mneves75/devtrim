@@ -3,7 +3,8 @@
 Rules a reviewer checks in a diff. Read at review time, not implementation time.
 
 Cite a finding as `CODING_STANDARDS.md S<n>`. Precedence when sources disagree:
-this file, then `SECURITY.md`, then `CLAUDE.md`, then generic code smells.
+this file, then `SECURITY.md`, then `AGENTS.md` and its referenced conventions,
+then generic code smells.
 
 **Hard** rules block. **Judgement** rules are raised as a suggestion and never
 block on their own.
@@ -33,7 +34,7 @@ violates one cannot merge, so reporting it wastes the review.
 Some gates run only in `release.yml`, so a pull request can merge without them
 and review still owns what they cover: the five bounded fuzz targets
 (report missing fuzz coverage for a changed parser or safety boundary),
-`cmp -s AGENTS.md CLAUDE.md` (check the two agent docs changed together — S11),
+the agent-doc source check (S11),
 and `actionlint`.
 
 `no-abbreviated-bindings` and `no-shell-invocation` each have a stated blind
@@ -53,11 +54,11 @@ against them and cite the source; do not copy them here.
 | If the diff touches | Cite |
 | --- | --- |
 | the deletion path, `VerifiedTarget`, `src/safety.rs` | `SECURITY.md` § Defense layers 4, 5, 5b |
-| a new or changed `Action`, `CommandAuthority`, or confirmation flag | `CLAUDE.md` § Conventions — flags gate, never widen |
+| a new or changed `Action`, `CommandAuthority`, or confirmation flag | `AGENTS.md` § Conventions — flags gate, never widen |
 | probes, parsers, size measurement | `SECURITY.md` § Defense layers 10, 12 |
-| `src/tui.rs` | `CLAUDE.md` § Conventions (presentation adapter only) and `DESIGN.md` § Terminal interface |
+| `src/tui.rs` | `AGENTS.md` § Conventions and `DESIGN.md` § Terminal interface and § Terminal behavior |
 | journal records | `SECURITY.md` § Defense layers 13 |
-| `src/ops/artifacts.rs` name matching | `CLAUDE.md` § Conventions — closed corroborated-name list |
+| `src/ops/artifacts.rs` name matching | `AGENTS.md` § Conventions and `docs/agents/cleanup.md` § Project cleanup |
 
 ## Standards
 
@@ -205,8 +206,10 @@ existing dependency cannot do it — the bar is `next_quarantine_name` in
 dependency."
 
 Fix: update all three documents; justify the dependency in the diff and record
-it in `SECURITY.md` § Supply chain. `CLAUDE.md` and `AGENTS.md` change together
-or not at all.
+it in `SECURITY.md` § Supply chain. Keep shared instructions canonical in
+`AGENTS.md` and validate `CLAUDE.md` with
+`printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md`. The old automated equality
+and hook-install pointer assertions still gate delivery until they are migrated.
 
 ### S12 — Process execution names a fixed program
 
