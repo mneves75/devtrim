@@ -2,6 +2,11 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Documentation
+- Shrink the always-loaded agent instructions (`AGENTS.md`, identical `CLAUDE.md`) from 115,357 to 31,294 bytes (−72.9%) by moving procedures behind trigger-named pointers to `docs/agents/{apple-platforms,cleanup,reports,verification}.md`. Every rule keeps a home; agents load less context on every session and subagent.
+
 ## [0.20.1] - 2026-12-01
 
 ### Security

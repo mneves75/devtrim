@@ -913,11 +913,16 @@ done)
 done)
 scripts/tests/shellcheck-tracked.sh
 actionlint
-cmp AGENTS.md CLAUDE.md
+printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md
 scripts/tests/gitleaks-positive-control.sh "$(command -v gitleaks)"
 gitleaks git --redact --no-banner .
 trufflehog git "file://$(pwd)" --results=verified,unknown --fail --fail-on-scan-errors --no-update --no-color
 ```
+
+The verifier, push hook and release workflow still enforce byte equality for
+the agent docs. The release policy also checks both files for the hook-install
+pointer. Delivery requires migrating those checks to the canonical import in
+`CLAUDE.md`.
 
 Run each target under `fuzz/fuzz_targets/` for 60 seconds with the current
 nightly compiler before release; the exact PATH setup is in `AGENTS.md`.
