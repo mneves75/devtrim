@@ -128,17 +128,25 @@ exist, both are listed.
 | U2 | After a stop request (`x`), `<uv cache>/.lock` is never created or opened without an active admission obtained before stop (`journal::admit`). | `journal::admit` `journal.rs` 413 before `lock_uv_cache` (`caches.rs` 420-421); `journal::begin` 422 | model-checked (formal/UvLockStop `NoLockWithoutAdmissionAfterStop`; `_MutantCheckStopAfterLock` fails) | mutation-proven `journal-stop/uv-lock` |
 | U3 | A `uv` cache move in flight never overlaps with a running `uv` process. | `UvCacheLock` held across `apply_uv_cache_finding` until return (`caches.rs` 421-422) | model-checked (formal/UvLockStop `NoConcurrentMoveAndUv`; `_MutantNoLock` fails) | — |
 
+## Cryptographic plan-digest & approval binding (`src/report.rs`, `src/app.rs`, `src/mcp.rs`, `desktop/src/model.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| A1 | MCP stays strictly read-only unless launched with `--allow-apply`, and unattended MCP `apply` never runs when `plan_danger >= 9` or any action is permanent `Shred`. | `mcp::tool_apply` (`!allow_apply`, `danger > MAX_UNATTENDED_DANGER \|\| has_shred`) | model-checked (formal/PlanApplyBinding `NoHighDangerUnattended`; `_MutantAllowHighDangerUnattended` and `_MutantAllowSelfApproval` fail) | mutation-proven `mcp/read-only-default`; unit-tested `mcp_apply_refuses_without_approval_and_refuses_drifted_digest` |
+| A2 | Digest-bound CLI (`--expect-digest`) and MCP `apply` hash targets, identities, actions, and complete `CommandAuthority` (including Buildx backing nodes) and refuse whenever the fresh preview digest differs, even when the fresh plan is empty. | `report::plan_digest`; `app.rs` `run_op`/`run_free`; `mcp.rs` `tool_apply` | model-checked (formal/PlanApplyBinding `NoDriftedApply`; `_MutantNoDigestCheck` and `_MutantOmitBuildxNode` fail) | mutation-proven `mcp/digest-drift`, `cli/expect-digest-drift`; property-tested `plan_digest_detects_any_target_size_danger_or_action_mutation` |
+| A3 | Desktop `ConfirmPhase::Reviewing` is invalidated on any selection, shred-mode, or rescan change via monotonic `selection_epoch`. | `desktop/src/model.rs` `invalidate_confirmation`, `ConfirmPhase::can_confirm` | model-checked (formal/PlanApplyBinding `NoStaleSelectionApply`; `_MutantNoEpochInvalidation` fails) | unit-tested `selection_change_invalidates_open_confirmation_review` |
+
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 19 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 |
+| model-checked | 22 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 |
 | mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 5 | P4 F3 Q6 O10 B4 |
-| **total** | **59** | |
+| **total** | **62** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

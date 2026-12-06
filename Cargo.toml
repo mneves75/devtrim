@@ -1,6 +1,6 @@
 [package]
 name = "devtrim"
-version = "0.20.1"
+version = "0.21.0"
 edition = "2024"
 rust-version = "1.88"
 authors = ["Marcus Neves"]
@@ -38,7 +38,7 @@ strip = true
 [workspace]
 members = ["crates/apfs-size"]
 default-members = [".", "crates/apfs-size"]
-exclude = ["fuzz"]
+exclude = ["fuzz", "desktop"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

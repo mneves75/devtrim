@@ -154,6 +154,138 @@ const _: () = assert!(
     "the Codex release authority needs evidence for why it may be deleted"
 );
 
+/// Read-only inspection of older Claude Code native binaries under
+/// `~/.local/share/claude/versions`, keeping the active `~/.local/bin/claude`
+/// target, any version `>= active`, and the newest older rollback version.
+///
+/// Anthropic's native updater has no lockfile or signed version manifest on
+/// disk, so `devtrim` reports superseded versions as read-only `Action::Info`
+/// and never deletes them automatically.
+const CLAUDE_VERSIONS_RELATIVE: &str = ".local/share/claude/versions";
+const CLAUDE_VERSIONS_LABEL: &str = "Claude Code native version";
+
+struct ClaudeVersions {
+    root: PathBuf,
+    active: PathBuf,
+    active_version: [u64; 3],
+    newest_rollback: Option<[u64; 3]>,
+}
+
+impl ClaudeVersions {
+    fn open(home: &Path) -> Result<Option<Self>> {
+        let root = home.join(CLAUDE_VERSIONS_RELATIVE);
+        match fs::symlink_metadata(&root) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", root.display()));
+            }
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                anyhow::bail!(
+                    "Claude versions root is not a real directory: {}",
+                    root.display()
+                );
+            }
+            Ok(_) => {}
+        }
+        let mut entries = fs::read_dir(&root)
+            .with_context(|| format!("cannot read {}", root.display()))?
+            .peekable();
+        if entries.peek().is_none() {
+            return Ok(None);
+        }
+        let active_link = home.join(".local/bin/claude");
+        let link_meta = fs::symlink_metadata(&active_link).with_context(|| {
+            format!(
+                "cannot verify active Claude binary symlink {}",
+                active_link.display()
+            )
+        })?;
+        if !link_meta.file_type().is_symlink() {
+            anyhow::bail!(
+                "active Claude binary {} is not a symlink into {}",
+                active_link.display(),
+                root.display()
+            );
+        }
+        let active = active_link.canonicalize().with_context(|| {
+            format!(
+                "cannot resolve active Claude binary {}",
+                active_link.display()
+            )
+        })?;
+        let canonical_root = root
+            .canonicalize()
+            .with_context(|| format!("cannot resolve {}", root.display()))?;
+        if active.parent() != Some(canonical_root.as_path()) {
+            anyhow::bail!(
+                "active Claude binary {} resolves outside {}",
+                active_link.display(),
+                root.display()
+            );
+        }
+        let Some(active_version) = claude_binary_version(&active)? else {
+            anyhow::bail!(
+                "active Claude binary is not a verified semver executable: {}",
+                active.display()
+            );
+        };
+        let mut newest_rollback: Option<[u64; 3]> = None;
+        for entry in entries {
+            let path = entry
+                .with_context(|| format!("cannot read {}", root.display()))?
+                .path();
+            if let Some(version) = claude_binary_version(&path)?
+                && version < active_version
+            {
+                newest_rollback = Some(newest_rollback.map_or(version, |best| best.max(version)));
+            }
+        }
+        Ok(Some(Self {
+            root,
+            active,
+            active_version,
+            newest_rollback,
+        }))
+    }
+
+    fn eligible(&self, path: &Path) -> Result<bool> {
+        let Some(rollback) = self.newest_rollback else {
+            return Ok(false);
+        };
+        if path.parent() != Some(self.root.as_path()) {
+            return Ok(false);
+        }
+        let Some(version) = claude_binary_version(path)? else {
+            return Ok(false);
+        };
+        if version >= self.active_version || version >= rollback {
+            return Ok(false);
+        }
+        let canonical = path
+            .canonicalize()
+            .with_context(|| format!("cannot resolve {}", path.display()))?;
+        Ok(canonical != self.active)
+    }
+}
+
+fn claude_binary_version(path: &Path) -> Result<Option<[u64; 3]>> {
+    let metadata =
+        fs::symlink_metadata(path).with_context(|| format!("cannot inspect {}", path.display()))?;
+    if !metadata.file_type().is_file() || (metadata.permissions().mode() & 0o111) == 0 {
+        return Ok(None);
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    let Some(version) = codex_version_core(name) else {
+        return Ok(None);
+    };
+    if name != format!("{}.{}.{}", version[0], version[1], version[2]) {
+        return Ok(None);
+    }
+    Ok(Some(version))
+}
+
 // Observed in the official macOS standalone bundle at 0.156.1. New vendor
 // resource names need an explicit review before they can authorize deletion.
 const CODEX_VOICE_FILES: &[&str] = &[
@@ -828,20 +960,27 @@ impl Agents {
                     }
                 };
                 if size.allocated > 0 {
-                    findings.push(Finding::sized(
-                        format!("{}{suffix}", entry.label),
-                        Some(path),
-                        size,
-                        "rebuilt on demand; cleanup may interrupt an active session, so close agents first",
-                        escalate(REGENERABLE_DANGER, size.allocated),
-                        Action::Trash,
-                    ));
+                    findings.push(
+                        Finding::sized(
+                            format!("{}{suffix}", entry.label),
+                            Some(path),
+                            size,
+                            "rebuilt on demand; cleanup may interrupt an active session, so close agents first",
+                            escalate(REGENERABLE_DANGER, size.allocated),
+                            Action::Trash,
+                        )
+                        .with_rebuild(
+                            crate::report::RebuildCost::Redownload,
+                            "re-fetched automatically by agent",
+                        ),
+                    );
                 }
             }
         }
         for codex in codex_homes(&ctx.home, &extra) {
             findings.extend(self.release_findings(ctx, &codex, mappings));
         }
+        findings.extend(self.claude_version_findings(ctx));
         for root in HISTORY {
             for (base, suffix) in placements(root.relative, &ctx.home, &extra) {
                 let mut candidates = Vec::new();
@@ -861,16 +1000,22 @@ impl Agents {
                     if size.allocated == 0 {
                         continue;
                     }
-                    findings.push(Finding::sized(
-                        format!("{}{suffix}: {}", root.label, relative_display(&path, &base)),
-                        Some(path),
-                        size,
-                        format!(
-                            "untouched for {age} days; agent history is not regenerable and cannot be re-downloaded"
+                    findings.push(
+                        Finding::sized(
+                            format!("{}{suffix}: {}", root.label, relative_display(&path, &base)),
+                            Some(path),
+                            size,
+                            format!(
+                                "untouched for {age} days; agent history is not regenerable and cannot be re-downloaded"
+                            ),
+                            escalate(6, size.allocated),
+                            Action::Trash,
+                        )
+                        .with_rebuild(
+                            crate::report::RebuildCost::Irreplaceable,
+                            "session history does not come back",
                         ),
-                        escalate(6, size.allocated),
-                        Action::Trash,
-                    ));
+                    );
                 }
             }
         }
@@ -922,14 +1067,17 @@ impl Agents {
                 if size.allocated == 0 {
                     continue;
                 }
-                release_findings.push(Finding::sized(
-                    format!("{}{suffix} {name}", CODEX_RELEASES.label),
-                    Some(path),
-                    size,
-                    "reinstallable previous release; close Codex first; Trash does not free disk space until purged",
-                    escalate(3, size.allocated),
-                    Action::Trash,
-                ));
+                release_findings.push(
+                    Finding::sized(
+                        format!("{}{suffix} {name}", CODEX_RELEASES.label),
+                        Some(path),
+                        size,
+                        "reinstallable previous release; close Codex first; Trash does not free disk space until purged",
+                        escalate(3, size.allocated),
+                        Action::Trash,
+                    )
+                    .with_rebuild(crate::report::RebuildCost::None, "reinstallable Codex release"),
+                );
             }
             Ok(release_findings)
         })();
@@ -938,6 +1086,57 @@ impl Agents {
             Err(error) => vec![super::project::error_finding(
                 format!("Codex standalone releases unavailable{suffix}"),
                 format!("Codex release cleanup refused: {error:#}"),
+            )],
+        }
+    }
+
+    /// Read-only report of superseded Claude Code native binaries strictly
+    /// older than both the active `~/.local/bin/claude` target and the newest
+    /// rollback version. Never creates deletion authority because Anthropic's
+    /// native updater has no lockfile or signed version manifest on disk.
+    fn claude_version_findings(&self, ctx: &Ctx) -> Vec<Finding> {
+        let version_findings = (|| -> Result<Vec<Finding>> {
+            let Some(versions) = ClaudeVersions::open(&ctx.home)? else {
+                return Ok(Vec::new());
+            };
+            let mut found = Vec::new();
+            let mut entries = fs::read_dir(&versions.root)
+                .with_context(|| format!("cannot read {}", versions.root.display()))?
+                .map(|entry| {
+                    entry
+                        .with_context(|| format!("cannot read {}", versions.root.display()))
+                        .map(|entry| entry.path())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            entries.sort();
+            for path in entries {
+                if !versions.eligible(&path)? {
+                    continue;
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let size = dir_measure(&path)?;
+                if size.allocated == 0 {
+                    continue;
+                }
+                found.push(
+                    Finding::sized(
+                        format!("{CLAUDE_VERSIONS_LABEL} {name}"),
+                        Some(path),
+                        size,
+                        "report-only: superseded Claude Code binary (Anthropic's native updater has no lockfile or signed manifest, so devtrim never deletes it automatically; remove manually if unused)",
+                        1,
+                        Action::Info,
+                    )
+                    .with_rebuild(crate::report::RebuildCost::None, "claude install <version>"),
+                );
+            }
+            Ok(found)
+        })();
+        match version_findings {
+            Ok(found) => found,
+            Err(error) => vec![super::project::error_finding(
+                "Claude Code native versions unavailable".to_owned(),
+                format!("Claude Code version inspection refused: {error:#}"),
             )],
         }
     }

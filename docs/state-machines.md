@@ -1,6 +1,6 @@
 # State machines
 
-This page maps the eight state machines devtrim's safety rests on. For each it
+This page maps the nine state machines devtrim's safety rests on. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -24,6 +24,7 @@ Line numbers refer to the tree on branch `main`.
 | 6. `trash-empty --only-devtrim` matching | implicit | `formal/TrashOwnership.tla` |
 | 7. Local Docker `buildx` pinning | implicit (`PrivateDockerConfigGuard`) | `formal/BuildxPin.tla` |
 | 8. `uv` cache lock and stop admission | implicit (`Admission` + `UvCacheLock`) | `formal/UvLockStop.tla` |
+| 9. Cryptographic plan-digest & approval binding | explicit (`ConfirmPhase` + `plan_digest` + `--expect-digest`) | `formal/PlanApplyBinding.tla` |
 
 ---
 
@@ -354,6 +355,37 @@ the result, and `UvCacheLock::drop` unlocks explicitly.
 
 ---
 
+## 9. Cryptographic plan-digest & approval binding (`src/report.rs`, `src/app.rs`, `src/mcp.rs`, `desktop/src/model.rs`)
+
+**Kind: explicit (`ConfirmPhase` + `plan_digest` + `--expect-digest`).** Both
+the native `devtrim mcp` server and the `devtrim-desktop` GUI bind every apply
+to a cryptographic SHA-256 `plan_digest` over raw target bytes, `(dev, ino,
+gen)` preview identities, actions, danger, and sizes (`report::plan_digest`).
+In `devtrim-desktop`, `ConfirmPhase` (`Closed | Reviewing | Applying |
+Finished`) additionally carries a monotonic `selection_epoch`; toggling any
+finding, changing `--shred`, or rescanning increments `selection_epoch` and
+closes any open confirmation review.
+
+**States:** `Idle → Previewed → Reviewing → Applied` (or `Refused` on digest
+drift, missing user approval, `danger >= 9` unattended, or selection-epoch
+mismatch).
+
+| Transition | Guard | Where |
+|---|---|---|
+| Idle → Previewed | Fresh read-only preview computes `plan_digest` and `plan_danger` | `report::plan_digest`; `mcp.rs` 758-760; `desktop/src/model.rs` |
+| Previewed → Reviewing (Desktop) | `ConfirmPhase::Reviewing` snapshots `plan_digest`, `danger`, `shred`, `requires_typed_gb`, and `selection_epoch` | `desktop/src/model.rs` `open_confirm_category`, `open_confirm_free` |
+| Reviewing → Closed (Desktop) | Any selection toggle, shred toggle, or rescan calls `invalidate_confirmation()`, incrementing `selection_epoch` and closing review | `desktop/src/model.rs` `invalidate_confirmation` |
+| Reviewing → Applied (Desktop) | `can_confirm(selection_epoch)` requires matching epoch and exact typed GB when `danger >= 9` or `shred`; spawns `devtrim <op> --apply --expect-digest <sha256>` | `desktop/src/model.rs` `dispatch_confirmed_apply`; `app.rs` `run_op`, `run_free` |
+| Previewed → Applied (MCP) | Requires server launched with `--allow-apply`, `dry_run == false`, `approved_by_user == true`, `danger <= 8`, `!has_shred`, `expected_digest == fresh_digest` (hashing full `CommandAuthority` including Buildx node identities), freshly reloaded config, and zero scan errors | `mcp.rs` `apply_tool` |
+
+**Invariants**, model-checked in `formal/PlanApplyBinding.tla`:
+
+- Unattended MCP apply never executes when `plan_danger >= 9` or permanent shred is present (`NoHighDangerUnattended`);
+- Apply executes only when the supplied cryptographic `plan_digest` matches the fresh preview (`DigestMatchesFreshPlan`);
+- An apply confirmed under an earlier selection epoch never runs after selection or mode drift (`NoStaleSelectionApply`).
+
+---
+
 ## Running the models
 
 Run the check with:
@@ -382,4 +414,4 @@ requires the result each cfg's first line declares:
 
 The script fails when any model lacks an ok cfg, a mutant or a reach control.
 
-**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-01 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 39 configurations of the 7 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.
+**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-06 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 46 configurations of the 8 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.

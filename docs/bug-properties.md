@@ -3,8 +3,8 @@
 Every `fix` commit reachable from `main` (69 at `9de1dbe`,
 `git log --oneline main | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
 and safety invariants (`docs/invariants.md` `F7`, `9cfb9f7` D-13/`lsof`,
-`src/volume.rs`, and `src/safety.rs`), classified by what would catch the bug
-again. The 22 properties live in `src/properties.rs`
+`src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, and `src/growth.rs`), classified by what would catch the bug
+again. The 25 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
 - **property**: a property in `src/properties.rs` guards it, and was run red
@@ -119,6 +119,9 @@ and security fixes shipped outside `fix:`-prefixed commits:
 | `9cfb9f7` | `lsof` open-file parser | `lsof_open_file_parser_refuses_unnamed_and_resets_sets` | refuses unnamed path files and non-zero exits, resets `file_type`/`device` across `p`/`f` records |
 | `src/volume.rs` | CLI byte-size grammar | `volume_size_parsing_roundtrips_and_rejects_malformed` | binary/decimal units round-trip without overflow; negative/blank/malformed/overflowing inputs refuse |
 | `src/safety.rs` | path normalization & `protect` matching | `clean_path_eliminates_parent_and_current_components` | `clean` removes `.`/`..` and preserves root; `is_config_protected` is invariant to ASCII case and NFC/NFD normalization |
+| `src/report.rs` (`A2`) | cryptographic `plan_digest` binding | `plan_digest_detects_any_target_size_danger_or_action_mutation` | deterministic 64-hex SHA-256 that changes on any target path, `(dev, ino, gen)` identity, action, danger, size, or operation mutation |
+| `src/free.rs` | least-regret goal selection | `free_least_regret_is_monotone_in_rebuild_cost_and_bounded` | non-decreasing `(RebuildCost, danger)` prefix selection; stops once goal is met; never selects non-actionable items |
+| `src/growth.rs` | disk runway & anomaly computation | `growth_runway_is_none_unless_free_space_shrank` | `days_until_full` is `Some(d > 0)` iff available bytes strictly fell across the window; spike alerts fire iff category delta crosses both absolute and relative thresholds |
 
 ## Red evidence
 

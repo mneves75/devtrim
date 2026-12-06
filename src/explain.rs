@@ -35,6 +35,31 @@ pub(crate) enum Relation {
     Inside,
 }
 
+pub(crate) fn matching_offers<'a>(
+    path: &Path,
+    scan: &'a ops::ScanResult,
+) -> Vec<(&'static str, &'a Finding, &'static str)> {
+    let subject = Subject::of(path);
+    scan.sections
+        .iter()
+        .flat_map(|section| {
+            scan.findings[section.range.clone()]
+                .iter()
+                .filter_map(|finding| {
+                    let target = finding.target()?;
+                    subject.relation(&Target::of(target)).map(|relation| {
+                        let relation_str = match relation {
+                            Relation::Exact => "exact",
+                            Relation::Holds => "holds",
+                            Relation::Inside => "inside",
+                        };
+                        (section.category, finding, relation_str)
+                    })
+                })
+        })
+        .collect()
+}
+
 pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
     let path = resolve(path)?;
     let builtin = crate::safety::protection_reason(&path, &ctx.home);

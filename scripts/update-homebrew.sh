@@ -190,7 +190,8 @@ fi
 published_tap_commit=$(git -C "$tap_dir" rev-parse HEAD)
 
 echo "==> auditing and installing ${formula_name}"
-if ! "$brew_bin" tap | grep -Fqx "$tap_name"; then
+installed_taps=$("$brew_bin" tap)
+if ! grep -Fqx "$tap_name" <<< "$installed_taps"; then
   env -u GITHUB_TOKEN -u GH_TOKEN -u HOMEBREW_GITHUB_API_TOKEN -u SSH_AUTH_SOCK \
     "$brew_bin" tap "$tap_name"
 fi

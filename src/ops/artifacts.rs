@@ -186,21 +186,27 @@ impl Op for Artifacts {
                         }
                         None => {}
                     }
-                    judged.push(
-                        Finding::sized(
-                            candidate.evidence.label.clone(),
-                            Some(candidate.path.clone()),
-                            size,
-                            format!(
-                                "repo last active {last_activity} UTC; corroboration: {}{}",
-                                candidate.evidence.corroboration,
-                                crate::report::comes_back_note(candidate.evidence.comes_back_with)
-                            ),
-                            escalate(5, size.allocated),
-                            Action::Trash,
-                        )
-                        .with_project(owner),
+                    let mut finding = Finding::sized(
+                        candidate.evidence.label.clone(),
+                        Some(candidate.path.clone()),
+                        size,
+                        format!(
+                            "repo last active {last_activity} UTC; corroboration: {}{}",
+                            candidate.evidence.corroboration,
+                            crate::report::comes_back_note(candidate.evidence.comes_back_with)
+                        ),
+                        escalate(5, size.allocated),
+                        Action::Trash,
+                    )
+                    .with_project(owner);
+                    finding = finding.with_rebuild(
+                        crate::report::RebuildCost::Rebuild,
+                        candidate
+                            .evidence
+                            .comes_back_with
+                            .unwrap_or("rebuild project"),
                     );
+                    judged.push(finding);
                 }
                 Ok(ArtifactRepoOutcome::Judged {
                     tracked: tracked_here,

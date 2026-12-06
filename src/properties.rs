@@ -1510,4 +1510,176 @@ proptest! {
         prop_assert!(crate::worktrees::ends_with_non_normal_component(Path::new(".")));
         prop_assert!(crate::worktrees::ends_with_non_normal_component(Path::new("..")));
     }
+
+    /// 0.21: `plan_digest` must change whenever any actionable finding's size,
+    /// danger, path, or action mutates, and must be deterministic across calls.
+    #[test]
+    fn plan_digest_detects_any_target_size_danger_or_action_mutation(
+        size_a in 1u64..10_000_000_000,
+        size_b in 1u64..10_000_000_000,
+        danger in 1u8..=8,
+        shred in any::<bool>(),
+    ) {
+        let base = Finding::new(
+            "cache",
+            Some(PathBuf::from("/tmp/devtrim-prop/cache")),
+            size_a,
+            "note",
+            danger,
+            Action::Trash,
+        );
+        let d1 = crate::report::plan_digest("caches", std::slice::from_ref(&base));
+        let d2 = crate::report::plan_digest("caches", std::slice::from_ref(&base));
+        prop_assert_eq!(&d1, &d2);
+        prop_assert_eq!(d1.len(), 64);
+
+        let diff_op = crate::report::plan_digest("agents", std::slice::from_ref(&base));
+        prop_assert_ne!(&d1, &diff_op);
+
+        if size_a != size_b {
+            let resized = Finding::new(
+                "cache",
+                Some(PathBuf::from("/tmp/devtrim-prop/cache")),
+                size_b,
+                "note",
+                danger,
+                Action::Trash,
+            );
+            prop_assert_ne!(&d1, &crate::report::plan_digest("caches", &[resized]));
+        }
+        if shred {
+            let shredded = Finding::new(
+                "cache",
+                Some(PathBuf::from("/tmp/devtrim-prop/cache")),
+                size_a,
+                "note",
+                danger,
+                Action::Shred,
+            );
+            prop_assert_ne!(&d1, &crate::report::plan_digest("caches", &[shredded]));
+        }
+        // Path, danger, and Buildx CommandAuthority node mutations must all alter the digest.
+        let moved = Finding::new(
+            "cache",
+            Some(PathBuf::from("/tmp/devtrim-prop/cache-other")),
+            size_a,
+            "note",
+            danger,
+            Action::Trash,
+        );
+        prop_assert_ne!(&d1, &crate::report::plan_digest("caches", &[moved]));
+
+        let riskier = Finding::new(
+            "cache",
+            Some(PathBuf::from("/tmp/devtrim-prop/cache")),
+            size_a,
+            "note",
+            danger.saturating_add(1),
+            Action::Trash,
+        );
+        prop_assert_ne!(&d1, &crate::report::plan_digest("caches", &[riskier]));
+
+        let buildx_a = Finding::command(
+            "buildx",
+            size_a,
+            "note",
+            danger,
+            crate::report::CommandAuthority::DockerBuildxPrune {
+                host: "unix:///var/run/docker.sock".into(),
+                builder: "b1".into(),
+                nodes: vec![crate::report::BuildxNodeIdentity {
+                    name: "n0".into(),
+                    endpoint: "unix:///var/run/docker.sock".into(),
+                    ids: vec!["cid-a".into()],
+                }],
+            },
+        );
+        let buildx_b = Finding::command(
+            "buildx",
+            size_a,
+            "note",
+            danger,
+            crate::report::CommandAuthority::DockerBuildxPrune {
+                host: "unix:///var/run/docker.sock".into(),
+                builder: "b1".into(),
+                nodes: vec![crate::report::BuildxNodeIdentity {
+                    name: "n0".into(),
+                    endpoint: "unix:///var/run/docker.sock".into(),
+                    ids: vec!["cid-b".into()],
+                }],
+            },
+        );
+        prop_assert_ne!(
+            crate::report::plan_digest("docker", &[buildx_a]),
+            crate::report::plan_digest("docker", &[buildx_b])
+        );
+    }
+
+    /// 0.21: `free::select_least_regret` always picks items in non-decreasing
+    /// `(RebuildCost, danger)` order and never reports `selected_bytes > total_available_bytes`.
+    #[test]
+    fn free_least_regret_is_monotone_in_rebuild_cost_and_bounded(
+        target in 0u64..50_000,
+        entries in proptest::collection::vec((1u64..10_000, 1u8..=10, 0u8..4), 0..20),
+    ) {
+        use crate::report::RebuildCost;
+        let items: Vec<(&'static str, Finding)> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, (bytes, danger, cost_idx))| {
+                let cost = match cost_idx {
+                    0 => RebuildCost::None,
+                    1 => RebuildCost::Redownload,
+                    2 => RebuildCost::Rebuild,
+                    _ => RebuildCost::Irreplaceable,
+                };
+                let finding = Finding::new(
+                    format!("item-{index}"),
+                    Some(PathBuf::from(format!("/tmp/prop/{index}"))),
+                    bytes,
+                    "note",
+                    danger,
+                    Action::Trash,
+                )
+                .with_rebuild(cost, "hint");
+                ("caches", finding)
+            })
+            .collect();
+        let plan = crate::free::select_least_regret(target, items, Vec::new());
+        prop_assert!(plan.selected_bytes <= plan.total_available_bytes);
+        for pair in plan.items.windows(2) {
+            let left = (pair[0].1.effective_rebuild_cost(), pair[0].1.danger);
+            let right = (pair[1].1.effective_rebuild_cost(), pair[1].1.danger);
+            prop_assert!(left <= right, "non-monotone selection: {left:?} > {right:?}");
+        }
+    }
+
+    /// 0.21: `growth::compute` never predicts a finite runway when free space
+    /// stayed constant or grew, and never returns NaN or Inf.
+    #[test]
+    fn growth_runway_is_none_unless_free_space_shrank(
+        base_free in 0u64..1_000_000_000_000,
+        now_free in 0u64..1_000_000_000_000,
+        elapsed_secs in 0u64..(30 * 86_400),
+    ) {
+        use std::collections::BTreeMap;
+        let base_ts = 1_700_000_000u64;
+        let base = crate::growth::Snapshot {
+            ts: base_ts,
+            free_bytes: base_free,
+            total_bytes: 2_000_000_000_000,
+            categories: BTreeMap::new(),
+        };
+        let current = crate::growth::Snapshot {
+            ts: base_ts.saturating_add(elapsed_secs),
+            free_bytes: now_free,
+            total_bytes: 2_000_000_000_000,
+            categories: BTreeMap::new(),
+        };
+        let report = crate::growth::compute(&[base], current, 7, false, Vec::new());
+        if let Some(days) = report.days_until_full {
+            prop_assert!(days.is_finite() && days >= 0.0);
+            prop_assert!(now_free < base_free);
+        }
+    }
 }

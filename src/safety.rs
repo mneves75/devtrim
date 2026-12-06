@@ -115,7 +115,11 @@ impl Ctx {
             home,
             diagnostic_output: if matches!(
                 cli.command.as_ref(),
-                None | Some(crate::cli::Command::Tui | crate::cli::Command::Dashboard { .. })
+                None | Some(
+                    crate::cli::Command::Tui
+                        | crate::cli::Command::Dashboard { .. }
+                        | crate::cli::Command::Mcp { .. }
+                )
             ) {
                 DiagnosticOutput::Capture
             } else {
@@ -305,7 +309,7 @@ pub(crate) enum RootsOrigin {
 /// which the walk of that repository's root already reaches. A root says only
 /// where to look: every finding still needs its category's corroborated name,
 /// Git owner, and staleness, so a wider default adds no deletion authority.
-const DEFAULT_PROJECT_ROOTS: [&str; 11] = [
+const DEFAULT_PROJECT_ROOTS: [&str; 14] = [
     "dev",
     "Developer",
     "Development",
@@ -317,6 +321,9 @@ const DEFAULT_PROJECT_ROOTS: [&str; 11] = [
     "www",
     ".codex/worktrees",
     ".t3/worktrees",
+    ".local/share/opencode/worktree",
+    ".windsurf/worktrees",
+    ".cursor/worktrees",
 ];
 
 struct ResolvedRoots {
@@ -786,12 +793,16 @@ pub(crate) fn default_journal_path() -> Result<PathBuf> {
     Ok(journal_path(&dirs_home()?))
 }
 
-fn journal_path(home: &Path) -> PathBuf {
+pub(crate) fn state_file_path(home: &Path, filename: &str) -> PathBuf {
     let state_home = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".local/state"));
-    clean(&state_home.join("devtrim/journal.jsonl"))
+    clean(&state_home.join("devtrim").join(filename))
+}
+
+fn journal_path(home: &Path) -> PathBuf {
+    state_file_path(home, "journal.jsonl")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
