@@ -1,0 +1,692 @@
+//! Explicit state machine and view-model types for `devtrim-desktop`.
+//!
+//! Safety invariants enforced in types:
+//! - Selection or mode changes increment `selection_epoch` and invalidate any
+//!   open confirmation review (`ConfirmPhase::Closed`).
+//! - Plans with `danger >= 9` require typing the exact GB floor before the
+//!   final Apply action becomes enabled.
+//! - Mutations carry an immutable SHA-256 `plan_digest` forwarded to the
+//!   `devtrim` subprocess via `--expect-digest`.
+
+use devtrim::engine::{
+    Action, CategoryOverview, ConfigSummary, DirEntryItem, ExplainSnapshot, FindingItem,
+    FreePlanSnapshot, GrowthReport, HistorySnapshot, OverviewSnapshot, RebuildCost, StatusReport,
+    VolumeSpace,
+};
+use rune::TextEdit;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavSection {
+    Overview,
+    Categories,
+    Explorer,
+    Growth,
+    Vitals,
+    History,
+    Settings,
+}
+
+impl NavSection {
+    pub const ALL: [Self; 7] = [
+        Self::Overview,
+        Self::Categories,
+        Self::Explorer,
+        Self::Growth,
+        Self::Vitals,
+        Self::History,
+        Self::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Categories => "Categories",
+            Self::Explorer => "Disk Explorer",
+            Self::Growth => "Growth & Runway",
+            Self::Vitals => "Machine Vitals",
+            Self::History => "History",
+            Self::Settings => "Settings & MCP",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Overview => "Disk health & quick plans",
+            Self::Categories => "Findings & explain",
+            Self::Explorer => "Read-only folder sizes",
+            Self::Growth => "Deltas, snapshots & suggest",
+            Self::Vitals => "CPU, memory & thermals",
+            Self::History => "Write-ahead apply journal",
+            Self::Settings => "Roots, protect & agents",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePref {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfirmTarget {
+    pub label: String,
+    pub detail: String,
+    pub size_bytes: u64,
+    pub is_permanent_command: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ConfirmPhase {
+    Closed,
+    Reviewing {
+        operation: String,
+        size_arg: Option<String>,
+        title: String,
+        plan_digest: String,
+        target_count: usize,
+        total_bytes: u64,
+        danger: u8,
+        shred: bool,
+        has_permanent_commands: bool,
+        targets: Vec<ConfirmTarget>,
+        requires_typed_gb: Option<u64>,
+        typed_input: Box<TextEdit>,
+        selection_epoch: u64,
+    },
+    Applying {
+        operation: String,
+        title: String,
+        plan_digest: String,
+        total_bytes: u64,
+    },
+    Finished {
+        operation: String,
+        ok: bool,
+        summary: String,
+        detail: String,
+    },
+}
+
+impl ConfirmPhase {
+    pub fn is_open(&self) -> bool {
+        !matches!(self, Self::Closed)
+    }
+
+    /// Whether the final Apply button may fire in the current review state.
+    pub fn can_confirm(&self, current_epoch: u64) -> bool {
+        match self {
+            Self::Reviewing {
+                requires_typed_gb,
+                typed_input,
+                selection_epoch,
+                target_count,
+                plan_digest,
+                ..
+            } => {
+                if *selection_epoch != current_epoch
+                    || *target_count == 0
+                    || plan_digest.len() != 64
+                {
+                    return false;
+                }
+                match requires_typed_gb {
+                    Some(required_gb) => typed_input.text.trim() == required_gb.to_string(),
+                    None => true,
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+pub struct AppState {
+    pub nav: NavSection,
+    pub theme: ThemePref,
+    pub frame_saved: bool,
+    pub loading_overview: bool,
+    pub loading_explorer: bool,
+    pub loading_growth: bool,
+    pub loading_vitals: bool,
+    pub status_banner: Option<String>,
+
+    pub roots: Vec<String>,
+    pub overview: Option<OverviewSnapshot>,
+    pub free_plan: Option<FreePlanSnapshot>,
+    pub growth: Option<GrowthReport>,
+    pub snapshots: Vec<FindingItem>,
+    pub suggest: Vec<FindingItem>,
+    pub vitals: Option<StatusReport>,
+    pub history: Option<HistorySnapshot>,
+    pub config: Option<ConfigSummary>,
+
+    // Categories & Findings view state
+    pub active_category: Option<String>,
+    pub cost_filter: Option<RebuildCost>,
+    pub search_edit: TextEdit,
+    pub selected_finding: Option<usize>,
+    pub explain: Option<ExplainSnapshot>,
+    pub shred_preview: bool,
+    pub selection_epoch: u64,
+
+    // Read-only Disk Explorer state
+    pub explorer_dir: PathBuf,
+    pub explorer_entries: Vec<DirEntryItem>,
+    pub explorer_unread: usize,
+
+    // Confirmation & Apply state machine
+    pub confirm: ConfirmPhase,
+
+    // Live worker bridge (None in headless/test scenes; spawned lazily on first poll tick)
+    pub is_live: bool,
+    pub worker: Option<crate::worker::WorkerBridge>,
+    pub tray: Option<crate::tray::TrayHandle>,
+}
+
+impl AppState {
+    pub fn new_live() -> Self {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        Self {
+            nav: NavSection::Overview,
+            theme: ThemePref::System,
+            frame_saved: false,
+            loading_overview: true,
+            loading_explorer: true,
+            loading_growth: true,
+            loading_vitals: true,
+            status_banner: None,
+            roots: Vec::new(),
+            overview: None,
+            free_plan: None,
+            growth: None,
+            snapshots: Vec::new(),
+            suggest: Vec::new(),
+            vitals: None,
+            history: None,
+            config: None,
+            active_category: None,
+            cost_filter: None,
+            search_edit: TextEdit::new(""),
+            selected_finding: None,
+            explain: None,
+            shred_preview: false,
+            selection_epoch: 1,
+            explorer_dir: home,
+            explorer_entries: Vec::new(),
+            explorer_unread: 0,
+            confirm: ConfirmPhase::Closed,
+            is_live: true,
+            worker: None,
+            tray: None,
+        }
+    }
+
+    pub fn ensure_live_started(&mut self) {
+        if !self.is_live || self.worker.is_some() {
+            return;
+        }
+        let worker = crate::worker::WorkerBridge::spawn();
+        worker.request_overview(self.roots.clone(), self.shred_preview);
+        worker.request_growth(self.roots.clone(), 7);
+        worker.request_vitals();
+        worker.request_history(50);
+        worker.request_config(self.roots.clone());
+        worker.request_explorer(self.explorer_dir.clone());
+        self.worker = Some(worker);
+    }
+
+    pub fn invalidate_confirmation(&mut self) {
+        self.selection_epoch = self.selection_epoch.saturating_add(1);
+        if matches!(self.confirm, ConfirmPhase::Reviewing { .. }) {
+            self.confirm = ConfirmPhase::Closed;
+        }
+    }
+
+    pub fn toggle_shred_preview(&mut self) {
+        self.shred_preview = !self.shred_preview;
+        self.invalidate_confirmation();
+        if self.worker.is_some() {
+            self.loading_overview = true;
+            let roots = self.roots.clone();
+            let shred = self.shred_preview;
+            if let Some(worker) = &self.worker {
+                worker.request_overview(roots, shred);
+            }
+        }
+    }
+
+    pub fn open_confirm_category(&mut self, category: &str) {
+        let Some(overview) = &self.overview else {
+            return;
+        };
+        let supports_shred = !matches!(category, "docker" | "simulators" | "leftovers");
+        let effective_shred = self.shred_preview && supports_shred;
+        if overview.shred != effective_shred && self.worker.is_some() {
+            self.status_banner =
+                Some("Waiting for fresh preview matching the selected Trash/Shred mode…".into());
+            return;
+        }
+        let Some(cat) = overview.categories.iter().find(|c| c.category == category) else {
+            return;
+        };
+        if cat.actionable_count == 0 {
+            self.status_banner = Some(format!("Nothing actionable to clean in '{category}'."));
+            return;
+        }
+        let targets: Vec<ConfirmTarget> = overview
+            .findings
+            .iter()
+            .filter(|f| f.category == category && f.is_actionable)
+            .map(confirm_target_from_finding)
+            .collect();
+        let has_permanent_commands = targets.iter().any(|target| target.is_permanent_command);
+        let danger = if effective_shred {
+            cat.max_danger.max(9)
+        } else {
+            cat.max_danger
+        };
+        let requires_typed_gb = (danger >= 9).then_some(cat.actionable_bytes / 1_073_741_824);
+        self.confirm = ConfirmPhase::Reviewing {
+            operation: category.to_owned(),
+            size_arg: None,
+            title: format!("Clean {category}"),
+            plan_digest: cat.plan_digest.clone(),
+            target_count: cat.actionable_count,
+            total_bytes: cat.actionable_bytes,
+            danger,
+            shred: effective_shred,
+            has_permanent_commands,
+            targets,
+            requires_typed_gb,
+            typed_input: Box::new(TextEdit::new("")),
+            selection_epoch: self.selection_epoch,
+        };
+    }
+
+    pub fn open_confirm_free(&mut self, plan: &FreePlanSnapshot, size_arg: String, shred: bool) {
+        if plan.findings.is_empty() {
+            self.status_banner = Some("No actionable items match this free plan.".into());
+            return;
+        }
+        let targets: Vec<ConfirmTarget> = plan
+            .findings
+            .iter()
+            .filter(|f| f.is_actionable)
+            .map(confirm_target_from_finding)
+            .collect();
+        let has_permanent_commands = targets.iter().any(|target| target.is_permanent_command);
+        let danger = if shred {
+            plan.plan_danger.max(9)
+        } else {
+            plan.plan_danger
+        };
+        let requires_typed_gb = (danger >= 9).then_some(plan.selected_bytes / 1_073_741_824);
+        self.confirm = ConfirmPhase::Reviewing {
+            operation: "free".into(),
+            size_arg: Some(size_arg.clone()),
+            title: format!("Least-regret plan: Free {size_arg}"),
+            plan_digest: plan.plan_digest.clone(),
+            target_count: plan.findings.len(),
+            total_bytes: plan.selected_bytes,
+            danger,
+            shred,
+            has_permanent_commands,
+            targets,
+            requires_typed_gb,
+            typed_input: Box::new(TextEdit::new("")),
+            selection_epoch: self.selection_epoch,
+        };
+    }
+
+    pub fn dispatch_confirmed_apply(&mut self) {
+        if !self.confirm.can_confirm(self.selection_epoch) {
+            return;
+        }
+        let ConfirmPhase::Reviewing {
+            operation,
+            size_arg,
+            title,
+            plan_digest,
+            total_bytes,
+            danger,
+            shred,
+            ..
+        } = self.confirm.clone()
+        else {
+            return;
+        };
+        self.confirm = ConfirmPhase::Applying {
+            operation: operation.clone(),
+            title: title.clone(),
+            plan_digest: plan_digest.clone(),
+            total_bytes,
+        };
+        if let Some(worker) = &self.worker {
+            worker.request_apply(crate::worker::ApplyRequest {
+                operation,
+                size_arg,
+                plan_digest,
+                danger,
+                shred,
+                roots: self.roots.clone(),
+            });
+        }
+    }
+
+    /// Deterministic offline fixture state for headless visual snapshots,
+    /// AccessKit golden checks, and scripted UI tests. Never touches real HOME.
+    pub fn sample_fixture() -> Self {
+        use std::collections::BTreeMap;
+
+        let mut by_cost = BTreeMap::new();
+        by_cost.insert("none".into(), 1_250_000_000);
+        by_cost.insert("redownload".into(), 9_400_000_000);
+        by_cost.insert("rebuild".into(), 14_800_000_000);
+        by_cost.insert("irreplaceable".into(), 620_000_000);
+
+        let digest_caches =
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned();
+        let digest_artifacts =
+            "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f".to_owned();
+        let digest_agents =
+            "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff".to_owned();
+
+        let categories = vec![
+            CategoryOverview {
+                category: "artifacts".into(),
+                actionable_bytes: 11_600_000_000,
+                actionable_count: 6,
+                total_findings: 6,
+                max_danger: 5,
+                plan_digest: digest_artifacts,
+            },
+            CategoryOverview {
+                category: "caches".into(),
+                actionable_bytes: 9_400_000_000,
+                actionable_count: 8,
+                total_findings: 8,
+                max_danger: 3,
+                plan_digest: digest_caches,
+            },
+            CategoryOverview {
+                category: "node-modules".into(),
+                actionable_bytes: 3_200_000_000,
+                actionable_count: 4,
+                total_findings: 4,
+                max_danger: 4,
+                plan_digest: "22334455667788990011aabbccddeeff22334455667788990011aabbccddeeff"
+                    .into(),
+            },
+            CategoryOverview {
+                category: "agents".into(),
+                actionable_bytes: 1_870_000_000,
+                actionable_count: 5,
+                total_findings: 5,
+                max_danger: 6,
+                plan_digest: digest_agents,
+            },
+        ];
+
+        let findings = vec![
+            FindingItem {
+                category: "artifacts".into(),
+                label: "stale target artifacts".into(),
+                path: Some("/Users/dev/Projects/analytics/target".into()),
+                size_bytes: 6_800_000_000,
+                frees_at_least_bytes: Some(6_800_000_000),
+                note: "repo last active 2026-10-12 UTC; corroboration: sibling Cargo.toml".into(),
+                danger: 5,
+                rebuild_cost: RebuildCost::Rebuild,
+                rebuild_hint: Some("cargo build".into()),
+                action: Action::Trash,
+                project: Some("/Users/dev/Projects/analytics".into()),
+                is_actionable: true,
+            },
+            FindingItem {
+                category: "caches".into(),
+                label: "Hugging Face Hub cache".into(),
+                path: Some("/Users/dev/.cache/huggingface/hub".into()),
+                size_bytes: 5_400_000_000,
+                frees_at_least_bytes: Some(5_400_000_000),
+                note: "re-downloaded on demand from Hugging Face Hub".into(),
+                danger: 2,
+                rebuild_cost: RebuildCost::Redownload,
+                rebuild_hint: Some("re-fetched automatically".into()),
+                action: Action::Trash,
+                project: None,
+                is_actionable: true,
+            },
+            FindingItem {
+                category: "caches".into(),
+                label: "uv package cache".into(),
+                path: Some("/Users/dev/.cache/uv".into()),
+                size_bytes: 4_000_000_000,
+                frees_at_least_bytes: Some(4_000_000_000),
+                note: "verified CACHEDIR.TAG; locked across apply".into(),
+                danger: 2,
+                rebuild_cost: RebuildCost::Redownload,
+                rebuild_hint: Some("uv sync".into()),
+                action: Action::Trash,
+                project: None,
+                is_actionable: true,
+            },
+            FindingItem {
+                category: "node-modules".into(),
+                label: "stale node_modules".into(),
+                path: Some("/Users/dev/Projects/landing/node_modules".into()),
+                size_bytes: 3_200_000_000,
+                frees_at_least_bytes: Some(3_200_000_000),
+                note: "repo last active 2026-10-04 UTC; adjacent package.json".into(),
+                danger: 4,
+                rebuild_cost: RebuildCost::Rebuild,
+                rebuild_hint: Some("npm ci".into()),
+                action: Action::Trash,
+                project: Some("/Users/dev/Projects/landing".into()),
+                is_actionable: true,
+            },
+            FindingItem {
+                category: "agents".into(),
+                label: "Claude Code native version 2.1.334".into(),
+                path: Some("/Users/dev/.local/share/claude/versions/2.1.334".into()),
+                size_bytes: 410_000_000,
+                frees_at_least_bytes: Some(410_000_000),
+                note: "superseded Claude Code binary (active and newest rollback stay)".into(),
+                danger: 2,
+                rebuild_cost: RebuildCost::None,
+                rebuild_hint: Some("claude install <version>".into()),
+                action: Action::Trash,
+                project: None,
+                is_actionable: true,
+            },
+            FindingItem {
+                category: "agents".into(),
+                label: "Codex session transcripts: 2026/09/14".into(),
+                path: Some("/Users/dev/.codex/sessions/2026/09/14".into()),
+                size_bytes: 620_000_000,
+                frees_at_least_bytes: Some(620_000_000),
+                note: "untouched for 83 days; agent history is not regenerable".into(),
+                danger: 6,
+                rebuild_cost: RebuildCost::Irreplaceable,
+                rebuild_hint: Some("session history does not come back".into()),
+                action: Action::Trash,
+                project: None,
+                is_actionable: true,
+            },
+        ];
+
+        let overview = OverviewSnapshot {
+            home: "/Users/dev".into(),
+            roots: vec![
+                "/Users/dev/Projects".into(),
+                "/Users/dev/.codex/worktrees".into(),
+            ],
+            shred: false,
+            disk: Some(VolumeSpace {
+                available_bytes: 94_000_000_000,
+                total_bytes: 1_000_000_000_000,
+            }),
+            actionable_bytes: 26_070_000_000,
+            by_rebuild_cost: by_cost,
+            categories,
+            findings,
+            errors: Vec::new(),
+        };
+
+        let mut cat_map = BTreeMap::new();
+        cat_map.insert("artifacts".into(), 11_600_000_000);
+        cat_map.insert("caches".into(), 9_400_000_000);
+        cat_map.insert("node-modules".into(), 3_200_000_000);
+        cat_map.insert("agents".into(), 1_870_000_000);
+
+        let growth = GrowthReport {
+            operation: "growth",
+            since_days: 7,
+            recorded: true,
+            sample_count: 14,
+            baseline_ts: Some(1_795_900_000),
+            current: devtrim::engine::GrowthSnapshot {
+                ts: 1_796_504_800,
+                free_bytes: 94_000_000_000,
+                total_bytes: 1_000_000_000_000,
+                categories: cat_map,
+            },
+            free_delta_bytes: Some(-28_000_000_000),
+            daily_burn_bytes: Some(4_000_000_000),
+            days_until_full: Some(23.5),
+            categories: vec![
+                devtrim::engine::CategoryDelta {
+                    category: "artifacts".into(),
+                    current_bytes: 11_600_000_000,
+                    delta_bytes: Some(3_400_000_000),
+                    anomaly: true,
+                },
+                devtrim::engine::CategoryDelta {
+                    category: "caches".into(),
+                    current_bytes: 9_400_000_000,
+                    delta_bytes: Some(1_200_000_000),
+                    anomaly: false,
+                },
+                devtrim::engine::CategoryDelta {
+                    category: "node-modules".into(),
+                    current_bytes: 3_200_000_000,
+                    delta_bytes: Some(0),
+                    anomaly: false,
+                },
+            ],
+            errors: Vec::new(),
+        };
+
+        let explorer_entries = vec![
+            DirEntryItem {
+                name: "Projects".into(),
+                path: "/Users/dev/Projects".into(),
+                raw_path: PathBuf::from("/Users/dev/Projects"),
+                is_dir: true,
+                size_bytes: 48_200_000_000,
+                partial: false,
+            },
+            DirEntryItem {
+                name: "Library".into(),
+                path: "/Users/dev/Library".into(),
+                raw_path: PathBuf::from("/Users/dev/Library"),
+                is_dir: true,
+                size_bytes: 34_600_000_000,
+                partial: false,
+            },
+            DirEntryItem {
+                name: ".cache".into(),
+                path: "/Users/dev/.cache".into(),
+                raw_path: PathBuf::from("/Users/dev/.cache"),
+                is_dir: true,
+                size_bytes: 11_100_000_000,
+                partial: false,
+            },
+        ];
+
+        let history = HistorySnapshot {
+            entries: vec![devtrim::engine::HistoryEntryItem {
+                ts: 1_796_480_000,
+                op: "caches".into(),
+                action: "trash".into(),
+                target: Some("/Users/dev/.cache/uv".into()),
+                size_bytes: 4_120_000_000,
+                status: Some("ok".into()),
+                error: None,
+            }],
+            truncated: false,
+            errors: Vec::new(),
+        };
+
+        let config = ConfigSummary {
+            home: "/Users/dev".into(),
+            roots: vec![
+                "/Users/dev/Projects".into(),
+                "/Users/dev/.codex/worktrees".into(),
+            ],
+            roots_note: "scan roots: ~/Projects, ~/.codex/worktrees (default project folders)"
+                .into(),
+            protect: vec!["/Users/dev/Projects/keep-forever".into()],
+            active_days: 7,
+            retain_days: 30,
+            journal_path: "/Users/dev/.local/state/devtrim/journal.jsonl".into(),
+        };
+
+        Self {
+            nav: NavSection::Overview,
+            theme: ThemePref::Dark,
+            frame_saved: true,
+            loading_overview: false,
+            loading_explorer: false,
+            loading_growth: false,
+            loading_vitals: false,
+            status_banner: None,
+            roots: Vec::new(),
+            overview: Some(overview),
+            free_plan: None,
+            growth: Some(growth),
+            snapshots: Vec::new(),
+            suggest: Vec::new(),
+            vitals: None,
+            history: Some(history),
+            config: Some(config),
+            active_category: None,
+            cost_filter: None,
+            search_edit: TextEdit::new(""),
+            selected_finding: Some(0),
+            explain: None,
+            shred_preview: false,
+            selection_epoch: 1,
+            explorer_dir: PathBuf::from("/Users/dev"),
+            explorer_entries,
+            explorer_unread: 0,
+            confirm: ConfirmPhase::Closed,
+            is_live: false,
+            worker: None,
+            tray: None,
+        }
+    }
+}
+
+fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
+    match &finding.action {
+        Action::Command { program, args } => ConfirmTarget {
+            label: finding.label.clone(),
+            detail: format!("command: {program} {}", args.join(" ")),
+            size_bytes: finding.size_bytes,
+            is_permanent_command: true,
+        },
+        _ => ConfirmTarget {
+            label: finding.label.clone(),
+            detail: finding
+                .path
+                .clone()
+                .unwrap_or_else(|| finding.note.clone()),
+            size_bytes: finding.size_bytes,
+            is_permanent_command: false,
+        },
+    }
+}

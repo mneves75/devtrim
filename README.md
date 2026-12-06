@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.20.1.
+This source tree and its packaged documentation describe devtrim v0.21.0.
 
 ## Install
 
@@ -87,6 +87,8 @@ devtrim scan --all                        # every finding of every category
 devtrim scan --json                       # one machine-readable envelope, always complete
 devtrim purge                             # stale node_modules + build artifacts, by project, largest first
 devtrim purge --apply                     # move that exact plan to Trash after confirmation
+devtrim free 20GiB                        # least-regret goal planner (ranks by rebuild cost, then danger)
+devtrim free 20GiB --apply                # apply that exact goal plan via owning categories
 devtrim clean caches --apply -y           # tool download caches (HF, uv, npm, brew, cargo, bun, gh, Gradle, Go, …)
 devtrim clean node-modules --apply -y     # exact paths in Git repos with no recent activity
 devtrim clean artifacts --apply -y        # corroborated build artifacts in stale Git repos
@@ -95,8 +97,13 @@ devtrim clean xcode --apply -y            # exact iOS/watchOS/tvOS/visionOS Devi
 devtrim clean docker --apply -y           # local daemon images, build cache, and local buildx builders; never volumes
 devtrim clean toolchains --apply -y       # only swift.org toolchains no symlink or swiftly references
 devtrim clean installers --apply -y       # stale installer archives in Downloads/Desktop
-devtrim clean agents --apply -y           # agent caches + older Codex releases + stale session history
+devtrim clean agents --apply -y           # agent caches + older Codex/Claude releases + stale session history
 devtrim clean leftovers                   # report-only hints, ignored .scratch, abandoned tmp_objdir, local AI models
+devtrim growth --since 7                  # read-only: category deltas, spikes, and days-until-full runway (--record appends a sample)
+devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution
+devtrim suggest --top 20                  # read-only: unexplained large directories under scan roots
+devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (dry-run default, digest-bound apply)
+devtrim skill                             # print embedded SKILL.md agent instructions
 devtrim worktrees                         # report-only: linked worktrees with size, dirty/in-use/clean state, and activity
 devtrim app-storage                       # report-only: WhatsApp storage, metadata only
 devtrim app-storage --root ~/Movies       # also find saved Screen Studio projects here
@@ -121,6 +128,16 @@ devtrim disk                              # read-only: free space on the home vo
 devtrim disk --warn-below 20GiB           # warn only below 20 GiB (exit 0 either way)
 devtrim completions zsh                   # shell completion script (bash | zsh | fish)
 devtrim manpage                           # man page in roff format
+```
+
+### Native macOS Desktop & Menu Bar App (`desktop/`)
+
+`desktop/` ships an optional, standalone GPU-rendered macOS companion (`devtrim-desktop`, excluded from the root crate's MSRV 1.88 workspace) built with [`anomalyco/rune`](https://github.com/anomalyco/rune). It links read-only `devtrim::engine` in-process for instant browsing, adds a macOS Menu Bar status item, and routes every mutation through the exact `devtrim --apply --expect-digest <sha256>` subprocess after interactive danger confirmation.
+
+```bash
+# Build and bundle Devtrim.app (pairs devtrim-desktop + devtrim in Contents/MacOS/)
+desktop/scripts/bundle-app.sh desktop/dist
+open desktop/dist/Devtrim.app
 ```
 
 Global flags are capability-scoped. Read-only/report-only commands reject

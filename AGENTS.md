@@ -8,7 +8,7 @@ It previews exact findings and uses the Trash by default. Edition 2024, MSRV 1.8
 Read `MEMORY.md` and the current `memory/` journal, then `README.md`.
 `src/app.rs` owns CLI dispatch; `src/ops/` owns category scan/apply;
 `src/safety.rs` owns deletion validation; `src/journal.rs` owns audit records.
-`src/tui.rs`, `src/analyze.rs`, and `src/status.rs` own the terminal surfaces.
+`src/tui.rs`, `src/analyze.rs`, and `src/status.rs` own the terminal surfaces; `src/mcp.rs` owns the stdio MCP server; `src/engine.rs` exports read-only snapshots to the standalone excluded `desktop/` Rune companion (mutations always shell out to `devtrim --apply --expect-digest <sha256>`).
 The user's task is the specification unless they name another source. Pin the starting
 commit for change reviews.
 
@@ -27,8 +27,8 @@ Set `RUSTC` and `RUSTDOC` from `rustup which` for the tested toolchain, prepend
 that toolchain's bin directory to `PATH`, and record `"$RUSTC" -Vv`. Select them
 again for the MSRV or nightly; an exported release compiler would override them.
 
-Every version bump updates the local `devtrim` entry in both `Cargo.lock` and
-`fuzz/Cargo.lock`. Before tagging, with the release compiler selected, run
+Every version bump updates the local `devtrim` entry in `Cargo.lock`,
+`fuzz/Cargo.lock`, and `desktop/Cargo.lock`. Before tagging, with the release compiler selected, run
 `RUSTFLAGS='--cfg fuzzing' rustup run 1.100.0 cargo check --locked --manifest-path fuzz/Cargo.toml --bins`.
 This catches stale lock metadata early; it does not replace the five nightly fuzz runs.
 

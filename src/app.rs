@@ -1,8 +1,8 @@
 //! CLI application flow.
 
 use crate::{
-    analyze, cli, dashboard, explain, journal, largest, ops, process, report, safety, status, tui,
-    uninstall, volume, worktrees,
+    analyze, cli, dashboard, explain, free, growth, journal, largest, mcp, ops, process, report,
+    safety, snapshots, status, suggest, tui, uninstall, volume, worktrees,
 };
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, ValueEnum as _, error::ErrorKind};
@@ -84,6 +84,12 @@ fn incompatible_flags(cli: &cli::Cli) -> Option<(&'static str, String)> {
         }
         Some(cli::Command::Clean { target }) => (target.as_str(), true, true, true, true),
         Some(cli::Command::Purge) => ("purge", true, true, true, true),
+        Some(cli::Command::Free { .. }) => ("free", true, true, true, true),
+        Some(cli::Command::Growth { .. }) => ("growth", false, false, false, false),
+        Some(cli::Command::Snapshots) => ("snapshots", false, false, false, false),
+        Some(cli::Command::Suggest { .. }) => ("suggest", false, false, false, false),
+        Some(cli::Command::Mcp { .. }) => ("mcp", false, false, false, false),
+        Some(cli::Command::Skill) => ("skill", false, false, false, false),
         Some(cli::Command::Optimize { .. }) => ("optimize", true, true, true, false),
         Some(cli::Command::TrashEmpty { .. }) => ("trash-empty", true, true, true, false),
         Some(cli::Command::Status { .. }) => ("status", false, false, false, false),
@@ -113,7 +119,21 @@ fn incompatible_flags(cli: &cli::Cli) -> Option<(&'static str, String)> {
     if cli.shred && !allow_shred {
         rejected.push("--shred");
     }
-    if matches!(cli.command, None | Some(cli::Command::Tui)) && cli.json {
+    if cli.expect_digest.is_some()
+        && (!allow_apply
+            || !cli.apply
+            || matches!(
+                cli.command,
+                Some(cli::Command::TrashEmpty { .. } | cli::Command::Optimize { .. })
+            ))
+    {
+        rejected.push("--expect-digest");
+    }
+    if matches!(
+        cli.command,
+        None | Some(cli::Command::Tui | cli::Command::Mcp { .. } | cli::Command::Skill)
+    ) && cli.json
+    {
         rejected.push("--json");
     }
     (!rejected.is_empty()).then(|| {
@@ -181,6 +201,12 @@ fn operation_from_args(args: &[OsString]) -> &'static str {
         "icloud",
         "trash-empty",
         "purge",
+        "free",
+        "growth",
+        "snapshots",
+        "suggest",
+        "mcp",
+        "skill",
     ];
     let Some((argument, remaining)) = first_positional(args.get(1..).unwrap_or_default()) else {
         return "unknown";
@@ -312,6 +338,10 @@ fn run(mut cli: cli::Cli) -> Result<ExitCode> {
         Some(cli::Command::History { limit }) => return run_history(limit, cli.json),
         Some(cli::Command::Completions { shell }) => return run_completions(shell, cli.json),
         Some(cli::Command::Manpage) => return run_manpage(cli.json),
+        Some(cli::Command::Skill) => {
+            report::write_stdout(include_bytes!("skill.md"))?;
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => {}
     }
     let ctx = safety::Ctx::from_cli(&cli)?;
@@ -377,11 +407,28 @@ fn run(mut cli: cli::Cli) -> Result<ExitCode> {
         }
         cli::Command::Clean { target } => clean(target, &cli, &ctx),
         cli::Command::Purge => run_op(&ops::purge::Purge, &cli, &ctx),
+        cli::Command::Free { ref size } => run_free(size.bytes, &cli, &ctx),
+        cli::Command::Growth { since, record } => growth::run(&ctx, since.clamp(1, 365), record),
+        cli::Command::Snapshots => {
+            let result = snapshots::scan();
+            report_tail("snapshots", &result.findings, &result.errors, &ctx)
+        }
+        cli::Command::Suggest { top } => {
+            if !ctx.json {
+                ctx.diagnostic("info", ctx.roots_note());
+            }
+            let result = suggest::scan(&ctx, top);
+            report_tail("suggest", &result.findings, &result.errors, &ctx)
+        }
+        cli::Command::Mcp { allow_apply } => mcp::run(&cli, allow_apply),
         #[allow(
             clippy::unreachable,
             reason = "context-free commands return earlier in run(), so no configuration failure can reach this arm"
         )]
-        cli::Command::History { .. } | cli::Command::Completions { .. } | cli::Command::Manpage => {
+        cli::Command::History { .. }
+        | cli::Command::Completions { .. }
+        | cli::Command::Manpage
+        | cli::Command::Skill => {
             unreachable!("context-free commands are dispatched before configuration loads")
         }
         cli::Command::Icloud => run_icloud(&ctx),
@@ -636,6 +683,21 @@ fn run_op(operation: &dyn ops::Op, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<
         return Ok(exit_status(&scan_errors));
     }
 
+    if let Some(expected_digest) = cli.expect_digest.as_deref() {
+        let fresh_digest = report::plan_digest(operation.name(), &findings);
+        if expected_digest != fresh_digest {
+            return command_error(
+                operation.name(),
+                false,
+                &findings,
+                ctx,
+                anyhow::anyhow!(
+                    "plan drifted since preview (expected digest {expected_digest}, fresh {fresh_digest}); re-preview before applying"
+                ),
+            );
+        }
+    }
+
     // A plan with nothing to confirm still starts an apply, so it is refused
     // here; an actionable plan is checked after its confirmation below.
     if !actionable && let Err(error) = crate::journal::check_writable(ctx) {
@@ -678,6 +740,94 @@ fn run_op(operation: &dyn ops::Op, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<
     match volume::measure_apply(&ctx.home, || operation.apply(&findings, ctx)) {
         Ok(outcome) => print_outcome(operation.name(), &findings, &outcome, ctx),
         Err(error) => command_error(operation.name(), true, &findings, ctx, error),
+    }
+}
+
+fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
+    if !ctx.json {
+        eprintln!(
+            "{} planning least-regret cleanup for {}…",
+            "devtrim".bold(),
+            report::gb(target_bytes)
+        );
+        ctx.diagnostic("info", ctx.roots_note());
+    }
+    let plan = free::plan(ctx, target_bytes, cli.shred);
+    let findings = plan.findings();
+    let actionable = findings.iter().any(|f| f.action.is_actionable());
+    if !cli.apply {
+        if ctx.json {
+            report::print_json("free", false, &findings, None, &plan.errors)?;
+        } else if findings.is_empty() {
+            report::print_line(&format!("{} nothing actionable to reclaim", "✓".green()))?;
+        } else {
+            report::print_human(&findings)?;
+            if plan.shortfall_bytes() > 0 {
+                report::print_line(&format!(
+                    "{} selected {} of {} requested ({} shortfall)",
+                    "note:".yellow(),
+                    report::gb(plan.selected_bytes),
+                    report::gb(plan.target_bytes),
+                    report::gb(plan.shortfall_bytes())
+                ))?;
+            }
+            report::print_line(&format!(
+                "\n{} no changes made. Re-run with {} to act.",
+                "dry-run".yellow().bold(),
+                "--apply".cyan()
+            ))?;
+            for error in &plan.errors {
+                eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
+            }
+        }
+        return Ok(exit_status(&plan.errors));
+    }
+
+    if let Some(expected_digest) = cli.expect_digest.as_deref() {
+        let fresh_digest = report::plan_digest("free", &findings);
+        if expected_digest != fresh_digest {
+            return command_error(
+                "free",
+                false,
+                &findings,
+                ctx,
+                anyhow::anyhow!(
+                    "free plan drifted since preview (expected digest {expected_digest}, fresh {fresh_digest}); re-preview before applying"
+                ),
+            );
+        }
+    }
+    if !actionable && let Err(error) = crate::journal::check_writable(ctx) {
+        return command_error("free", false, &findings, ctx, error);
+    }
+    if findings.is_empty() {
+        if ctx.json {
+            let mut empty_outcome = ops::ApplyOutcome::new("free");
+            empty_outcome.errors.extend(plan.errors);
+            return print_outcome("free", &findings, &empty_outcome, ctx);
+        }
+        report::print_line(&format!("{} nothing actionable to reclaim", "✓".green()))?;
+        for error in &plan.errors {
+            eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
+        }
+        return Ok(exit_status(&plan.errors));
+    }
+    if !ctx.json {
+        report::print_human(&findings)?;
+    }
+    let danger = safety::plan_danger(&findings);
+    if let Err(error) = safety::gate(danger, ctx, &findings) {
+        return command_error("free", false, &findings, ctx, error);
+    }
+    if let Err(error) = crate::journal::check_writable(ctx) {
+        return command_error("free", false, &findings, ctx, error);
+    }
+    match volume::measure_apply(&ctx.home, || free::apply(&plan, ctx)) {
+        Ok(mut outcome) => {
+            outcome.errors.extend(plan.errors);
+            print_outcome("free", &findings, &outcome, ctx)
+        }
+        Err(error) => command_error("free", true, &findings, ctx, error),
     }
 }
 

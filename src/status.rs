@@ -671,7 +671,7 @@ fn collect_captured_tools(
     captured
 }
 
-fn collect() -> StatusReport {
+pub(crate) fn collect() -> StatusReport {
     let mut unavailable = Vec::new();
     let disk_probe =
         disk_tool(std::fs::metadata("/System/Volumes/Data").map(|metadata| metadata.is_dir()));

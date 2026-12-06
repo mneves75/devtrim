@@ -1265,8 +1265,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html"
  },
  {
-  "id": "fb66afc4e",
-  "text": "v0.20.1 Filter sections Theme: Dark",
+  "id": "fcd5e8caa",
+  "text": "v0.21.0 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1738,6 +1738,56 @@
   "id": "faca4ecb6",
   "text": "Lists possible agent scratch and .supergoal paths for manual review, folders inside a repository's top-level .scratch when Git ignores that folder (git check-ignore) and tracks nothing in it (labelling linked worktrees there as such), abandoned .git/objects/tmp_objdir-* directories left by interrupted Git operations (deduplicated per objects directory), and non-empty local AI model stores under ~/.ollama/models and ~/.lmstudio/models. It never deletes any of them: worktree or mission staleness cannot be proven from a name, devtrim never modifies .git, and local models are managed by their own runtimes.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-leftovers"
+ },
+ {
+  "id": "f871a8652",
+  "text": "growthdisk growth deltas, spikes and burn-rate runwayREAD-ONLY",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-growth"
+ },
+ {
+  "id": "f584f9f34",
+  "text": "Compares the current volume and category totals against bounded snapshots in ~/.local/state/devtrim/snapshots.jsonl (up to 720 entries, symlink and hard-link guarded), flagging category spikes and estimating days_until_full when free space fell over the window. Pass --record to append a fresh sample.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-growth"
+ },
+ {
+  "id": "fc73764d6",
+  "text": "snapshotslocal APFS / Time Machine snapshots with naming-convention hintsREAD-ONLY",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-snapshots"
+ },
+ {
+  "id": "fe91694ef",
+  "text": "Parses /usr/bin/tmutil listlocalsnapshots / and reports each local APFS snapshot alongside its naming-convention hint (Time Machine, Carbon Copy Cloner, Backblaze, Arq, SuperDuper!, ChronoSync, or macOS Update; ownership remains unverified). Always read-only.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-snapshots"
+ },
+ {
+  "id": "f944a01a7",
+  "text": "suggestunexplained large directories under scan rootsREAD-ONLY",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-suggest"
+ },
+ {
+  "id": "f7fdf1f12",
+  "text": "Surfaces large directories under your scan roots that no cleanup category owns, as informational findings (Action::Info) for manual review. Creates no deletion authority.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-suggest"
+ },
+ {
+  "id": "fd84433ba",
+  "text": "freeleast-regret goal planner (devtrim free <SIZE>)TRASH",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-free"
+ },
+ {
+  "id": "f9c7be5d2",
+  "text": "Selects the minimum-regret set of actionable findings to reach a target byte goal, ranked by (RebuildCost, danger, -size_bytes): zero-cost superseded items first, then auto-redownload caches, then local rebuilds, and irreplaceable history last. With --apply, routes every item back to its owning category’s Op::apply and enforces --expect-digest <sha256> when supplied.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-free"
+ },
+ {
+  "id": "f7e8ff30e",
+  "text": "mcpstdio JSON-RPC 2.0 MCP server + devtrim skillAGENT",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
+ },
+ {
+  "id": "fa7ea5153",
+  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest, and unconditionally refuses danger >= 9 or --shred unattended. Run devtrim skill to print the embedded SKILL.md.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
   "id": "f9cf86ca0",
@@ -2662,6 +2712,11 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
+ },
+ {
+  "id": "fe74f7824",
+  "text": "devtrim v0.21.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {

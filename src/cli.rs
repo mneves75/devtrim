@@ -39,6 +39,10 @@ pub(crate) struct Cli {
     /// Replace configured/default scan roots
     #[arg(long = "root", global = true)]
     pub roots: Vec<String>,
+
+    /// Require the fresh apply scan to match this exact SHA-256 preview plan digest (requires --apply)
+    #[arg(long = "expect-digest", global = true, value_name = "SHA256")]
+    pub expect_digest: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -59,6 +63,16 @@ pub(crate) enum Command {
     },
     /// Remove stale node_modules and build artifacts across projects, largest first (Trash unless --shred)
     Purge,
+    /// Build a goal-based least-regret plan to reclaim SIZE (e.g. 20GiB) across authorized categories
+    Free {
+        /// Target space to reclaim (e.g. 20GiB, 5GB, 500MB)
+        #[arg(
+            value_name = "SIZE",
+            value_parser = crate::volume::parse_size,
+            allow_hyphen_values = true
+        )]
+        size: crate::volume::ByteSize,
+    },
     /// Purge macOS Trash permanently; requires --apply and --confirm=<gb>
     TrashEmpty {
         /// Approximate Trash size in GB as acknowledgment (e.g. --confirm=14)
@@ -93,6 +107,23 @@ pub(crate) enum Command {
         #[arg(long)]
         top: Option<usize>,
     },
+    /// Find large directories under scan roots not covered by any cleanup category (report-only)
+    Suggest {
+        /// Maximum entries to show (default: 15, clamped to 1..=100)
+        #[arg(long)]
+        top: Option<usize>,
+    },
+    /// Show disk growth deltas, category spikes, and days-until-full runway (report-only unless --record)
+    Growth {
+        /// Comparison window in days (default: 7, clamped to 1..=365)
+        #[arg(long, default_value_t = 7)]
+        since: u32,
+        /// Append the current scan snapshot to ~/.local/state/devtrim/snapshots.jsonl
+        #[arg(long)]
+        record: bool,
+    },
+    /// List local APFS / Time Machine snapshots with owner attribution (report-only)
+    Snapshots,
     /// Read-only machine vitals: load, memory, disk, battery, thermals, processes
     Status {
         /// Refresh continuously in a live dashboard until you press q
@@ -147,6 +178,15 @@ pub(crate) enum Command {
     },
     /// Print the devtrim man page in roff format
     Manpage,
+    /// Run the native MCP server over stdio (JSON-RPC 2.0) for coding agents
+    Mcp {
+        /// Explicitly authorize the `apply` MCP tool to execute reviewed plans
+        /// (off by default: MCP stays strictly read-only unless opted in)
+        #[arg(long)]
+        allow_apply: bool,
+    },
+    /// Print the bundled coding-agent SKILL.md reference
+    Skill,
 }
 
 impl Target {

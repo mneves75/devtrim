@@ -2887,6 +2887,38 @@ CASES = (
         tests=("safety::tests::unshared_bulk_walk_bound_equals_the_per_file_private_size",),
         marker="PV estimate/unshared-bound",
     ),
+    # MCP apply must refuse a drifted or stale plan_digest before touching the
+    # journal or any filesystem target.
+    Case(
+        name="mcp/digest-drift",
+        relative_path="src/mcp.rs",
+        before="    if expected_digest != fresh_digest {\n",
+        after="    if false && expected_digest != fresh_digest {\n",
+        tests=("mcp::tests::mcp_apply_refuses_without_approval_and_refuses_drifted_digest",),
+        marker="PV mcp/digest-drift",
+    ),
+    # MCP server runs strictly read-only by default unless launched with
+    # `--allow-apply`, refusing live apply even when a caller supplies
+    # `approved_by_user: true` and the matching digest.
+    Case(
+        name="mcp/read-only-default",
+        relative_path="src/mcp.rs",
+        before="    if !allow_apply {\n",
+        after="    if false && !allow_apply {\n",
+        tests=("mcp_stdio_binary_handles_handshake_plan_and_refuses_unapproved_apply",),
+        marker="PV mcp/read-only-default",
+        target="eval_poo_features",
+    ),
+    # CLI `free --apply --expect-digest` must refuse a mismatched plan digest.
+    Case(
+        name="cli/expect-digest-drift",
+        relative_path="src/app.rs",
+        before='        let fresh_digest = report::plan_digest("free", &findings);\n        if expected_digest != fresh_digest {\n',
+        after='        let fresh_digest = report::plan_digest("free", &findings);\n        if false && expected_digest != fresh_digest {\n',
+        tests=("free_plans_least_regret_and_enforces_expect_digest",),
+        marker="PV cli/expect-digest-drift",
+        target="eval_poo_features",
+    ),
 )
 
 

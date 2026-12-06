@@ -26,7 +26,7 @@ fn locked_version(lock: &str, name: &str) -> Option<String> {
 fn every_lockfile_pins_the_version_cargo_toml_declares() {
     let version = env!("CARGO_PKG_VERSION");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for lock in ["Cargo.lock", "fuzz/Cargo.lock"] {
+    for lock in ["Cargo.lock", "fuzz/Cargo.lock", "desktop/Cargo.lock"] {
         let text = std::fs::read_to_string(root.join(lock))
             .unwrap_or_else(|error| panic!("{lock}: {error}"));
         assert_eq!(

@@ -1,0 +1,564 @@
+//! Narrow, strictly read-only Rust API for companion surfaces (such as the
+//! native Rune desktop app).
+//!
+//! Security boundary: this module never exposes `VerifiedTarget`,
+//! `CommandAuthority`, or any mutation sink. Companion UIs read snapshots
+//! directly in-process for low latency, and execute every mutation through the
+//! verified `devtrim` subprocess binary bound by `--expect-digest`.
+
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::{
+    explain, free, growth, journal, ops, report, safety, snapshots, status, suggest, volume,
+};
+
+pub use crate::growth::{CategoryDelta, GrowthReport, Snapshot as GrowthSnapshot};
+pub use crate::report::{Action, RebuildCost};
+pub use crate::status::StatusReport;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct VolumeSpace {
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CategoryOverview {
+    pub category: String,
+    pub actionable_bytes: u64,
+    pub actionable_count: usize,
+    pub total_findings: usize,
+    pub max_danger: u8,
+    pub plan_digest: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FindingItem {
+    pub category: String,
+    pub label: String,
+    pub path: Option<String>,
+    pub size_bytes: u64,
+    pub frees_at_least_bytes: Option<u64>,
+    pub note: String,
+    pub danger: u8,
+    pub rebuild_cost: RebuildCost,
+    pub rebuild_hint: Option<String>,
+    pub action: Action,
+    pub project: Option<String>,
+    pub is_actionable: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OverviewSnapshot {
+    pub home: String,
+    pub roots: Vec<String>,
+    pub shred: bool,
+    pub disk: Option<VolumeSpace>,
+    pub actionable_bytes: u64,
+    pub by_rebuild_cost: BTreeMap<String, u64>,
+    pub categories: Vec<CategoryOverview>,
+    pub findings: Vec<FindingItem>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FreePlanSnapshot {
+    pub target_bytes: u64,
+    pub selected_bytes: u64,
+    pub total_available_bytes: u64,
+    pub shortfall_bytes: u64,
+    pub plan_danger: u8,
+    pub plan_digest: String,
+    pub findings: Vec<FindingItem>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ExplainSnapshot {
+    pub path: String,
+    pub builtin_protected: bool,
+    pub builtin_reason: Option<String>,
+    pub config_protected: Option<String>,
+    pub offers: Vec<(String, String, FindingItem)>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HistoryEntryItem {
+    pub ts: u64,
+    pub op: String,
+    pub action: String,
+    pub target: Option<String>,
+    pub size_bytes: u64,
+    pub status: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HistorySnapshot {
+    pub entries: Vec<HistoryEntryItem>,
+    pub truncated: bool,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DirEntryItem {
+    pub name: String,
+    pub path: String,
+    #[serde(skip)]
+    pub raw_path: PathBuf,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DirListing {
+    pub entries: Vec<DirEntryItem>,
+    pub unread_entries: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ConfigSummary {
+    pub home: String,
+    pub roots: Vec<String>,
+    pub roots_note: String,
+    pub protect: Vec<String>,
+    pub active_days: u32,
+    pub retain_days: u32,
+    pub journal_path: String,
+}
+
+fn read_only_ctx(roots: &[String]) -> Result<safety::Ctx> {
+    let cli = crate::cli::Cli {
+        command: Some(crate::cli::Command::Scan { all: true }),
+        apply: false,
+        yes: false,
+        yolo: false,
+        shred: false,
+        json: true,
+        roots: roots.to_vec(),
+        expect_digest: None,
+    };
+    safety::Ctx::from_cli(&cli)
+}
+
+fn to_finding_item(category: &str, finding: &report::Finding) -> FindingItem {
+    FindingItem {
+        category: category.to_owned(),
+        label: finding.label.clone(),
+        path: finding.path.clone(),
+        size_bytes: finding.size_bytes,
+        frees_at_least_bytes: finding.frees_at_least_bytes,
+        note: finding.note.clone(),
+        danger: finding.danger,
+        rebuild_cost: finding.effective_rebuild_cost(),
+        rebuild_hint: finding.rebuild_hint.clone(),
+        action: finding.action.clone(),
+        project: finding.project.clone(),
+        is_actionable: finding.action.is_actionable(),
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    report::gb(bytes)
+}
+
+/// Verifies that `path` is a real, non-symlinked, user-or-root-owned executable
+/// whose entire ancestor chain from `/` down lies on ownership-enforcing
+/// volumes, carries no macOS ACL `allow` grants, and is not group/world-writable
+/// (sticky bit allowed only above the immediate parent directory).
+pub fn verify_trusted_executable(path: &Path) -> Result<()> {
+    use anyhow::bail;
+    use rustix::fs::{Mode, OFlags, fstat, fstatfs, open, openat};
+
+    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+
+    if !path.is_absolute() {
+        bail!("executable path must be absolute: {}", path.display());
+    }
+    let Some(parent) = path.parent() else {
+        bail!("executable path has no parent: {}", path.display());
+    };
+    let Some(leaf) = path.file_name() else {
+        bail!("executable path has no filename: {}", path.display());
+    };
+    let euid = rustix::process::geteuid().as_raw();
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+
+    let mut segments = Vec::new();
+    for component in parent.components() {
+        match component {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(seg) => segments.push(seg),
+            _ => bail!("refusing non-normal path component in {}", path.display()),
+        }
+    }
+
+    let check_dir = |fd: &std::fs::File, is_immediate_parent: bool, label: &str| -> Result<()> {
+        let stat = fstat(fd)
+            .map_err(std::io::Error::from)
+            .with_context(|| format!("cannot stat {label}"))?;
+        let fs_stat = fstatfs(fd)
+            .map_err(std::io::Error::from)
+            .with_context(|| format!("cannot inspect volume of {label}"))?;
+        if (fs_stat.f_flags & MNT_IGNORE_OWNERSHIP) != 0 {
+            bail!("refusing {label} on a volume that ignores ownership");
+        }
+        if apfs_size::fd_has_acl_allow(fd)
+            .with_context(|| format!("cannot inspect ACLs of {label}"))?
+        {
+            bail!("refusing {label}: extended ACL grants write/modify access");
+        }
+        if stat.st_uid != euid && stat.st_uid != 0 {
+            bail!("refusing {label} owned by uid {}", stat.st_uid);
+        }
+        let mode = u32::from(stat.st_mode);
+        let group_or_world_writable = (mode & 0o022) != 0;
+        let sticky = (mode & 0o1000) != 0;
+        if group_or_world_writable && (is_immediate_parent || !sticky) {
+            bail!(
+                "refusing writable directory {label} (mode {:o})",
+                mode & 0o7777
+            );
+        }
+        Ok(())
+    };
+
+    let mut current = std::fs::File::from(
+        open(Path::new("/"), dir_flags, Mode::empty())
+            .map_err(std::io::Error::from)
+            .context("cannot open /")?,
+    );
+    check_dir(&current, segments.is_empty(), "/")?;
+
+    for (index, segment) in segments.iter().enumerate() {
+        let next = std::fs::File::from(
+            openat(&current, *segment, dir_flags, Mode::empty())
+                .map_err(std::io::Error::from)
+                .with_context(|| {
+                    format!(
+                        "refusing symlinked or unreadable ancestor {} in {}",
+                        Path::new(segment).display(),
+                        path.display()
+                    )
+                })?,
+        );
+        let is_immediate_parent = index + 1 == segments.len();
+        check_dir(&next, is_immediate_parent, &path.display().to_string())?;
+        current = next;
+    }
+
+    let leaf_fd = std::fs::File::from(
+        openat(
+            &current,
+            leaf,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)
+        .with_context(|| {
+            format!(
+                "paired CLI binary {} is missing, symlinked, or unreadable",
+                path.display()
+            )
+        })?,
+    );
+    let leaf_stat = fstat(&leaf_fd)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot stat {}", path.display()))?;
+    if rustix::fs::FileType::from_raw_mode(leaf_stat.st_mode) != rustix::fs::FileType::RegularFile {
+        bail!("refusing non-regular CLI binary {}", path.display());
+    }
+    if leaf_stat.st_nlink != 1 {
+        bail!("refusing hard-linked CLI binary {}", path.display());
+    }
+    if leaf_stat.st_uid != euid && leaf_stat.st_uid != 0 {
+        bail!(
+            "refusing CLI binary {} owned by uid {}",
+            path.display(),
+            leaf_stat.st_uid
+        );
+    }
+    let leaf_mode = u32::from(leaf_stat.st_mode);
+    if (leaf_mode & 0o111) == 0 {
+        bail!("paired CLI binary {} is not executable", path.display());
+    }
+    if (leaf_mode & 0o022) != 0 {
+        bail!(
+            "refusing group/world-writable CLI binary {} (mode {:o})",
+            path.display(),
+            leaf_mode & 0o7777
+        );
+    }
+    if apfs_size::fd_has_acl_allow(&leaf_fd)
+        .with_context(|| format!("cannot inspect ACLs of {}", path.display()))?
+    {
+        bail!(
+            "refusing CLI binary {}: extended ACL grants access",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn load_disk(roots: &[String]) -> Result<VolumeSpace> {
+    let ctx = read_only_ctx(roots)?;
+    let space = volume::free_space(&ctx.home)?;
+    Ok(VolumeSpace {
+        available_bytes: space.available,
+        total_bytes: space.total,
+    })
+}
+
+pub fn load_overview(roots: &[String], shred: bool) -> Result<OverviewSnapshot> {
+    let ctx = read_only_ctx(roots)?;
+    let disk = volume::free_space(&ctx.home).ok().map(|s| VolumeSpace {
+        available_bytes: s.available,
+        total_bytes: s.total,
+    });
+    let scan = ops::scan_all(&ctx);
+    let mut categories = Vec::new();
+    let mut findings = Vec::new();
+    let mut by_rebuild_cost: BTreeMap<String, u64> = BTreeMap::new();
+    let mut actionable_bytes = 0u64;
+
+    for section in &scan.sections {
+        let supports_shred = !matches!(section.category, "docker" | "simulators" | "leftovers");
+        let mut effective = scan.findings[section.range.clone()].to_vec();
+        report::effective_actions(&mut effective, shred && supports_shred);
+        let cat_bytes = report::actionable_bytes(&effective);
+        actionable_bytes = actionable_bytes.saturating_add(cat_bytes);
+        let actionable_count = effective
+            .iter()
+            .filter(|f| f.action.is_actionable())
+            .count();
+        let max_danger = safety::plan_danger(&effective);
+        let digest = report::plan_digest(section.category, &effective);
+        categories.push(CategoryOverview {
+            category: section.category.to_owned(),
+            actionable_bytes: cat_bytes,
+            actionable_count,
+            total_findings: effective.len(),
+            max_danger,
+            plan_digest: digest,
+        });
+        for finding in &effective {
+            if finding.action.is_actionable() {
+                let key = finding.effective_rebuild_cost().as_str().to_owned();
+                *by_rebuild_cost.entry(key).or_default() += finding.size_bytes;
+            }
+            findings.push(to_finding_item(section.category, finding));
+        }
+    }
+
+    Ok(OverviewSnapshot {
+        home: ctx.home.display().to_string(),
+        roots: ctx.roots.iter().map(|r| r.display().to_string()).collect(),
+        shred,
+        disk,
+        actionable_bytes,
+        by_rebuild_cost,
+        categories,
+        findings,
+        errors: scan.errors,
+    })
+}
+
+pub fn load_free_plan(
+    roots: &[String],
+    target_bytes: u64,
+    shred: bool,
+) -> Result<FreePlanSnapshot> {
+    let ctx = read_only_ctx(roots)?;
+    let plan = free::plan(&ctx, target_bytes, shred);
+    let raw_findings = plan.findings();
+    let plan_danger = safety::plan_danger(&raw_findings);
+    let plan_digest = report::plan_digest("free", &raw_findings);
+    let findings = plan
+        .items
+        .iter()
+        .map(|(cat, f)| to_finding_item(cat, f))
+        .collect();
+    Ok(FreePlanSnapshot {
+        target_bytes: plan.target_bytes,
+        selected_bytes: plan.selected_bytes,
+        total_available_bytes: plan.total_available_bytes,
+        shortfall_bytes: plan.shortfall_bytes(),
+        plan_danger,
+        plan_digest,
+        findings,
+        errors: plan.errors,
+    })
+}
+
+pub fn explain_path(roots: &[String], path: &Path) -> Result<ExplainSnapshot> {
+    let ctx = read_only_ctx(roots)?;
+    let resolved = explain::resolve(path)?;
+    let builtin = safety::protection_reason(&resolved, &ctx.home);
+    let config =
+        safety::config_protect_entry(&resolved, &ctx.protect).map(|p| p.display().to_string());
+    let scan = ops::scan_all(&ctx);
+    let offers = explain::matching_offers(&resolved, &scan)
+        .into_iter()
+        .map(|(cat, finding, relation)| {
+            (
+                cat.to_owned(),
+                relation.to_owned(),
+                to_finding_item(cat, finding),
+            )
+        })
+        .collect();
+    Ok(ExplainSnapshot {
+        path: resolved.display().to_string(),
+        builtin_protected: builtin.is_some(),
+        builtin_reason: builtin,
+        config_protected: config,
+        offers,
+        errors: scan.errors,
+    })
+}
+
+pub fn load_growth(roots: &[String], since_days: u32) -> Result<GrowthReport> {
+    let ctx = read_only_ctx(roots)?;
+    Ok(growth::build_report(&ctx, since_days.clamp(1, 365), false))
+}
+
+pub fn load_snapshots() -> (Vec<FindingItem>, Vec<String>) {
+    let result = snapshots::scan();
+    let items = result
+        .findings
+        .iter()
+        .map(|f| to_finding_item("snapshots", f))
+        .collect();
+    (items, result.errors)
+}
+
+pub fn load_suggest(roots: &[String], top: usize) -> Result<(Vec<FindingItem>, Vec<String>)> {
+    let ctx = read_only_ctx(roots)?;
+    let result = suggest::scan(&ctx, Some(top));
+    let items = result
+        .findings
+        .iter()
+        .map(|f| to_finding_item("suggest", f))
+        .collect();
+    Ok((items, result.errors))
+}
+
+pub fn load_history(limit: usize) -> Result<HistorySnapshot> {
+    let journal_path = safety::default_journal_path()?;
+    let history = journal::read_history(&journal_path, limit.clamp(1, 500))?;
+    let entries = history
+        .entries
+        .into_iter()
+        .map(|rec| HistoryEntryItem {
+            ts: rec.ts,
+            op: rec.op,
+            action: rec.action,
+            target: rec.target,
+            size_bytes: rec.size_bytes,
+            status: rec.status,
+            error: rec.error,
+        })
+        .collect();
+    Ok(HistorySnapshot {
+        entries,
+        truncated: history.truncated,
+        errors: history.errors,
+    })
+}
+
+pub fn load_status() -> StatusReport {
+    status::collect()
+}
+
+pub fn load_config_summary(roots: &[String]) -> Result<ConfigSummary> {
+    let ctx = read_only_ctx(roots)?;
+    Ok(ConfigSummary {
+        home: ctx.home.display().to_string(),
+        roots: ctx.roots.iter().map(|r| r.display().to_string()).collect(),
+        roots_note: ctx.roots_note(),
+        protect: ctx
+            .protect
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        active_days: ctx.active_days,
+        retain_days: ctx.retain_days,
+        journal_path: ctx.journal_path.display().to_string(),
+    })
+}
+
+/// Read-only shallow directory listing with single-device allocated byte sizes
+/// for the desktop Disk Explorer. Opens the target through a single no-follow
+/// directory descriptor, inspects children relative to that handle, keeps exact
+/// `PathBuf` values, and reports any unreadable entries explicitly.
+pub fn list_directory_entries(dir: &Path) -> Result<DirListing> {
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, open, statat};
+
+    let fd = open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)
+    .with_context(|| format!("cannot open real directory {}", dir.display()))?;
+    let root_stat = fstat(&fd)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot stat directory {}", dir.display()))?;
+    let root_dev = root_stat.st_dev as u64;
+    let handle = cap_std::fs::Dir::from_std_file(std::fs::File::from(fd));
+    let entries = handle
+        .entries()
+        .with_context(|| format!("cannot read directory {}", dir.display()))?;
+    let mut rows = Vec::new();
+    let mut unread_entries = 0usize;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            unread_entries += 1;
+            continue;
+        };
+        let file_name = entry.file_name();
+        let Ok(stat) = statat(&handle, &file_name, AtFlags::SYMLINK_NOFOLLOW) else {
+            unread_entries += 1;
+            continue;
+        };
+        let file_type = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+        if file_type == rustix::fs::FileType::Symlink || (stat.st_dev as u64) != root_dev {
+            continue;
+        }
+        let is_dir = file_type == rustix::fs::FileType::Directory;
+        let raw_path = dir.join(&file_name);
+        let (size_bytes, partial) = if is_dir {
+            match safety::dir_measure(&raw_path) {
+                Ok(size) => (size.allocated, false),
+                Err(_) => {
+                    unread_entries += 1;
+                    (0, true)
+                }
+            }
+        } else {
+            ((stat.st_blocks.max(0) as u64).saturating_mul(512), false)
+        };
+        rows.push(DirEntryItem {
+            name: file_name.to_string_lossy().into_owned(),
+            path: raw_path.display().to_string(),
+            raw_path,
+            is_dir,
+            size_bytes,
+            partial,
+        });
+    }
+    rows.sort_by(|left, right| {
+        right
+            .size_bytes
+            .cmp(&left.size_bytes)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    Ok(DirListing {
+        entries: rows,
+        unread_entries,
+    })
+}

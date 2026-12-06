@@ -230,6 +230,32 @@ pub(crate) enum TargetAuthority {
     BrewCacheEntry,
 }
 
+#[derive(
+    Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum RebuildCost {
+    /// Already obsolete or zero-cost to discard (e.g., superseded binary release).
+    None,
+    /// Re-fetched from network caches (e.g., package/tool download caches).
+    Redownload,
+    /// Re-created locally by running a build or install command.
+    Rebuild,
+    /// Content that does not come back (e.g., aged session history, device symbols).
+    Irreplaceable,
+}
+
+impl RebuildCost {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Redownload => "redownload",
+            Self::Rebuild => "rebuild",
+            Self::Irreplaceable => "irreplaceable",
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct Finding {
     pub label: String,
@@ -248,6 +274,14 @@ pub struct Finding {
     /// 1-10
     pub danger: u8,
     pub action: Action,
+    /// Classification of what regenerating or replacing this target costs.
+    /// Display and least-regret planning metadata only; never deletion authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebuild_cost: Option<RebuildCost>,
+    /// Short command or explanation describing how the target comes back.
+    /// Display metadata only; never executed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebuild_hint: Option<String>,
     /// Repository that owns the target, for grouping a plan by project.
     /// Display only: never parsed back into deletion authority.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -291,6 +325,8 @@ impl Finding {
             note: note.into(),
             danger,
             action,
+            rebuild_cost: None,
+            rebuild_hint: None,
             project: None,
             target: path,
             identity,
@@ -376,6 +412,48 @@ impl Finding {
         self
     }
 
+    pub(crate) fn with_rebuild(mut self, cost: RebuildCost, hint: impl Into<String>) -> Self {
+        self.rebuild_cost = Some(cost);
+        let hint = hint.into();
+        if !hint.is_empty() {
+            self.rebuild_hint = Some(hint);
+        }
+        self
+    }
+
+    /// Least-regret cost classification for planning and UI grouping. Explicit
+    /// `rebuild_cost` wins; otherwise derived conservatively from `note` and
+    /// `danger` so every finding has a deterministic rank.
+    pub fn effective_rebuild_cost(&self) -> RebuildCost {
+        if let Some(cost) = self.rebuild_cost {
+            return cost;
+        }
+        let lower = self.note.to_ascii_lowercase();
+        if lower.contains("not regenerable")
+            || lower.contains("does not come back")
+            || lower.contains("cannot be re-downloaded")
+            || lower.contains("crash logs")
+            || self.danger >= 7
+        {
+            RebuildCost::Irreplaceable
+        } else if lower.contains("previous release")
+            || lower.contains("unavailable")
+            || lower.contains("installer")
+        {
+            RebuildCost::None
+        } else if matches!(self.action, Action::Command { .. })
+            || lower.contains("rebuilt on next build")
+            || lower.contains("corroboration:")
+            || lower.contains("npm install")
+            || lower.contains("cargo build")
+            || self.project.is_some()
+        {
+            RebuildCost::Rebuild
+        } else {
+            RebuildCost::Redownload
+        }
+    }
+
     pub(crate) fn with_authority(mut self, authority: TargetAuthority) -> Self {
         self.authority = authority;
         self
@@ -388,6 +466,109 @@ impl Finding {
     pub(crate) fn command_authority(&self) -> Option<&CommandAuthority> {
         self.command_authority.as_ref()
     }
+}
+
+/// Cryptographic binding of an exact previewed plan's actionable targets,
+/// filesystem identities, actions, danger scores, and byte estimates. Used by
+/// MCP and desktop clients to prove apply acts only on the reviewed plan.
+pub(crate) fn plan_digest(operation: &str, findings: &[Finding]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt as _;
+
+    fn feed_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"devtrim-plan-v1\0");
+    feed_bytes(&mut hasher, operation.as_bytes());
+    let mut actionable_count = 0u64;
+    for finding in findings {
+        if !finding.action.is_actionable() {
+            continue;
+        }
+        actionable_count = actionable_count.saturating_add(1);
+        feed_bytes(&mut hasher, finding.label.as_bytes());
+        match finding.target() {
+            Some(path) => {
+                hasher.update([1u8]);
+                feed_bytes(&mut hasher, path.as_os_str().as_bytes());
+            }
+            None => hasher.update([0u8]),
+        }
+        match finding.identity() {
+            Some(id) => {
+                hasher.update([1u8]);
+                hasher.update(id.dev.to_le_bytes());
+                hasher.update(id.ino.to_le_bytes());
+                #[cfg(target_os = "macos")]
+                hasher.update(id.generation.to_le_bytes());
+            }
+            None => hasher.update([0u8]),
+        }
+        match &finding.action {
+            Action::Trash => hasher.update([1u8]),
+            Action::Shred => hasher.update([2u8]),
+            Action::Command { program, args } => {
+                hasher.update([3u8]);
+                feed_bytes(&mut hasher, program.as_bytes());
+                hasher.update((args.len() as u64).to_le_bytes());
+                for arg in args {
+                    feed_bytes(&mut hasher, arg.as_bytes());
+                }
+            }
+            Action::Info => hasher.update([4u8]),
+            Action::None => hasher.update([0u8]),
+        }
+        match finding.command_authority() {
+            None => hasher.update([0u8]),
+            Some(CommandAuthority::DockerImagePrune { host }) => {
+                hasher.update([1u8]);
+                feed_bytes(&mut hasher, host.as_bytes());
+            }
+            Some(CommandAuthority::DockerBuilderPrune { host }) => {
+                hasher.update([2u8]);
+                feed_bytes(&mut hasher, host.as_bytes());
+            }
+            Some(CommandAuthority::DockerBuildxPrune {
+                host,
+                builder,
+                nodes,
+            }) => {
+                hasher.update([3u8]);
+                feed_bytes(&mut hasher, host.as_bytes());
+                feed_bytes(&mut hasher, builder.as_bytes());
+                hasher.update((nodes.len() as u64).to_le_bytes());
+                for node in nodes {
+                    feed_bytes(&mut hasher, node.name.as_bytes());
+                    feed_bytes(&mut hasher, node.endpoint.as_bytes());
+                    hasher.update((node.ids.len() as u64).to_le_bytes());
+                    for id in &node.ids {
+                        feed_bytes(&mut hasher, id.as_bytes());
+                    }
+                }
+            }
+            Some(CommandAuthority::DeleteSimulator { udid }) => {
+                hasher.update([4u8]);
+                feed_bytes(&mut hasher, udid.as_bytes());
+            }
+            Some(CommandAuthority::Maintenance(task)) => {
+                hasher.update([5u8]);
+                feed_bytes(&mut hasher, task.name().as_bytes());
+            }
+        }
+        hasher.update([finding.danger]);
+        hasher.update(finding.size_bytes.to_le_bytes());
+    }
+    hasher.update(actionable_count.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 pub fn terminal_safe(value: &str) -> String {

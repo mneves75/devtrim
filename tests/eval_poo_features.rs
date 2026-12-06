@@ -1,0 +1,310 @@
+//! End-to-end evals for the 0.21 `morajabi/poo`-inspired capabilities:
+//! `free`, `growth`, `snapshots`, `suggest`, `mcp`, `skill`, `--expect-digest`,
+//! and read-only Claude Code native version reporting.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test assertions fail by panicking"
+)]
+
+mod support;
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+use support::{Sandbox, json, run, write};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_devtrim")
+}
+
+#[test]
+fn free_plans_least_regret_and_enforces_expect_digest() {
+    let sandbox = Sandbox::in_target("poo-free-plan");
+    let cache = sandbox.path().join(".claude/cache");
+    write(&cache.join("changelog.md"), &"x".repeat(8192));
+
+    let preview = run(&sandbox, &["free", "4KiB", "--json"]);
+    assert!(
+        preview.status.code() == Some(0) || preview.status.code() == Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let document = json(&preview);
+    assert_eq!(document["operation"], "free");
+    assert_eq!(document["applied"], false);
+    assert!(cache.exists(), "preview must never delete");
+
+    // Passing a mismatched --expect-digest must fail closed and leave cache intact
+    // even when `--yolo --shred` would otherwise approve the plan.
+    let refused = run(
+        &sandbox,
+        &[
+            "free",
+            "4KiB",
+            "--apply",
+            "--yolo",
+            "--shred",
+            "--expect-digest",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "PV cli/expect-digest-drift: mismatched digest must refuse apply"
+    );
+    let refused_doc = json(&refused);
+    assert!(
+        refused_doc["errors"].as_array().is_some_and(|errors| {
+            errors.iter().any(|error| {
+                error
+                    .as_str()
+                    .is_some_and(|text| text.contains("plan drifted"))
+            })
+        }),
+        "PV cli/expect-digest-drift: expected plan-drift refusal, got {refused_doc}"
+    );
+    assert!(
+        cache.exists(),
+        "PV cli/expect-digest-drift: cache must survive drifted digest"
+    );
+
+    // Report-only commands reject --expect-digest with exit 2.
+    let bad_flag = run(
+        &sandbox,
+        &[
+            "scan",
+            "--expect-digest",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ],
+    );
+    assert_eq!(bad_flag.status.code(), Some(2));
+}
+
+#[test]
+fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
+    let sandbox = Sandbox::in_target("poo-readonly-reports");
+    write(
+        &sandbox.path().join("dev/mystery/blob.bin"),
+        &"a".repeat(16_384),
+    );
+
+    // Read-only commands reject --apply with exit 2.
+    for command in [
+        vec!["growth", "--apply"],
+        vec!["snapshots", "--apply"],
+        vec!["suggest", "--apply"],
+        vec!["mcp", "--apply"],
+        vec!["skill", "--apply"],
+    ] {
+        let output = run(&sandbox, &command);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "command {command:?} must reject --apply"
+        );
+    }
+
+    // `devtrim skill` prints SKILL.md and rejects --json.
+    let skill_out = run(&sandbox, &["skill"]);
+    assert_eq!(skill_out.status.code(), Some(0));
+    let skill_text = String::from_utf8_lossy(&skill_out.stdout);
+    assert!(skill_text.contains("name: devtrim"));
+    assert_eq!(run(&sandbox, &["skill", "--json"]).status.code(), Some(2));
+
+    // `devtrim growth --json` returns one valid JSON document (read-only).
+    let growth_ro = run(&sandbox, &["growth", "--json"]);
+    let growth_doc = json(&growth_ro);
+    assert_eq!(growth_doc["operation"], "growth");
+    assert_eq!(growth_doc["recorded"], false);
+
+    // `devtrim suggest --json` surfaces the unexplained large directory as Info only.
+    let suggest_out = run(&sandbox, &["suggest", "--root", "dev", "--json"]);
+    let suggest_doc = json(&suggest_out);
+    assert_eq!(suggest_doc["operation"], "suggest");
+    let findings = suggest_doc["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding["action"]["type"] == "info")
+    );
+}
+
+#[test]
+fn claude_native_versions_are_reported_read_only_never_deleted() {
+    let sandbox = Sandbox::in_target("poo-claude-versions");
+    let versions = sandbox.path().join(".local/share/claude/versions");
+    std::fs::create_dir_all(&versions).unwrap();
+    for version in ["2.1.334", "2.1.335", "2.1.336", "2.1.337", "2.2.0"] {
+        let binary = versions.join(version);
+        write(&binary, &"b".repeat(4096));
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bin_dir = sandbox.path().join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let link = bin_dir.join("claude");
+    std::os::unix::fs::symlink(versions.join("2.1.337"), &link).unwrap();
+
+    let preview = run(&sandbox, &["clean", "agents", "--json"]);
+    let document = json(&preview);
+    let findings = document["findings"].as_array().unwrap();
+    let claude_info: Vec<&str> = findings
+        .iter()
+        .filter(|finding| {
+            finding["action"]["type"] == "info"
+                && finding["path"]
+                    .as_str()
+                    .is_some_and(|p| p.contains(".local/share/claude/versions"))
+        })
+        .filter_map(|finding| finding["path"].as_str())
+        .collect();
+    let claude_trash: Vec<&str> = findings
+        .iter()
+        .filter(|finding| {
+            finding["action"]["type"] == "trash"
+                && finding["path"]
+                    .as_str()
+                    .is_some_and(|p| p.contains(".local/share/claude/versions"))
+        })
+        .filter_map(|finding| finding["path"].as_str())
+        .collect();
+
+    assert!(
+        claude_trash.is_empty(),
+        "Claude native versions must never receive deletion authority: {claude_trash:?}"
+    );
+    assert!(
+        claude_info.iter().any(|path| path.ends_with("/2.1.334")),
+        "expected superseded 2.1.334 reported read-only: {claude_info:?}"
+    );
+    assert!(
+        !claude_info.iter().any(|path| path.ends_with("/2.1.336")),
+        "newest rollback 2.1.336 must not be flagged superseded: {claude_info:?}"
+    );
+    assert!(
+        !claude_info.iter().any(|path| path.ends_with("/2.1.337")),
+        "active 2.1.337 must not be flagged superseded: {claude_info:?}"
+    );
+    assert!(
+        !claude_info.iter().any(|path| path.ends_with("/2.2.0")),
+        "newer 2.2.0 must not be flagged superseded: {claude_info:?}"
+    );
+
+    // Removing the symlink must fail closed and report an error.
+    std::fs::remove_file(&link).unwrap();
+    let refused = run(&sandbox, &["clean", "agents", "--json"]);
+    assert_eq!(refused.status.code(), Some(1));
+}
+
+#[test]
+fn mcp_stdio_binary_handles_handshake_plan_and_refuses_unapproved_apply() {
+    let sandbox = Sandbox::in_target("poo-mcp-stdio");
+    let cache = sandbox.path().join(".claude/cache");
+    write(&cache.join("changelog.md"), &"z".repeat(4096));
+    // Block journal.jsonl with a directory so even a planted mutant that
+    // disables read-only mode fails closed before ever reaching real Trash.
+    let state_dir = sandbox.path().join(".local/state");
+    std::fs::create_dir_all(state_dir.join("devtrim/journal.jsonl")).unwrap();
+
+    // First run: discover the exact fresh plan_digest via `plan`.
+    let mut plan_child = Command::new(bin())
+        .arg("mcp")
+        .env("HOME", sandbox.path())
+        .env("XDG_STATE_HOME", &state_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = plan_child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"plan","arguments":{{"operation":"agents"}}}}}}"#
+        )
+        .unwrap();
+        // Malformed envelope (missing jsonrpc 2.0) must be rejected with JSON-RPC error.
+        writeln!(
+            stdin,
+            r#"{{"id":4,"method":"tools/call","params":{{"name":"disk","arguments":{{}}}}}}"#
+        )
+        .unwrap();
+    }
+    let output = plan_child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "mcp stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let replies: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4, "expected 4 JSON-RPC replies: {stdout}");
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "devtrim");
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(replies[2]["result"]["isError"], false);
+    let digest = replies[2]["result"]["structuredContent"]["plan_digest"]
+        .as_str()
+        .expect("plan must return 64-hex plan_digest");
+    assert_eq!(digest.len(), 64);
+    assert_eq!(replies[3]["error"]["code"], -32600);
+
+    // Second run: default `devtrim mcp` (without `--allow-apply`) must refuse
+    // live apply even when the caller supplies `approved_by_user: true` AND the
+    // exact matching `plan_digest` (PV mcp/read-only-default).
+    let mut apply_child = Command::new(bin())
+        .arg("mcp")
+        .env("HOME", sandbox.path())
+        .env("XDG_STATE_HOME", &state_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = apply_child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"apply","arguments":{{"operation":"agents","dry_run":false,"approved_by_user":true,"plan_digest":"{digest}"}}}}}}"#
+        )
+        .unwrap();
+    }
+    let apply_out = apply_child.wait_with_output().unwrap();
+    assert_eq!(apply_out.status.code(), Some(0));
+    let apply_reply: serde_json::Value =
+        serde_json::from_str(String::from_utf8(apply_out.stdout).unwrap().trim()).unwrap();
+    assert_eq!(
+        apply_reply["result"]["isError"], true,
+        "PV mcp/read-only-default: default read-only MCP must refuse live apply"
+    );
+    let err_text = apply_reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        err_text.contains("read-only"),
+        "PV mcp/read-only-default: expected read-only refusal, got: {err_text}"
+    );
+    assert!(cache.exists(), "read-only MCP apply must never touch disk");
+}

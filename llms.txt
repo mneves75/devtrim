@@ -1,6 +1,6 @@
 # devtrim
 
-> Safe macOS developer-machine disk hygiene CLI & TUI (`v0.20.1`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, identity-verified, and write-ahead journaled.
+> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.21.0`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
 
 - Website: https://mneves75.github.io/devtrim/
 - Full Manual: https://mneves75.github.io/devtrim/MANUAL.html
@@ -10,7 +10,7 @@
 ## Rules for AI Agents
 
 1. **Always preview first with `--json`.** Every `--json` invocation prints one JSON document to stdout and returns exit `0` on clean success, `1` on partial/scan/apply/runtime errors (including an unknown `optimize --task`), or `2` on invalid CLI flags or capability-scoped flag refusal.
-2. **Never invent flags.** Mutation flags (`--apply`, `-y`, `--yolo`, `--shred`) are rejected with exit `2` on report-only commands (`worktrees`, `clean leftovers`, `app-storage`, `icloud`, `largest`, `explain`, `disk`, `history`, `status`, `analyze`, `dashboard`, `uninstall`).
+2. **Never invent flags.** Mutation flags (`--apply`, `-y`, `--yolo`, `--shred`, `--expect-digest`) are rejected with exit `2` on report-only commands (`worktrees`, `clean leftovers`, `app-storage`, `icloud`, `largest`, `explain`, `disk`, `history`, `status`, `analyze`, `dashboard`, `uninstall`, `growth`, `snapshots`, `suggest`, `mcp`, `skill`). `--expect-digest <sha256>` binds `--apply` on cleanup commands and `free` to an exact previewed `plan_digest` and fails closed on any drift.
 3. **Prefer Trash-first for filesystem cleanup.** Default filesystem cleanup (`clean caches`, `purge`, `clean xcode`, `clean toolchains`, `clean installers`, `clean agents`) moves targets to macOS Trash (reversible). Only pass `--shred`, run `trash-empty --apply`, or run permanent command-based cleanups (`clean docker`, `clean simulators`) when the human explicitly authorizes permanent removal.
 4. **Understand invocation boundaries.** Within a single invocation, apply consumes only that invocation's scanned plan (never rescans after confirmation), rechecks device/inode identity and build/Xcode/Docker liveness, and journals every attempt write-ahead to `~/.local/state/devtrim/journal.jsonl`. However:
    - A **separate** `--apply -y` (skips y/N prompts for danger ≤ 8) or `--apply --yolo` (also skips typed confirmation for danger ≥ 9) CLI invocation scans fresh — an earlier `--json` preview does not pin or constrain a later CLI process.
@@ -72,10 +72,25 @@ devtrim clean docker --apply --yolo --json
 devtrim history --limit 20 --json
 ```
 
+### 7. Native MCP server & agent skill
+```bash
+# Print full agent skill instructions
+devtrim skill
+
+# Run native stdio JSON-RPC 2.0 MCP server (12 tools; strictly read-only by default; pass `--allow-apply` to enable digest-bound apply with approved_by_user=true and danger <= 8)
+devtrim mcp
+```
+
 ## Command Reference
 
 | Command | Mutates? | Notes |
 |---|---|---|
+| `devtrim free <SIZE> [--apply]` | Trash-first | Least-regret goal planner ranked by `(RebuildCost, danger, -size)` |
+| `devtrim growth [--since N] [--record] [--json]` | Read-only / appends snapshot | Category deltas, spike anomalies, and `days_until_full` runway |
+| `devtrim snapshots [--json]` | Read-only | Local APFS / Time Machine snapshots with naming-convention hints |
+| `devtrim suggest [--top N] [--root DIR] [--json]` | Read-only | Unexplained large directories under scan roots (`Action::Info` only) |
+| `devtrim mcp [--allow-apply]` | Stdio MCP server | 12 tools; read-only by default (`--allow-apply` enables digest-bound apply requiring `dry_run: false`, `approved_by_user: true`, and `danger <= 8`) |
+| `devtrim skill` | Read-only | Prints embedded `SKILL.md` for coding agents |
 | `devtrim scan [--all] [--json]` | Read-only | All categories + largest findings (`--shred` previews permanent actions) |
 | `devtrim disk [--warn-below SIZE] [--json]` | Read-only | Home volume free and total space (APFS snapshot count is shown in the TUI menu) |
 | `devtrim explain <PATH> [--json]` | Read-only | Explains why a path is offered or protected |
@@ -121,4 +136,4 @@ Specialized read-only `--json` documents (on normal execution; CLI/flag refusals
 ## Default Project Scan Roots
 
 Without `--root` or `~/.config/devtrim.toml` `roots = [...]`, project scans inspect only existing directories among:
-`~/dev`, `~/Developer`, `~/Development`, `~/Projects`, `~/Code`, `~/GitHub`, `~/Repos`, `~/Workspace`, `~/www`, `~/.codex/worktrees`, `~/.t3/worktrees`.
+`~/dev`, `~/Developer`, `~/Development`, `~/Projects`, `~/Code`, `~/GitHub`, `~/Repos`, `~/Workspace`, `~/www`, `~/.codex/worktrees`, `~/.t3/worktrees`, `~/.local/share/opencode/worktree`, `~/.windsurf/worktrees`, `~/.cursor/worktrees`.
