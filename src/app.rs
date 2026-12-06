@@ -797,7 +797,7 @@ fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<Exit
             );
         }
     }
-    if !actionable && let Err(error) = crate::journal::check_writable(ctx) {
+    if !actionable && let Err(error) = journal::check_writable(ctx) {
         return command_error("free", false, &findings, ctx, error);
     }
     if findings.is_empty() {
@@ -819,7 +819,7 @@ fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<Exit
     if let Err(error) = safety::gate(danger, ctx, &findings) {
         return command_error("free", false, &findings, ctx, error);
     }
-    if let Err(error) = crate::journal::check_writable(ctx) {
+    if let Err(error) = journal::check_writable(ctx) {
         return command_error("free", false, &findings, ctx, error);
     }
     match volume::measure_apply(&ctx.home, || free::apply(&plan, ctx)) {
