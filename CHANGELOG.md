@@ -2,8 +2,6 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
-
 ## [0.21.0] - 2026-12-06
 
 ### Added
@@ -19,6 +17,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - **8th TLA+ model (`formal/PlanApplyBinding.tla`):** models cryptographic `plan_digest` binding (including Buildx node identity and Trash/Shred mode), host-level `--allow-apply` opt-in vs caller self-approval, unattended `danger >= 9` refusal, and Desktop `selection_epoch` invalidation (`NoDriftedApply`, `NoHighDangerUnattended`, `NoStaleSelectionApply`); all 46 configurations across all 8 models pass `scripts/formal/check.py` under pinned `everystate@0.4.1` (`docs/state-machines.md`, `docs/invariants.md`).
 - **3 new planted-violation mutants & 3 new fixed-seed `proptest` suites:** added `mcp/digest-drift`, `mcp/read-only-default`, and `cli/expect-digest-drift` (299 planted cases total) plus `plan_digest`, `free::select_least_regret`, and `growth::compute` property suites (25 properties total, `docs/bug-properties.md`).
 - **Zero-CLS static site fixes (`styles.css`):** fixed three Chrome-verified post-interaction layout shifts (desktop tab button expansion, mobile `.copy` label growth, and `.walk-tabs::after` `inset` transition) to achieve `0.000000` load and post-interaction CLS on `index.html` and `MANUAL.html` under throttled Slow-3G with cache disabled at both desktop (1440×900) and mobile (390×844) widths.
+
+### Security
+- Update the video build's `minimatch` override to `11.0.10` for [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w), and eliminate `SC2337` (`pipefail` + `grep -q`) in `scripts/update-homebrew.sh`.
 
 ### Documentation
 - Shrink the always-loaded agent instructions (`AGENTS.md`, identical `CLAUDE.md`) from 115,357 to 31,294 bytes (−72.9%) by moving procedures behind trigger-named pointers to `docs/agents/{apple-platforms,cleanup,reports,verification}.md`. Every rule keeps a home; agents load less context on every session and subagent.
