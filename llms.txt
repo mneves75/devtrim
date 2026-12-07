@@ -85,7 +85,7 @@ devtrim mcp
 
 | Command | Mutates? | Notes |
 |---|---|---|
-| `devtrim free <SIZE> [--apply]` | Trash-first | Least-regret goal planner ranked by `(RebuildCost, danger, -size)` |
+| `devtrim free <SIZE> [--apply]` | Trash-first; Docker and simulator items permanent | Least-regret goal planner ranked by `(RebuildCost, danger, -size)` across every category |
 | `devtrim growth [--since N] [--record] [--json]` | Read-only / appends snapshot | Category deltas, spike anomalies, and `days_until_full` runway |
 | `devtrim snapshots [--json]` | Read-only | Local APFS / Time Machine snapshots with naming-convention hints |
 | `devtrim suggest [--top N] [--root DIR] [--json]` | Read-only | Unexplained large directories under scan roots (`Action::Info` only) |

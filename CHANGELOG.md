@@ -7,6 +7,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 ### Security
 - **Config write access:** `~/.config/devtrim.toml` is refused when its group or others can write it, or when an extended ACL allows access, whoever owns it. Before, only a root-owned config was checked and no ACL was read, so a user-owned config that another local account could write (`staff` is every local account's group) still named the extra Codex homes, the activity windows and the protected paths. The refusal names the mode or the ACL and the command that removes it (`chmod go-w`, `chmod -N`). Catcher: `eval_a_config_other_accounts_can_write_is_refused` (incident D-20).
 
+### Documentation
+- Landing page (`index.html`) lists the 0.21.0 commands it omitted: `suggest`, `growth`, `snapshots` and `free <SIZE>` join the commands table, a "For coding agents" group covers `mcp` and `skill`, and the install section gains a build-from-source card for the Desktop companion. The page, the manual's `free` card and `llms.txt` now say that a `free` plan can hold Docker and simulator findings, which are removed for good rather than moved to the Trash. No binary change.
+
 ## [0.21.0] - 2026-12-06
 
 ### Added
