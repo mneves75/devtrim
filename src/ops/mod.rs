@@ -626,7 +626,7 @@ fn trash_context() -> trash::TrashContext {
 }
 
 /// Validates one opened directory descriptor in the Trash ancestor chain:
-/// ownership-enforcing volume, no ACL `allow` (or unknown non-`deny`) entry,
+/// an APFS or HFS+ volume that enforces ownership, no ACL `allow` (or unknown non-`deny`) entry,
 /// directory type, owner current user or root, and writable by others only
 /// when sticky and strictly above `parent` (in `parent` itself a `delete`
 /// grant on the target outranks the sticky bit).
@@ -641,6 +641,18 @@ fn validate_trash_ancestor_fd(
     path: &Path,
     uid: u32,
 ) -> Result<FileIdentity> {
+    // Foundation resolves the path again in a decomposed spelling. APFS and
+    // HFS+ look a name up whatever its normalization, so that spelling names
+    // this same folder; on any other filesystem it can name a sibling, and the
+    // target's own volume says nothing about the folders above it.
+    #[cfg(target_os = "macos")]
+    if !on_apple_fs(descriptor) {
+        anyhow::bail!(
+            "refusing Trash move for {}: {} is on a non-APFS/HFS filesystem; use --shred for descriptor-anchored permanent removal",
+            path.display(),
+            folder.display()
+        );
+    }
     if project::fd_ignores_ownership(descriptor, &folder.display().to_string())? {
         anyhow::bail!(
             "refusing Trash move for {}: the volume of {} ignores ownership",
@@ -953,13 +965,6 @@ fn remove_path(
                 path.display()
             );
         }
-        #[cfg(target_os = "macos")]
-        if !on_apple_fs(&dir) {
-            anyhow::bail!(
-                "refusing Trash move for {} on a non-APFS/HFS filesystem: use --shred for descriptor-anchored permanent removal",
-                path.display()
-            );
-        }
         // macOS Trash has no descriptor-relative API; a residual rename window
         // remains after this final parent-anchored identity check.
         trash_context().delete(&path)?;
@@ -1227,8 +1232,8 @@ fn is_apple_fs_name(name: &[u8]) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn on_apple_fs(dir: &cap_std::fs::Dir) -> bool {
-    rustix::fs::fstatfs(dir).is_ok_and(|statfs| {
+fn on_apple_fs(folder: impl rustix::fd::AsFd) -> bool {
+    rustix::fs::fstatfs(folder).is_ok_and(|statfs| {
         let name = statfs
             .f_fstypename
             .iter()
@@ -3797,6 +3802,43 @@ mod tests {
                 String::from_utf8_lossy(foreign)
             );
         }
+    }
+
+    /// Foundation resolves the path it is given again, in a decomposed
+    /// spelling. A folder above the target on a filesystem that tells the two
+    /// spellings apart could then name a sibling, whatever the target's own
+    /// volume is. devfs is the one foreign filesystem every Mac mounts.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_trash_ancestor_on_a_foreign_filesystem_is_refused() {
+        // The target's own folder is the last one the walk reaches, and no
+        // other check covers it.
+        let dev = Path::new("/dev");
+        let dev_id = FileIdentity::from_std_metadata(&std::fs::symlink_metadata(dev).unwrap());
+        let refused = refuse_shared_trash_ancestors(dev, dev_id, Path::new("/dev/item"))
+            .expect_err("a target whose folder is on devfs must refuse the Trash move");
+        assert!(
+            format!("{refused:#}").contains("/dev is on a non-APFS/HFS filesystem"),
+            "the refusal must name the foreign folder: {refused:#}"
+        );
+
+        let flags = rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC;
+        let uid = rustix::process::getuid().as_raw();
+        let item = Path::new("/dev/nested/item");
+        let dev_fd = rustix::fs::open(dev, flags, rustix::fs::Mode::empty()).unwrap();
+        let refused = validate_trash_ancestor_fd(&dev_fd, dev, false, item, uid)
+            .expect_err("a devfs folder further up must refuse the Trash move too");
+        assert!(
+            format!("{refused:#}").contains("/dev is on a non-APFS/HFS filesystem"),
+            "the refusal must name the foreign ancestor: {refused:#}"
+        );
+
+        let root = rustix::fs::open("/", flags, rustix::fs::Mode::empty()).unwrap();
+        validate_trash_ancestor_fd(&root, Path::new("/"), false, item, uid)
+            .expect("positive control: the APFS root is an acceptable ancestor");
     }
 
     #[cfg(target_os = "macos")]
