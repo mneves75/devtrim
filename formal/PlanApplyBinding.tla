@@ -25,7 +25,7 @@ EXTENDS Naturals
 CONSTANTS
     EnforceDigest,          \* code: TRUE (`--expect-digest` / MCP digest check)
     EnforceBuildxInDigest,  \* code: TRUE (`plan_digest` hashes CommandAuthority nodes)
-    EnforceDangerCap,       \* code: TRUE (`danger <= 8 && !shred` for unattended MCP)
+    EnforceDangerCap,       \* code: TRUE (`danger <= 8 && trash_only` for unattended MCP)
     EnforceHostOptIn,       \* code: TRUE (`--allow-apply` required; caller cannot self-approve)
     EnforceEpochInvalidate  \* code: TRUE (`invalidate_confirmation` on mode/rescan change)
 

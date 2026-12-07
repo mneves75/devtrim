@@ -2909,6 +2909,17 @@ CASES = (
         marker="PV mcp/read-only-default",
         target="eval_poo_features",
     ),
+    # MCP apply runs on the caller's own `approved_by_user`, so it may only move
+    # items to the Trash; the mutant refuses permanent file deletion alone again
+    # and lets a typed command such as a simulator delete through.
+    Case(
+        name="mcp/trash-only",
+        relative_path="src/mcp.rs",
+        before="        .all(|finding| finding.action == report::Action::Trash)\n",
+        after="        .all(|finding| finding.action != report::Action::Shred)\n",
+        tests=("eval_mcp_apply_refuses_a_plan_holding_a_permanent_command",),
+        marker="PV mcp/trash-only", target="eval_system",
+    ),
     # CLI `free --apply --expect-digest` must refuse a mismatched plan digest.
     Case(
         name="cli/expect-digest-drift",

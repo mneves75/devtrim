@@ -367,7 +367,7 @@ finding, changing `--shred`, or rescanning increments `selection_epoch` and
 closes any open confirmation review.
 
 **States:** `Idle → Previewed → Reviewing → Applied` (or `Refused` on digest
-drift, missing user approval, `danger >= 9` unattended, or selection-epoch
+drift, missing user approval, `danger >= 9` or a permanent action unattended, or selection-epoch
 mismatch).
 
 | Transition | Guard | Where |
@@ -376,11 +376,11 @@ mismatch).
 | Previewed → Reviewing (Desktop) | `ConfirmPhase::Reviewing` snapshots `plan_digest`, `danger`, `shred`, `requires_typed_gb`, and `selection_epoch` | `desktop/src/model.rs` `open_confirm_category`, `open_confirm_free` |
 | Reviewing → Closed (Desktop) | Any selection toggle, shred toggle, or rescan calls `invalidate_confirmation()`, incrementing `selection_epoch` and closing review | `desktop/src/model.rs` `invalidate_confirmation` |
 | Reviewing → Applied (Desktop) | `can_confirm(selection_epoch)` requires matching epoch and exact typed GB when `danger >= 9` or `shred`; spawns `devtrim <op> --apply --expect-digest <sha256>` | `desktop/src/model.rs` `dispatch_confirmed_apply`; `app.rs` `run_op`, `run_free` |
-| Previewed → Applied (MCP) | Requires server launched with `--allow-apply`, `dry_run == false`, `approved_by_user == true`, `danger <= 8`, `!has_shred`, `expected_digest == fresh_digest` (hashing full `CommandAuthority` including Buildx node identities), freshly reloaded config, and zero scan errors | `mcp.rs` `apply_tool` |
+| Previewed → Applied (MCP) | Requires server launched with `--allow-apply`, `dry_run == false`, `approved_by_user == true`, `danger <= 8`, every actionable action a Trash move (`trash_only`: no `Shred`, no typed `Command`), `expected_digest == fresh_digest` (hashing full `CommandAuthority` including Buildx node identities), freshly reloaded config, and zero scan errors | `mcp.rs` `apply_tool` |
 
 **Invariants**, model-checked in `formal/PlanApplyBinding.tla`:
 
-- Unattended MCP apply never executes when `plan_danger >= 9` or permanent shred is present (`NoHighDangerUnattended`);
+- Unattended MCP apply never executes when `plan_danger >= 9` or the plan holds anything but Trash moves (`NoHighDangerUnattended`; the model's Trash mode is `mode = 0`, and the code also refuses a typed command, which the model does not represent);
 - Apply executes only when the supplied cryptographic `plan_digest` matches the fresh preview (`DigestMatchesFreshPlan`);
 - An apply confirmed under an earlier selection epoch never runs after selection or mode drift (`NoStaleSelectionApply`).
 

@@ -12,7 +12,7 @@ description: Inspect and safely reclaim developer disk space on macOS with devtr
 - **Preview first, always.** Never mutate without showing the exact previewed plan and getting explicit user approval.
 - **Trash-first.** Filesystem targets move to macOS Trash by default. Never use `--shred` or `trash-empty --apply` unless the user explicitly asks for permanent removal.
 - **No ad-hoc deletion.** Never replace `devtrim` with `rm -rf` on scanned folders; `devtrim` enforces fd-anchored `(dev, ino, gen)` verification, Git-tracked/keypair/Terraform-state guards, liveness probes, and a write-ahead journal.
-- **MCP apply boundary.** In `devtrim mcp`, `apply` defaults to `dry_run: true`. Executing an apply requires `dry_run: false`, `approved_by_user: true`, an exact fresh `plan_digest` from `plan` or `free_plan`, and `danger <= 8`. Permanent shred and `danger >= 9` are always refused unattended and must be run interactively by the user.
+- **MCP apply boundary.** In `devtrim mcp`, `apply` defaults to `dry_run: true`. Executing an apply requires `dry_run: false`, `approved_by_user: true`, an exact fresh `plan_digest` from `plan` or `free_plan`, and a plan of `danger <= 8` that only moves items to the Trash. A plan at `danger >= 9`, or one holding permanent deletion or a typed command (a Docker prune, a simulator delete), is always refused: its preview reports `eligible_for_mcp_apply: false`, and the user runs the command the refusal names.
 
 ## Preferred commands and MCP tools
 

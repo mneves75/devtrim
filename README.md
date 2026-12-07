@@ -102,7 +102,7 @@ devtrim clean leftovers                   # report-only hints, ignored .scratch,
 devtrim growth --since 7                  # read-only: category deltas, spikes, and days-until-full runway (--record appends a sample)
 devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution
 devtrim suggest --top 20                  # read-only: unexplained large directories under scan roots
-devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (dry-run default, digest-bound apply)
+devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (read-only by default; apply is digest-bound and Trash-only)
 devtrim skill                             # print embedded SKILL.md agent instructions
 devtrim worktrees                         # report-only: linked worktrees with size, dirty/in-use/clean state, and activity
 devtrim app-storage                       # report-only: WhatsApp storage, metadata only

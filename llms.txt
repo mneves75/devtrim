@@ -77,7 +77,7 @@ devtrim history --limit 20 --json
 # Print full agent skill instructions
 devtrim skill
 
-# Run native stdio JSON-RPC 2.0 MCP server (12 tools; strictly read-only by default; pass `--allow-apply` to enable digest-bound apply with approved_by_user=true and danger <= 8)
+# Run native stdio JSON-RPC 2.0 MCP server (12 tools; strictly read-only by default; pass `--allow-apply` to enable digest-bound apply of Trash-only plans with approved_by_user=true and danger <= 8)
 devtrim mcp
 ```
 
@@ -89,7 +89,7 @@ devtrim mcp
 | `devtrim growth [--since N] [--record] [--json]` | Read-only / appends snapshot | Category deltas, spike anomalies, and `days_until_full` runway |
 | `devtrim snapshots [--json]` | Read-only | Local APFS / Time Machine snapshots with naming-convention hints |
 | `devtrim suggest [--top N] [--root DIR] [--json]` | Read-only | Unexplained large directories under scan roots (`Action::Info` only) |
-| `devtrim mcp [--allow-apply]` | Stdio MCP server | 12 tools; read-only by default (`--allow-apply` enables digest-bound apply requiring `dry_run: false`, `approved_by_user: true`, and `danger <= 8`) |
+| `devtrim mcp [--allow-apply]` | Stdio MCP server | 12 tools; read-only by default (`--allow-apply` enables digest-bound apply requiring `dry_run: false`, `approved_by_user: true`, `danger <= 8` and a plan that only moves items to the Trash; permanent deletion and typed Docker or simulator commands are refused) |
 | `devtrim skill` | Read-only | Prints embedded `SKILL.md` for coding agents |
 | `devtrim scan [--all] [--json]` | Read-only | All categories + largest findings (`--shred` previews permanent actions) |
 | `devtrim disk [--warn-below SIZE] [--json]` | Read-only | Home volume free and total space (APFS snapshot count is shown in the TUI menu) |

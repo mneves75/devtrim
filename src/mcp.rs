@@ -5,8 +5,11 @@
 //! Strictly read-only by default: live mutations via the `apply` tool require
 //! starting the server with `--allow-apply` AND supplying `dry_run: false`,
 //! `approved_by_user: true`, an exact SHA-256 `plan_digest` matching a fresh
-//! re-scan under freshly reloaded `~/.config/devtrim.toml`, and `danger <= 8`
-//! (permanent `--shred` and `danger >= 9` are always refused unattended).
+//! re-scan under freshly reloaded `~/.config/devtrim.toml`, and a plan of
+//! `danger <= 8` whose every action is a Trash move. `approved_by_user` is the
+//! caller's word, so a plan holding anything that cannot be undone (permanent
+//! deletion, or a typed command such as a Docker prune or a simulator delete)
+//! is refused here and left to the CLI, the TUI or the Desktop app.
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -30,8 +33,9 @@ disk output on macOS. Start with `overview` or `disk`. Use `list_findings`, `exp
 `growth`, `snapshots`, and `suggest` to inspect disk state. Preview cleanups with `plan` or \
 `free_plan`, which return a cryptographic `plan_digest`. The MCP server is read-only by default; \
 `apply` defaults to `dry_run: true`, requires starting `devtrim mcp --allow-apply` plus \
-`dry_run: false`, `approved_by_user: true`, and the exact fresh `plan_digest` with danger <= 8 \
-(permanent shred and danger >= 9 are refused unattended).";
+`dry_run: false`, `approved_by_user: true`, and the exact fresh `plan_digest`. It only moves items \
+to the Trash, in plans of danger <= 8: a plan holding permanent deletion or a typed command \
+(Docker prune, simulator delete) is refused, and the refusal names the command the user can run.";
 
 pub(crate) fn run(cli: &Cli, allow_apply: bool) -> Result<ExitCode> {
     let stdin = io::stdin();
@@ -445,7 +449,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "apply",
-            "description": "Preview or apply a reviewed Trash-first/command plan. Defaults to dry_run=true. Executing live mutations requires launching `devtrim mcp --allow-apply` plus dry_run=false, approved_by_user=true, exact fresh plan_digest, and danger <= 8 (shred and danger >= 9 are unconditionally refused unattended).",
+            "description": "Preview a reviewed plan, or apply one that only moves items to the Trash. Defaults to dry_run=true. Executing live mutations requires launching `devtrim mcp --allow-apply` plus dry_run=false, approved_by_user=true, exact fresh plan_digest, and danger <= 8. A plan holding permanent deletion or a typed command (Docker prune, simulator delete) is always refused; the preview reports it as eligible_for_mcp_apply=false.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -785,6 +789,21 @@ fn preview_operation(
     Ok((findings, None, errors))
 }
 
+/// Whether every action in the plan is a Trash move. An allow-list: whatever
+/// else an action may become, only a Trash move can be undone.
+fn trash_only(findings: &[report::Finding]) -> bool {
+    findings
+        .iter()
+        .filter(|finding| finding.action.is_actionable())
+        .all(|finding| finding.action == report::Action::Trash)
+}
+
+/// The one rule for what `apply` may run without the user at a terminal. The
+/// previews report it and `apply` enforces it, so they cannot disagree.
+fn unattended_eligible(danger: u8, findings: &[report::Finding]) -> bool {
+    danger <= MAX_UNATTENDED_DANGER && trash_only(findings)
+}
+
 fn tool_plan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
     let Some(operation) = args.get("operation").and_then(Value::as_str) else {
         bail!("plan requires string `operation`");
@@ -795,13 +814,12 @@ fn tool_plan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
     let (findings, _, errors) = preview_operation(ctx, operation, None)?;
     let danger = safety::plan_danger(&findings);
     let digest = report::plan_digest(operation, &findings);
-    let has_shred = findings.iter().any(|f| f.action == report::Action::Shred);
     Ok(json!({
         "operation": operation,
         "actionable_bytes": report::actionable_bytes(&findings),
         "plan_danger": danger,
         "plan_digest": digest,
-        "eligible_for_mcp_apply": danger <= MAX_UNATTENDED_DANGER && !has_shred,
+        "eligible_for_mcp_apply": unattended_eligible(danger, &findings),
         "findings": findings,
         "errors": errors,
     }))
@@ -825,7 +843,7 @@ fn tool_free_plan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
         "shortfall_bytes": shortfall,
         "plan_danger": danger,
         "plan_digest": digest,
-        "eligible_for_mcp_apply": danger <= MAX_UNATTENDED_DANGER,
+        "eligible_for_mcp_apply": unattended_eligible(danger, &findings),
         "findings": findings,
         "errors": errors,
     }))
@@ -862,7 +880,18 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
     let (findings, free_plan, scan_errors) = preview_operation(ctx, operation, size)?;
     let fresh_digest = report::plan_digest(operation, &findings);
     let danger = safety::plan_danger(&findings);
-    let has_shred = findings.iter().any(|f| f.action == report::Action::Shred);
+    let trash_only = trash_only(&findings);
+    let eligible = unattended_eligible(danger, &findings);
+    let cli_hint = if operation == "free" {
+        format!(
+            "devtrim free {} --apply --expect-digest {fresh_digest}",
+            size.unwrap_or("<SIZE>")
+        )
+    } else if operation == "purge" {
+        format!("devtrim purge --apply --expect-digest {fresh_digest}")
+    } else {
+        format!("devtrim clean {operation} --apply --expect-digest {fresh_digest}")
+    };
 
     if dry_run {
         return Ok(ToolOutcome::ok(json!({
@@ -872,7 +901,7 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
             "allow_apply_enabled": allow_apply,
             "plan_digest": fresh_digest,
             "plan_danger": danger,
-            "eligible_for_mcp_apply": allow_apply && danger <= MAX_UNATTENDED_DANGER && !has_shred,
+            "eligible_for_mcp_apply": allow_apply && eligible,
             "actionable_bytes": report::actionable_bytes(&findings),
             "findings": findings,
             "errors": scan_errors,
@@ -880,39 +909,38 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
     }
 
     if !allow_apply {
-        let cli_hint = if operation == "free" {
-            format!(
-                "devtrim free {} --apply --expect-digest {fresh_digest}",
-                size.unwrap_or("<SIZE>")
-            )
-        } else if operation == "purge" {
-            format!("devtrim purge --apply --expect-digest {fresh_digest}")
-        } else {
-            format!("devtrim clean {operation} --apply --expect-digest {fresh_digest}")
-        };
         bail!(
             "MCP server is running read-only (start with `devtrim mcp --allow-apply` to authorize host-mediated apply, or ask the user to run `{cli_hint}`)"
         );
     }
 
+    // Before the approval check, so no one is asked to approve a plan this
+    // server will not run.
+    if !eligible {
+        let why = if trash_only {
+            ""
+        } else {
+            " and holds an action that cannot be undone (permanent deletion or a typed command)"
+        };
+        bail!(
+            "MCP apply refused: it only moves items to the Trash, in plans of danger {MAX_UNATTENDED_DANGER}/10 or less. This plan is danger {danger}/10{why}. Ask the user to review it and run `{cli_hint}`"
+        );
+    }
     if !approved {
         bail!(
             "MCP apply refused: set `approved_by_user: true` only after showing the previewed plan to the user and obtaining explicit confirmation"
         );
     }
-    if has_shred || danger > MAX_UNATTENDED_DANGER {
-        bail!(
-            "MCP apply refused: plan danger is {danger}/10 (or includes permanent shred); danger >= 9 and permanent deletion are refused unattended — run interactively in CLI/TUI/Desktop"
-        );
-    }
+    // These two refusals hand back no digest this server would accept: the
+    // caller previews again, and that reply carries the plan to show the user.
     let Some(expected_digest) = supplied_digest else {
         bail!(
-            "MCP apply refused: missing `plan_digest`; preview with `plan` or `free_plan` first (current digest: {fresh_digest})"
+            "MCP apply refused: missing `plan_digest`; preview with `plan` or `free_plan` first and show the user that plan"
         );
     };
     if expected_digest != fresh_digest {
         bail!(
-            "MCP apply refused: plan drifted since preview (supplied {expected_digest}, fresh {fresh_digest}); re-preview and re-confirm"
+            "MCP apply refused: plan drifted since preview (supplied {expected_digest}); preview again and have the user confirm the new plan"
         );
     }
     if !scan_errors.is_empty() {
@@ -984,6 +1012,9 @@ mod tests {
         assert_eq!(dry.payload["applied"], false);
         assert_eq!(dry.payload["dry_run"], true);
         assert!(cache.exists());
+        // A Trash-only plan stays applicable once the server allows apply.
+        let allowed = call_tool(&ctx, true, "apply", &json!({"operation": "agents"})).unwrap();
+        assert_eq!(allowed.payload["eligible_for_mcp_apply"], true);
 
         // 2. Without --allow-apply, live apply is refused even with approved_by_user=true.
         let read_only = call_tool(
