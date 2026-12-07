@@ -20,4 +20,3 @@ Branch `feat/0-21-1` from `4df0e1c` (production 0.21.0). Status of each check is
 - Follow-ups for 0.21.2: a byte-exact confirm row with explicit argument boundaries in the Desktop window; check the folders above the config file; a private Docker scan directory when `TMPDIR` is unset; audit `desktop/Cargo.lock` in CI and Dependabot; an untrusted-names caveat in the MCP server instructions.
 - No test exists for the ownership-ignoring volume refusal or the permission recheck: the first needs a mount, the second a race.
 - Gate results for the frozen tree are in the private release record and summarized in the changelog's Verification entry; this file is not edited after the freeze.
-- Released: `v0.21.1` on `6b223cc`, live checks passed; results are in `tests.json`. The landing page moved to v0.21.1 with a Desktop film in the closeout change.
