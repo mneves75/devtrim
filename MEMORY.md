@@ -1,6 +1,19 @@
 # Project Memory
 
-## Current production state (0.21.0)
+## Current production state (0.21.1)
+
+`0.21.1` is a security patch on 0.21.0 plus a rebuilt Desktop companion interface (incidents D-20 to D-23 in `docs/incidents.md`):
+- **Config:** `~/.config/devtrim.toml` is refused when another account can write it (mode or ACL) or it sits on a volume mounted to ignore ownership. The folders above the file are not checked (follow-up A-1).
+- **MCP:** `devtrim mcp --allow-apply` runs only a plan whose every action is a Trash move; `plan`, `free_plan` and `apply` share one eligibility rule.
+- **Desktop companion:** every drawn name passes the terminal escape; the window refuses a plan it cannot show reliably. A confirm row is not byte-exact (stated in `SECURITY.md`; a byte-exact row is planned for 0.21.2).
+- **Trash:** a Trash move checks the filesystem of every folder from `/` down to the target's folder.
+- **Dependencies:** `serde_json` 1.0.157 in the three lockfiles (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+
+Source `6b223cc27e3afa64f1932679c4f993a9d54ed773` (tree `2c0e60c20cbde6d015d6cbc664626607be1d1511`; PR #145 squash). Main push CI `47836094645` passed on its third attempt; the first two failed on `journal::tests::attempt_guard_keeps_a_pair_in_one_rotation_generation` ("journal rotation skipped: journal.lock is already held"), a test this release does not touch. Immutable `v0.21.1-beta1` (hosted run `47841736096`) and stable `v0.21.1` (hosted run `47858002485`, second attempt after the same test failed once) carry the same ZIP SHA-256 `0ad6207216e7ed31f7a4903456c72f2c6a5467bc98b0dc9bede3825377242fd7` and binary SHA-256 `cacf9108ecbd64bad92d427ca3dd2bfbd0c675886283fe18197f0561dd9cf83d`; both pass `scripts/verify-live.sh`. Homebrew tap `mneves75/homebrew-devtrim` commit `9935ca6` publishes `0.21.1`; `/opt/homebrew/bin/devtrim` reports `devtrim 0.21.1`. Security gate (`.scratch/security-gate/6b223cc…/{staging,production}.json`): **WAIVED SEC-16** by the owner for 0.21.1 only (github.io sends no HSTS), expiring 2026-12-14; independent acceptance passed on the seventh round. The next release needs a new owner decision on SEC-16 or a host that sends HSTS.
+
+Follow-ups for 0.21.2: fix the flaky journal rotation test (find what still holds `journal.lock` after `finish`); byte-exact Desktop confirm row; A-1, NV-D1, N-E1; the "Shred preview" toggle's contrast in light mode; the terminal captures on the landing page still show `devtrim v0.17.0`.
+
+## Previous production state (0.21.0)
 
 `0.21.0` integrates the safety-preserving lessons from `morajabi/poo` and adds the optional native GPU-rendered macOS Desktop & Menu Bar companion (`desktop/`, built on `anomalyco/rune` + `rune-kit` + `rune-mac`, excluded from the root crate's MSRV 1.88 workspace):
 - **Core CLI & Agent capabilities:** `RebuildCost` + `rebuild_hint` metadata, `devtrim free <SIZE>` least-regret goal planner (routing apply through owning categories), `devtrim growth [--since <days>] [--record]` (descriptor-anchored `O_NOFOLLOW` + exclusive `flock` + `0600` `O_EXCL` + atomic `renameat`; refuses incomplete/erroring samples), read-only `devtrim snapshots` (prefix naming hints, ownership unverified), read-only `devtrim suggest [--top N]`, native stdio JSON-RPC 2.0 MCP server (`devtrim mcp [--allow-apply]`, strictly read-only by default, per-request config reload, bounded incremental framing, strict JSON-RPC/MCP object params) + `devtrim skill`, cryptographic SHA-256 `plan_digest` & `--expect-digest <sha256>` (hashing targets, `(dev, ino, gen)`, actions, complete `CommandAuthority` including Buildx nodes, danger, and sizes), read-only Claude Code native version reporting (`Action::Info`, zero deletion authority), and 14 default project roots (+opencode/windsurf/cursor worktrees).
