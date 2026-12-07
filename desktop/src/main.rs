@@ -380,10 +380,36 @@ mod tests {
                 "unix:///tmp/\u{5d0}\u{5d1}/\u{5d2}.sock".into(),
             ],
         };
+        let command_plan = devtrim::engine::FreePlanSnapshot {
+            findings: state.overview.as_ref().unwrap().findings.clone(),
+            ..plan.clone()
+        };
         state.open_confirm_category("caches");
         assert!(
             !state.confirm.is_open(),
             "a command row with right-to-left letters was offered for review"
+        );
+        state.open_confirm_free(&command_plan, "10GiB".into(), false);
+        assert!(
+            !state.confirm.is_open(),
+            "a free plan with a right-to-left command row was offered for review"
+        );
+
+        // The label is drawn too: a Docker builder's name lands there.
+        let mut state = AppState::sample_fixture();
+        state
+            .overview
+            .as_mut()
+            .unwrap()
+            .findings
+            .iter_mut()
+            .find(|finding| finding.category == "caches")
+            .unwrap()
+            .label = "builder \u{627}\u{628}".into();
+        state.open_confirm_category("caches");
+        assert!(
+            !state.confirm.is_open(),
+            "a label with right-to-left letters was offered for review"
         );
     }
 
