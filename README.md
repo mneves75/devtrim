@@ -140,6 +140,12 @@ desktop/scripts/bundle-app.sh desktop/dist
 open desktop/dist/Devtrim.app
 ```
 
+The app icon is a layered Icon Composer document, `desktop/assets/AppIcon.icon`.
+`desktop/scripts/build-icon.sh` (Xcode 26 or later) compiles it into the two
+committed files the bundle carries: `Assets.car`, which macOS 26 and later
+render as Liquid Glass in the default, dark, clear and tinted appearances, and
+`AppIcon.icns`, the flat image earlier systems read.
+
 Global flags are capability-scoped. Read-only/report-only commands reject
 `--apply`, `-y`, `--yolo`, and `--shred` instead of pretending to honor
 them. `scan --shred` is the exception because it explicitly previews

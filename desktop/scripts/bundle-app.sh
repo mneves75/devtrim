@@ -34,6 +34,8 @@ python3 -B - \
   "$out_dir" \
   "$desktop_target_dir/$bin_subdir/devtrim-desktop" \
   "$target_dir/$bin_subdir/devtrim" \
+  "$desktop_dir/assets/compiled/Assets.car" \
+  "$desktop_dir/assets/compiled/AppIcon.icns" \
   "$version" <<'PY'
 import ctypes
 import errno
@@ -43,7 +45,7 @@ import stat
 import struct
 import sys
 
-out_dir, desktop_bin, cli_bin, version = sys.argv[1:5]
+out_dir, desktop_bin, cli_bin, icon_car, icon_icns, version = sys.argv[1:7]
 abs_out = os.path.abspath(out_dir)
 if not abs_out.startswith("/"):
     sys.exit(f"output path must be absolute: {abs_out}")
@@ -169,24 +171,33 @@ try:
         try:
             os.mkdir("MacOS", 0o755, dir_fd=contents_fd)
             os.mkdir("Resources", 0o755, dir_fd=contents_fd)
-            macos_fd = os.open("MacOS", dir_flags, dir_fd=contents_fd)
-            try:
-                for src, dst_name in ((desktop_bin, "devtrim-desktop"), (cli_bin, "devtrim")):
-                    with open(src, "rb") as src_f:
-                        data = src_f.read()
-                    out_fd = os.open(
-                        dst_name,
-                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                        0o755,
-                        dir_fd=macos_fd,
-                    )
-                    try:
-                        os.write(out_fd, data)
-                        os.fsync(out_fd)
-                    finally:
-                        os.close(out_fd)
-            finally:
-                os.close(macos_fd)
+            # The binaries, then the icon: Assets.car is the layered icon macOS 26
+            # and later render, AppIcon.icns the flat one earlier systems read
+            # (scripts/build-icon.sh compiles both from assets/AppIcon.icon).
+            for folder, mode, files in (
+                ("MacOS", 0o755, ((desktop_bin, "devtrim-desktop"), (cli_bin, "devtrim"))),
+                ("Resources", 0o644, ((icon_car, "Assets.car"), (icon_icns, "AppIcon.icns"))),
+            ):
+                folder_fd = os.open(folder, dir_flags, dir_fd=contents_fd)
+                try:
+                    for src, dst_name in files:
+                        with open(src, "rb") as src_f:
+                            data = memoryview(src_f.read())
+                        out_fd = os.open(
+                            dst_name,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                            mode,
+                            dir_fd=folder_fd,
+                        )
+                        try:
+                            # os.write may write less than it was given.
+                            while data:
+                                data = data[os.write(out_fd, data):]
+                            os.fsync(out_fd)
+                        finally:
+                            os.close(out_fd)
+                finally:
+                    os.close(folder_fd)
 
             plist = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -196,6 +207,10 @@ try:
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>devtrim-desktop</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIconName</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.mneves75.devtrim</string>
   <key>CFBundleInfoDictionaryVersion</key>
