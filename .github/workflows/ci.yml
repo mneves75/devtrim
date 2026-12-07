@@ -40,7 +40,8 @@ jobs:
       - name: Install pinned npm
         run: |
           npm install --global npm@11.17.0 --ignore-scripts
-          npm --version | grep -Fqx '11.17.0'
+          npm_version="$(npm --version)"
+          grep -Fqx '11.17.0' <<<"$npm_version"
 
       - name: Install checksum-verified ast-grep and cargo-audit
         shell: bash
@@ -70,8 +71,10 @@ jobs:
           tar -xzf "$tool_root/cargo-audit-x86_64-unknown-linux-gnu-v0.22.2.tgz" -C "$tool_root"
           cp "$tool_root/cargo-audit-x86_64-unknown-linux-gnu-v0.22.2/cargo-audit" "$tool_bin/cargo-audit"
           chmod +x "$tool_bin/ast-grep" "$tool_bin/cargo-audit"
-          "$tool_bin/ast-grep" --version | grep -Fqx 'ast-grep 0.45.0'
-          "$tool_bin/cargo-audit" --version | grep -Fqx 'cargo-audit 0.22.2'
+          ast_grep_version="$("$tool_bin/ast-grep" --version)"
+          grep -Fqx 'ast-grep 0.45.0' <<<"$ast_grep_version"
+          cargo_audit_version="$("$tool_bin/cargo-audit" --version)"
+          grep -Fqx 'cargo-audit 0.22.2' <<<"$cargo_audit_version"
           echo "$tool_bin" >> "$GITHUB_PATH"
 
       - name: Format
@@ -98,7 +101,8 @@ jobs:
       - name: Video lint and dependency audit
         working-directory: video
         run: |
-          npm config get strict-allow-scripts | grep -Fqx 'true'
+          strict_allow_scripts="$(npm config get strict-allow-scripts)"
+          grep -Fqx 'true' <<<"$strict_allow_scripts"
           npm ci --strict-allow-scripts
           python3 -B ../scripts/video-audit.py
           npm run lint
@@ -174,7 +178,8 @@ jobs:
           tar -xzf "$tool_root/shellcheck-v0.11.0.darwin.aarch64.tar.gz" -C "$tool_root"
           cp "$tool_root/shellcheck-v0.11.0/shellcheck" "$tool_bin/shellcheck"
           chmod +x "$tool_bin/shellcheck"
-          "$tool_bin/shellcheck" --version | grep -Fq 'version: 0.11.0'
+          shellcheck_version="$("$tool_bin/shellcheck" --version)"
+          grep -Fq 'version: 0.11.0' <<<"$shellcheck_version"
           echo "$tool_bin" >> "$GITHUB_PATH"
 
       - name: Install checksum-verified secret scanners
@@ -206,8 +211,10 @@ jobs:
           tar -xzf "$tool_root/gitleaks_8.30.1_darwin_arm64.tar.gz" -C "$tool_bin" gitleaks
           tar -xzf "$tool_root/trufflehog_3.97.1_darwin_arm64.tar.gz" -C "$tool_bin" trufflehog
           chmod +x "$tool_bin/gitleaks" "$tool_bin/trufflehog"
-          "$tool_bin/gitleaks" version | grep -Fqx '8.30.1'
-          "$tool_bin/trufflehog" --version | grep -Fq 'trufflehog 3.97.1'
+          gitleaks_version="$("$tool_bin/gitleaks" version)"
+          grep -Fqx '8.30.1' <<<"$gitleaks_version"
+          trufflehog_version="$("$tool_bin/trufflehog" --version)"
+          grep -Fq 'trufflehog 3.97.1' <<<"$trufflehog_version"
           scripts/tests/gitleaks-positive-control.sh "$tool_bin/gitleaks"
           echo "$tool_bin" >> "$GITHUB_PATH"
 
@@ -259,7 +266,8 @@ jobs:
       - name: Locked arm64 release build
         run: |
           cargo build --release --locked --target aarch64-apple-darwin
-          file target/aarch64-apple-darwin/release/devtrim | grep -q 'arm64'
+          binary_type="$(file target/aarch64-apple-darwin/release/devtrim)"
+          grep -q 'arm64' <<<"$binary_type"
           target/aarch64-apple-darwin/release/devtrim --version
 
   # The planted-violation table, split four ways so its mutant builds run side by side:

@@ -143,7 +143,8 @@ jobs:
       - name: Install pinned npm
         run: |
           npm install --global npm@11.17.0 --ignore-scripts
-          npm --version | grep -Fqx '11.17.0'
+          npm_version="$(npm --version)"
+          grep -Fqx '11.17.0' <<<"$npm_version"
 
       - name: Install checksum-verified release tools
         shell: bash
@@ -202,8 +203,10 @@ jobs:
           "$tool_bin/gitleaks" version
           "$tool_bin/trufflehog" --version
           "$tool_bin/shellcheck" --version
-          "$tool_bin/ast-grep" --version | grep -Fqx 'ast-grep 0.45.0'
-          "$tool_bin/cargo-audit" --version | grep -Fqx 'cargo-audit 0.22.2'
+          ast_grep_version="$("$tool_bin/ast-grep" --version)"
+          grep -Fqx 'ast-grep 0.45.0' <<<"$ast_grep_version"
+          cargo_audit_version="$("$tool_bin/cargo-audit" --version)"
+          grep -Fqx 'cargo-audit 0.22.2' <<<"$cargo_audit_version"
           scripts/tests/gitleaks-positive-control.sh "$tool_bin/gitleaks"
           echo "$tool_bin" >> "$GITHUB_PATH"
 
@@ -259,7 +262,8 @@ jobs:
       - name: Video install, audit, lint, format, and build
         working-directory: video
         run: |
-          npm config get strict-allow-scripts | grep -Fqx 'true'
+          strict_allow_scripts="$(npm config get strict-allow-scripts)"
+          grep -Fqx 'true' <<<"$strict_allow_scripts"
           npm ci --strict-allow-scripts
           python3 -B ../scripts/video-audit.py
           npm run lint
@@ -375,8 +379,10 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --target aarch64-apple-darwin
           binary="target/aarch64-apple-darwin/release/devtrim"
-          file "$binary" | grep -q 'arm64'
-          "$binary" --version | grep -Fqx "devtrim ${{ needs.validate.outputs.base }}"
+          binary_type="$(file "$binary")"
+          grep -q 'arm64' <<<"$binary_type"
+          binary_version="$("$binary" --version)"
+          grep -Fqx "devtrim ${{ needs.validate.outputs.base }}" <<<"$binary_version"
           codesign --force --sign - "$binary"
           codesign --verify --strict "$binary"
           codesign --display --verbose=2 "$binary" 2>&1 | grep -E 'Signature|Identifier'
