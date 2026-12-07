@@ -1170,8 +1170,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "f3cdf1c20",
-  "text": "Install v0.20.1.",
+  "id": "f4c293138",
+  "text": "Install v0.21.0.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1230,8 +1230,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "f2d21fb47",
-  "text": "devtrim v0.20.1",
+  "id": "fe74f7824",
+  "text": "devtrim v0.21.0",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -2712,11 +2712,6 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
- },
- {
-  "id": "fe74f7824",
-  "text": "devtrim v0.21.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
