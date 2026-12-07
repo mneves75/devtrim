@@ -731,12 +731,20 @@ with `--apply --expect-digest <sha256> --json`.
   `desktop/escape-text`); it matches the text constructors by their spelling, so it cannot see one
   reached under another name or a component handed a raw string, which only
   the Desktop crate's own test catches.
-  The escape keeps printable letters, so two limits remain. Right-to-left
-  letters reorder across `/` and spaces: the window refuses to review a plan
-  whose row (path, label or typed command line) holds one, or whose target
-  name is not valid UTF-8, and points to the CLI. Look-alike letters and
-  slash-like symbols in a name are drawn as they are; the name's author
-  controls only what lies under that name, and the digest binds the real target.
+  The escape keeps printable characters, so a row is not a byte-exact
+  rendering of its target, in the window or in the CLI's human output. A
+  printable name is drawn as written: a trailing or doubled space, an
+  invisible letter, a look-alike letter or a slash-like symbol can make a row
+  read as another name. Whoever chose the name controls only what lies under
+  it, and the digest binds the real target, so a misread row cannot add or
+  change a target. The exact form of a target is the quoted string in
+  `--json` output. Two cases are refused in the window instead of drawn: a
+  target whose name is not valid UTF-8, and a row (path, label or typed
+  command line) holding a right-to-left letter, which reorders across `/` and
+  spaces. The refusal is by block, not by context, so a home folder or scan
+  root named in Hebrew or Arabic gets every review in the window refused and
+  has to use the CLI. A byte-exact row with explicit argument boundaries,
+  replacing these refusals, is planned for 0.21.2.
 - **The CLI it starts is trusted by ownership, not by code identity.**
   `engine::verify_trusted_executable` requires the sibling `devtrim` to be a
   real file owned by the user or root, on volumes that enforce ownership, with
