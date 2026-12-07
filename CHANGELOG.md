@@ -4,6 +4,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+### Documentation
+- Landing page (`index.html`) lists the 0.21.0 commands it omitted: `suggest`, `growth`, `snapshots` and `free <SIZE>` join the commands table, a "For coding agents" group covers `mcp` and `skill`, and the install section gains a build-from-source card for the Desktop companion. No binary change.
+
 ## [0.21.0] - 2026-12-06
 
 ### Added
