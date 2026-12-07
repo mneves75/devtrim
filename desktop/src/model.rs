@@ -289,6 +289,14 @@ impl AppState {
             self.status_banner = Some(format!("Nothing actionable to clean in '{category}'."));
             return;
         }
+        if overview
+            .findings
+            .iter()
+            .any(|f| f.category == category && f.is_actionable && !f.path_exact)
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
+            return;
+        }
         let targets: Vec<ConfirmTarget> = overview
             .findings
             .iter()
@@ -331,6 +339,14 @@ impl AppState {
         }
         if plan.findings.is_empty() {
             self.status_banner = Some("No actionable items match this free plan.".into());
+            return;
+        }
+        if plan
+            .findings
+            .iter()
+            .any(|f| f.is_actionable && !f.path_exact)
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
             return;
         }
         let targets: Vec<ConfirmTarget> = plan
@@ -466,6 +482,7 @@ impl AppState {
                 action: Action::Trash,
                 project: Some("/Users/dev/Projects/analytics".into()),
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "artifacts".into(),
@@ -480,6 +497,7 @@ impl AppState {
                 action: Action::Trash,
                 project: Some("/Users/dev/Projects/atlas".into()),
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "artifacts".into(),
@@ -494,6 +512,7 @@ impl AppState {
                 action: Action::Trash,
                 project: Some("/Users/dev/Projects/landing".into()),
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "caches".into(),
@@ -508,6 +527,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "caches".into(),
@@ -522,6 +542,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "node-modules".into(),
@@ -536,6 +557,7 @@ impl AppState {
                 action: Action::Trash,
                 project: Some("/Users/dev/Projects/landing".into()),
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "agents".into(),
@@ -550,6 +572,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "agents".into(),
@@ -564,6 +587,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "agents".into(),
@@ -578,6 +602,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
         ];
 
@@ -733,6 +758,10 @@ impl AppState {
         }
     }
 }
+
+/// The dialog is the apply's only consent and the digest binds the real bytes,
+/// so a target this window cannot show exactly is never offered for review.
+const INEXACT_PATH: &str = "A target's name is not valid UTF-8, so this window cannot show it exactly. Review this plan with the devtrim CLI.";
 
 fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
     match &finding.action {

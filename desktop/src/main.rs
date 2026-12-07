@@ -316,6 +316,54 @@ mod tests {
 
     /// A review opened while an apply runs would replace the Applying state:
     /// the tray could quit mid-apply and a second apply could queue behind it.
+    /// A name that is not valid UTF-8 reaches this window with bytes replaced,
+    /// so two targets can read alike while the digest binds the real one.
+    #[test]
+    fn a_plan_holding_a_target_it_cannot_show_exactly_is_not_reviewed() {
+        let mut state = AppState::sample_fixture();
+        state.open_confirm_category("caches");
+        assert!(
+            state.confirm.is_open(),
+            "positive control: an exact plan opens"
+        );
+
+        let mut state = AppState::sample_fixture();
+        let overview = state.overview.as_mut().unwrap();
+        let cache = overview
+            .findings
+            .iter_mut()
+            .find(|finding| finding.category == "caches")
+            .unwrap();
+        cache.path_exact = false;
+        let plan = devtrim::engine::FreePlanSnapshot {
+            target_bytes: 1,
+            selected_bytes: 1,
+            total_available_bytes: 1,
+            shortfall_bytes: 0,
+            plan_danger: 2,
+            plan_digest: "b".repeat(64),
+            findings: overview.findings.clone(),
+            errors: Vec::new(),
+        };
+        state.open_confirm_category("caches");
+        assert!(
+            !state.confirm.is_open(),
+            "a category review opened over an inexact path"
+        );
+        state.open_confirm_free(&plan, "10GiB".into(), false);
+        assert!(
+            !state.confirm.is_open(),
+            "a free plan opened over an inexact path"
+        );
+        assert!(
+            state
+                .status_banner
+                .as_deref()
+                .is_some_and(|banner| banner.contains("devtrim CLI")),
+            "the refusal must say where to review the plan"
+        );
+    }
+
     #[test]
     fn nothing_opens_over_an_apply_or_another_dialog() {
         let applying = || ConfirmPhase::Applying {

@@ -48,6 +48,9 @@ pub struct FindingItem {
     pub action: Action,
     pub project: Option<String>,
     pub is_actionable: bool,
+    /// False when the target's name is not valid UTF-8: `path` then stands for
+    /// more than one possible target, and no screen can show which.
+    pub path_exact: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -158,6 +161,9 @@ fn to_finding_item(category: &str, finding: &report::Finding) -> FindingItem {
         rebuild_hint: finding.rebuild_hint.clone(),
         action: finding.action.clone(),
         project: finding.project.clone(),
+        path_exact: finding
+            .target()
+            .is_none_or(|target| target.to_str().is_some()),
         is_actionable: finding.action.is_actionable(),
     }
 }

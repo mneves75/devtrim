@@ -695,7 +695,7 @@ pipe is the caller.
 - **The digest binds the plan, not the person.** A live apply must carry the
   SHA-256 digest of the fresh plan and is refused when the plan drifted
   (planted case `mcp/digest-drift`). A refusal for a missing or stale digest
-  returns no digest, so the caller has to preview again.
+  returns no fresh digest, so the caller has to preview again.
 - **Tool results carry scanned names.** Paths and labels reach the calling
   model as JSON strings. A file or folder named to read like an instruction is
   untrusted text in that model's context; devtrim cannot prevent a model from
