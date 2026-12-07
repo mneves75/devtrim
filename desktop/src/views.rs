@@ -825,6 +825,8 @@ fn build_inspector(
                         "Protected",
                         if explain.builtin_protected {
                             "Yes, built-in protection"
+                        } else if explain.config_protected.is_some() {
+                            "Yes, by your config"
                         } else {
                             "No"
                         },
