@@ -2,6 +2,11 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Changed
+- **Landing page:** links v0.21.1 and shows a second, silent film of the Desktop companion with a written transcript.
+
 ## [0.21.1] - 2026-12-07
 
 ### Security

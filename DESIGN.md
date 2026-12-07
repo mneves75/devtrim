@@ -86,6 +86,11 @@ built binary before the frame is regenerated.
      (waiting for `"1 of 4"`) in permanent mode inside a disposable demo home,
      keeping anything out of the developer's Trash while showing live progress.
 3. **Demo video**, secondary, with its transcript; no autoplay.
+   **Desktop film** (`#desktop`) follows it in the same card: a silent 30.5 s
+   slideshow of eight `devtrim-desktop --scene` snapshots (fixture data, debug
+   build, disposable home), `media/desktop.mp4` with `media/desktop-poster.webp`,
+   and a transcript that states each number the frames show. It has no sound,
+   so it carries no captions track.
 4. **Find where the space went** (`#analyze`, slot `tui:analyze`): the
    `analyze` screen beside two sentences and the four verdicts as a `<dl>`
    (OFFERED, HOLDS, IN OFFER, PROTECTED, NOT OFFERED), set in ink, not danger colours,

@@ -87,6 +87,63 @@
       "commit": "6af44d9",
       "result": "incomplete",
       "note": "validation budget exhausted: 53 units, 29 covered, 5 candidate, 19 deferred; all five leads fixed or disclosed; the release gate's audit covers the deferred units"
+    },
+    {
+      "id": "hosted-ci-main",
+      "what": "CI on main push, run 47836094645",
+      "commit": "6b223cc",
+      "result": "pass",
+      "note": "attempt 3; attempts 1 and 2 failed on journal::tests::attempt_guard_keeps_a_pair_in_one_rotation_generation"
+    },
+    {
+      "id": "hosted-release-beta",
+      "what": "Release workflow for v0.21.1-beta1, run 47841736096",
+      "commit": "6b223cc",
+      "result": "pass",
+      "note": "deterministic gates, five fuzz targets, publish"
+    },
+    {
+      "id": "hosted-release-production",
+      "what": "Release workflow for v0.21.1, run 47858002485",
+      "commit": "6b223cc",
+      "result": "pass",
+      "note": "attempt 2; attempt 1 failed on the same journal test"
+    },
+    {
+      "id": "verify-live",
+      "what": "scripts/verify-live.sh 0.21.1",
+      "commit": "6b223cc",
+      "result": "pass",
+      "note": "site equals main; release immutable, attested, checksum and provenance match"
+    },
+    {
+      "id": "homebrew",
+      "what": "scripts/update-homebrew.sh 0.21.1",
+      "commit": "6b223cc",
+      "result": "pass",
+      "note": "tap 9935ca6; /opt/homebrew/bin/devtrim reports 0.21.1"
+    },
+    {
+      "id": "journal-rotation-flake",
+      "what": "journal::tests::attempt_guard_keeps_a_pair_in_one_rotation_generation on hosted runners",
+      "commit": "6b223cc",
+      "result": "flaky",
+      "note": "failed three hosted runs of this commit and passed three; passes locally; follow-up for 0.21.2"
+    },
+    {
+      "id": "site-render",
+      "what": "index.html in Chrome at desktop width and at 390 px",
+      "commit": "site/0-21-1-closeout",
+      "result": "pass",
+      "note": "looked at by eye; no overflow"
+    },
+    {
+      "id": "site-pageload",
+      "what": "node scripts/perf/pageload.mjs ... 30 50 index.html MANUAL.html",
+      "commit": "site/0-21-1-closeout",
+      "result": "not verified",
+      "note": "over budget on this tree and on main alike while the host was at load average 43"
     }
-  ]
+  ],
+  "release_commit": "6b223cc"
 }

@@ -530,6 +530,61 @@
   "link": "https://mneves75.github.io/devtrim/#demo-transcript"
  },
  {
+  "id": "fe186f1d9",
+  "text": "The same plan in a native window.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-h"
+ },
+ {
+  "id": "f3b6b8148",
+  "text": "The Desktop companion is optional and built from source. It reads through the same engine and applies only by running devtrim --apply --expect-digest. The film is silent and shows demo data.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-h"
+ },
+ {
+  "id": "fca370154",
+  "text": "Overview: 87.5 GB available of 931.3 GB, 24.3 GB reclaimable across 4 categories, split by what each item costs to get back.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "f69039455",
+  "text": "Categories: every finding with its danger, size and path; the inspector shows the action, the evidence and the rebuild command.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "fd3ba2e49",
+  "text": "Disk Explorer: read-only folder sizes under the home folder.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "f6fc01e7a",
+  "text": "Growth & Runway: free space over a 7-day window and the change per category.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "fd9c65349",
+  "text": "Reviewing the caches plan lists 2 exact targets (8.8 GB) that move to the Trash, with the data-loss notice and the plan digest.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "f8f1a48a7",
+  "text": "With Shred preview on, the artifacts plan is danger 9: it lists 3 targets (10.8 GB) for permanent deletion and stays locked until the size is typed.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "f21bbde38",
+  "text": "History: the apply journal.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "fff2a92a5",
+  "text": "The overview again in light mode.",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
+  "id": "f1d7b36bc",
+  "text": "Download the Desktop film",
+  "link": "https://mneves75.github.io/devtrim/#desktop-transcript"
+ },
+ {
   "id": "f1af2e79d",
   "text": "Find where the space went.",
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
@@ -1005,8 +1060,8 @@
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
-  "id": "f5c3c28ce",
-  "text": "A stdio MCP server with 12 tools, read-only unless you start it with --allow-apply. An apply then also needs the caller's approved_by_user flag and the previewed plan's SHA-256 digest, and is refused at danger 9 or above.",
+  "id": "f4d51c1ed",
+  "text": "A stdio MCP server with 12 tools, read-only unless you start it with --allow-apply. An apply then also needs the caller's approved_by_user flag and the previewed plan's SHA-256 digest, and runs only a plan of danger 8 or less whose every item moves to the Trash; permanent deletion and Docker or simulator commands need the CLI.",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
@@ -1245,8 +1300,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "f4c293138",
-  "text": "Install v0.21.0.",
+  "id": "f0867332d",
+  "text": "Install v0.21.1.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1325,8 +1380,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "fe74f7824",
-  "text": "devtrim v0.21.0",
+  "id": "ffc044c19",
+  "text": "devtrim v0.21.1",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -2812,11 +2867,6 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
- },
- {
-  "id": "ffc044c19",
-  "text": "devtrim v0.21.1",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
