@@ -15,4 +15,8 @@ Branch `feat/0-21-1` from `4df0e1c` (production 0.21.0). Status of each check is
 - Planted table: 302 cases (305 runs). New: `mcp/trash-only`, `desktop/escape-shown`, `desktop/escape-text`; the runner copies `desktop/src` so the root crate's guard can be mutated.
 - Version 0.21.1 in `Cargo.toml`, the three lockfiles, the Desktop manifest, README, the manual and `llms.txt`; the landing page stays on 0.21.0 until the release is live.
 - The fuzz crate cannot be checked from a worktree nested inside another checkout (cargo finds the outer workspace), so the fuzz lock check and the five fuzz runs go with the release gate in a checkout of their own.
-- Next action: reviewer and autoreview on the branch, then the full gate and the security gate on the frozen tree, then the pull request.
+- Reviews: a fresh reviewer, three autoreview rounds and two independent acceptance rounds. Fixed from them: Vitals text drawn raw, one eligibility value for every MCP preview, the config permission recheck and the ownership-ignoring volume refusal, the inspector's "Protected" row, whole paths in the confirm dialog, and no review in the window for a target whose name is not valid UTF-8 or holds right-to-left letters.
+- Declined, with reasons: chart labels stay "GB" over a 2^30 divisor because the CLI prints the same convention (`src/report.rs`); the digest in an ineligible-plan refusal is the plan's own and MCP will not accept it.
+- Follow-ups for 0.21.2: check the folders above the config file; a private Docker scan directory when `TMPDIR` is unset; audit `desktop/Cargo.lock` in CI and Dependabot; an untrusted-names caveat in the MCP server instructions.
+- No test exists for the ownership-ignoring volume refusal or the permission recheck: the first needs a mount, the second a race.
+- Gate results for the frozen tree are in the private release record and summarized in the changelog's Verification entry; this file is not edited after the freeze.

@@ -3827,13 +3827,16 @@ mod tests {
             | rustix::fs::OFlags::NOFOLLOW
             | rustix::fs::OFlags::CLOEXEC;
         let uid = rustix::process::getuid().as_raw();
-        let item = Path::new("/dev/nested/item");
-        let dev_fd = rustix::fs::open(dev, flags, rustix::fs::Mode::empty()).unwrap();
-        let refused = validate_trash_ancestor_fd(&dev_fd, dev, false, item, uid)
+        let item = Path::new("/dev/fd/item");
+        // A folder between the root and the target's own: the walk must stop
+        // at /dev, before it reaches /dev/fd.
+        let fd_dir = Path::new("/dev/fd");
+        let fd_id = FileIdentity::from_std_metadata(&std::fs::symlink_metadata(fd_dir).unwrap());
+        let refused = refuse_shared_trash_ancestors(fd_dir, fd_id, item)
             .expect_err("a devfs folder further up must refuse the Trash move too");
         assert!(
             format!("{refused:#}").contains("/dev is on a non-APFS/HFS filesystem"),
-            "the refusal must name the foreign ancestor: {refused:#}"
+            "the refusal must name the first foreign ancestor: {refused:#}"
         );
 
         let root = rustix::fs::open("/", flags, rustix::fs::Mode::empty()).unwrap();

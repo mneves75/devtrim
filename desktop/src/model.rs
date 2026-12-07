@@ -273,7 +273,7 @@ impl AppState {
         if overview.shred != effective_shred && self.worker.is_some() {
             // The overview follows the Shred preview switch, so for a category with no
             // permanent mode no matching preview will ever arrive while the switch is on.
-            self.status_banner = Some(if supports_shred {
+            self.status_banner = Some(if supports_shred || !self.shred_preview {
                 "Waiting for fresh preview matching the selected Trash/Shred mode…".into()
             } else {
                 format!(
@@ -761,7 +761,7 @@ impl AppState {
 
 /// The dialog is the apply's only consent and the digest binds the real bytes,
 /// so a target this window cannot show exactly is never offered for review.
-const INEXACT_PATH: &str = "A target's name is not valid UTF-8, so this window cannot show it exactly. Review this plan with the devtrim CLI.";
+const INEXACT_PATH: &str = "A target's name is not valid UTF-8 or holds right-to-left letters, so this window cannot show it exactly. Review this plan with the devtrim CLI.";
 
 fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
     match &finding.action {

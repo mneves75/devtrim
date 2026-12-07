@@ -2510,8 +2510,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
-  "id": "f5cf53944",
-  "text": "The file must be a regular file owned by you or by root, and only its owner may be able to change it: a config its group or others can write, or one an extended ACL grants access to, is refused with the command that fixes it (chmod go-w ~/.config/devtrim.toml; for an ACL, ls -le lists the entries and chmod -a# <index> ~/.config/devtrim.toml removes the granting one, leaving any deny entry in place).",
+  "id": "fac4f6cea",
+  "text": "The file must be a regular file owned by you or by root, and only its owner may be able to change it: a config its group or others can write, or one an extended ACL grants access to, is refused; check its contents, then fix it (chmod go-w ~/.config/devtrim.toml; for an ACL, ls -le lists the entries and chmod -a# <index> ~/.config/devtrim.toml removes the granting one, leaving any deny entry in place). A config on a volume mounted to ignore ownership is refused too.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {

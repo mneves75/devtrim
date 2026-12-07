@@ -727,8 +727,9 @@ with `--apply --expect-digest <sha256> --json`.
   dialog. The root crate's `desktop_views_draw_text_only_through_the_escape`
   reads the views' source, so the hosted test gate fails if a text element
   bypasses the escape (planted cases `desktop/escape-shown` and
-  `desktop/escape-text`); it cannot see a component handed a raw string, which
-  only the Desktop crate's own test catches.
+  `desktop/escape-text`); it matches the text constructors by their spelling, so it cannot see one
+  reached under another name or a component handed a raw string, which only
+  the Desktop crate's own test catches.
 - **The CLI it starts is trusted by ownership, not by code identity.**
   `engine::verify_trusted_executable` requires the sibling `devtrim` to be a
   real file owned by the user or root, on volumes that enforce ownership, with

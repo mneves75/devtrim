@@ -78,7 +78,8 @@
       "id": "release-gate",
       "what": "verify.sh offline, MSRV, five nightly fuzz targets, fresh cargo audit for both lockfiles, TruffleHog, video gate",
       "commit": "frozen tree",
-      "result": "pending"
+      "result": "pending",
+      "note": "runs after the freeze, so this file cannot hold its result; the release is cut only if every item passes, and the private release record holds the output"
     },
     {
       "id": "security-audit",

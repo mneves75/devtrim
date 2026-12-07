@@ -692,10 +692,11 @@ codex_homes = ["~/.codex-berlin"] # more Codex homes, judged by `agents` like ~/
 
 The file must be a regular file owned by you or by root, and only its owner may
 be able to change it: a config its group or others can write, or one an
-extended ACL grants access to, is refused with the command that fixes it
+extended ACL grants access to, is refused; check its contents, then fix it
 (`chmod go-w ~/.config/devtrim.toml`; for an ACL, `ls -le` lists the entries and
 `chmod -a# <index> ~/.config/devtrim.toml` removes the granting one, leaving
-any deny entry in place).
+any deny entry in place). A config on a volume mounted to ignore ownership is
+refused too.
 
 `codex_homes` names additional Codex homes, folders Codex uses as its
 `CODEX_HOME`, for example one per account. `clean agents` applies every Codex
