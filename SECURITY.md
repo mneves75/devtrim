@@ -731,9 +731,10 @@ with `--apply --expect-digest <sha256> --json`.
   `desktop/escape-text`); it matches the text constructors by their spelling, so it cannot see one
   reached under another name or a component handed a raw string, which only
   the Desktop crate's own test catches.
-  The escape keeps printable characters, so a row is not a byte-exact
-  rendering of its target, in the window or in the CLI's human output. A
-  printable name is drawn as written: a trailing or doubled space, an
+  The escape leaves most printable characters literal and draws a backslash
+  doubled, so a row is not a byte-exact rendering of its target, in the
+  window or in the CLI's human output. Literal characters can still make a
+  row ambiguous: a trailing or doubled space, an
   invisible letter, a look-alike letter or a slash-like symbol can make a row
   read as another name. Whoever chose the name controls only what lies under
   it, and the digest binds the real target, so a misread row cannot add or
