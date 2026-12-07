@@ -360,7 +360,7 @@ fn build_active_page(state: &AppState, kit: &Kit, wide: bool) -> El {
             Callout::danger()
                 .title("Permanent deletion preview active (--shred)")
                 .description(
-                    "Filesystem targets will be permanently erased rather than moved to macOS Trash. A plan reviewed from this window is raised to danger 9 and needs its size typed. The menu bar's Free plan is always a Trash plan; each review states its own mode.",
+                    "Filesystem targets will be permanently erased rather than moved to macOS Trash. A plan reviewed from this window is raised to danger 9 and needs its size typed. The menu bar's Free plan never uses Shred, but its Docker and simulator items are permanent.",
                 )
                 .build(kit),
         );
@@ -500,7 +500,7 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
                         .build(kit),
                 )
                 .child(
-                    Button::new("Preview: Free 10 GB")
+                    Button::new("Preview: Free 10 GiB")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
                             if let Some(worker) = &s.worker {
@@ -1269,7 +1269,7 @@ fn build_vitals(state: &AppState, kit: &Kit, mut page: El) -> El {
         page = page.child(
             Callout::warning()
                 .title("Unavailable metrics")
-                .description(vitals.unavailable.join(" · "))
+                .description(shown(&vitals.unavailable.join(" · ")))
                 .build(kit),
         );
     }
@@ -1464,10 +1464,13 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                                         .truncate(),
                                 )
                                 .child(
+                                    // The whole path: the digest binds it, so the
+                                    // person approving has to be able to read it.
                                     text(item.detail.clone())
+                                        .key(format!("confirm-target-path-{idx}"))
                                         .font(small_mono(kit))
                                         .color(kit.c.text_muted)
-                                        .truncate_middle(),
+                                        .wrap_anywhere(),
                                 ),
                         )
                         .child(size_cell(kit, item.size_bytes, 72.0)),

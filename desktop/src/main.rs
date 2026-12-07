@@ -423,6 +423,13 @@ mod tests {
             offers: Vec::new(),
             errors: vec![HOSTILE.into()],
         });
+        // Tool output and probe errors reach this list unescaped.
+        let mut vitals = devtrim::engine::load_status();
+        vitals
+            .unavailable
+            .push(format!("disk: unexpected df row: {HOSTILE}"));
+        state.vitals = Some(vitals);
+        state.loading_vitals = false;
         state
     }
 
@@ -478,9 +485,16 @@ mod tests {
             state.open_confirm_category("caches");
         });
         rt.frame(1.0 / 60.0);
+        // Only the dialog's own target rows: the page behind it lists the same name.
         let reviewed: Vec<String> = rt
             .elements()
             .into_iter()
+            .filter(|element| {
+                element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("confirm-target-path-"))
+            })
             .filter_map(|element| element.text)
             .collect();
         raw.extend(drawn_raw(&rt, "review dialog"));
@@ -513,7 +527,7 @@ mod tests {
             reviewed
                 .iter()
                 .any(|text| text.contains("\\u{202e}gpj.exe\\nsecond row\\u{1b}[2J")),
-            "positive control: the hostile name must reach the review dialog, escaped: {reviewed:?}"
+            "positive control: the hostile name must reach a target row of the review dialog, escaped: {reviewed:?}"
         );
     }
 

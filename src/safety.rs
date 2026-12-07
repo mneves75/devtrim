@@ -643,7 +643,25 @@ fn load_config(path: &Path) -> Result<FileCfg> {
         .with_context(|| format!("cannot inspect ACLs of config: {}", path.display()))?
     {
         bail!(
-            "refusing config: an extended ACL grants access to another account (list it with ls -le, remove it with chmod -N): {}",
+            "refusing config: an extended ACL grants access to another account (list entries with ls -le, remove the granting one with chmod -a# <index>): {}",
+            path.display()
+        );
+    }
+    // The mode and the ACL were read by two calls. An account the ACL lets
+    // change permissions could swap one grant for the other between them, so
+    // both must describe one permission state: any such change moves ctime.
+    let recheck = rustix::fs::fstat(&descriptor)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot inspect config: {}", path.display()))?;
+    if (
+        recheck.st_mode,
+        recheck.st_uid,
+        recheck.st_ctime,
+        recheck.st_ctime_nsec,
+    ) != (stat.st_mode, stat.st_uid, stat.st_ctime, stat.st_ctime_nsec)
+    {
+        bail!(
+            "refusing config whose permissions changed while they were checked: {}",
             path.display()
         );
     }

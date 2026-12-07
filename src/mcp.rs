@@ -494,8 +494,8 @@ fn call_tool(
         "scan" => Ok(ToolOutcome::ok(tool_scan(ctx, args)?)),
         "list_findings" => Ok(ToolOutcome::ok(tool_list_findings(ctx, args)?)),
         "explain_path" => Ok(ToolOutcome::ok(tool_explain_path(ctx, args)?)),
-        "plan" => Ok(ToolOutcome::ok(tool_plan(ctx, args)?)),
-        "free_plan" => Ok(ToolOutcome::ok(tool_free_plan(ctx, args)?)),
+        "plan" => Ok(ToolOutcome::ok(tool_plan(ctx, allow_apply, args)?)),
+        "free_plan" => Ok(ToolOutcome::ok(tool_free_plan(ctx, allow_apply, args)?)),
         "growth" => {
             let since_days = args
                 .get("since_days")
@@ -804,7 +804,18 @@ fn unattended_eligible(danger: u8, findings: &[report::Finding]) -> bool {
     danger <= MAX_UNATTENDED_DANGER && trash_only(findings)
 }
 
-fn tool_plan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
+/// What every preview reports as `eligible_for_mcp_apply`: whether a live
+/// `apply` of this exact preview would run on this server.
+fn would_apply(
+    allow_apply: bool,
+    danger: u8,
+    findings: &[report::Finding],
+    scan_errors: &[String],
+) -> bool {
+    allow_apply && scan_errors.is_empty() && unattended_eligible(danger, findings)
+}
+
+fn tool_plan(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Value> {
     let Some(operation) = args.get("operation").and_then(Value::as_str) else {
         bail!("plan requires string `operation`");
     };
@@ -819,13 +830,13 @@ fn tool_plan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
         "actionable_bytes": report::actionable_bytes(&findings),
         "plan_danger": danger,
         "plan_digest": digest,
-        "eligible_for_mcp_apply": unattended_eligible(danger, &findings),
+        "eligible_for_mcp_apply": would_apply(allow_apply, danger, &findings, &errors),
         "findings": findings,
         "errors": errors,
     }))
 }
 
-fn tool_free_plan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
+fn tool_free_plan(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Value> {
     let Some(size) = args.get("size").and_then(Value::as_str) else {
         bail!("free_plan requires string `size`");
     };
@@ -843,7 +854,7 @@ fn tool_free_plan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
         "shortfall_bytes": shortfall,
         "plan_danger": danger,
         "plan_digest": digest,
-        "eligible_for_mcp_apply": unattended_eligible(danger, &findings),
+        "eligible_for_mcp_apply": would_apply(allow_apply, danger, &findings, &errors),
         "findings": findings,
         "errors": errors,
     }))
@@ -901,7 +912,7 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
             "allow_apply_enabled": allow_apply,
             "plan_digest": fresh_digest,
             "plan_danger": danger,
-            "eligible_for_mcp_apply": allow_apply && eligible,
+            "eligible_for_mcp_apply": would_apply(allow_apply, danger, &findings, &scan_errors),
             "actionable_bytes": report::actionable_bytes(&findings),
             "findings": findings,
             "errors": scan_errors,
