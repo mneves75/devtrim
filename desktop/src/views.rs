@@ -8,7 +8,7 @@
 //!   exact SHA-256 `plan_digest`, and typed-GB gate for danger >= 9.
 
 use devtrim::engine::{Action, FindingItem, RebuildCost, format_bytes};
-use rune::{Align, Color, Cx, El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Align, Color, Cx, El, ScrollSpec, TextStyle, col, el, row};
 use rune_kit::{
     Badge, BadgeVariant, BarChart, Button, ButtonVariant, Callout, DescriptionList, Dialog,
     Divider, Kit, LineChart, Switch, TextInput, root,
@@ -19,6 +19,23 @@ use crate::model::{AppState, ConfirmPhase, NavSection, ThemePref};
 /// OpenType tabular figures, so sizes in a column line up digit for digit.
 const TNUM: &str = "'tnum' 1";
 const BYTES_PER_GB: f32 = 1_073_741_824.0;
+
+/// A scanned name, a journal record or CLI output as it is safe to draw: the
+/// escaping the CLI applies at its terminal. Rune reorders text after a
+/// bidirectional override and breaks a line at a newline, so a hostile name
+/// drawn raw could show a row other than the target it stands for. Paths stay
+/// raw in the model, which hands them back to the engine; they pass through
+/// here on their way to the screen, kit components and accessibility labels
+/// included.
+fn shown(value: &str) -> String {
+    devtrim::engine::display_text(value)
+}
+
+/// Every plain text element in this file, so no call site can skip `shown`.
+/// Fixed copy has nothing to escape.
+fn text(value: impl Into<String>) -> El {
+    rune::text(shown(&value.into()))
+}
 
 /// A plain grouped surface one step above the page: hairline border, no accent rule and no
 /// title glyph. Callers append the body with `.child(...)`.
@@ -45,7 +62,7 @@ fn panel(kit: &Kit, title: Option<String>, trailing: Option<El>) -> El {
         if let Some(trailing) = trailing {
             head = head.child(trailing);
         }
-        panel = panel.label(title).child(head);
+        panel = panel.label(shown(&title)).child(head);
     }
     panel
 }
@@ -274,6 +291,8 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
         .fill(kit.c.page)
         .child(
             text(state.nav.label())
+                .role("heading")
+                .level(1)
                 .font(kit.ty.body_medium)
                 .color(kit.c.text_strong)
                 .grow(1.0)
@@ -331,7 +350,7 @@ fn build_active_page(state: &AppState, kit: &Kit, wide: bool) -> El {
         container = container.child(
             Callout::info()
                 .title("Status")
-                .description(banner.clone())
+                .description(shown(banner))
                 .build(kit),
         );
     }
@@ -341,7 +360,7 @@ fn build_active_page(state: &AppState, kit: &Kit, wide: bool) -> El {
             Callout::danger()
                 .title("Permanent deletion preview active (--shred)")
                 .description(
-                    "Filesystem targets will be permanently erased rather than moved to macOS Trash. Every plan is elevated to danger 9 and requires typed size confirmation.",
+                    "Filesystem targets will be permanently erased rather than moved to macOS Trash. A plan reviewed from this window is raised to danger 9 and needs its size typed. The menu bar's Free plan is always a Trash plan; each review states its own mode.",
                 )
                 .build(kit),
         );
@@ -558,7 +577,7 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
     for cat in sorted_cats.iter().take(7) {
         if cat.actionable_bytes > 0 {
             let gb = cat.actionable_bytes as f32 / BYTES_PER_GB;
-            bar_chart = bar_chart.bar(cat.category.clone(), gb);
+            bar_chart = bar_chart.bar(shown(&cat.category), gb);
         }
     }
     page = page.child(
@@ -583,7 +602,7 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
         page = page.child(
             Callout::warning()
                 .title(format!("{} scan warning(s)", overview.errors.len()))
-                .description(overview.errors.join(" · "))
+                .description(shown(&overview.errors.join(" · ")))
                 .build(kit),
         );
     }
@@ -660,17 +679,20 @@ fn build_categories(state: &AppState, kit: &Kit, mut page: El, wide: bool) -> El
         let name = cat.category.clone();
         let active = state.active_category.as_deref() == Some(cat.category.as_str());
         cat_buttons = cat_buttons.child(
-            Button::new(format!("{} ({})", cat.category, cat.actionable_count))
-                .variant(if active {
-                    ButtonVariant::Contrast
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .on_press(move |s: &mut AppState| {
-                    s.active_category = Some(name.clone());
-                    s.invalidate_confirmation();
-                })
-                .build(kit),
+            Button::new(shown(&format!(
+                "{} ({})",
+                cat.category, cat.actionable_count
+            )))
+            .variant(if active {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_press(move |s: &mut AppState| {
+                s.active_category = Some(name.clone());
+                s.invalidate_confirmation();
+            })
+            .build(kit),
         );
     }
 
@@ -687,7 +709,7 @@ fn build_categories(state: &AppState, kit: &Kit, mut page: El, wide: bool) -> El
     // Reviewing needs one category; with "All" selected there is nothing to name, so no button.
     if let Some(active) = &state.active_category {
         search = search.child(
-            Button::new(format!("Review {} Plan", title_case(active)))
+            Button::new(shown(&format!("Review {} Plan", title_case(active))))
                 .variant(ButtonVariant::Contrast)
                 .on_press(|s: &mut AppState| {
                     if let Some(cat) = s.active_category.clone() {
@@ -793,9 +815,9 @@ fn build_inspector(
                         .selectable(true)
                         .w_full(),
                 )
-                .item("Evidence", finding.note.clone());
+                .item("Evidence", shown(&finding.note));
             if let Some(hint) = &finding.rebuild_hint {
-                facts = facts.item("Rebuilds with", hint.clone());
+                facts = facts.item("Rebuilds with", shown(hint));
             }
             if let Some(explain) = &state.explain {
                 facts = facts
@@ -816,7 +838,7 @@ fn build_inspector(
                         .w_full()
                         .flex_wrap()
                         .gap(6.0)
-                        .child(Badge::new(finding.category.clone()).build(kit))
+                        .child(Badge::new(shown(&finding.category)).build(kit))
                         .child(danger_badge(finding.danger, kit))
                         .child(rebuild_badge(finding.rebuild_cost, kit)),
                 )
@@ -875,11 +897,11 @@ fn finding_row(idx: usize, finding: &FindingItem, selected: bool, kit: &Kit) -> 
         .gap(10.0)
         .fill(fill)
         .focusable(true)
-        .label(format!(
+        .label(shown(&format!(
             "{}, {}",
             finding.label,
             format_bytes(finding.size_bytes)
-        ))
+        )))
         .on_press(move |s: &mut AppState| {
             s.selected_finding = Some(idx);
             s.nav = NavSection::Categories;
@@ -1013,7 +1035,10 @@ fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
                 .center_y()
                 .gap(12.0)
                 .focusable(is_dir)
-                .label(format!("{name}, {}", format_bytes(entry.size_bytes)))
+                .label(shown(&format!(
+                    "{name}, {}",
+                    format_bytes(entry.size_bytes)
+                )))
                 .on_press(move |s: &mut AppState| {
                     if is_dir {
                         s.explorer_dir = target_dir.clone();
@@ -1281,9 +1306,9 @@ fn build_history(state: &AppState, kit: &Kit, page: El) -> El {
                 .py(6.0)
                 .center_y()
                 .gap(10.0)
-                .child(Badge::new(entry.op.clone()).build(kit))
+                .child(Badge::new(shown(&entry.op)).build(kit))
                 .child(
-                    Badge::new(entry.action.clone())
+                    Badge::new(shown(&entry.action))
                         .variant(BadgeVariant::Subtle)
                         .build(kit),
                 )
@@ -1297,7 +1322,7 @@ fn build_history(state: &AppState, kit: &Kit, page: El) -> El {
                         .truncate_middle(),
                 )
                 .child(size_cell(kit, entry.size_bytes, 76.0))
-                .child(Badge::new(status_label).variant(variant).build(kit)),
+                .child(Badge::new(shown(status_label)).variant(variant).build(kit)),
         );
     }
     page.child(
@@ -1329,13 +1354,13 @@ fn build_settings(state: &AppState, kit: &Kit, mut page: El) -> El {
                             "History retention",
                             format!("{} days (history and installers)", config.retain_days),
                         )
-                        .item_mono("Journal", config.journal_path.clone())
+                        .item_mono("Journal", shown(&config.journal_path))
                         .item(
                             "Protected entries",
                             if config.protect.is_empty() {
                                 "Built-in macOS protections only".into()
                             } else {
-                                config.protect.join(", ")
+                                shown(&config.protect.join(", "))
                             },
                         )
                         .build(kit),
@@ -1347,7 +1372,7 @@ fn build_settings(state: &AppState, kit: &Kit, mut page: El) -> El {
         panel(kit, Some("Coding agent MCP integration".into()), None)
             .child(muted(
                 kit,
-                "Add the devtrim MCP server to Claude Code, Codex, Cursor, OpenCode, or Gemini CLI. Read-only by default; unattended apply refuses danger >= 9 and --shred.",
+                "Add the devtrim MCP server to Claude Code, Codex, Cursor, OpenCode, or Gemini CLI. Read-only by default. Started with --allow-apply, it only moves items to the Trash, in plans of danger 8 or less; it never deletes permanently and never runs Docker or simulator cleanup.",
             ))
             .child(code_block(
                 kit,
@@ -1558,7 +1583,7 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                         .build(kit),
                 );
 
-            Dialog::new("confirm-apply-dialog", title.clone())
+            Dialog::new("confirm-apply-dialog", shown(title))
                 .open(true)
                 .fit()
                 .width(540.0)
@@ -1574,7 +1599,7 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
             plan_digest,
         } => {
             let short_digest: String = plan_digest.chars().take(16).collect();
-            Dialog::new("confirm-apply-dialog", format!("Applying: {title}"))
+            Dialog::new("confirm-apply-dialog", shown(&format!("Applying: {title}")))
                 .open(true)
                 .fit()
                 .width(460.0)
@@ -1610,13 +1635,13 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
         } => {
             let callout = if *ok {
                 Callout::success()
-                    .title(format!("Completed '{operation}'"))
-                    .description(summary.clone())
+                    .title(shown(&format!("Completed '{operation}'")))
+                    .description(shown(summary))
                     .build(kit)
             } else {
                 Callout::danger()
-                    .title(format!("Refused or failed '{operation}'"))
-                    .description(summary.clone())
+                    .title(shown(&format!("Refused or failed '{operation}'")))
+                    .description(shown(summary))
                     .build(kit)
             };
             let truncated_detail: String = detail.chars().take(480).collect();
@@ -1650,7 +1675,9 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                         .gap(10.0)
                         .child(callout)
                         .child(
-                            text(truncated_detail)
+                            // CLI output arrives as lines, so line breaks stay.
+                            rune::text(devtrim::engine::display_block(&truncated_detail))
+                                .key("apply-result-detail")
                                 .font(small_mono(kit))
                                 .color(kit.c.text_muted)
                                 .wrap_anywhere()

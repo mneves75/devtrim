@@ -166,6 +166,23 @@ pub fn format_bytes(bytes: u64) -> String {
     report::gb(bytes)
 }
 
+/// A scanned name, a journal record or CLI output as a companion may draw it:
+/// the escaping the CLI applies at its terminal sink. A GUI text layout also
+/// reorders after a bidirectional override and breaks at a newline, so a
+/// hostile name drawn raw could show a confirmation other than the plan. The
+/// snapshot fields stay raw because a companion passes paths back to
+/// [`explain_path`] and [`list_directory_entries`]; escape where text is drawn.
+pub fn display_text(text: &str) -> String {
+    report::terminal_safe(text)
+}
+
+/// [`display_text`] for output that is laid out in lines, such as what the CLI
+/// printed for an apply: line breaks, quotes and backslashes stay, so text the
+/// CLI already escaped is not escaped twice.
+pub fn display_block(text: &str) -> String {
+    report::terminal_safe_text(text)
+}
+
 /// Verifies that `path` is a real, non-symlinked, user-or-root-owned executable
 /// whose entire ancestor chain from `/` down lies on ownership-enforcing
 /// volumes, carries no macOS ACL `allow` grants, and is not group/world-writable
