@@ -1880,8 +1880,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
-  "id": "fa7ea5153",
-  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest, and unconditionally refuses danger >= 9 or --shred unattended. Run devtrim skill to print the embedded SKILL.md.",
+  "id": "f2e01e49b",
+  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest. It only moves items to the Trash: a plan at danger >= 9, or one holding permanent deletion or a typed command (a Docker prune, a simulator delete), is always refused, and the refusal names the command to run yourself. Run devtrim skill to print the embedded SKILL.md.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
@@ -2507,6 +2507,11 @@
  {
   "id": "f928ad4b7",
   "text": "codex_homes names additional Codex homes (folders Codex uses as its CODEX_HOME). clean agents applies every Codex entry to each one exactly as to ~/.codex, at scan and again at apply, and labels each finding with its home; a home not listed is never touched. Each entry must expand to an absolute path naming a real directory inside the home folder, reached through no link, that is neither ~/.codex (by spelling or as the same folder) nor inside or around it or another entry; anything else, or a value that is not a list of strings, is a configuration error and the command refuses to run.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
+ },
+ {
+  "id": "ffd957db2",
+  "text": "The file must be a regular file owned by you or by root, and only its owner may be able to change it: a config its group or others can write, or one an extended ACL grants access to, is refused with the command that fixes it (chmod go-w ~/.config/devtrim.toml, chmod -N ~/.config/devtrim.toml).",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
