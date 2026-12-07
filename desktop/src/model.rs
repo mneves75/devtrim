@@ -11,7 +11,7 @@
 use devtrim::engine::{
     Action, CategoryOverview, ConfigSummary, DirEntryItem, ExplainSnapshot, FindingItem,
     FreePlanSnapshot, GrowthReport, HistorySnapshot, OverviewSnapshot, RebuildCost, StatusReport,
-    VolumeSpace,
+    VolumeSpace, reads_left_to_right,
 };
 use rune::TextEdit;
 use std::path::PathBuf;
@@ -303,6 +303,13 @@ impl AppState {
             .filter(|f| f.category == category && f.is_actionable)
             .map(confirm_target_from_finding)
             .collect();
+        if targets
+            .iter()
+            .any(|t| !reads_left_to_right(&t.label) || !reads_left_to_right(&t.detail))
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
+            return;
+        }
         let has_permanent_commands = targets.iter().any(|target| target.is_permanent_command);
         let danger = if effective_shred {
             cat.max_danger.max(9)
@@ -355,6 +362,13 @@ impl AppState {
             .filter(|f| f.is_actionable)
             .map(confirm_target_from_finding)
             .collect();
+        if targets
+            .iter()
+            .any(|t| !reads_left_to_right(&t.label) || !reads_left_to_right(&t.detail))
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
+            return;
+        }
         let has_permanent_commands = targets.iter().any(|target| target.is_permanent_command);
         let danger = if shred {
             plan.plan_danger.max(9)
@@ -761,7 +775,9 @@ impl AppState {
 
 /// The dialog is the apply's only consent and the digest binds the real bytes,
 /// so a target this window cannot show exactly is never offered for review.
-const INEXACT_PATH: &str = "A target's name is not valid UTF-8 or holds right-to-left letters, so this window cannot show it exactly. Review this plan with the devtrim CLI.";
+/// The second check runs on the very strings the rows draw, typed commands
+/// and their socket paths included.
+const INEXACT_PATH: &str = "A target's name or command is not valid UTF-8 or holds right-to-left letters, so this window cannot show it exactly. Review this plan with the devtrim CLI.";
 
 fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
     match &finding.action {

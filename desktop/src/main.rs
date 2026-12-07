@@ -362,6 +362,29 @@ mod tests {
                 .is_some_and(|banner| banner.contains("devtrim CLI")),
             "the refusal must say where to review the plan"
         );
+
+        // A typed command has no filesystem target; its row is the command line.
+        let mut state = AppState::sample_fixture();
+        let cache = state
+            .overview
+            .as_mut()
+            .unwrap()
+            .findings
+            .iter_mut()
+            .find(|finding| finding.category == "caches")
+            .unwrap();
+        cache.action = devtrim::engine::Action::Command {
+            program: "docker".into(),
+            args: vec![
+                "--host".into(),
+                "unix:///tmp/\u{5d0}\u{5d1}/\u{5d2}.sock".into(),
+            ],
+        };
+        state.open_confirm_category("caches");
+        assert!(
+            !state.confirm.is_open(),
+            "a command row with right-to-left letters was offered for review"
+        );
     }
 
     #[test]

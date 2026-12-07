@@ -48,9 +48,8 @@ pub struct FindingItem {
     pub action: Action,
     pub project: Option<String>,
     pub is_actionable: bool,
-    /// False when `path` cannot be read back as the one target: the name is
-    /// not valid UTF-8 (bytes were replaced), or holds right-to-left letters,
-    /// which a window lays out in another order across the `/` separators.
+    /// False when the target's name is not valid UTF-8: `path` then had bytes
+    /// replaced and stands for more than one possible target.
     pub path_exact: bool,
 }
 
@@ -163,6 +162,14 @@ fn is_right_to_left(character: char) -> bool {
     )
 }
 
+/// False for text holding a right-to-left letter. A window lays such text out
+/// in another order across separators like `/` and spaces, so a path or a
+/// command line can read as a different one than the bytes a digest binds.
+/// A consent dialog must not draw a target that fails this.
+pub fn reads_left_to_right(text: &str) -> bool {
+    !text.chars().any(is_right_to_left)
+}
+
 fn to_finding_item(category: &str, finding: &report::Finding) -> FindingItem {
     FindingItem {
         category: category.to_owned(),
@@ -176,11 +183,9 @@ fn to_finding_item(category: &str, finding: &report::Finding) -> FindingItem {
         rebuild_hint: finding.rebuild_hint.clone(),
         action: finding.action.clone(),
         project: finding.project.clone(),
-        path_exact: finding.target().is_none_or(|target| {
-            target
-                .to_str()
-                .is_some_and(|name| !name.chars().any(is_right_to_left))
-        }),
+        path_exact: finding
+            .target()
+            .is_none_or(|target| target.to_str().is_some()),
         is_actionable: finding.action.is_actionable(),
     }
 }
@@ -624,13 +629,22 @@ mod tests {
             "a name the display text replaces bytes of must be marked: {:?}",
             lossy.path
         );
-        let reordered = to_finding_item(
-            "caches",
-            &finding("/tmp/\u{5d0}\u{5d1}/\u{5d2}\u{5d3}".as_bytes().to_vec()),
-        );
-        assert!(
-            !reordered.path_exact,
-            "right-to-left folders read in another order on screen"
-        );
+        assert!(reads_left_to_right("/tmp/caf\u{e9}/\u{4e2d}\u{6587}"));
+        // One letter from each range: Hebrew, Arabic, both presentation
+        // forms, and the two supplementary right-to-left planes.
+        for letter in [
+            '\u{5d0}',
+            '\u{627}',
+            '\u{fb1d}',
+            '\u{fe70}',
+            '\u{10800}',
+            '\u{1e900}',
+        ] {
+            assert!(
+                !reads_left_to_right(&format!("/tmp/a{letter}/b")),
+                "U+{:X} reorders across the separators",
+                letter as u32
+            );
+        }
     }
 }

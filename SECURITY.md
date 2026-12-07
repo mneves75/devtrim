@@ -718,7 +718,8 @@ with `--apply --expect-digest <sha256> --json`.
 - **Names are escaped before they are drawn.** The toolkit reorders text after
   a bidirectional override and breaks a line at a newline. Every scanned name,
   journal record, config value and line of CLI output therefore passes through
-  the escape the CLI applies at its terminal (`engine::display_text`) on its way
+  the escape the CLI applies at its terminal (`engine::display_text`, or
+  `engine::display_block` for multi-line results) on its way
   to a text element, a component or an accessibility label. Through 0.21.0
   they were drawn raw. The digest covered the real targets either way, so a
   misdrawn row could not add or change one; it could show a target under
@@ -730,6 +731,12 @@ with `--apply --expect-digest <sha256> --json`.
   `desktop/escape-text`); it matches the text constructors by their spelling, so it cannot see one
   reached under another name or a component handed a raw string, which only
   the Desktop crate's own test catches.
+  The escape keeps printable letters, so two limits remain. Right-to-left
+  letters reorder across `/` and spaces: the window refuses to review a plan
+  whose row (path, label or typed command line) holds one, or whose target
+  name is not valid UTF-8, and points to the CLI. Look-alike letters and
+  slash-like symbols in a name are drawn as they are; the name's author
+  controls only what lies under that name, and the digest binds the real target.
 - **The CLI it starts is trusted by ownership, not by code identity.**
   `engine::verify_trusted_executable` requires the sibling `devtrim` to be a
   real file owned by the user or root, on volumes that enforce ownership, with
