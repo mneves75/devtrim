@@ -2,7 +2,7 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.21.1] - 2026-12-07
 
 ### Security
 - **Config write access:** `~/.config/devtrim.toml` is refused when its group or others can write it, or when an extended ACL allows access, whoever owns it. Before, only a root-owned config was checked and no ACL was read, so a user-owned config that another local account could write (`staff` is every local account's group) still named the extra Codex homes, the activity windows and the protected paths. The refusal names the mode or the ACL and the command that removes it (`chmod go-w`, `chmod -N`). Catcher: `eval_a_config_other_accounts_can_write_is_refused` (incident D-20).
@@ -16,6 +16,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 - The CI and release workflows no longer pipe a tool's `--version` into `grep -q` (fourteen lines, ShellCheck 0.12 SC2337): under `pipefail` the early-exiting `grep` could fail the step by timing. Each captures the output first; `release-policy.sh` asserts the new lines.
+
+### Verification
+- The planted-violation table holds 302 cases (305 test runs); its runner copies `desktop/src` so the root crate's Desktop guard can be mutated.
+- Local gates ran with TruffleHog 3.100.1, Gitleaks 8.30.1, actionlint 1.7.12, ShellCheck 0.11.0 and 0.12.0, and Node 26.13.1 with npm 12.2.3. The hosted workflows run the pinned versions (TruffleHog 3.97.1, ShellCheck 0.11.0, Node 24.19.0 with npm 11.17.0), and theirs is the authoritative run.
 
 ### Documentation
 - `docs/agents/verification.md` discloses that the tracked agent Stop hook runs `scripts/verify.sh` from whatever branch is checked out, so an unreviewed branch is read with `git show`, not checked out, in a session that has the hook.
