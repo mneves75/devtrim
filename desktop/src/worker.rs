@@ -161,8 +161,7 @@ fn worker_loop(rx: Receiver<WorkerCmd>, tx: Sender<WorkerMsg>) {
     while let Ok(command) = rx.recv() {
         let reply = match command {
             WorkerCmd::Overview { roots, shred } => WorkerMsg::Overview(
-                devtrim::engine::load_overview(&roots, shred)
-                    .map_err(|error| format!("{error:#}")),
+                devtrim::engine::load_overview(&roots, shred).map_err(|error| format!("{error:#}")),
             ),
             WorkerCmd::FreePlan {
                 roots,
@@ -224,8 +223,7 @@ fn resolve_verified_devtrim_binary() -> Result<PathBuf, String> {
         .parent()
         .ok_or_else(|| "current executable has no parent directory".to_owned())?;
     let sibling = parent.join("devtrim");
-    devtrim::engine::verify_trusted_executable(&sibling)
-        .map_err(|error| format!("{error:#}"))?;
+    devtrim::engine::verify_trusted_executable(&sibling).map_err(|error| format!("{error:#}"))?;
     Ok(sibling)
 }
 
@@ -385,8 +383,10 @@ fn run_apply_subprocess(request: &ApplyRequest) -> WorkerMsg {
                 if request.shred {
                     format!("Applied '{}' permanently.", request.operation)
                 } else {
+                    // A plan may also hold typed commands (Docker, simulators), which are
+                    // permanent, so this does not say everything went to the Trash.
                     format!(
-                        "Completed '{}'. Filesystem targets moved to Trash require `devtrim trash-empty` to reclaim physical disk space.",
+                        "Completed '{}'. Anything moved to the Trash still takes disk space until `devtrim trash-empty`.",
                         request.operation
                     )
                 }

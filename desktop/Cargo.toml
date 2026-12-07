@@ -4,7 +4,7 @@ members = ["."]
 
 [package]
 name = "devtrim-desktop"
-version = "0.21.0"
+version = "0.21.1"
 edition = "2024"
 authors = ["Marcus Neves"]
 description = "Native GPU-rendered macOS desktop and menu bar companion for devtrim."

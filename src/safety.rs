@@ -581,12 +581,6 @@ fn config_owner_trusted(owner: u32, euid: u32) -> bool {
     owner == euid || owner == 0
 }
 
-/// A root-owned config is trusted only while no group or other account can
-/// write it; `/nix/store` files are read-only.
-fn config_writable_by_others(owner: u32, mode: u32, euid: u32) -> bool {
-    owner != euid && mode & 0o022 != 0
-}
-
 fn load_config(path: &Path) -> Result<FileCfg> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
@@ -635,9 +629,51 @@ fn load_config(path: &Path) -> Result<FileCfg> {
             path.display()
         );
     }
-    if config_writable_by_others(stat.st_uid, u32::from(stat.st_mode), euid) {
+    // The config steers cleanup (`codex_homes`, the windows, `protect`), so only
+    // its owner may be able to change it, whoever that owner is: `staff` is every
+    // local account's group, and an ACL can grant what the mode bits withhold.
+    // On a volume mounted to ignore ownership every account is each file's
+    // owner, so the owner and mode read below would grant nothing.
+    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+    let volume = rustix::fs::fstatfs(&descriptor)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot read the volume of config: {}", path.display()))?;
+    if volume.f_flags & MNT_IGNORE_OWNERSHIP != 0 {
         bail!(
-            "refusing root-owned config that its group or others can write: {}",
+            "refusing config on a volume that ignores ownership: {}",
+            path.display()
+        );
+    }
+    let mode = u32::from(stat.st_mode) & 0o7777;
+    if mode & 0o022 != 0 {
+        bail!(
+            "refusing config that its group or others can write (mode {mode:o}; check its contents, then chmod go-w): {}",
+            path.display()
+        );
+    }
+    if apfs_size::fd_has_acl_allow(&descriptor)
+        .with_context(|| format!("cannot inspect ACLs of config: {}", path.display()))?
+    {
+        bail!(
+            "refusing config: an extended ACL grants access to another account (check its contents, list entries with ls -le, remove the granting one with chmod -a# <index>): {}",
+            path.display()
+        );
+    }
+    // The mode and the ACL were read by two calls. An account the ACL lets
+    // change permissions could swap one grant for the other between them, so
+    // both must describe one permission state: any such change moves ctime.
+    let recheck = rustix::fs::fstat(&descriptor)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot inspect config: {}", path.display()))?;
+    if (
+        recheck.st_mode,
+        recheck.st_uid,
+        recheck.st_ctime,
+        recheck.st_ctime_nsec,
+    ) != (stat.st_mode, stat.st_uid, stat.st_ctime, stat.st_ctime_nsec)
+    {
+        bail!(
+            "refusing config whose permissions changed while they were checked: {}",
             path.display()
         );
     }
@@ -5402,15 +5438,6 @@ mod tests {
         assert!(
             !config_owner_trusted(502, 501),
             "another user's config is refused"
-        );
-        assert!(
-            !config_writable_by_others(0, 0o100444, 501),
-            "a read-only root-owned config loads"
-        );
-        assert!(
-            config_writable_by_others(0, 0o100664, 501)
-                && config_writable_by_others(0, 0o100646, 501),
-            "a root-owned config its group or others can write is refused"
         );
     }
 

@@ -151,7 +151,7 @@ Non-negotiable boundaries:
 - Both project cleanup categories exclude roots at or below ASCII-case variants of `.git`, or below `node_modules`, including explicit/configured roots. A root exactly at a top-level `node_modules` install may offer that install; independent apply checks remain required.
 - Localized scan errors are non-actionable and preserve a cumulative nonzero TUI exit status even after a later successful scan.
 - `status` reads the Data-volume metric when layout inspection finds its directory. Root fallback requires typed absence; inspection failure, a non-directory layout or a failed/malformed present Data metric stays unavailable with its reason and nonzero status.
-- Every mutation requires `--apply`.
+- Every mutation requires `--apply`, or an `apply` call to an MCP server the user started with `--allow-apply` (see [MCP server](#mcp-server)).
 - Apply uses only exact previewed findings and preserves their exact non-lossy path identity.
 - Xcode and Swift toolchain apply reassert that every target still has the exact direct-child category shape its scanner authorized before the shared deletion sink can consume it. The one deeper Xcode shape is a directory of a DerivedData folder that still holds Swift package checkouts and is not itself a Git repository, never its `SourcePackages`.
 - `node_modules` apply reasserts that each target is a real `node_modules` directory leaf inside its owning repository and rejects symlinks, ASCII-case-insensitive `.git` and outer `node_modules` ancestors, and non-normal paths before the shared deletion sink can consume it.
@@ -462,19 +462,35 @@ Non-negotiable boundaries:
   (such as `sudo` preserving `$HOME`). `load_config` requires the config file
   (and any symlink to it) to be a regular file owned by `euid` or by root (root
   can already change anything this user runs; Nix home-manager links it into a
-  root-owned `/nix/store`) and, when root owns it, writable by no group or
-  other account, bounded to 1 MiB. Journal directory creation
+  root-owned `/nix/store`), writable by its owner alone whoever that owner is
+  (no group or other write bit, and no extended ACL entry that allows access:
+  the config names extra Codex homes, the activity windows and the protected
+  paths, and `staff` is every local account's group), bounded to 1 MiB. A
+  refusal names the mode or the ACL and the command that removes it. Journal
+  directory creation
   verifies parent ownership before `fchmod(0o700)`, and `removable_now` checks
   `accessat(..., AtFlags::EACCESS)`. Planted `safety/exec-context` proves the
   `$HOME` owner check; the ID checks have unit tests; the config owner rule and the journal parent rule have unit
-  tests and no planted case. With real and effective IDs required equal,
+  tests and no planted case; the config write-access rule has the
+  `eval_a_config_other_accounts_can_write_is_refused` eval, which runs the real
+  binary against group-writable, other-writable and ACL-granted configs and
+  their owner-only near misses, and no planted case. With real and effective IDs required equal,
   `EACCESS` behaves as the default does, so `removable_now` has no test that
   could tell them apart.
-- The Trash move path in `remove_path` refuses non-UTF-8 target paths and
-  non-APFS/HFS filesystems before calling `NSFileManager` (directing operators
-  to fd-anchored `--shred`), preventing the `trash` crate's percent-encoding of
-  invalid UTF-8 bytes or Foundation NFC/NFD decomposition from addressing a
-  sibling path on a foreign mount.
+- The Trash move path in `remove_path` refuses a non-UTF-8 target path, and
+  refuses when the target's folder or any folder above it, up to `/`, is on a
+  filesystem other than APFS or HFS+, before calling `NSFileManager` (directing
+  operators to fd-anchored `--shred`). The first keeps the `trash` crate from
+  percent-encoding invalid bytes into another name. The second is about
+  Foundation, which resolves the path again in a decomposed spelling: on a
+  filesystem that keeps the composed and the decomposed spelling as two names,
+  that spelling could address a sibling. The check reads each volume's type
+  name, which stands in for "looks a name up whatever its normalization". That
+  was observed on macOS 27.3 for case-sensitive APFS and case-sensitive HFS+ (a
+  second `mkdir` of the other spelling returns `EEXIST`, and both spellings are
+  one file); it is not probed per volume. Through 0.21.0 only the target's own
+  folder was checked, so an APFS or HFS+ volume mounted below a foreign
+  filesystem passed.
 - Every deletion and typed command is journaled write-ahead (attempt
   before, result after) to a mode-0600 file in a mode-0700 state directory,
   with every path component opened without following symlinks. Each complete
@@ -653,6 +669,101 @@ Non-negotiable boundaries:
   `video/audit-waivers.json` waives it in date), Gitleaks, and TruffleHog; results are recorded in
   the matching changelog section only after they execute.
 - Shipped HTML uses a deny-by-default CSP; inline scripts and `<style>` elements are admitted only by exact SHA-256 hashes, never `'unsafe-inline'`, and the pages carry no `style` attributes. `scripts/site/csp.py --check` fails a stale hash; `scripts/verify-live.sh` checks the served pages after each deploy.
+
+## MCP server
+
+`devtrim mcp` speaks JSON-RPC over its own stdin and stdout to the program that
+started it. It opens no socket and has no caller identity: whoever holds the
+pipe is the caller.
+
+- **Read-only unless started with `--allow-apply`.** Without the flag every
+  live `apply` is refused, whatever the call's arguments say (planted case
+  `mcp/read-only-default`). The flag is the one consent input the caller
+  cannot supply.
+- **`approved_by_user` is the caller's word.** The server cannot tell whether
+  a person saw the plan; with `--allow-apply`, that is left to the MCP host
+  and its per-call approval. The `apply` arguments name an operation and a
+  digest, not the targets, so a host prompt built from the arguments does not
+  show what will move.
+- **So an MCP apply only moves items to the Trash.** A plan is applied only at
+  danger 8 or less and only when every actionable finding is a Trash move.
+  Permanent deletion and typed commands (a Docker prune, a simulator delete)
+  cannot be undone and are refused here; the refusal names the CLI command,
+  where the user confirms on a terminal. The rule is an allow-list over the
+  action type (eval `eval_mcp_apply_refuses_a_plan_holding_a_permanent_command`,
+  planted case `mcp/trash-only`).
+- **The digest binds the plan, not the person.** A live apply must carry the
+  SHA-256 digest of the fresh plan and is refused when the plan drifted
+  (planted case `mcp/digest-drift`). A refusal for a missing or stale digest
+  returns no fresh digest, so the caller has to preview again.
+- **Tool results carry scanned names.** Paths and labels reach the calling
+  model as JSON strings. A file or folder named to read like an instruction is
+  untrusted text in that model's context; devtrim cannot prevent a model from
+  acting on it. The limits above bound what that can do through this server
+  to a Trash move of findings devtrim already offers.
+
+## Desktop companion
+
+`desktop/` is a separate workspace. No release artifact ships it and no hosted
+job builds or tests it; a maintainer builds it from source. It reads through
+`devtrim::engine` in its own process, which creates no deletion authority, and
+it changes nothing itself: every apply starts the `devtrim` binary beside it
+with `--apply --expect-digest <sha256> --json`.
+
+- **Its dialog is the only consent for that apply.** The CLI child has no
+  terminal, so it asks nothing: the app passes `-y`, or `--yolo` for a plan of
+  danger 9 or more, where the dialog's typed-size field stands in for the CLI's
+  prompt. The digest binds the apply to the plan the dialog was built from, and
+  the CLI refuses a plan that drifted before anything runs.
+- **Names are escaped before they are drawn.** The toolkit reorders text after
+  a bidirectional override and breaks a line at a newline. Every scanned name,
+  journal record, config value and line of CLI output therefore passes through
+  the escape the CLI applies at its terminal (`engine::display_text`, or
+  `engine::display_block` for multi-line results) on its way
+  to a text element, a component or an accessibility label. Through 0.21.0
+  they were drawn raw. The digest covered the real targets either way, so a
+  misdrawn row could not add or change one; it could show a target under
+  another name in the dialog the user approves from. The Desktop crate's test
+  `no_screen_draws_a_hostile_name_raw` plants such names on every screen and
+  dialog. The root crate's `desktop_views_draw_text_only_through_the_escape`
+  reads the views' source, so the hosted test gate fails if a text element
+  bypasses the escape (planted cases `desktop/escape-shown` and
+  `desktop/escape-text`); it matches the text constructors by their spelling, so it cannot see one
+  reached under another name or a component handed a raw string, which only
+  the Desktop crate's own test catches.
+  The escape leaves most printable characters literal and draws a backslash
+  doubled, so a row is not a byte-exact rendering of its target, in the
+  window or in the CLI's human output. Literal characters can still make a
+  row ambiguous: a trailing or doubled space, an
+  invisible letter, a look-alike letter or a slash-like symbol can make a row
+  read as another name. Whoever chose the name controls only what lies under
+  it, and the digest binds the real target, so a misread row cannot add or
+  change a target. For a name that is valid UTF-8, the quoted string in
+  `--json` output holds its exact characters, though telling look-alikes
+  apart there still means reading the code points; a name that is not valid
+  UTF-8 has bytes replaced in every output, JSON included. Two cases are refused in the window instead of drawn: a
+  target whose name is not valid UTF-8, and a row (path, label or typed
+  command line) holding a right-to-left letter, which reorders across `/` and
+  spaces. The refusal is by block, not by context, so under a home folder or
+  scan root named in Hebrew or Arabic every review whose rows hold a path
+  below it is refused and has to use the CLI. A byte-exact row with explicit argument boundaries,
+  replacing these refusals, is planned for 0.21.2.
+- **The CLI it starts is trusted by ownership, not by code identity.**
+  `engine::verify_trusted_executable` requires the sibling `devtrim` to be a
+  real file owned by the user or root, on volumes that enforce ownership, with
+  no folder from `/` down that another account can write by mode or ACL. It
+  checks no signature, and the path is resolved again when the process starts:
+  a process running as the same user can replace the file in between, as it
+  could replace the app itself.
+- **One dialog at a time.** A review does not open over an apply in flight,
+  and a free plan arriving from the worker opens only when no dialog is open
+  (test `nothing_opens_over_an_apply_or_another_dialog`).
+- **Quitting does not stop an apply.** The menu bar's Quit is refused while an
+  apply runs. Ending the app another way leaves the CLI running in its own
+  process group; the journal records what it did.
+- **Its dependencies are outside the hosted audit.** `cargo audit` and
+  Dependabot read the root and fuzz lockfiles, not `desktop/Cargo.lock`. The
+  toolkit is pinned to one Git revision.
 
 ## Known limitations
 

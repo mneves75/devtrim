@@ -740,6 +740,16 @@
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
+  "id": "fbcd4b63f",
+  "text": "devtrim suggest",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "f548d8db9",
+  "text": "Large directories under the scan roots that no cleanup category owns.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
   "id": "f3ba486dc",
   "text": "devtrim worktrees",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
@@ -800,6 +810,26 @@
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
+  "id": "fd4a82dc7",
+  "text": "devtrim growth",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "fa72648f8",
+  "text": "What grew between recorded samples and how many days until the disk fills; --record saves a sample.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "fb5a84bef",
+  "text": "devtrim snapshots",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "fbbb661f1",
+  "text": "Local APFS snapshots, each with a hint of what its name suggests created it.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
   "id": "fc2fa0208",
   "text": "devtrim history",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
@@ -857,6 +887,21 @@
  {
   "id": "fbd709f65",
   "text": "Both of the above across projects, largest first.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "fb210b7f9",
+  "text": "devtrim free <SIZE>",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "fe473bc85",
+  "text": "Plans a size goal from the findings that cost least to bring back; irreplaceable history comes last. Docker and simulator items in a plan are removed for good.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "ffd8f3d64",
+  "text": "TRASH PERMANENT",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
@@ -947,6 +992,36 @@
  {
   "id": "fd844fdf6",
   "text": "Empties the Trash after you type its size.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "fdb713bce",
+  "text": "For coding agents",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "f5c65c449",
+  "text": "devtrim mcp",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "f5c3c28ce",
+  "text": "A stdio MCP server with 12 tools, read-only unless you start it with --allow-apply. An apply then also needs the caller's approved_by_user flag and the previewed plan's SHA-256 digest, and is refused at danger 9 or above.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "f18ad119e",
+  "text": "READ-ONLY BY DEFAULT",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "f368fdb68",
+  "text": "devtrim skill",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
+  "id": "f9ae4171b",
+  "text": "Prints the bundled agent skill.",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
@@ -1225,6 +1300,26 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
+  "id": "f71028420",
+  "text": "Desktop app",
+  "link": "https://mneves75.github.io/devtrim/#brew-install"
+ },
+ {
+  "id": "f6e189e7b",
+  "text": "desktop/scripts/bundle-app.sh desktop/dist",
+  "link": "https://mneves75.github.io/devtrim/#brew-install"
+ },
+ {
+  "id": "fe4b652d6",
+  "text": "open desktop/dist/Devtrim.app",
+  "link": "https://mneves75.github.io/devtrim/#brew-install"
+ },
+ {
+  "id": "fbf1edcb2",
+  "text": "An optional menu bar companion, built from source with the Rust toolchain the repository pins. It browses read-only and hands every change to the devtrim binary bundled beside it.",
+  "link": "https://mneves75.github.io/devtrim/#brew-install"
+ },
+ {
   "id": "f550db2d5",
   "text": "It changes nothing without --apply and keeps the safety net until you empty the Trash. Provided AS IS; you accept the risk for applied targets.",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
@@ -1265,8 +1360,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html"
  },
  {
-  "id": "fcd5e8caa",
-  "text": "v0.21.0 Filter sections Theme: Dark",
+  "id": "ff1ebef5d",
+  "text": "v0.21.1 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1770,13 +1865,13 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-suggest"
  },
  {
-  "id": "fd84433ba",
-  "text": "freeleast-regret goal planner (devtrim free <SIZE>)TRASH",
+  "id": "fbebe019c",
+  "text": "freeleast-regret goal planner (devtrim free <SIZE>)TRASH PERMANENT",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-free"
  },
  {
-  "id": "f9c7be5d2",
-  "text": "Selects the minimum-regret set of actionable findings to reach a target byte goal, ranked by (RebuildCost, danger, -size_bytes): zero-cost superseded items first, then auto-redownload caches, then local rebuilds, and irreplaceable history last. With --apply, routes every item back to its owning category’s Op::apply and enforces --expect-digest <sha256> when supplied.",
+  "id": "f5d585058",
+  "text": "Selects the minimum-regret set of actionable findings to reach a target byte goal, ranked by (RebuildCost, danger, -size_bytes): zero-cost superseded items first, then auto-redownload caches, then local rebuilds, and irreplaceable history last. With --apply, routes every item back to its owning category’s Op::apply and enforces --expect-digest <sha256> when supplied. A plan draws on every category, so it can hold Docker and simulator findings, which are removed for good; the preview names each action.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-free"
  },
  {
@@ -1785,8 +1880,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
-  "id": "fa7ea5153",
-  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest, and unconditionally refuses danger >= 9 or --shred unattended. Run devtrim skill to print the embedded SKILL.md.",
+  "id": "f2e01e49b",
+  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest. It only moves items to the Trash: a plan at danger >= 9, or one holding permanent deletion or a typed command (a Docker prune, a simulator delete), is always refused, and the refusal names the command to run yourself. Run devtrim skill to print the embedded SKILL.md.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
@@ -2415,6 +2510,11 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
+  "id": "fac4f6cea",
+  "text": "The file must be a regular file owned by you or by root, and only its owner may be able to change it: a config its group or others can write, or one an extended ACL grants access to, is refused; check its contents, then fix it (chmod go-w ~/.config/devtrim.toml; for an ACL, ls -le lists the entries and chmod -a# <index> ~/.config/devtrim.toml removes the granting one, leaving any deny entry in place). A config on a volume mounted to ignore ownership is refused too.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
+ },
+ {
   "id": "fe6290eec",
   "text": "Every non-interactive command except completions and manpage, which write plain text and refuse it, accepts --json, emitting exactly one document — for cleanup and report commands this response envelope:",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
@@ -2712,6 +2812,11 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
+ },
+ {
+  "id": "ffc044c19",
+  "text": "devtrim v0.21.1",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {

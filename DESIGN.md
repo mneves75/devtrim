@@ -94,10 +94,13 @@ built binary before the frame is regenerated.
 5. **Commands**: one `<table>` (command, what it does in one line, what
    happens) grouped by the written label, coloured and spelled out; every
    command links to its card in the manual (`MANUAL.html#cmd-<name>`). Below
-   a 44rem container width it stacks into two-line rows. The `devtrim scan` frame follows it.
+   a 44rem container width it stacks into two-line rows. A last group, "For coding
+   agents", holds `mcp` and `skill`. A command whose plan mixes outcomes (`free`)
+   carries both labels. The `devtrim scan` frame follows it.
 6. **Safety**: a short "never touched" list beside the real refusals frame,
    then the release verification commands and a link to SECURITY.md.
-7. **Install**: Homebrew, the Apple-silicon download and the source build.
+7. **Install**: Homebrew, the Apple-silicon download, the source build and the
+   commands that bundle the optional Desktop companion.
 
 Ids the demo film quotes stay put: `hero-h`, `brew-hero`, `step-preview`,
 `step-select`, `step-confirm`, `demo-h`, `commands-h` (`video/film/facts.json`

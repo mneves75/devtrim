@@ -319,8 +319,10 @@ require_fixed "$ci_workflow" 'b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f1
 require_fixed "$ci_workflow" 'gh release download v3.97.1 -R trufflesecurity/trufflehog'
 require_fixed "$ci_workflow" 'trufflehog_3.97.1_darwin_arm64.tar.gz'
 require_fixed "$ci_workflow" '1af86cf30c1cc5c1735ec6af9292b399ec9bed3ff1b30be13fcbfd4a30ab449a'
-require_fixed "$ci_workflow" '"$tool_bin/gitleaks" version | grep -Fqx '\''8.30.1'\'''
-require_fixed "$ci_workflow" '"$tool_bin/trufflehog" --version | grep -Fq '\''trufflehog 3.97.1'\'''
+require_fixed "$ci_workflow" 'gitleaks_version="$("$tool_bin/gitleaks" version)"'
+require_fixed "$ci_workflow" 'grep -Fqx '\''8.30.1'\'' <<<"$gitleaks_version"'
+require_fixed "$ci_workflow" 'trufflehog_version="$("$tool_bin/trufflehog" --version)"'
+require_fixed "$ci_workflow" 'grep -Fq '\''trufflehog 3.97.1'\'' <<<"$trufflehog_version"'
 require_fixed "$ci_workflow" 'scripts/tests/gitleaks-positive-control.sh "$tool_bin/gitleaks"'
 require_fixed "$ci_workflow" 'name: Full-history secret scans'
 require_fixed "$ci_workflow" 'gitleaks git --redact --no-banner .'
@@ -630,8 +632,10 @@ workflow_errors() {
 scope_errors=$(workflow_errors "$ci_workflow" "$release_workflow") || fail "cannot parse workflow conditions"
 [[ -z "$scope_errors" ]] || fail "$scope_errors"
 for workflow in "$ci_workflow" "$release_workflow"; do
-  require_fixed "$workflow" "grep -Fqx 'ast-grep 0.45.0'"
-  require_fixed "$workflow" "grep -Fqx 'cargo-audit 0.22.2'"
+  require_fixed "$workflow" 'ast_grep_version="$("$tool_bin/ast-grep" --version)"'
+  require_fixed "$workflow" 'grep -Fqx '\''ast-grep 0.45.0'\'' <<<"$ast_grep_version"'
+  require_fixed "$workflow" 'cargo_audit_version="$("$tool_bin/cargo-audit" --version)"'
+  require_fixed "$workflow" 'grep -Fqx '\''cargo-audit 0.22.2'\'' <<<"$cargo_audit_version"'
   # Compiling these from source took 6 min in CI and 12 on the Intel release runner.
   if grep -Eq 'cargo install (ast-grep|cargo-audit)' "$workflow"; then
     fail "$workflow must use the checksum-verified ast-grep and cargo-audit assets, not cargo install"
@@ -641,7 +645,8 @@ require_fixed "$release_workflow" 'gh release download v1.7.12 -R rhysd/actionli
 for workflow in "$ci_workflow" "$release_workflow"; do
   require_fixed "$workflow" 'node-version: 24.19.0'
   require_fixed "$workflow" 'npm install --global npm@11.17.0 --ignore-scripts'
-  require_fixed "$workflow" "npm --version | grep -Fqx '11.17.0'"
+  require_fixed "$workflow" 'npm_version="$(npm --version)"'
+  require_fixed "$workflow" 'grep -Fqx '\''11.17.0'\'' <<<"$npm_version"'
 done
 require_fixed "$release_workflow" 'c2c15e08df0e8fbc374c335b230a7ee958c313fa5714817a59aa59f1aa594f51'
 require_fixed "$release_workflow" 'scripts/tests/gitleaks-positive-control.sh "$tool_bin/gitleaks"'

@@ -11,7 +11,7 @@
 use devtrim::engine::{
     Action, CategoryOverview, ConfigSummary, DirEntryItem, ExplainSnapshot, FindingItem,
     FreePlanSnapshot, GrowthReport, HistorySnapshot, OverviewSnapshot, RebuildCost, StatusReport,
-    VolumeSpace,
+    VolumeSpace, reads_left_to_right,
 };
 use rune::TextEdit;
 use std::path::PathBuf;
@@ -260,14 +260,26 @@ impl AppState {
     }
 
     pub fn open_confirm_category(&mut self, category: &str) {
+        // An apply in flight owns the dialog. A review opened over it would replace its state,
+        // let the app quit mid-apply and queue a second apply behind the first.
+        if matches!(self.confirm, ConfirmPhase::Applying { .. }) {
+            return;
+        }
         let Some(overview) = &self.overview else {
             return;
         };
         let supports_shred = !matches!(category, "docker" | "simulators" | "leftovers");
         let effective_shred = self.shred_preview && supports_shred;
         if overview.shred != effective_shred && self.worker.is_some() {
-            self.status_banner =
-                Some("Waiting for fresh preview matching the selected Trash/Shred mode…".into());
+            // The overview follows the Shred preview switch, so for a category with no
+            // permanent mode no matching preview will ever arrive while the switch is on.
+            self.status_banner = Some(if supports_shred || !self.shred_preview {
+                "Waiting for fresh preview matching the selected Trash/Shred mode…".into()
+            } else {
+                format!(
+                    "'{category}' has no permanent-delete mode. Turn off Shred preview to review it."
+                )
+            });
             return;
         }
         let Some(cat) = overview.categories.iter().find(|c| c.category == category) else {
@@ -277,12 +289,27 @@ impl AppState {
             self.status_banner = Some(format!("Nothing actionable to clean in '{category}'."));
             return;
         }
+        if overview
+            .findings
+            .iter()
+            .any(|f| f.category == category && f.is_actionable && !f.path_exact)
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
+            return;
+        }
         let targets: Vec<ConfirmTarget> = overview
             .findings
             .iter()
             .filter(|f| f.category == category && f.is_actionable)
             .map(confirm_target_from_finding)
             .collect();
+        if targets
+            .iter()
+            .any(|t| !reads_left_to_right(&t.label) || !reads_left_to_right(&t.detail))
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
+            return;
+        }
         let has_permanent_commands = targets.iter().any(|target| target.is_permanent_command);
         let danger = if effective_shred {
             cat.max_danger.max(9)
@@ -308,8 +335,25 @@ impl AppState {
     }
 
     pub fn open_confirm_free(&mut self, plan: &FreePlanSnapshot, size_arg: String, shred: bool) {
+        // A plan arrives from the worker whenever it is ready. Opening it over a review, an
+        // apply or a result would put its enabled Apply button under a click meant for that
+        // dialog, so it opens only when nothing else is.
+        if self.confirm.is_open() {
+            self.status_banner = Some(format!(
+                "The Free {size_arg} plan arrived while another dialog was open. Ask for it again."
+            ));
+            return;
+        }
         if plan.findings.is_empty() {
             self.status_banner = Some("No actionable items match this free plan.".into());
+            return;
+        }
+        if plan
+            .findings
+            .iter()
+            .any(|f| f.is_actionable && !f.path_exact)
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
             return;
         }
         let targets: Vec<ConfirmTarget> = plan
@@ -318,6 +362,13 @@ impl AppState {
             .filter(|f| f.is_actionable)
             .map(confirm_target_from_finding)
             .collect();
+        if targets
+            .iter()
+            .any(|t| !reads_left_to_right(&t.label) || !reads_left_to_right(&t.detail))
+        {
+            self.status_banner = Some(INEXACT_PATH.into());
+            return;
+        }
         let has_permanent_commands = targets.iter().any(|target| target.is_permanent_command);
         let danger = if shred {
             plan.plan_danger.max(9)
@@ -399,24 +450,24 @@ impl AppState {
             CategoryOverview {
                 category: "artifacts".into(),
                 actionable_bytes: 11_600_000_000,
-                actionable_count: 6,
-                total_findings: 6,
+                actionable_count: 3,
+                total_findings: 3,
                 max_danger: 5,
                 plan_digest: digest_artifacts,
             },
             CategoryOverview {
                 category: "caches".into(),
                 actionable_bytes: 9_400_000_000,
-                actionable_count: 8,
-                total_findings: 8,
+                actionable_count: 2,
+                total_findings: 2,
                 max_danger: 3,
                 plan_digest: digest_caches,
             },
             CategoryOverview {
                 category: "node-modules".into(),
                 actionable_bytes: 3_200_000_000,
-                actionable_count: 4,
-                total_findings: 4,
+                actionable_count: 1,
+                total_findings: 1,
                 max_danger: 4,
                 plan_digest: "22334455667788990011aabbccddeeff22334455667788990011aabbccddeeff"
                     .into(),
@@ -424,8 +475,8 @@ impl AppState {
             CategoryOverview {
                 category: "agents".into(),
                 actionable_bytes: 1_870_000_000,
-                actionable_count: 5,
-                total_findings: 5,
+                actionable_count: 3,
+                total_findings: 3,
                 max_danger: 6,
                 plan_digest: digest_agents,
             },
@@ -445,6 +496,37 @@ impl AppState {
                 action: Action::Trash,
                 project: Some("/Users/dev/Projects/analytics".into()),
                 is_actionable: true,
+                path_exact: true,
+            },
+            FindingItem {
+                category: "artifacts".into(),
+                label: "stale target artifacts".into(),
+                path: Some("/Users/dev/Projects/atlas/target".into()),
+                size_bytes: 2_900_000_000,
+                frees_at_least_bytes: Some(2_900_000_000),
+                note: "repo last active 2026-09-02 UTC; corroboration: sibling Cargo.toml".into(),
+                danger: 5,
+                rebuild_cost: RebuildCost::Rebuild,
+                rebuild_hint: Some("cargo build".into()),
+                action: Action::Trash,
+                project: Some("/Users/dev/Projects/atlas".into()),
+                is_actionable: true,
+                path_exact: true,
+            },
+            FindingItem {
+                category: "artifacts".into(),
+                label: "stale .next artifacts".into(),
+                path: Some("/Users/dev/Projects/landing/.next".into()),
+                size_bytes: 1_900_000_000,
+                frees_at_least_bytes: Some(1_900_000_000),
+                note: "repo last active 2026-09-30 UTC; corroboration: sibling package.json".into(),
+                danger: 5,
+                rebuild_cost: RebuildCost::Rebuild,
+                rebuild_hint: Some("npm run build".into()),
+                action: Action::Trash,
+                project: Some("/Users/dev/Projects/landing".into()),
+                is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "caches".into(),
@@ -459,6 +541,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "caches".into(),
@@ -473,6 +556,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "node-modules".into(),
@@ -487,6 +571,7 @@ impl AppState {
                 action: Action::Trash,
                 project: Some("/Users/dev/Projects/landing".into()),
                 is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "agents".into(),
@@ -501,6 +586,22 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
+            },
+            FindingItem {
+                category: "agents".into(),
+                label: "Claude Code native version 2.1.329".into(),
+                path: Some("/Users/dev/.local/share/claude/versions/2.1.329".into()),
+                size_bytes: 840_000_000,
+                frees_at_least_bytes: Some(840_000_000),
+                note: "superseded Claude Code binary (active and newest rollback stay)".into(),
+                danger: 2,
+                rebuild_cost: RebuildCost::None,
+                rebuild_hint: Some("claude install <version>".into()),
+                action: Action::Trash,
+                project: None,
+                is_actionable: true,
+                path_exact: true,
             },
             FindingItem {
                 category: "agents".into(),
@@ -515,6 +616,7 @@ impl AppState {
                 action: Action::Trash,
                 project: None,
                 is_actionable: true,
+                path_exact: true,
             },
         ];
 
@@ -671,6 +773,12 @@ impl AppState {
     }
 }
 
+/// The dialog is the apply's only consent and the digest binds the real bytes,
+/// so a target this window cannot show exactly is never offered for review.
+/// The second check runs on the very strings the rows draw, typed commands
+/// and their socket paths included.
+const INEXACT_PATH: &str = "A target's name or command is not valid UTF-8 or holds right-to-left letters, so this window cannot show it exactly. Review this plan with the devtrim CLI.";
+
 fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
     match &finding.action {
         Action::Command { program, args } => ConfirmTarget {
@@ -681,10 +789,7 @@ fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
         },
         _ => ConfirmTarget {
             label: finding.label.clone(),
-            detail: finding
-                .path
-                .clone()
-                .unwrap_or_else(|| finding.note.clone()),
+            detail: finding.path.clone().unwrap_or_else(|| finding.note.clone()),
             size_bytes: finding.size_bytes,
             is_permanent_command: false,
         },

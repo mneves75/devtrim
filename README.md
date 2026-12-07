@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.21.0.
+This source tree and its packaged documentation describe devtrim v0.21.1.
 
 ## Install
 
@@ -102,7 +102,7 @@ devtrim clean leftovers                   # report-only hints, ignored .scratch,
 devtrim growth --since 7                  # read-only: category deltas, spikes, and days-until-full runway (--record appends a sample)
 devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution
 devtrim suggest --top 20                  # read-only: unexplained large directories under scan roots
-devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (dry-run default, digest-bound apply)
+devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (read-only by default; apply is digest-bound and Trash-only)
 devtrim skill                             # print embedded SKILL.md agent instructions
 devtrim worktrees                         # report-only: linked worktrees with size, dirty/in-use/clean state, and activity
 devtrim app-storage                       # report-only: WhatsApp storage, metadata only
@@ -139,6 +139,12 @@ devtrim manpage                           # man page in roff format
 desktop/scripts/bundle-app.sh desktop/dist
 open desktop/dist/Devtrim.app
 ```
+
+The app icon is a layered Icon Composer document, `desktop/assets/AppIcon.icon`.
+`desktop/scripts/build-icon.sh` (Xcode 26 or later) compiles it into the two
+committed files the bundle carries: `Assets.car`, which macOS 26 and later
+render as Liquid Glass in the default, dark, clear and tinted appearances, and
+`AppIcon.icns`, the flat image earlier systems read.
 
 Global flags are capability-scoped. Read-only/report-only commands reject
 `--apply`, `-y`, `--yolo`, and `--shred` instead of pretending to honor
@@ -683,6 +689,14 @@ retain_days = 30                  # agent history and installers: offered only a
 protect = ["~/dev/keep"]          # never delete these paths or their children
 codex_homes = ["~/.codex-berlin"] # more Codex homes, judged by `agents` like ~/.codex
 ```
+
+The file must be a regular file owned by you or by root, and only its owner may
+be able to change it: a config its group or others can write, or one an
+extended ACL grants access to, is refused; check its contents, then fix it
+(`chmod go-w ~/.config/devtrim.toml`; for an ACL, `ls -le` lists the entries and
+`chmod -a# <index> ~/.config/devtrim.toml` removes the granting one, leaving
+any deny entry in place). A config on a volume mounted to ignore ownership is
+refused too.
 
 `codex_homes` names additional Codex homes, folders Codex uses as its
 `CODEX_HOME`, for example one per account. `clean agents` applies every Codex

@@ -1473,6 +1473,85 @@ fn eval_simulators_respect_configured_protect() {
     assert!(devices.join(GONE_ONE).exists());
 }
 
+/// One `devtrim mcp --allow-apply` session answering a single tool call.
+fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
+    use std::io::Write as _;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+        .args(["mcp", "--allow-apply"])
+        .env_clear()
+        .env("HOME", sandbox.path())
+        .env("PATH", sandbox.bin())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments }
+    });
+    writeln!(server.stdin.take().unwrap(), "{call}").unwrap();
+    let output = server.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    serde_json::from_str::<Value>(stdout.trim()).unwrap()["result"].take()
+}
+
+/// `approved_by_user` is whatever the calling agent sends, so an MCP apply may
+/// only do what the user can undo. A simulator delete is a typed command at
+/// danger 4, well under the danger cap, and nothing brings the device back.
+#[test]
+fn eval_mcp_apply_refuses_a_plan_holding_a_permanent_command() {
+    let sandbox = Sandbox::in_target("eval-mcp-permanent-command");
+    let devices = simulator_devices(&sandbox);
+    let listing = simctl_list(&[(GONE_ONE, false), (WORKING, true)]);
+    simulator_stub(&sandbox, &listing, &listing);
+
+    let request = serde_json::json!({ "operation": "simulators" });
+    let planned = mcp_call(&sandbox, "plan", request.clone());
+    assert_eq!(
+        planned["structuredContent"]["eligible_for_mcp_apply"], false,
+        "PV mcp/trash-only: `plan` must not call a permanent command applicable: {planned}"
+    );
+    let preview = mcp_call(&sandbox, "apply", request);
+    let plan = &preview["structuredContent"];
+    assert_eq!(plan["dry_run"], true, "{preview}");
+    assert_eq!(
+        command_plan(plan),
+        vec![argv(&["xcrun", "simctl", "delete", GONE_ONE])],
+        "the previewed plan must hold the simulator delete this eval is about"
+    );
+    assert_eq!(
+        plan["eligible_for_mcp_apply"], false,
+        "PV mcp/trash-only: the preview must say MCP cannot apply a permanent command"
+    );
+
+    let reply = mcp_call(
+        &sandbox,
+        "apply",
+        serde_json::json!({
+            "operation": "simulators",
+            "dry_run": false,
+            "approved_by_user": true,
+            "plan_digest": plan["plan_digest"],
+        }),
+    );
+    let executed = calls(&sandbox);
+    assert!(
+        !executed.contains(&argv(&["xcrun", "simctl", "delete", GONE_ONE])),
+        "PV mcp/trash-only: MCP apply ran a permanent simulator delete: {executed:?}"
+    );
+    assert!(devices.join(GONE_ONE).exists(), "{reply}");
+    assert_eq!(reply["isError"], true, "{reply}");
+    let refusal = reply["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        refusal.contains("only moves items to the Trash")
+            && refusal.contains("devtrim clean simulators --apply --expect-digest"),
+        "the refusal must say why and name the command the user can run: {refusal}"
+    );
+}
+
 /// A Mac with the Command Line Tools but no Xcode has no `simctl`, and one with
 /// no developer tools has no developer directory; Apple's `xcrun` shim answers
 /// each with its own error. Those two answers mean nothing to manage, not a

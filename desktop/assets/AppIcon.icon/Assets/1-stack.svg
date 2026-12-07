@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="cut"><polygon points="0,180 795,180 318,860 0,860"/></clipPath>
+  </defs>
+  <g clip-path="url(#cut)">
+    <path fill="#B4C0CE" d="M212 584 L212 676 A300 112 0 0 0 812 676 L812 584 A300 112 0 0 1 212 584 Z"/>
+    <ellipse fill="#FFFFFF" cx="512" cy="584" rx="300" ry="112"/>
+    <path fill="#B4C0CE" d="M212 466 L212 558 A300 112 0 0 0 812 558 L812 466 A300 112 0 0 1 212 466 Z"/>
+    <ellipse fill="#FFFFFF" cx="512" cy="466" rx="300" ry="112"/>
+    <path fill="#B4C0CE" d="M212 348 L212 440 A300 112 0 0 0 812 440 L812 348 A300 112 0 0 1 212 348 Z"/>
+    <ellipse fill="#FFFFFF" cx="512" cy="348" rx="300" ry="112"/>
+    <ellipse fill="#B4C0CE" cx="512" cy="348" rx="88" ry="33"/>
+    <ellipse fill="#FFFFFF" cx="512" cy="348" rx="50" ry="18.5"/>
+  </g>
+</svg>

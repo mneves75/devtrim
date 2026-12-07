@@ -67,9 +67,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
                 selection_epoch,
                 result: Ok(plan),
             } => {
-                if selection_epoch == state.selection_epoch
-                    && !matches!(state.confirm, ConfirmPhase::Applying { .. })
-                {
+                if selection_epoch == state.selection_epoch {
                     state.open_confirm_free(&plan, size_label, shred);
                     state.free_plan = Some(plan);
                 }
@@ -210,13 +208,27 @@ fn main() {
     let mut spec = AppSpec::new("devtrim", (1180.0, 760.0), AppState::new_live, views::view);
     spec.poll = Some(poll);
     spec.scenes = &[
-        ("overview-dark", |s| scene_fixture(true, NavSection::Overview)(s)),
-        ("overview-light", |s| scene_fixture(false, NavSection::Overview)(s)),
-        ("categories-dark", |s| scene_fixture(true, NavSection::Categories)(s)),
-        ("explorer-dark", |s| scene_fixture(true, NavSection::Explorer)(s)),
-        ("growth-dark", |s| scene_fixture(true, NavSection::Growth)(s)),
-        ("history-dark", |s| scene_fixture(true, NavSection::History)(s)),
-        ("settings-dark", |s| scene_fixture(true, NavSection::Settings)(s)),
+        ("overview-dark", |s| {
+            scene_fixture(true, NavSection::Overview)(s)
+        }),
+        ("overview-light", |s| {
+            scene_fixture(false, NavSection::Overview)(s)
+        }),
+        ("categories-dark", |s| {
+            scene_fixture(true, NavSection::Categories)(s)
+        }),
+        ("explorer-dark", |s| {
+            scene_fixture(true, NavSection::Explorer)(s)
+        }),
+        ("growth-dark", |s| {
+            scene_fixture(true, NavSection::Growth)(s)
+        }),
+        ("history-dark", |s| {
+            scene_fixture(true, NavSection::History)(s)
+        }),
+        ("settings-dark", |s| {
+            scene_fixture(true, NavSection::Settings)(s)
+        }),
         ("confirm-trash", |s| {
             scene_fixture(true, NavSection::Overview)(s);
             s.open_confirm_category("caches");
@@ -241,10 +253,21 @@ mod tests {
             system_dark: true,
             scale: 2.0,
         };
-        let mut rt = Runtime::new(AppState::sample_fixture(), views::view, (1180.0, 760.0), env);
+        let mut rt = Runtime::new(
+            AppState::sample_fixture(),
+            views::view,
+            (1180.0, 760.0),
+            env,
+        );
         for section in NavSection::ALL {
-            rt.state.nav = section;
+            // `update`, not a write to `rt.state`: a frame re-runs the view only for a change
+            // the runtime was told about.
+            rt.update(|state, _| state.nav = section);
             rt.frame(1.0 / 60.0);
+            let title = rt.elements().into_iter().any(|element| {
+                element.role == "heading" && element.text.as_deref() == Some(section.label())
+            });
+            assert!(title, "{section:?} must be the page on screen");
         }
     }
 
@@ -288,6 +311,320 @@ mod tests {
         assert!(
             state.confirm.can_confirm(state.selection_epoch),
             "exact typed GB must unlock Confirm"
+        );
+    }
+
+    /// A review opened while an apply runs would replace the Applying state:
+    /// the tray could quit mid-apply and a second apply could queue behind it.
+    /// A name that is not valid UTF-8 reaches this window with bytes replaced,
+    /// so two targets can read alike while the digest binds the real one.
+    #[test]
+    fn a_plan_holding_a_target_it_cannot_show_exactly_is_not_reviewed() {
+        let mut state = AppState::sample_fixture();
+        state.open_confirm_category("caches");
+        assert!(
+            state.confirm.is_open(),
+            "positive control: an exact plan opens"
+        );
+
+        let mut state = AppState::sample_fixture();
+        let overview = state.overview.as_mut().unwrap();
+        let cache = overview
+            .findings
+            .iter_mut()
+            .find(|finding| finding.category == "caches")
+            .unwrap();
+        cache.path_exact = false;
+        let plan = devtrim::engine::FreePlanSnapshot {
+            target_bytes: 1,
+            selected_bytes: 1,
+            total_available_bytes: 1,
+            shortfall_bytes: 0,
+            plan_danger: 2,
+            plan_digest: "b".repeat(64),
+            findings: overview.findings.clone(),
+            errors: Vec::new(),
+        };
+        state.open_confirm_category("caches");
+        assert!(
+            !state.confirm.is_open(),
+            "a category review opened over an inexact path"
+        );
+        state.open_confirm_free(&plan, "10GiB".into(), false);
+        assert!(
+            !state.confirm.is_open(),
+            "a free plan opened over an inexact path"
+        );
+        assert!(
+            state
+                .status_banner
+                .as_deref()
+                .is_some_and(|banner| banner.contains("devtrim CLI")),
+            "the refusal must say where to review the plan"
+        );
+
+        // A typed command has no filesystem target; its row is the command line.
+        let mut state = AppState::sample_fixture();
+        let cache = state
+            .overview
+            .as_mut()
+            .unwrap()
+            .findings
+            .iter_mut()
+            .find(|finding| finding.category == "caches")
+            .unwrap();
+        cache.action = devtrim::engine::Action::Command {
+            program: "docker".into(),
+            args: vec![
+                "--host".into(),
+                "unix:///tmp/\u{5d0}\u{5d1}/\u{5d2}.sock".into(),
+            ],
+        };
+        let command_plan = devtrim::engine::FreePlanSnapshot {
+            findings: state.overview.as_ref().unwrap().findings.clone(),
+            ..plan.clone()
+        };
+        state.open_confirm_category("caches");
+        assert!(
+            !state.confirm.is_open(),
+            "a command row with right-to-left letters was offered for review"
+        );
+        state.open_confirm_free(&command_plan, "10GiB".into(), false);
+        assert!(
+            !state.confirm.is_open(),
+            "a free plan with a right-to-left command row was offered for review"
+        );
+
+        // The label is drawn too: a Docker builder's name lands there.
+        let mut state = AppState::sample_fixture();
+        state
+            .overview
+            .as_mut()
+            .unwrap()
+            .findings
+            .iter_mut()
+            .find(|finding| finding.category == "caches")
+            .unwrap()
+            .label = "builder \u{627}\u{628}".into();
+        state.open_confirm_category("caches");
+        assert!(
+            !state.confirm.is_open(),
+            "a label with right-to-left letters was offered for review"
+        );
+    }
+
+    #[test]
+    fn nothing_opens_over_an_apply_or_another_dialog() {
+        let applying = || ConfirmPhase::Applying {
+            operation: "caches".into(),
+            title: "Clean caches".into(),
+            plan_digest: "a".repeat(64),
+            total_bytes: 1,
+        };
+        let mut state = AppState::sample_fixture();
+        let overview = state.overview.clone().unwrap();
+        let plan = devtrim::engine::FreePlanSnapshot {
+            target_bytes: 1,
+            selected_bytes: 1,
+            total_available_bytes: 1,
+            shortfall_bytes: 0,
+            plan_danger: 2,
+            plan_digest: "b".repeat(64),
+            findings: overview.findings,
+            errors: Vec::new(),
+        };
+
+        state.confirm = applying();
+        state.open_confirm_category("caches");
+        assert!(
+            matches!(state.confirm, ConfirmPhase::Applying { .. }),
+            "a category review must not replace an apply in flight"
+        );
+        state.open_confirm_free(&plan, "10GiB".into(), false);
+        assert!(
+            matches!(state.confirm, ConfirmPhase::Applying { .. }),
+            "an arriving free plan must not replace an apply in flight"
+        );
+
+        state.confirm = ConfirmPhase::Closed;
+        state.open_confirm_category("caches");
+        state.open_confirm_free(&plan, "10GiB".into(), false);
+        assert!(
+            matches!(&state.confirm, ConfirmPhase::Reviewing { operation, .. } if operation == "caches"),
+            "an arriving free plan must not replace the review on screen"
+        );
+
+        state.confirm = ConfirmPhase::Closed;
+        state.open_confirm_free(&plan, "10GiB".into(), false);
+        assert!(
+            matches!(&state.confirm, ConfirmPhase::Reviewing { operation, .. } if operation == "free"),
+            "positive control: with nothing open the free plan opens"
+        );
+    }
+
+    /// A bidirectional override, a newline and a terminal escape, as a file
+    /// name on disk or a line in the journal may hold them.
+    const HOSTILE: &str = "\u{202e}gpj.exe\nsecond row\u{1b}[2J";
+
+    fn taint(text: &mut String) {
+        text.push_str(HOSTILE);
+    }
+
+    fn taint_finding(finding: &mut devtrim::engine::FindingItem) {
+        taint(&mut finding.label);
+        taint(&mut finding.note);
+        for field in [
+            &mut finding.path,
+            &mut finding.rebuild_hint,
+            &mut finding.project,
+        ] {
+            taint(field.get_or_insert_default());
+        }
+    }
+
+    /// The sample state with hostile text in every field that comes from the
+    /// scanned disk, the journal, the config file or an error.
+    fn hostile_state() -> AppState {
+        let mut state = AppState::sample_fixture();
+        state.status_banner = Some(format!("Scan failed: {HOSTILE}"));
+        let overview = state.overview.as_mut().unwrap();
+        overview.findings.iter_mut().for_each(taint_finding);
+        overview.errors.push(HOSTILE.into());
+        state.snapshots.iter_mut().for_each(taint_finding);
+        state.suggest = overview.findings.clone();
+        let history = state.history.as_mut().unwrap();
+        for entry in &mut history.entries {
+            taint(&mut entry.op);
+            taint(&mut entry.action);
+            for field in [&mut entry.target, &mut entry.status, &mut entry.error] {
+                taint(field.get_or_insert_default());
+            }
+        }
+        history.errors.push(HOSTILE.into());
+        let config = state.config.as_mut().unwrap();
+        taint(&mut config.roots_note);
+        taint(&mut config.journal_path);
+        config.roots.iter_mut().for_each(taint);
+        config.protect.iter_mut().for_each(taint);
+        state.explorer_dir.push(HOSTILE);
+        for entry in &mut state.explorer_entries {
+            taint(&mut entry.name);
+            taint(&mut entry.path);
+        }
+        state.selected_finding = Some(0);
+        state.explain = Some(devtrim::engine::ExplainSnapshot {
+            path: HOSTILE.into(),
+            builtin_protected: false,
+            builtin_reason: Some(HOSTILE.into()),
+            config_protected: Some(HOSTILE.into()),
+            offers: Vec::new(),
+            errors: vec![HOSTILE.into()],
+        });
+        // Tool output and probe errors reach this list unescaped.
+        let mut vitals = devtrim::engine::load_status();
+        vitals
+            .unavailable
+            .push(format!("disk: unexpected df row: {HOSTILE}"));
+        state.vitals = Some(vitals);
+        state.loading_vitals = false;
+        state
+    }
+
+    /// Every text and accessibility label on screen that would reorder or
+    /// break as drawn. The apply result shows CLI output as lines, so a line
+    /// break is its layout and only the other characters count there.
+    fn drawn_raw(rt: &Runtime<AppState>, screen: &str) -> Vec<String> {
+        let unsafe_to_draw = |character: char| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        };
+        rt.elements()
+            .into_iter()
+            // The page just left stays listed while it fades out; it was judged on its own turn.
+            .filter(|element| !element.exiting)
+            .flat_map(|element| {
+                let lines = element.key.as_deref() == Some("apply-result-detail");
+                [element.text, element.label]
+                    .into_iter()
+                    .flatten()
+                    .filter(move |text| {
+                        text.chars().any(|character| {
+                            unsafe_to_draw(character) && !(lines && character == '\n')
+                        })
+                    })
+            })
+            .map(|text| format!("{screen}: {text:?}"))
+            .collect()
+    }
+
+    /// Rune reorders text after a bidirectional override and breaks a line at
+    /// a newline, so a name drawn raw can show a confirmation row that is not
+    /// the target it stands for. No screen and no dialog may draw one.
+    #[test]
+    fn no_screen_draws_a_hostile_name_raw() {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(hostile_state(), views::view, (1180.0, 760.0), env);
+        let mut raw = Vec::new();
+        for section in NavSection::ALL {
+            rt.update(|state, _| state.nav = section);
+            rt.frame(1.0 / 60.0);
+            raw.extend(drawn_raw(&rt, section.label()));
+        }
+
+        rt.update(|state, _| {
+            state.nav = NavSection::Overview;
+            state.open_confirm_category("caches");
+        });
+        rt.frame(1.0 / 60.0);
+        // Only the dialog's own target rows: the page behind it lists the same name.
+        let reviewed: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("confirm-target-path-"))
+            })
+            .filter_map(|element| element.text)
+            .collect();
+        raw.extend(drawn_raw(&rt, "review dialog"));
+
+        rt.update(|state, _| {
+            state.confirm = ConfirmPhase::Applying {
+                operation: HOSTILE.into(),
+                title: HOSTILE.into(),
+                plan_digest: "a".repeat(64),
+                total_bytes: 1,
+            };
+        });
+        rt.frame(1.0 / 60.0);
+        raw.extend(drawn_raw(&rt, "applying dialog"));
+
+        for ok in [true, false] {
+            rt.update(|state, _| {
+                state.confirm = ConfirmPhase::Finished {
+                    operation: HOSTILE.into(),
+                    ok,
+                    summary: HOSTILE.into(),
+                    detail: format!("{{\n  \"target\": \"{HOSTILE}\"\n}}"),
+                };
+            });
+            rt.frame(1.0 / 60.0);
+            raw.extend(drawn_raw(&rt, "result dialog"));
+        }
+        assert!(raw.is_empty(), "drawn raw:\n{}", raw.join("\n"));
+        assert!(
+            reviewed
+                .iter()
+                .any(|text| text.contains("\\u{202e}gpj.exe\\nsecond row\\u{1b}[2J")),
+            "positive control: the hostile name must reach a target row of the review dialog, escaped: {reviewed:?}"
         );
     }
 

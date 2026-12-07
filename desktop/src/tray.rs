@@ -52,8 +52,9 @@ impl TrayHandle {
 
     pub fn update_status(&self, free_label: &str, reclaimable_label: &str) {
         self.tray.set_title(free_label);
-        self.tray
-            .set_tooltip(format!("devtrim · {free_label} · {reclaimable_label} reclaimable"));
+        self.tray.set_tooltip(format!(
+            "devtrim · {free_label} · {reclaimable_label} reclaimable"
+        ));
         self.tray.set_menu(default_menu_items(&format!(
             "{free_label} · {reclaimable_label} reclaimable"
         )));

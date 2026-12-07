@@ -48,6 +48,9 @@ pub struct FindingItem {
     pub action: Action,
     pub project: Option<String>,
     pub is_actionable: bool,
+    /// False when the target's name is not valid UTF-8: `path` then had bytes
+    /// replaced and stands for more than one possible target.
+    pub path_exact: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -145,6 +148,28 @@ fn read_only_ctx(roots: &[String]) -> Result<safety::Ctx> {
     safety::Ctx::from_cli(&cli)
 }
 
+/// The Unicode blocks whose letters are strong right-to-left (Hebrew through
+/// Arabic Extended, their presentation forms, and the right-to-left planes).
+/// The bidirectional controls are escaped by `display_text` already.
+fn is_right_to_left(character: char) -> bool {
+    matches!(
+        character,
+        '\u{590}'..='\u{8ff}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{feff}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
+}
+
+/// False for text holding a right-to-left letter. A window lays such text out
+/// in another order across separators like `/` and spaces, so a path or a
+/// command line can read as a different one than the bytes a digest binds.
+/// A consent dialog must not draw a target that fails this.
+pub fn reads_left_to_right(text: &str) -> bool {
+    !text.chars().any(is_right_to_left)
+}
+
 fn to_finding_item(category: &str, finding: &report::Finding) -> FindingItem {
     FindingItem {
         category: category.to_owned(),
@@ -158,12 +183,32 @@ fn to_finding_item(category: &str, finding: &report::Finding) -> FindingItem {
         rebuild_hint: finding.rebuild_hint.clone(),
         action: finding.action.clone(),
         project: finding.project.clone(),
+        path_exact: finding
+            .target()
+            .is_none_or(|target| target.to_str().is_some()),
         is_actionable: finding.action.is_actionable(),
     }
 }
 
 pub fn format_bytes(bytes: u64) -> String {
     report::gb(bytes)
+}
+
+/// A scanned name, a journal record or CLI output as a companion may draw it:
+/// the escaping the CLI applies at its terminal sink. A GUI text layout also
+/// reorders after a bidirectional override and breaks at a newline, so a
+/// hostile name drawn raw could show a confirmation other than the plan. The
+/// snapshot fields stay raw because a companion passes paths back to
+/// [`explain_path`] and [`list_directory_entries`]; escape where text is drawn.
+pub fn display_text(text: &str) -> String {
+    report::terminal_safe(text)
+}
+
+/// [`display_text`] for output that is laid out in lines, such as what the CLI
+/// printed for an apply: line breaks, quotes and backslashes stay, so text the
+/// CLI already escaped is not escaped twice.
+pub fn display_block(text: &str) -> String {
+    report::terminal_safe_text(text)
 }
 
 /// Verifies that `path` is a real, non-symlinked, user-or-root-owned executable
@@ -561,4 +606,45 @@ pub fn list_directory_entries(dir: &Path) -> Result<DirListing> {
         entries: rows,
         unread_entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    /// The Desktop window refuses to review a target it cannot show exactly;
+    /// this is the only place that fact is established.
+    #[test]
+    fn a_name_that_is_not_utf8_is_marked_inexact() {
+        let finding = |name: Vec<u8>| {
+            let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(name));
+            report::Finding::new("cache", Some(path), 1, "", 2, report::Action::Trash)
+        };
+        let exact = to_finding_item("caches", &finding(b"/tmp/caf\xc3\xa9".to_vec()));
+        assert!(exact.path_exact, "a UTF-8 name is exact");
+        let lossy = to_finding_item("caches", &finding(b"/tmp/caf\xe9".to_vec()));
+        assert!(
+            !lossy.path_exact,
+            "a name the display text replaces bytes of must be marked: {:?}",
+            lossy.path
+        );
+        assert!(reads_left_to_right("/tmp/caf\u{e9}/\u{4e2d}\u{6587}"));
+        // One letter from each range: Hebrew, Arabic, both presentation
+        // forms, and the two supplementary right-to-left planes.
+        for letter in [
+            '\u{5d0}',
+            '\u{627}',
+            '\u{fb1d}',
+            '\u{fe70}',
+            '\u{10800}',
+            '\u{1e900}',
+        ] {
+            assert!(
+                !reads_left_to_right(&format!("/tmp/a{letter}/b")),
+                "U+{:X} reorders across the separators",
+                letter as u32
+            );
+        }
+    }
 }

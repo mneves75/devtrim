@@ -2046,3 +2046,64 @@ exit 1"#,
         "the stub must run a program a relative entry names"
     );
 }
+
+/// The config steers cleanup (`codex_homes`, the activity windows, `protect`),
+/// so one that an account other than its owner can write is refused whoever
+/// owns it. The near miss is the same config writable by its owner alone.
+#[test]
+fn eval_a_config_other_accounts_can_write_is_refused() {
+    let sandbox = Sandbox::new("config-writable-by-others");
+    let config = sandbox.path().join(".config/devtrim.toml");
+    write(&config, "active_days = 14\n");
+    let set_mode = |mode: u32| {
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let chmod = |args: &[&str]| {
+        let status = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(&config)
+            .status()
+            .unwrap();
+        assert!(status.success(), "chmod {args:?} failed");
+    };
+    let refusal = |reason: &str, case: &str| {
+        let output = run(&sandbox, &["clean", "agents", "--json"]);
+        let document = json(&output);
+        assert_eq!(output.status.code(), Some(1), "{case}: {document}");
+        let error = document["errors"][0].as_str().unwrap();
+        assert!(
+            error.contains(reason),
+            "{case} was refused for another reason: {error}"
+        );
+        assert!(
+            document["findings"].as_array().unwrap().is_empty(),
+            "{case} still planned: {document}"
+        );
+    };
+
+    set_mode(0o644);
+    let owned = run(&sandbox, &["clean", "agents", "--json"]);
+    assert_eq!(
+        owned.status.code(),
+        Some(0),
+        "near miss: an owner-only config loads: {}",
+        json(&owned)
+    );
+
+    set_mode(0o664);
+    refusal("group or others can write", "a group-writable config");
+    set_mode(0o646);
+    refusal("group or others can write", "an other-writable config");
+
+    set_mode(0o644);
+    chmod(&["+a", "group:everyone allow write"]);
+    refusal("ACL grants access", "a config with an ACL grant");
+    chmod(&["-N"]);
+    let restored = run(&sandbox, &["clean", "agents", "--json"]);
+    assert_eq!(
+        restored.status.code(),
+        Some(0),
+        "near miss: the config loads again once the grant is removed: {}",
+        json(&restored)
+    );
+}

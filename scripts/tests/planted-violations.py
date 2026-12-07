@@ -63,7 +63,9 @@ JOBS_CAP = 6
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 # `crates` holds the workspace member devtrim depends on (`apfs-size`).
-SOURCE_INPUTS = ("src", "tests", "crates", "Cargo.toml", "Cargo.lock")
+# `desktop/src` is here for `tests/desktop_text.rs`, which reads the companion's
+# views as text; the companion itself is never built in the copy.
+SOURCE_INPUTS = ("src", "tests", "crates", "desktop/src", "Cargo.toml", "Cargo.lock")
 
 # One shared journal opener guards both the journal and its lock; each case
 # selects the test for one leaf, so a hardlinked lock and journal stay distinct.
@@ -2908,6 +2910,37 @@ CASES = (
         tests=("mcp_stdio_binary_handles_handshake_plan_and_refuses_unapproved_apply",),
         marker="PV mcp/read-only-default",
         target="eval_poo_features",
+    ),
+    # MCP apply runs on the caller's own `approved_by_user`, so it may only move
+    # items to the Trash; the mutant refuses permanent file deletion alone again
+    # and lets a typed command such as a simulator delete through.
+    Case(
+        name="mcp/trash-only",
+        relative_path="src/mcp.rs",
+        before="        .all(|finding| finding.action == report::Action::Trash)\n",
+        after="        .all(|finding| finding.action != report::Action::Shred)\n",
+        tests=("eval_mcp_apply_refuses_a_plan_holding_a_permanent_command",),
+        marker="PV mcp/trash-only", target="eval_system",
+    ),
+    # The Desktop companion draws scanned names, and its toolkit reorders after
+    # a bidirectional override and breaks at a newline. No hosted job builds the
+    # companion, so the root crate reads its views' source: the first mutant
+    # empties the escape, the second draws a text element without it.
+    Case(
+        name="desktop/escape-shown",
+        relative_path="desktop/src/views.rs",
+        before="fn shown(value: &str) -> String {\n    devtrim::engine::display_text(value)\n}",
+        after="fn shown(value: &str) -> String {\n    value.to_owned()\n}",
+        tests=("desktop_views_draw_text_only_through_the_escape",),
+        marker="PV desktop/escape-shown", target="desktop_text",
+    ),
+    Case(
+        name="desktop/escape-text",
+        relative_path="desktop/src/views.rs",
+        before="    rune::text(shown(&value.into()))\n",
+        after="    rune::text(value.into())\n",
+        tests=("desktop_views_draw_text_only_through_the_escape",),
+        marker="PV desktop/escape-text", target="desktop_text",
     ),
     # CLI `free --apply --expect-digest` must refuse a mismatched plan digest.
     Case(
