@@ -462,12 +462,19 @@ Non-negotiable boundaries:
   (such as `sudo` preserving `$HOME`). `load_config` requires the config file
   (and any symlink to it) to be a regular file owned by `euid` or by root (root
   can already change anything this user runs; Nix home-manager links it into a
-  root-owned `/nix/store`) and, when root owns it, writable by no group or
-  other account, bounded to 1 MiB. Journal directory creation
+  root-owned `/nix/store`), writable by its owner alone whoever that owner is
+  (no group or other write bit, and no extended ACL entry that allows access:
+  the config names extra Codex homes, the activity windows and the protected
+  paths, and `staff` is every local account's group), bounded to 1 MiB. A
+  refusal names the mode or the ACL and the command that removes it. Journal
+  directory creation
   verifies parent ownership before `fchmod(0o700)`, and `removable_now` checks
   `accessat(..., AtFlags::EACCESS)`. Planted `safety/exec-context` proves the
   `$HOME` owner check; the ID checks have unit tests; the config owner rule and the journal parent rule have unit
-  tests and no planted case. With real and effective IDs required equal,
+  tests and no planted case; the config write-access rule has the
+  `eval_a_config_other_accounts_can_write_is_refused` eval, which runs the real
+  binary against group-writable, other-writable and ACL-granted configs and
+  their owner-only near misses, and no planted case. With real and effective IDs required equal,
   `EACCESS` behaves as the default does, so `removable_now` has no test that
   could tell them apart.
 - The Trash move path in `remove_path` refuses non-UTF-8 target paths and
