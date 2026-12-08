@@ -116,6 +116,34 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
     report
 }
 
+/// True only when `repository/.git` is a real directory with a `HEAD` entry
+/// and neither `commondir` nor `worktrees` exists inside it, so Git can only
+/// report the main worktree (`records.len() == 1`) and has no linked worktrees.
+/// Any linked worktree (`.git` file), symlink, missing `HEAD`, `commondir`,
+/// existing `worktrees` directory, or I/O error returns `false` and falls
+/// through to `git worktree list --porcelain -z`.
+fn has_no_linked_worktrees_fast(repository: &Path) -> bool {
+    let dot_git = repository.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    if !meta.file_type().is_dir() {
+        return false;
+    }
+    if std::fs::symlink_metadata(dot_git.join("HEAD")).is_err() {
+        return false;
+    }
+    let commondir_absent = matches!(
+        std::fs::symlink_metadata(dot_git.join("commondir")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    );
+    let worktrees_absent = matches!(
+        std::fs::symlink_metadata(dot_git.join("worktrees")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    );
+    commondir_absent && worktrees_absent
+}
+
 /// The rows for one repository: its main worktree and each linked one, or
 /// nothing when it has no linked worktree. A worktree read only in part keeps
 /// its row and adds one entry to `errors`.
@@ -127,6 +155,10 @@ fn list_repository(
     listed: &mut HashSet<(u64, u64)>,
     errors: &mut Vec<String>,
 ) -> Result<Vec<Finding>> {
+    if has_no_linked_worktrees_fast(repository) {
+        listed.extend(identity(repository));
+        return Ok(Vec::new());
+    }
     let records = parse_porcelain(&project::worktree_listing(repository)?)
         .with_context(|| format!("cannot read the worktree list of {}", repository.display()))?;
     listed.extend(identity(repository));

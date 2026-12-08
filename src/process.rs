@@ -9,13 +9,16 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Read};
+use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
 /// Read-only queries: Git, `simctl`, `docker`, `npm`, `brew`, `go`.
 ///
@@ -98,168 +101,252 @@ impl BoundedCommand for Command {
             )
         };
 
-        let pipe_wake = Arc::new(PipeWake::new(2));
-        let stdout = drain(
-            child.stdout.take(),
-            OUTPUT_LIMIT,
-            format!("{program} stdout"),
-            Arc::clone(&pipe_wake),
-        );
-        let stderr = drain(
-            child.stderr.take(),
-            OUTPUT_LIMIT,
-            format!("{program} stderr"),
-            Arc::clone(&pipe_wake),
-        );
-        let (stdout, stderr) = match (stdout, stderr) {
-            (Ok(stdout), Ok(stderr)) => (stdout, stderr),
-            (Err(error), _) | (_, Err(error)) => {
+        let mut stdout = PipeReader::new(child.stdout.take(), format!("{program} stdout"))
+            .inspect_err(|_| {
                 kill_and_reap(&mut child);
-                return Err(error);
-            }
-        };
+            })?;
+        let mut stderr = PipeReader::new(child.stderr.take(), format!("{program} stderr"))
+            .inspect_err(|_| {
+                kill_and_reap(&mut child);
+            })?;
 
+        let mut status: Option<ExitStatus> = None;
         let mut delay = FIRST_POLL;
-        let status = loop {
-            match poll_exit(&mut child) {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() >= deadline => {
-                    return Err(if kill_and_reap(&mut child) {
-                        timed_out(" and was killed")
-                    } else {
-                        timed_out(" and could not be reaped after being killed")
+        let mut yielded_after_close = false;
+        let mut chunk = [0u8; 8192];
+
+        loop {
+            if status.is_none() {
+                match poll_exit(&mut child) {
+                    Ok(Some(exit)) => {
+                        status = Some(exit);
+                        delay = FIRST_POLL;
+                    }
+                    Ok(None) if Instant::now() >= deadline => {
+                        return Err(if kill_and_reap(&mut child) {
+                            timed_out(" and was killed")
+                        } else {
+                            timed_out(" and could not be reaped after being killed")
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        kill_and_reap(&mut child);
+                        return Err(error);
+                    }
+                }
+            }
+
+            let stdout_open = stdout.is_open();
+            let stderr_open = stderr.is_open();
+            if !stdout_open && !stderr_open {
+                if let Some(exit) = status {
+                    return Ok(Output {
+                        status: exit,
+                        stdout: stdout.into_result()?,
+                        stderr: stderr.into_result()?,
                     });
                 }
-                Ok(None) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    pipe_wake.wait_or_sleep(&mut delay, remaining);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !std::mem::replace(&mut yielded_after_close, true) {
+                    delay = FIRST_POLL;
+                    thread::yield_now();
+                } else {
+                    let sleep = delay.min(MAX_CLOSED_PIPE_POLL).min(remaining);
+                    thread::sleep(sleep);
+                    delay = (delay * 2).min(MAX_CLOSED_PIPE_POLL);
                 }
-                Err(error) => {
-                    kill_and_reap(&mut child);
-                    return Err(error);
-                }
+                continue;
             }
-        };
 
-        // The child is gone, but a descendant it left behind can hold a pipe
-        // open: wait for the captured output only until the deadline.
-        let remaining = || deadline.saturating_duration_since(Instant::now());
-        let collect = |receiver: mpsc::Receiver<io::Result<Vec<u8>>>| match receiver
-            .recv_timeout(remaining())
-        {
-            Ok(bytes) => bytes,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                Err(timed_out(" while its output was still held open"))
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if status.is_some() && remaining.is_zero() {
+                // The child is gone, but a descendant it left behind can hold a
+                // pipe open: abandon the output at the deadline without killing
+                // the descendant.
+                return Err(timed_out(" while its output was still held open"));
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(format!(
-                "{program} output reader stopped unexpectedly"
-            ))),
-        };
-        Ok(Output {
-            status,
-            stdout: collect(stdout)?,
-            stderr: collect(stderr)?,
+
+            let wait = if status.is_some() {
+                remaining
+            } else {
+                delay.min(LONGEST_POLL).min(remaining)
+            };
+            let timeout = duration_to_timespec(wait);
+            let (read_stdout, read_stderr) = match (stdout.as_fd(), stderr.as_fd()) {
+                (Some(out_fd), Some(err_fd)) => {
+                    let mut fds = [
+                        PollFd::new(&out_fd, PollFlags::IN),
+                        PollFd::new(&err_fd, PollFlags::IN),
+                    ];
+                    match poll_pipes(&mut fds, &timeout) {
+                        Ok(true) => (!fds[0].revents().is_empty(), !fds[1].revents().is_empty()),
+                        Ok(false) => (false, false),
+                        Err(error) => {
+                            if status.is_none() {
+                                kill_and_reap(&mut child);
+                            }
+                            return Err(error);
+                        }
+                    }
+                }
+                (Some(out_fd), None) => {
+                    let mut fds = [PollFd::new(&out_fd, PollFlags::IN)];
+                    match poll_pipes(&mut fds, &timeout) {
+                        Ok(true) => (!fds[0].revents().is_empty(), false),
+                        Ok(false) => (false, false),
+                        Err(error) => {
+                            if status.is_none() {
+                                kill_and_reap(&mut child);
+                            }
+                            return Err(error);
+                        }
+                    }
+                }
+                (None, Some(err_fd)) => {
+                    let mut fds = [PollFd::new(&err_fd, PollFlags::IN)];
+                    match poll_pipes(&mut fds, &timeout) {
+                        Ok(true) => (false, !fds[0].revents().is_empty()),
+                        Ok(false) => (false, false),
+                        Err(error) => {
+                            if status.is_none() {
+                                kill_and_reap(&mut child);
+                            }
+                            return Err(error);
+                        }
+                    }
+                }
+                (None, None) => (false, false),
+            };
+
+            if read_stdout {
+                stdout.drain_ready(OUTPUT_LIMIT, &mut chunk);
+            }
+            if read_stderr {
+                stderr.drain_ready(OUTPUT_LIMIT, &mut chunk);
+            }
+            if read_stdout || read_stderr {
+                delay = FIRST_POLL;
+            } else if status.is_none() {
+                delay = (delay * 2).min(LONGEST_POLL);
+            }
+        }
+    }
+}
+
+fn duration_to_timespec(duration: Duration) -> Timespec {
+    let secs = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
+    let nanos = i64::from(duration.subsec_nanos());
+    Timespec {
+        tv_sec: secs,
+        tv_nsec: nanos,
+    }
+}
+
+fn poll_pipes(fds: &mut [PollFd<'_>], timeout: &Timespec) -> io::Result<bool> {
+    match poll(fds, Some(timeout)) {
+        Ok(ready) => Ok(ready > 0),
+        Err(errno) if errno == rustix::io::Errno::INTR => Ok(false),
+        Err(errno) => Err(io::Error::from(errno)),
+    }
+}
+
+fn check_output_limit(
+    read: io::Result<usize>,
+    bytes: &[u8],
+    limit: u64,
+    stream: &str,
+) -> io::Result<usize> {
+    match read {
+        Ok(_) if bytes.len() as u64 > limit => {
+            Err(io::Error::other(format!("{stream} passed {limit} bytes")))
+        }
+        Ok(count) => Ok(count),
+        Err(error) => Err(error),
+    }
+}
+
+struct PipeReader<R> {
+    pipe: Option<R>,
+    stream: String,
+    bytes: Vec<u8>,
+    error: Option<io::Error>,
+}
+
+impl<R: Read + AsFd> PipeReader<R> {
+    fn new(pipe: Option<R>, stream: String) -> io::Result<Self> {
+        if let Some(ref handle) = pipe {
+            let flags = fcntl_getfl(handle).map_err(io::Error::from)?;
+            fcntl_setfl(handle, flags | OFlags::NONBLOCK).map_err(io::Error::from)?;
+        }
+        Ok(Self {
+            pipe,
+            stream,
+            bytes: Vec::new(),
+            error: None,
         })
     }
-}
 
-struct PipeState {
-    open: usize,
-    yielded: bool,
-}
-
-struct PipeWake {
-    state: Mutex<PipeState>,
-    changed: Condvar,
-}
-
-impl PipeWake {
-    fn new(open: usize) -> Self {
-        Self {
-            state: Mutex::new(PipeState {
-                open,
-                yielded: false,
-            }),
-            changed: Condvar::new(),
-        }
+    fn is_open(&self) -> bool {
+        self.pipe.is_some()
     }
 
-    fn mark_closed(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.open = state.open.saturating_sub(1);
-        drop(state);
-        self.changed.notify_one();
+    fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.pipe.as_ref().map(AsFd::as_fd)
     }
 
-    fn wait_or_sleep(&self, delay: &mut Duration, remaining: Duration) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.open == 0 {
-            let yield_once = !std::mem::replace(&mut state.yielded, true);
-            drop(state);
-            // Yield once so a child mid-exit reaps in microseconds; back off up to
-            // MAX_CLOSED_PIPE_POLL if it stays alive after closing stdout/stderr.
-            if yield_once {
-                *delay = FIRST_POLL;
-                thread::yield_now();
-                return;
-            }
-            let sleep = (*delay).min(MAX_CLOSED_PIPE_POLL).min(remaining);
-            thread::sleep(sleep);
-            *delay = (*delay * 2).min(MAX_CLOSED_PIPE_POLL);
+    fn drain_ready(&mut self, limit: u64, chunk: &mut [u8]) {
+        let Some(pipe) = self.pipe.as_mut() else {
             return;
-        }
-
-        let wait = (*delay).min(remaining);
-        let (state, timeout_result) = self
-            .changed
-            .wait_timeout(state, wait)
-            .unwrap_or_else(PoisonError::into_inner);
-        if state.open == 0 {
-            *delay = FIRST_POLL;
-        } else if timeout_result.timed_out() {
-            *delay = (*delay * 2).min(LONGEST_POLL);
-        }
-    }
-}
-
-struct PipeGuard(Arc<PipeWake>);
-
-impl Drop for PipeGuard {
-    fn drop(&mut self) {
-        self.0.mark_closed();
-    }
-}
-
-/// Reads one pipe to the end, or to `limit` bytes, on its own thread and
-/// hands the bytes over; more than `limit` is an error naming `stream`, and
-/// the pipe is closed at once, so its writer is not left blocked on it.
-fn drain(
-    pipe: Option<impl Read + Send + 'static>,
-    limit: u64,
-    stream: String,
-    pipe_wake: Arc<PipeWake>,
-) -> io::Result<mpsc::Receiver<io::Result<Vec<u8>>>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::Builder::new()
-        .name("devtrim-command-output".into())
-        .spawn(move || {
-            // Drop wakes `output_within` after `sender.send`, or during unwinding on panic.
-            let _guard = PipeGuard(pipe_wake);
-            let mut bytes = Vec::new();
-            let result = match pipe {
-                Some(pipe) => match pipe.take(limit.saturating_add(1)).read_to_end(&mut bytes) {
-                    Ok(_) if bytes.len() as u64 > limit => {
-                        Err(io::Error::other(format!("{stream} passed {limit} bytes")))
+        };
+        loop {
+            match pipe.read(chunk) {
+                Ok(0) => {
+                    self.pipe = None;
+                    return;
+                }
+                Ok(count) => {
+                    let allowed = limit
+                        .saturating_add(1)
+                        .saturating_sub(self.bytes.len() as u64);
+                    let take = usize::try_from(allowed).unwrap_or(usize::MAX).min(count);
+                    self.bytes.extend_from_slice(&chunk[..take]);
+                    if let Err(error) =
+                        check_output_limit(Ok(take), &self.bytes, limit, &self.stream)
+                    {
+                        self.pipe = None;
+                        self.error = Some(error);
+                        return;
                     }
-                    Ok(_) => Ok(bytes),
-                    Err(error) => Err(error),
-                },
-                None => Ok(bytes),
-            };
-            // The receiver is gone once the deadline passed; nothing to tell.
-            sender.send(result).ok();
-        })?;
-    Ok(receiver)
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.pipe = None;
+                    self.error = Some(error);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn into_result(self) -> io::Result<Vec<u8>> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        Ok(self.bytes)
+    }
+}
+
+#[cfg(test)]
+fn read_bounded(pipe: Option<impl Read>, limit: u64, stream: &str) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let Some(pipe) = pipe else {
+        return Ok(bytes);
+    };
+    let read = pipe.take(limit.saturating_add(1)).read_to_end(&mut bytes);
+    check_output_limit(read, &bytes, limit, stream)?;
+    Ok(bytes)
 }
 
 /// Explicit lifecycle phase of the process registry.
@@ -636,6 +723,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
 
     fn temp(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("devtrim-{name}-{}", std::process::id()));
@@ -671,15 +759,7 @@ mod tests {
     #[test]
     fn a_stream_past_its_limit_fails_and_one_at_it_passes() {
         let read = |bytes: usize| {
-            drain(
-                Some(io::Cursor::new(vec![b'x'; bytes])),
-                10,
-                "test stdout".into(),
-                Arc::new(PipeWake::new(1)),
-            )
-            .unwrap()
-            .recv()
-            .unwrap()
+            read_bounded(Some(io::Cursor::new(vec![b'x'; bytes])), 10, "test stdout")
         };
         assert_eq!(read(10).unwrap().len(), 10);
         let past = read(11);
