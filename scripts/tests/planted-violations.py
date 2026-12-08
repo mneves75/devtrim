@@ -1208,8 +1208,8 @@ CASES = (
     Case(
         name="process/output-limit",
         relative_path="src/process.rs",
-        before="                    Ok(_) if bytes.len() as u64 > limit => {\n",
-        after="                    Ok(_) if false => {\n",
+        before="        Ok(_) if bytes.len() as u64 > limit => {\n",
+        after="        Ok(_) if false => {\n",
         tests=("process::tests::a_stream_past_its_limit_fails_and_one_at_it_passes",),
         marker="PV process/output-limit",
     ),
@@ -2942,15 +2942,25 @@ CASES = (
         tests=("desktop_views_draw_text_only_through_the_escape",),
         marker="PV desktop/escape-text", target="desktop_text",
     ),
-    # CLI `free --apply --expect-digest` must refuse a mismatched plan digest.
+    # CLI routed multi-category apply (`clean`, `free`) `--expect-digest` must
+    # refuse a mismatched plan digest.
     Case(
         name="cli/expect-digest-drift",
         relative_path="src/app.rs",
-        before='        let fresh_digest = report::plan_digest("free", &findings);\n        if expected_digest != fresh_digest {\n',
-        after='        let fresh_digest = report::plan_digest("free", &findings);\n        if false && expected_digest != fresh_digest {\n',
+        before='        let fresh_digest = report::plan_digest(operation, findings);\n        if expected_digest != fresh_digest {\n',
+        after='        let fresh_digest = report::plan_digest(operation, findings);\n        if false && expected_digest != fresh_digest {\n',
         tests=("free_plans_least_regret_and_enforces_expect_digest",),
         marker="PV cli/expect-digest-drift",
         target="eval_poo_features",
+    ),
+    # A-1: config ancestor directories writable by group or others must be refused.
+    Case(
+        name="safety/config-ancestor",
+        relative_path="src/safety.rs",
+        before="    if group_or_world_writable && (is_immediate_parent || !sticky) {\n",
+        after="    if false && group_or_world_writable && (is_immediate_parent || !sticky) {\n",
+        tests=("safety::tests::load_config_refuses_writable_ancestor_directories",),
+        marker="PV safety/config-ancestor",
     ),
 )
 
@@ -3040,6 +3050,14 @@ class Supervisor:
         self.stopping = False
         self.children: set[subprocess.Popen] = set()
         self.threads: list[threading.Thread] = []
+        self.lib_incremental = False
+        self._toolchain: tuple[list[str], dict[str, str]] | None = None
+
+    def cargo_prefix(self) -> list[str]:
+        with self.lock:
+            if self._toolchain is None:
+                self._toolchain = resolve_toolchain()
+            return list(self._toolchain[0])
 
     def run(
         self,
@@ -3050,12 +3068,16 @@ class Supervisor:
         extra_env: dict[str, str] | None = None,
     ):
         env = dict(os.environ)
+        with self.lock:
+            if self._toolchain is None:
+                self._toolchain = resolve_toolchain()
+            toolchain_env = self._toolchain[1]
+        env.update(toolchain_env)
         env["CARGO_TARGET_DIR"] = str(env_target)
         # Verdicts read panic text and its source location, which need no
         # debug info; leaving it out cut mutant build time by a quarter.
         env["CARGO_PROFILE_DEV_DEBUG"] = "0"
-        # Fewer codegen units cut both `--lib` non-incremental compiles and
-        # `--bin devtrim` incremental rebuilds substantially.
+        # Fewer codegen units keep baseline/incremental builds balanced across workers.
         env["CARGO_PROFILE_DEV_CODEGEN_UNITS"] = "16"
         if extra_env:
             env.update(extra_env)
@@ -3124,11 +3146,83 @@ class Supervisor:
             thread.join(max(0, finish_by - time.monotonic()))
 
 
+def resolve_toolchain() -> tuple[list[str], dict[str, str]]:
+    try:
+        cargo = subprocess.check_output(
+            ["rustup", "which", "cargo", "--toolchain", TOOLCHAIN], text=True
+        ).strip()
+        rustc = subprocess.check_output(
+            ["rustup", "which", "rustc", "--toolchain", TOOLCHAIN], text=True
+        ).strip()
+        rustdoc = subprocess.check_output(
+            ["rustup", "which", "rustdoc", "--toolchain", TOOLCHAIN], text=True
+        ).strip()
+        if cargo and rustc and rustdoc:
+            bin_dir = str(Path(rustc).parent)
+            existing_path = os.environ.get("PATH", "")
+            path_value = f"{bin_dir}:{existing_path}" if existing_path else bin_dir
+            return [cargo], {"RUSTC": rustc, "RUSTDOC": rustdoc, "PATH": path_value}
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return ["rustup", "run", TOOLCHAIN, "cargo"], {}
+
+
 SUPERVISOR = Supervisor()
 
 
 def stop_on_signal(signum: int, frame) -> None:
     raise SystemExit(128 + signum)
+
+
+def build_test_binaries(
+    workspace: Path,
+    target_dir: Path,
+    deadline: float,
+    targets: list[str],
+    package: str = "devtrim",
+) -> tuple[dict[str, Path], subprocess.CompletedProcess]:
+    """Compile multiple test targets of one package in one Cargo invocation."""
+    remaining = int(max(1, deadline - time.monotonic()))
+    selections: list[str] = []
+    for target in targets:
+        selections.extend(["--lib"] if target == "lib" else ["--test", target])
+    incremental = "1" if ("lib" not in targets or SUPERVISOR.lib_incremental) else "0"
+    result = SUPERVISOR.run(
+        [
+            *SUPERVISOR.cargo_prefix(),
+            "test",
+            "--locked",
+            "--offline",
+            "--package",
+            package,
+            *selections,
+            "--all-features",
+            "--no-run",
+            "--message-format=json",
+        ],
+        workspace,
+        target_dir,
+        remaining,
+        {"CARGO_INCREMENTAL": incremental},
+    )
+    if result.returncode != 0:
+        return {}, result
+    wanted = set(targets)
+    executables: dict[str, Path] = {}
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if message.get("reason") == "compiler-artifact" and message.get("executable"):
+            built = message.get("target", {})
+            kind = built.get("kind")
+            name = built.get("name")
+            if kind == ["lib"] and "lib" in wanted:
+                executables["lib"] = Path(message["executable"])
+            elif kind == ["test"] and name in wanted:
+                executables[name] = Path(message["executable"])
+    return executables, result
 
 
 def build_test_binary(
@@ -3149,10 +3243,10 @@ def build_test_binary(
     remaining = int(max(1, deadline - time.monotonic()))
     selection = ["--lib"] if target == "lib" else ["--test", target]
     kind = ["lib"] if target == "lib" else ["test"]
-    incremental = "0" if target == "lib" else "1"
+    incremental = "1" if (target != "lib" or SUPERVISOR.lib_incremental) else "0"
     result = SUPERVISOR.run(
         [
-            "rustup", "run", TOOLCHAIN, "cargo", "test",
+            *SUPERVISOR.cargo_prefix(), "test",
             # The workspace's other member has a lib test of its own.
             "--locked", "--offline", "--package", package, *selection, "--all-features",
             "--no-run", "--message-format=json",
@@ -3192,7 +3286,7 @@ def build_devtrim_binary(
     remaining = int(max(1, deadline - time.monotonic()))
     result = SUPERVISOR.run(
         [
-            "rustup", "run", TOOLCHAIN, "cargo", "build",
+            *SUPERVISOR.cargo_prefix(), "build",
             "--locked", "--offline", "--package", "devtrim", "--bin", "devtrim",
             "--all-features", "--message-format=json",
         ],
@@ -3597,6 +3691,8 @@ def run_cases(
         summary["selection"] = f"shard {shard[0]}/{shard[1]}: {len(cases)} of {named} case(s){scope}"
     jobs = min(jobs, len(cases))
     summary["jobs"], summary["test_jobs"] = jobs, test_jobs
+    # Amortize incremental cache creation/cloning only when workers compile multiple lib cases.
+    SUPERVISOR.lib_incremental = sum(1 for case in cases if case.target == "lib") >= max(6, jobs * 3)
     deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
     workspace = scratch / "src-copy"
     target_dir = scratch / "cargo-target"
@@ -3636,14 +3732,29 @@ def run_cases(
             )
 
     targets = sorted({(case.package, case.target) for case in cases})
-    baselines = {}
+    by_package: dict[str, list[str]] = {}
     for package, target in targets:
-        baselines[(package, target)], build, _ = build_test_binary(
-            workspace, target_dir, deadline, target, package
-        )
-        if baselines[(package, target)] is None:
-            print(build_error_tail(build), file=sys.stderr)
-            fail(f"ERROR: the unmutated copy did not compile ({package}:{target}); gate cannot run")
+        by_package.setdefault(package, []).append(target)
+    baselines = {}
+    for package, pkg_targets in by_package.items():
+        if len(pkg_targets) == 1:
+            target = pkg_targets[0]
+            baselines[(package, target)], build, _ = build_test_binary(
+                workspace, target_dir, deadline, target, package
+            )
+            if baselines[(package, target)] is None:
+                print(build_error_tail(build), file=sys.stderr)
+                fail(f"ERROR: the unmutated copy did not compile ({package}:{target}); gate cannot run")
+        else:
+            built, build = build_test_binaries(
+                workspace, target_dir, deadline, pkg_targets, package
+            )
+            for target in pkg_targets:
+                exe = built.get(target)
+                if exe is None:
+                    print(build_error_tail(build), file=sys.stderr)
+                    fail(f"ERROR: the unmutated copy did not compile ({package}:{target}); gate cannot run")
+                baselines[(package, target)] = exe
 
     # Every named test must pass before it can prove anything by failing. Two
     # cases naming the same test share one baseline run.

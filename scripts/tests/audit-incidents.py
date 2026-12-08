@@ -7,6 +7,8 @@ Run from the repository root; it needs full Git history. The ledger defaults
 to docs/incidents.md, and the controls pass a planted copy.
 """
 
+import concurrent.futures
+import json
 import re
 import subprocess
 import sys
@@ -54,18 +56,70 @@ def runnable_tests() -> list[str]:
     itself: a test compiled out (a `cfg`, a file no module declares) is never
     listed, and an `#[ignore]`d one is listed again under `--ignored`."""
 
-    def listed(*extra: str) -> set[str]:
-        command = ["cargo", "test", "--locked", "--all-targets", "--all-features", "--quiet", "--", "--list", *extra]
-        result = subprocess.run(command, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise ValueError(f"`{' '.join(command)}` failed:\n{result.stderr[-2000:]}")
-        return [line.removesuffix(": test") for line in result.stdout.splitlines() if line.endswith(": test")]
+    command = [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-targets",
+        "--all-features",
+        "--quiet",
+        "--no-run",
+        "--message-format=json",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ValueError(f"`{' '.join(command)}` failed:\n{result.stderr[-2000:]}")
+    executables: list[str] = []
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            message.get("reason") == "compiler-artifact"
+            and message.get("profile", {}).get("test")
+            and message.get("executable")
+        ):
+            executables.append(message["executable"])
 
-    ignored = set(listed("--ignored"))
-    return [path for path in listed() if path not in ignored]
+    def list_binary(executable: str) -> tuple[list[str], set[str]]:
+        all_res = subprocess.run([executable, "--list"], capture_output=True, text=True)
+        if all_res.returncode != 0:
+            raise ValueError(f"`{executable} --list` failed:\n{all_res.stderr[-2000:]}")
+        ign_res = subprocess.run([executable, "--list", "--ignored"], capture_output=True, text=True)
+        if ign_res.returncode != 0:
+            raise ValueError(f"`{executable} --list --ignored` failed:\n{ign_res.stderr[-2000:]}")
+        all_tests = [
+            line.removesuffix(": test")
+            for line in all_res.stdout.splitlines()
+            if line.endswith(": test")
+        ]
+        ignored = {
+            line.removesuffix(": test")
+            for line in ign_res.stdout.splitlines()
+            if line.endswith(": test")
+        }
+        return all_tests, ignored
+
+    tests: list[str] = []
+    ignored_all: set[str] = set()
+    if executables:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(executables))) as pool:
+            for all_tests, ignored in pool.map(list_binary, executables):
+                tests.extend(all_tests)
+                ignored_all.update(ignored)
+    return [path for path in tests if path not in ignored_all]
 
 
-def test_problem(catcher: str, tests: list[str]) -> str | None:
+def read_source_texts() -> list[str]:
+    return [
+        path.read_text(encoding="utf-8")
+        for root in (Path("src"), Path("tests"))
+        for path in root.rglob("*.rs")
+    ]
+
+
+def test_problem(catcher: str, tests: list[str], source_texts: list[str] | None = None) -> str | None:
     """A catcher names exactly one test that runs. A bare name defined twice
     must be qualified, or a namesake still running would hide a copy that no
     longer does."""
@@ -76,8 +130,8 @@ def test_problem(catcher: str, tests: list[str]) -> str | None:
         return f"matches {len(matches)} tests `cargo test` runs; name it by its full path"
     if "::" not in catcher:
         pattern = re.compile(rf"\bfn\s+{re.escape(catcher)}\s*[<(]")
-        sources = [path for root in (Path("src"), Path("tests")) for path in root.rglob("*.rs")]
-        defined = sum(len(pattern.findall(path.read_text(encoding="utf-8"))) for path in sources)
+        texts = read_source_texts() if source_texts is None else source_texts
+        defined = sum(len(pattern.findall(text)) for text in texts)
         if defined > 1:
             return f"is defined {defined} times but `cargo test` runs one; name it by its full path"
     return None
@@ -90,9 +144,20 @@ def tagged(version: str) -> bool:
     return result.returncode == 0
 
 
-def reachable(commit: str) -> bool:
+def head_commits() -> list[str]:
+    result = subprocess.run(["git", "rev-list", "HEAD"], capture_output=True, text=True)
+    if result.returncode != 0:
+        return []
+    return result.stdout.splitlines()
+
+
+def reachable(commit: str, commits: list[str] | None = None) -> bool:
     if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
         return False
+    if commits:
+        matches = [sha for sha in commits if sha.startswith(commit)]
+        if len(matches) == 1:
+            return True
     resolved = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"],
         capture_output=True,
@@ -121,6 +186,8 @@ def audit(ledger: str) -> list[str]:
         planted, tests = planted_cases(), runnable_tests()
     except ValueError as error:
         return [str(error)]
+    commits = head_commits()
+    source_texts: list[str] | None = None
     seen = set()
     for number, cells in enumerate(table, start=1):
         if len(cells) != len(HEADER):
@@ -140,9 +207,14 @@ def audit(ledger: str) -> list[str]:
         if commit == NO_COMMIT:
             if shipped not in in_flight:
                 failures.append(f"{label}: `{NO_COMMIT}` is allowed only for an in-flight release, not {shipped}")
-        elif not reachable(commit):
+        elif not reachable(commit, commits):
             failures.append(f"{label}: Commit `{commit}` is not a commit reachable from HEAD")
-        problem = None if catcher in planted else test_problem(catcher, tests)
+        if catcher in planted:
+            problem = None
+        else:
+            if "::" not in catcher and source_texts is None:
+                source_texts = read_source_texts()
+            problem = test_problem(catcher, tests, source_texts)
         if problem:
             failures.append(f"{label}: Catcher `{catcher}` {problem}")
     return failures
