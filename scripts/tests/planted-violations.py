@@ -2247,8 +2247,8 @@ CASES = (
         name="eval/home-repo",
         relative_path="src/ops/project.rs",
         # A repository at or above the home folder owns the projects below it.
-        before="    Ok(nearest_repo(path)?.filter(|repo| !crate::safety::holds_home(repo, home)))\n",
-        after="    let _ = home;\n    nearest_repo(path)\n",
+        before="    nearest.filter(|repo| !crate::safety::holds_home(repo, home))\n",
+        after="    let _ = home;\n    nearest\n",
         tests=("eval_a_home_folder_repository_never_owns_the_projects_under_it",),
         marker="PV eval/home-repo",
         target="evals",

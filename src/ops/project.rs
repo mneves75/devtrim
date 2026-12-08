@@ -178,9 +178,7 @@ impl ScanObservations {
     }
 
     pub(crate) fn owning_repo(&self, path: &Path, home: &Path) -> Result<Option<PathBuf>> {
-        Ok(self
-            .nearest_repo(path)?
-            .filter(|repo| !crate::safety::holds_home(repo, home)))
+        Ok(filter_owning_repo(self.nearest_repo(path)?, home))
     }
 
     pub(crate) fn orphaned_worktree(&self, owner: &Path) -> Result<bool> {
@@ -211,13 +209,17 @@ impl ScanObservations {
     }
 }
 
+fn filter_owning_repo(nearest: Option<PathBuf>, home: &Path) -> Option<PathBuf> {
+    nearest.filter(|repo| !crate::safety::holds_home(repo, home))
+}
+
 /// The nearest repository above `path` that can speak for it. A repository
 /// at or above the home folder — dotfiles kept as a repository at `~` — is
 /// never an owner: its last commit says nothing about a project below it
 /// that has no repository of its own, so such a project is not judged at
 /// all, at scan or at apply (`safety::holds_home` decides, failing closed).
 pub(crate) fn owning_repo(path: &Path, home: &Path) -> Result<Option<PathBuf>> {
-    Ok(nearest_repo(path)?.filter(|repo| !crate::safety::holds_home(repo, home)))
+    Ok(filter_owning_repo(nearest_repo(path)?, home))
 }
 
 /// The nearest folder above `path` holding a Git marker, whatever it is: a
