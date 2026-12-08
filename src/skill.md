@@ -18,6 +18,7 @@ description: Inspect and safely reclaim developer disk space on macOS with devtr
 
 - `devtrim mcp` — stdio JSON-RPC 2.0 MCP server (`overview`, `scan`, `list_findings`, `explain_path`, `plan`, `free_plan`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `apply`).
 - `devtrim scan --json` — one JSON document summarizing every category and finding.
+- `devtrim clean` (`devtrim clean all`) — preview all actionable categories in one routed plan (apply routes every item through its owning category).
 - `devtrim free <SIZE>` — goal-based least-regret plan (e.g. `devtrim free 20GiB`) ranked by rebuild cost (`none` → `redownload` → `rebuild` → `irreplaceable`), danger score, and size.
 - `devtrim growth [--since 7] [--record]` — disk growth deltas, category spikes, and days-until-full runway.
 - `devtrim explain <PATH>` — exact protection rules and matching category offers for a path.

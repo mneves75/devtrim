@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.21.1.
+This source tree and its packaged documentation describe devtrim v0.22.0.
 
 ## Install
 
@@ -89,7 +89,9 @@ devtrim purge                             # stale node_modules + build artifacts
 devtrim purge --apply                     # move that exact plan to Trash after confirmation
 devtrim free 20GiB                        # least-regret goal planner (ranks by rebuild cost, then danger)
 devtrim free 20GiB --apply                # apply that exact goal plan via owning categories
-devtrim clean caches --apply -y           # tool download caches (HF, uv, npm, brew, cargo, bun, gh, Gradle, Go, …)
+devtrim clean                             # preview every actionable category in one plan (alias: clean all)
+devtrim clean --apply                     # apply that exact multi-category plan via owning categories
+devtrim clean caches --apply -y           # tool download caches (HF, uv, npm, brew, cargo, bun, gh, mise, Yarn, Poetry, Gradle, Go, …)
 devtrim clean node-modules --apply -y     # exact paths in Git repos with no recent activity
 devtrim clean artifacts --apply -y        # corroborated build artifacts in stale Git repos
 devtrim clean simulators --apply -y       # delete exact previewed unavailable devices; working ones are only reported; no Xcode, nothing to do

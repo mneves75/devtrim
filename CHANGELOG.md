@@ -4,8 +4,36 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-08
+
+### Added
+- **Unified `devtrim clean` (`devtrim clean` / `devtrim clean all`):** previews and applies every actionable category in one command (excluding report-only `leftovers`), sharing `ops::apply_routed` and `app::run_routed_plan` with `devtrim free <SIZE>` so every finding is routed back to its owning category's `Op::apply` for full reassertion, liveness probing, locking, write-ahead journaling, and `VerifiedTarget` verification. Also exposed in `devtrim mcp` (`operation: "clean"`) under the same Trash-only, `danger <= 8`, digest-bound rule.
+- **Additional primary-source verified caches and liveness-guarded targets:**
+  - `~/Library/Caches/mise` (mise download cache) and `~/Library/Caches/Yarn` (Yarn Classic tarball cache) in `MANAGED_LIBRARY_CACHES`.
+  - `~/Library/Caches/pypoetry/cache` and `~/Library/Caches/pypoetry/artifacts` carved out in `MANAGED_LIBRARY_SUBPATHS` while keeping `~/Library/Caches/pypoetry` and `~/Library/Caches/pypoetry/virtualenvs` protected.
+  - `~/Library/Caches/com.apple.dt.Xcode` (refused while any Xcode-family process runs or probe fails) and `~/Library/Developer/CoreSimulator/Caches` (refused while Simulator/CoreSimulator runs or probe fails) in `clean xcode`.
+  - VS Code and Cursor superseded extension directories marked `true` in `~/.vscode/extensions/.obsolete` or `~/.cursor/extensions/.obsolete` (strict JSON object parser accepting only exact boolean `true` single-segment normal names, `O_NOFOLLOW | O_NONBLOCK` manifest read, and editor liveness recheck at scan and apply).
+- **Formal model & property tests:** added the 9th TLA+ model `formal/CompositeClean.tla` (52/52 passing configurations across 9 models under pinned `everystate@0.4.1`) and 4 new fixed-seed `proptest` suites in `src/properties.rs` (29 properties total, covering byte-exact confirm renderers, `.obsolete` parsing, MCP unattended Trash-only eligibility, and config owner trust).
+
+### Security
+- **Config ancestor validation (`A-1`):** `load_config` now verifies every ancestor directory from `/` down to `~/.config/devtrim.toml` (and the target directory chain when the config leaf is a symlink such as Nix home-manager) for trusted ownership (`euid` or root), ownership-enforcing volume, non-group/world-writable mode (sticky permitted only above the immediate parent), absence of macOS ACL `allow` grants, and unchanged permission metadata across the check. Guarded by planted case `safety/config-ancestor`.
+- **Byte-exact Desktop confirm rows:** `devtrim::engine` now provides injective printable-ASCII renderers (`byte_exact_bytes`, `byte_exact_path`, `byte_exact_argv`, `byte_exact_label`) that quote paths, render typed commands as explicit `argv: ["program", "arg1", ...]` arrays, escape non-ASCII/controls (including RTL and homoglyphs) to `\u{...}`, and escape non-UTF-8 bytes to `\xNN`. The Desktop confirm dialog renders every target through these exact representations, eliminating row ambiguity and allowing Hebrew/Arabic and non-UTF-8 paths to be reviewed safely.
+
 ### Changed
-- **Landing page:** links v0.21.1 and shows a second, silent film of the Desktop companion with a written transcript.
+- **Performance (Track F):**
+  - Replaced per-subprocess two-thread `mpsc` pipe draining in `src/process.rs` with single-thread non-blocking `rustix::event::poll`, eliminating ~130 thread spawns per full scan.
+  - Added fast-path unlinked-worktree detection in `src/worktrees.rs` (skipping `git worktree list` when `.git` is a regular directory with `HEAD` and neither `commondir` nor `worktrees` exists) and `ScanObservations` caching + direct `.git` `symlink_metadata` check in `src/ops/project.rs`.
+- **Offline HTML dashboard & static site (Tracks D & E):**
+  - Rebuilt the offline `devtrim dashboard` payload into a compact indexed schema with zero-CLS CSS layout, reducing wire bytes by ~88% and eliminating mobile load CLS (`0.138 -> 0.000000`).
+  - Eliminated desktop and mobile interactive CLS (`0.027598 -> 0.000000`) on `index.html`, refreshed terminal captures to `v0.22.0`, and preserved strict hashed CSP.
+- **Desktop companion UI:** fixed light-mode contrast on the "Shred preview" toggle by pairing a standard `Switch` with an explicit `text_base` / `text_strong` label.
+- **CI & mutation harness speed (Track A):** eliminated 34 redundant `cargo test --list` calls in `audit-incidents-controls.py`, batched baseline `--no-run` builds per shard in `planted-violations.py`, and enabled `CARGO_INCREMENTAL=1` for multi-case `lib` mutant shards while preserving every `release-policy.sh` invariant.
+
+### Fixed
+- **Journal lock release across concurrent forks:** introduced a shared `FlockGuard` (`src/safety.rs`) that explicitly calls `flock(Unlock)` in `Drop` across `src/journal.rs`, `src/growth.rs`, and `UvCacheLock`, eliminating the intermittent macOS `fork`+`exec` open-file-description lock-retention flake in `attempt_guard_keeps_a_pair_in_one_rotation_generation`.
+
+### Changed (from 0.21.1 post-release site update)
+- **Landing page:** links v0.22.0 and shows a second, silent film of the Desktop companion with a written transcript.
 
 ## [0.21.1] - 2026-12-07
 
