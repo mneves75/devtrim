@@ -741,8 +741,8 @@ CASES = (
     Case(
         name="eval/safety-uv-busy",
         relative_path="src/safety.rs",
-        before="    match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {\n",
-        after="    match Ok::<(), rustix::io::Errno>(()) {\n",
+        before="        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {\n",
+        after="        match Ok::<(), rustix::io::Errno>(()) {\n",
         tests=("eval_busy_uv_cache_is_kept_while_later_caches_are_removed",),
         marker="PV eval/uv-busy", target="eval_safety",
     ),
@@ -1121,8 +1121,8 @@ CASES = (
     Case(
         name="caches/uv-lock",
         relative_path="src/safety.rs",
-        before="    match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {\n",
-        after="    match Ok::<(), rustix::io::Errno>(()) {\n",
+        before="        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {\n",
+        after="        match Ok::<(), rustix::io::Errno>(()) {\n",
         tests=("ops::caches::tests::uv_cache_is_refused_while_a_uv_process_holds_its_lock",),
         marker="PV caches/uv-lock",
     ),

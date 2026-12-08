@@ -150,12 +150,19 @@ fn has_valid_regular_head(dot_git: &Path) -> bool {
     let line = text.trim_end_matches(['\r', '\n']);
     if let Some(reference) = line.strip_prefix("ref:") {
         let target = reference.trim_start_matches([' ', '\t']);
-        !target.is_empty()
-            && !target.contains(['\0', '\n', '\r'])
-            && !target.starts_with('/')
-            && !target
+        target.starts_with("refs/")
+            && !target.ends_with('/')
+            && !target.ends_with(".lock")
+            && !target.contains("..")
+            && !target.contains("@{")
+            && target.bytes().all(|byte| {
+                byte > 0x20
+                    && byte < 0x7f
+                    && !matches!(byte, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+            })
+            && target
                 .split('/')
-                .any(|part| part.is_empty() || part == "." || part == "..")
+                .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with('.'))
     } else {
         matches!(line.len(), 40 | 64) && line.bytes().all(|byte| byte.is_ascii_hexdigit())
     }
@@ -648,11 +655,22 @@ worktree /w/\xffraw\0HEAD 3333\0branch refs/heads/topic\0locked on usb\0prunable
         std::fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         assert!(has_no_linked_worktrees_fast(&repo));
 
-        // Detached valid 40-hex SHA HEAD passes; garbage HEAD falls through.
+        // Detached valid 40-hex SHA HEAD passes; garbage or non-refs/ symbolic HEAD falls through.
         std::fs::write(dot_git.join("HEAD"), format!("{}\n", "a".repeat(40))).unwrap();
         assert!(has_no_linked_worktrees_fast(&repo));
-        std::fs::write(dot_git.join("HEAD"), "not-a-valid-head\n").unwrap();
-        assert!(!has_no_linked_worktrees_fast(&repo));
+        for invalid in [
+            "not-a-valid-head\n",
+            "ref: HEAD\n",
+            "ref: refs/\n",
+            "ref: refs/heads/a..b\n",
+            "ref: refs/heads/main.lock\n",
+        ] {
+            std::fs::write(dot_git.join("HEAD"), invalid).unwrap();
+            assert!(
+                !has_no_linked_worktrees_fast(&repo),
+                "invalid HEAD {invalid:?} must fall through to hardened Git"
+            );
+        }
 
         crate::ops::remove_test_path(&root);
     }

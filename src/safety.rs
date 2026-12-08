@@ -676,17 +676,31 @@ const MAX_CONFIG_SYMLINK_HOPS: usize = 32;
 /// - Once the config leaf itself has been observed (e.g., as a symlink), any
 ///   subsequent `ENOENT` refuses fail-closed instead of silently falling back
 ///   to default config and dropping `protect`.
+fn requires_directory_target(bytes: &[u8]) -> bool {
+    bytes.ends_with(b"/")
+        || bytes == b"."
+        || bytes.ends_with(b"/.")
+        || bytes == b".."
+        || bytes.ends_with(b"/..")
+}
+
 fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd::OwnedFd>> {
     use rustix::fs::{AtFlags, Mode, OFlags, open, openat, readlinkat, statat};
     use std::collections::VecDeque;
     use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt as _;
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file_flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
 
     let absolute = abs(path);
+    if requires_directory_target(path.as_os_str().as_bytes()) {
+        bail!(
+            "refusing config path requiring a directory target: {}",
+            path.display()
+        );
+    }
     let mut pending: VecDeque<OsString> = VecDeque::new();
     for component in absolute.components() {
         match component {
@@ -763,7 +777,14 @@ fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd
                         .with_context(|| {
                             format!("cannot read config symlink: {}", next_walked.display())
                         })?;
-                    let target_path = PathBuf::from(OsString::from_vec(target_raw.into_bytes()));
+                    let target_bytes = target_raw.into_bytes();
+                    if requires_directory_target(&target_bytes) {
+                        bail!(
+                            "refusing config symlink requiring a directory target: {}",
+                            next_walked.display()
+                        );
+                    }
+                    let target_path = PathBuf::from(OsString::from_vec(target_bytes));
                     let mut expanded = Vec::new();
                     let is_abs = target_path.is_absolute();
                     for comp in target_path.components() {
@@ -6009,6 +6030,29 @@ mod tests {
         assert!(
             validate_config_protect_for_command(&dev_b, &aliased_protect).is_err(),
             "PV safety/cmd-protect: changed protect alias must fail closed"
+        );
+    }
+
+    #[test]
+    fn config_symlink_requiring_directory_target_is_refused() {
+        let fixture = crate::ops::TestFixture::new("devtrim-config-trailing-slash");
+        let dir = fixture.path().join("cfg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.toml");
+        std::fs::write(&real, "active_days = 7\n").unwrap();
+
+        let slash_link = dir.join("slash.toml");
+        std::os::unix::fs::symlink(format!("{}/", real.display()), &slash_link).unwrap();
+        assert!(
+            load_config(&slash_link).is_err(),
+            "symlink ending in / pointing to regular file must be refused"
+        );
+
+        let dot_link = dir.join("dot.toml");
+        std::os::unix::fs::symlink(format!("{}/.", real.display()), &dot_link).unwrap();
+        assert!(
+            load_config(&dot_link).is_err(),
+            "symlink ending in /. pointing to regular file must be refused"
         );
     }
 }
