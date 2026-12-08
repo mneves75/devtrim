@@ -22,7 +22,7 @@ fn fixture(name: &str) -> Sandbox {
     sandbox
 }
 
-fn embedded(document: &str) -> Value {
+fn raw_embedded(document: &str) -> Value {
     let marker = "<script id=\"snapshot\" type=\"application/json\">";
     let data = document
         .split_once(marker)
@@ -32,6 +32,54 @@ fn embedded(document: &str) -> Value {
         .unwrap()
         .0;
     serde_json::from_str(data).unwrap()
+}
+
+fn expand_compact_node(node: &Value, parent_path: Option<&str>, root_path: &str) -> Value {
+    let name = node["n"].as_str().unwrap();
+    let path = match parent_path {
+        None => root_path.to_string(),
+        Some("/") => format!("/{name}"),
+        Some(parent) => format!("{parent}/{name}"),
+    };
+    let kind = match node["k"].as_str().unwrap() {
+        "d" => "directory",
+        "f" => "file",
+        "l" => "symlink",
+        _ => "special",
+    };
+    let bytes = node.get("b").and_then(Value::as_u64).unwrap_or(0);
+    let partial = node.get("p").and_then(Value::as_bool).unwrap_or(false);
+    let summarized_bytes = node.get("sb").and_then(Value::as_u64).unwrap_or(0);
+    let summarized_entries = node.get("se").and_then(Value::as_u64).unwrap_or(0);
+    let children = node
+        .get("c")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|child| expand_compact_node(child, Some(&path), root_path))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "name": name,
+        "path": path,
+        "kind": kind,
+        "bytes": bytes,
+        "partial": partial,
+        "summarized_bytes": summarized_bytes,
+        "summarized_entries": summarized_entries,
+        "children": children,
+    })
+}
+
+fn embedded(document: &str) -> Value {
+    let mut value = raw_embedded(document);
+    if value["inventory"].get("n").is_some() {
+        let root_path = value["root"].as_str().unwrap().to_string();
+        value["inventory"] = expand_compact_node(&value["inventory"], None, &root_path);
+    }
+    value
 }
 
 #[test]
@@ -252,6 +300,11 @@ fn offline_snapshot_maps_real_bytes_without_mutating_the_inventory() {
             .any(|entry| entry["name"] == "project" && entry["bytes"] == output_bin)
     );
     let document = std::fs::read_to_string(&output).unwrap();
+    let raw_data = raw_embedded(&document);
+    assert!(raw_data["inventory"].get("path").is_none());
+    assert!(raw_data["inventory"].get("p").is_none());
+    assert!(raw_data["inventory"].get("sb").is_none());
+    assert!(raw_data["inventory"].get("se").is_none());
     assert_eq!(embedded(&document)["inventory"], metadata["inventory"]);
     assert!(document.contains("Content-Security-Policy"));
     before
@@ -698,7 +751,8 @@ fn hostile_paths_remain_inert_data_and_human_errors_are_escaped() {
     assert!(result.status.success());
     let document = std::fs::read_to_string(output).unwrap();
     assert!(!document.contains("<script>globalThis.injected=1</script>"));
-    assert!(document.contains("\\u003c/script\\u003e"));
+    assert!(document.contains("\\u003cscript\\u003eglobalThis.injected=1\\u003c"));
+    assert!(document.contains("script\\u003e\\u0026"));
     assert!(document.contains("\\u2028") && document.contains("\\u2029"));
     let data = embedded(&document);
     let leaf = &data["inventory"]["children"][0]["children"][0]["children"][0];
