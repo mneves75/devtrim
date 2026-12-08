@@ -136,17 +136,25 @@ exist, both are listed.
 | A2 | Digest-bound CLI (`--expect-digest`) and MCP `apply` hash targets, identities, actions, and complete `CommandAuthority` (including Buildx backing nodes) and refuse whenever the fresh preview digest differs, even when the fresh plan is empty. | `report::plan_digest`; `app.rs` `run_op`/`run_free`; `mcp.rs` `tool_apply` | model-checked (formal/PlanApplyBinding `NoDriftedApply`; `_MutantNoDigestCheck` and `_MutantOmitBuildxNode` fail) | mutation-proven `mcp/digest-drift`, `cli/expect-digest-drift`; property-tested `plan_digest_detects_any_target_size_danger_or_action_mutation` |
 | A3 | Desktop `ConfirmPhase::Reviewing` is invalidated on any selection, shred-mode, or rescan change via monotonic `selection_epoch`. | `desktop/src/model.rs` `invalidate_confirmation`, `ConfirmPhase::can_confirm` | model-checked (formal/PlanApplyBinding `NoStaleSelectionApply`; `_MutantNoEpochInvalidation` fails) | unit-tested `selection_change_invalidates_open_confirmation_review` |
 
+## Multi-category routed cleanup (`src/ops/mod.rs`, `src/app.rs`, `src/mcp.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| C1 | Multi-category `clean` / `free` routing never mutates report-only `leftovers` or unknown categories. | `ops::plan_clean_all`, `ops::apply_routed` | model-checked (formal/CompositeClean `NoLeftoversApplied`; `_MutantLeftovers` fails) | eval `eval_unified_clean_previews_and_routes_through_owning_categories` |
+| C2 | Routed multi-category apply refuses drift when `--expect-digest` is supplied and enforces owning category liveness before mutation. | `app::run_routed_plan`, owning `Op::apply` | model-checked (formal/CompositeClean `NoDriftedApply`, `NoUnownedOrLiveApply`; `_MutantDigest`, `_MutantLiveness` fail) | mutation-proven `cli/expect-digest-drift` |
+| C3 | Unattended MCP `clean` / `free` apply never runs permanent commands (`Docker`, `Simulators`) or `Shred`. | `mcp::unattended_eligible`, `mcp::tool_apply` | model-checked (formal/CompositeClean `NoPermanentViaMcp`; `_MutantMcpCommand` fails) | property-tested `mcp_unattended_eligibility_forbids_non_trash_and_high_danger`; mutation-proven `mcp/trash-only` |
+
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 22 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 |
+| model-checked | 25 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 |
 | mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 5 | P4 F3 Q6 O10 B4 |
-| **total** | **62** | |
+| **total** | **65** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

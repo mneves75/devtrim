@@ -1682,4 +1682,115 @@ proptest! {
             prop_assert!(now_free < base_free);
         }
     }
+
+    /// D-22 / 0.22: `engine::byte_exact_bytes` and `engine::byte_exact_argv`
+    /// produce strictly printable ASCII (`0x20..=0x7E`, zero RTL/controls/homoglyphs)
+    /// and are injective across arbitrary byte slices and argument lists.
+    #[test]
+    fn byte_exact_confirm_renderers_are_injective_and_ascii_safe(
+        a in proptest::collection::vec(any::<u8>(), 0..48),
+        b in proptest::collection::vec(any::<u8>(), 0..48),
+        args_a in proptest::collection::vec("(\\\\PC| |\n|\u{202e}|\u{5d0}){0,10}", 0..5),
+        args_b in proptest::collection::vec("(\\\\PC| |\n|\u{202e}|\u{5d0}){0,10}", 0..5),
+    ) {
+        let enc_a = crate::engine::byte_exact_bytes(&a);
+        let enc_b = crate::engine::byte_exact_bytes(&b);
+        prop_assert!(enc_a.starts_with('"') && enc_a.ends_with('"'));
+        prop_assert!(enc_a.bytes().all(|byte| (0x20..=0x7E).contains(&byte)));
+        prop_assert!(crate::engine::reads_left_to_right(&enc_a));
+        prop_assert_eq!(enc_a == enc_b, a == b);
+
+        let argv_a = crate::engine::byte_exact_argv("docker", &args_a);
+        let argv_b = crate::engine::byte_exact_argv("docker", &args_b);
+        prop_assert!(argv_a.bytes().all(|byte| (0x20..=0x7E).contains(&byte)));
+        prop_assert!(crate::engine::reads_left_to_right(&argv_a));
+        prop_assert_eq!(argv_a == argv_b, args_a == args_b);
+    }
+
+    /// 0.22: `parse_obsolete_extensions` accepts ONLY keys whose value is exact
+    /// JSON `true` and whose name is a single normal non-`.git` path component.
+    #[test]
+    fn parse_obsolete_extensions_never_admits_traversal_or_non_true_values(
+        entries in proptest::collection::vec(
+            (
+                prop_oneof![
+                    "[a-z0-9._-]{1,18}",
+                    Just("..".to_string()),
+                    Just(".".to_string()),
+                    Just(".git".to_string()),
+                    Just(".GIT".to_string()),
+                    Just("a/b".to_string()),
+                    Just("a\\b".to_string()),
+                    Just(String::new()),
+                ],
+                0u8..5,
+            ),
+            0..16,
+        )
+    ) {
+        let mut obj = serde_json::Map::new();
+        for (key, kind) in entries {
+            let val = match kind {
+                0 => serde_json::Value::Bool(true),
+                1 => serde_json::Value::Bool(false),
+                2 => serde_json::Value::String("true".into()),
+                3 => serde_json::Value::from(1),
+                _ => serde_json::Value::Null,
+            };
+            obj.insert(key, val);
+        }
+        let bytes = serde_json::to_vec(&serde_json::Value::Object(obj.clone())).unwrap();
+        let parsed = crate::ops::caches::parse_obsolete_extensions(&bytes).unwrap();
+        for name in &parsed {
+            prop_assert_eq!(obj.get(name), Some(&serde_json::Value::Bool(true)));
+            prop_assert!(!name.is_empty() && name != "." && name != "..");
+            prop_assert!(!name.contains(['/', '\\', '\0']));
+            prop_assert!(!name.eq_ignore_ascii_case(".git"));
+            let mut comps = Path::new(name).components();
+            prop_assert!(matches!(comps.next(), Some(Component::Normal(_))));
+            prop_assert!(comps.next().is_none());
+        }
+        let mut sorted = parsed.clone();
+        sorted.sort();
+        sorted.dedup();
+        prop_assert_eq!(parsed, sorted);
+    }
+
+    /// D-21: MCP unattended apply eligibility holds iff `danger <= 8` and every
+    /// actionable finding is `Action::Trash` (never `Shred` or `Command`).
+    #[test]
+    fn mcp_unattended_eligibility_forbids_non_trash_and_high_danger(
+        danger in 0u8..=10,
+        kinds in proptest::collection::vec(0u8..5, 0..8),
+    ) {
+        let findings: Vec<Finding> = kinds
+            .iter()
+            .enumerate()
+            .map(|(idx, &kind)| match kind {
+                0 => Finding::new(format!("t{idx}"), Some(PathBuf::from(format!("/tmp/t{idx}"))), 1, "n", 2, Action::Trash),
+                1 => Finding::new(format!("s{idx}"), Some(PathBuf::from(format!("/tmp/s{idx}"))), 1, "n", 2, Action::Shred),
+                2 => Finding::command(
+                    format!("c{idx}"),
+                    1,
+                    "n",
+                    4,
+                    crate::report::CommandAuthority::DockerImagePrune {
+                        host: "unix:///var/run/docker.sock".into(),
+                    },
+                ),
+                3 => Finding::new(format!("i{idx}"), None, 0, "n", 0, Action::Info),
+                _ => Finding::new(format!("n{idx}"), None, 0, "n", 0, Action::None),
+            })
+            .collect();
+        let has_permanent = kinds.iter().any(|&k| k == 1 || k == 2);
+        let expected = danger <= 8 && !has_permanent;
+        prop_assert_eq!(crate::mcp::unattended_eligible(danger, &findings), expected);
+    }
+
+    /// D-20 / A-1: config ownership trust accepts only the current `euid` or root (`0`).
+    #[test]
+    fn config_owner_trust_accepts_only_euid_or_root(owner in any::<u32>(), euid in any::<u32>()) {
+        let expected = owner == euid || owner == 0;
+        prop_assert_eq!(crate::safety::config_owner_trusted(owner, euid), expected);
+    }
 }
