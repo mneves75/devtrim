@@ -2,8 +2,6 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
-
 ## [0.22.0] - 2026-12-08
 
 ### Added
