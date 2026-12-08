@@ -2768,8 +2768,8 @@ fn eval_unified_clean_previews_and_routes_through_owning_categories() {
     let mise_cache = home.join("Library/Caches/mise");
     std::fs::create_dir_all(&mise_cache).unwrap();
     std::fs::write(mise_cache.join("index.json"), vec![b'm'; 4096]).unwrap();
-    // Poetry virtualenvs stay protected; only cache/artifacts are offered.
-    let poetry_cache = home.join("Library/Caches/pypoetry/cache");
+    // Poetry virtualenvs stay protected; only cache/repositories and artifacts are offered.
+    let poetry_cache = home.join("Library/Caches/pypoetry/cache/repositories");
     let poetry_venv = home.join("Library/Caches/pypoetry/virtualenvs/app-venv");
     std::fs::create_dir_all(&poetry_cache).unwrap();
     std::fs::create_dir_all(&poetry_venv).unwrap();

@@ -84,20 +84,21 @@ const CACHES: &[DeletionEntry] = &[
                    guidance excludes it from caching.",
     },
     DeletionEntry {
-        label: "Poetry HTTP metadata cache",
-        relative: "Library/Caches/pypoetry/cache",
-        evidence: "Poetry configuration documentation \
-                   (python-poetry.org/docs/configuration/#cache-dir): `cache` \
+        label: "Poetry repository metadata cache",
+        relative: "Library/Caches/pypoetry/cache/repositories",
+        evidence: "Poetry 2.2.1 `src/poetry/config/config.py:274-275` \
+                   (`repository_cache_directory = cache_dir / \"cache\" / \"repositories\"`) \
+                   and `src/poetry/console/commands/cache/clear.py:31-56`: \
                    stores regenerable repository metadata cleared by `poetry \
                    cache clear`; sibling `virtualenvs` stays protected.",
     },
     DeletionEntry {
         label: "Poetry downloaded artifacts cache",
         relative: "Library/Caches/pypoetry/artifacts",
-        evidence: "Poetry configuration documentation \
-                   (python-poetry.org/docs/configuration/#cache-dir): `artifacts` \
-                   stores downloaded wheels and sdists cleared by `poetry cache \
-                   clear`; sibling `virtualenvs` stays protected.",
+        evidence: "Poetry 2.2.1 `src/poetry/config/config.py:279-280` \
+                   (`artifacts_directory = cache_dir / \"artifacts\"`): stores \
+                   downloaded wheels and sdists re-fetched on install; sibling \
+                   `virtualenvs` stays protected.",
     },
 ];
 
@@ -301,46 +302,31 @@ impl Op for Caches {
         // one error finding (S8): it must not stop the caches listed after it.
         // An owner command that fails withholds only its own cache; the caches
         // listed after it are still judged, against npm's default folders alone.
-        let (
-            static_result,
-            pnpm_branch,
-            npm_result,
-            brew_branch,
-            gradle_branch,
-            go_branch,
-            obsolete_branch,
-        ) = std::thread::scope(|scope| {
-            let pnpm_handle = scope.spawn(|| scan_pnpm_branch(&ctx.home));
-            let npm_handle = scope.spawn(|| scan_npm_branch(ctx));
-            let brew_handle = scope.spawn(|| scan_brew_branch(ctx));
-            let gradle_handle = scope.spawn(|| scan_gradle_branch(&ctx.home));
-            let go_handle = scope.spawn(|| scan_go_branch(ctx));
-            let obsolete_handle = scope.spawn(|| scan_obsolete_extensions_branch(&ctx.home));
-            let static_result = measure_static_caches(&ctx.home);
-            (
-                static_result,
-                join_branch(pnpm_handle, "pnpm"),
-                join_branch(npm_handle, "npm"),
-                join_branch(brew_handle, "brew"),
-                join_branch(gradle_handle, "gradle"),
-                join_branch(go_handle, "go"),
-                join_branch(obsolete_handle, "obsolete extensions"),
-            )
-        });
+        let (static_result, pnpm_branch, npm_result, brew_branch, gradle_branch, go_branch) =
+            std::thread::scope(|scope| {
+                let pnpm_handle = scope.spawn(|| scan_pnpm_branch(&ctx.home));
+                let npm_handle = scope.spawn(|| scan_npm_branch(ctx));
+                let brew_handle = scope.spawn(|| scan_brew_branch(ctx));
+                let gradle_handle = scope.spawn(|| scan_gradle_branch(&ctx.home));
+                let go_handle = scope.spawn(|| scan_go_branch(ctx));
+                let static_result = measure_static_caches(&ctx.home);
+                (
+                    static_result,
+                    join_branch(pnpm_handle, "pnpm"),
+                    join_branch(npm_handle, "npm"),
+                    join_branch(brew_handle, "brew"),
+                    join_branch(gradle_handle, "gradle"),
+                    join_branch(go_handle, "go"),
+                )
+            });
         let (mut other_findings, mut unread) = static_result?;
         let (npm_reported, mut npm_branch) = npm_result?;
         let mut pnpm_branch = pnpm_branch?;
         let mut brew_branch = brew_branch?;
         let (gradle_home, mut gradle_branch) = gradle_branch?;
         let mut go_branch = go_branch?;
-        let mut obsolete_branch = obsolete_branch?;
         let mut diagnostics = Vec::new();
-        for branch in [
-            &mut pnpm_branch,
-            &mut npm_branch,
-            &mut brew_branch,
-            &mut obsolete_branch,
-        ] {
+        for branch in [&mut pnpm_branch, &mut npm_branch, &mut brew_branch] {
             other_findings.append(&mut branch.findings);
         }
         let mut go_findings = std::mem::take(&mut go_branch.findings);
@@ -350,7 +336,6 @@ impl Op for Caches {
             &mut brew_branch,
             &mut gradle_branch,
             &mut go_branch,
-            &mut obsolete_branch,
         ] {
             unread.append(&mut branch.unread);
             diagnostics.append(&mut branch.diagnostics);
@@ -433,17 +418,6 @@ impl Op for Caches {
                     }
                     if guards.go_modules {
                         go_removal_preflight(target)?;
-                    }
-                    if let Some(editor) = guards.obsolete_editor {
-                        let running = editor_processes(editor)?;
-                        if !running.is_empty() {
-                            anyhow::bail!(
-                                "refusing {} while {} is running ({} process(es)); quit the editor first",
-                                finding.label,
-                                editor.display_name,
-                                running.len()
-                            );
-                        }
                     }
                 }
                 let uv_cache = ctx.home.join(UV_CACHE);
@@ -736,7 +710,6 @@ fn cache_note(path: &Path) -> String {
 struct CacheGuards {
     gradle: bool,
     go_modules: bool,
-    obsolete_editor: Option<&'static ObsoleteEditor>,
 }
 
 fn authorize_cache_finding(
@@ -769,14 +742,6 @@ fn authorize_cache_finding(
         TargetAuthority::PnpmMetadata => is_pnpm_metadata(target, home)?,
         TargetAuthority::BrewCache => is_eligible_owner_cache("brew", target, home),
         TargetAuthority::BrewCacheEntry => is_brew_cache_entry(target, home)?,
-        TargetAuthority::ObsoleteExtension => {
-            if let Some(editor) = authorize_obsolete_extension(target, home)? {
-                guards.obsolete_editor = Some(editor);
-                true
-            } else {
-                false
-            }
-        }
     };
     if !authorized {
         anyhow::bail!(
@@ -1379,235 +1344,6 @@ impl InstallCaches {
 /// reports: the one folder `npm cache clean --force` removes.
 fn is_npm_store(target: &Path, root: &Path) -> bool {
     target.file_name() == Some(OsStr::new(NPM_STORE)) && target.parent() == Some(root)
-}
-
-const MAX_OBSOLETE_MANIFEST_BYTES: u64 = 1024 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ObsoleteEditor {
-    display_name: &'static str,
-    extensions_relative: &'static str,
-    process_pattern: &'static str,
-}
-
-/// Editors that record superseded extension directories as `{"<dir>": true}` in
-/// `<extensions>/.obsolete` (VS Code `extensionsScanner.ts`). Each entry is
-/// refused while its editor runs, and only direct non-symlink subdirectories
-/// marked `true` are authorized.
-const OBSOLETE_EDITORS: &[ObsoleteEditor] = &[
-    ObsoleteEditor {
-        display_name: "VS Code",
-        extensions_relative: ".vscode/extensions",
-        process_pattern: r"/Visual Studio Code\.app/Contents/",
-    },
-    ObsoleteEditor {
-        display_name: "Cursor",
-        extensions_relative: ".cursor/extensions",
-        process_pattern: r"/Cursor\.app/Contents/",
-    },
-];
-
-fn editor_processes(editor: &ObsoleteEditor) -> Result<Vec<u32>> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    crate::safety::pgrep_pids(
-        std::process::Command::new("pgrep").args(["-a", "-U", &uid, "-f", editor.process_pattern]),
-        PROBE_TIMEOUT,
-        editor.display_name,
-    )
-    .with_context(|| format!("the {} process probe failed", editor.display_name))
-}
-
-/// Parses an editor `.obsolete` JSON manifest strictly:
-/// - rejects inputs larger than `MAX_OBSOLETE_MANIFEST_BYTES`,
-/// - requires a top-level JSON object,
-/// - keeps ONLY keys whose value is exact boolean `true` and whose name is a
-///   single normal path segment (rejecting `/`, `\`, `.`, `..`, NUL, empty, or
-///   ASCII-case `.git`).
-pub(crate) fn parse_obsolete_extensions(bytes: &[u8]) -> Result<Vec<String>> {
-    if bytes.len() as u64 > MAX_OBSOLETE_MANIFEST_BYTES {
-        anyhow::bail!(".obsolete manifest exceeds {MAX_OBSOLETE_MANIFEST_BYTES} byte safety cap");
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).context("cannot parse .obsolete manifest as JSON")?;
-    let Some(map) = value.as_object() else {
-        anyhow::bail!(".obsolete manifest must be a JSON object");
-    };
-    let mut names = Vec::new();
-    for (key, entry_val) in map {
-        if entry_val != &serde_json::Value::Bool(true) {
-            continue;
-        }
-        if is_safe_obsolete_dir_name(key) {
-            names.push(key.clone());
-        }
-    }
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-fn is_safe_obsolete_dir_name(name: &str) -> bool {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains(['/', '\\', '\0'])
-        || name.eq_ignore_ascii_case(".git")
-    {
-        return false;
-    }
-    let mut components = Path::new(name).components();
-    matches!(components.next(), Some(std::path::Component::Normal(_)))
-        && components.next().is_none()
-}
-
-/// Reads `<extensions_dir>/.obsolete` without following symlinks and without
-/// blocking on FIFOs. Returns `Ok(None)` when the manifest does not exist.
-fn read_obsolete_manifest(extensions_dir: &Path) -> Result<Option<Vec<String>>> {
-    use rustix::fs::{Mode, OFlags};
-    use std::io::Read as _;
-
-    let manifest_path = extensions_dir.join(".obsolete");
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let fd = match rustix::fs::open(&manifest_path, flags, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Ok(None),
-        Err(error) => {
-            return Err(std::io::Error::from(error)).with_context(|| {
-                format!("cannot open .obsolete manifest {}", manifest_path.display())
-            });
-        }
-    };
-    let file = std::fs::File::from(fd);
-    let metadata = file
-        .metadata()
-        .with_context(|| format!("cannot inspect {}", manifest_path.display()))?;
-    if !metadata.file_type().is_file() {
-        anyhow::bail!(
-            "refusing non-regular .obsolete manifest {}",
-            manifest_path.display()
-        );
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_OBSOLETE_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("cannot read {}", manifest_path.display()))?;
-    parse_obsolete_extensions(&bytes).map(Some)
-}
-
-fn scan_obsolete_extensions_branch(home: &Path) -> CacheBranchOutput {
-    scan_obsolete_extensions_with_probe(home, editor_processes)
-}
-
-fn scan_obsolete_extensions_with_probe<F>(home: &Path, probe: F) -> CacheBranchOutput
-where
-    F: Fn(&ObsoleteEditor) -> Result<Vec<u32>>,
-{
-    let mut output = CacheBranchOutput::default();
-    for editor in OBSOLETE_EDITORS {
-        let extensions_dir = home.join(editor.extensions_relative);
-        let names = match read_obsolete_manifest(&extensions_dir) {
-            Ok(Some(names)) if !names.is_empty() => names,
-            Ok(_) => continue,
-            Err(error) => {
-                output.findings.push(not_judged(
-                    &format!("{} obsolete extensions", editor.display_name),
-                    &error,
-                ));
-                continue;
-            }
-        };
-        // Only collect existing non-symlink directories before probing editor liveness.
-        let mut candidates = Vec::new();
-        for name in names {
-            let candidate = extensions_dir.join(&name);
-            match std::fs::symlink_metadata(&candidate) {
-                Ok(meta) if meta.file_type().is_dir() => candidates.push((name, candidate)),
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => output
-                    .unread
-                    .push(UnreadFolder::new(&candidate, &error.into())),
-            }
-        }
-        if candidates.is_empty() {
-            continue;
-        }
-        match probe(editor) {
-            Ok(pids) if !pids.is_empty() => {
-                output.diagnostics.push((
-                    "info",
-                    format!(
-                        "{} is running; skipping {} obsolete extension(s)",
-                        editor.display_name,
-                        candidates.len()
-                    ),
-                ));
-                continue;
-            }
-            Ok(_) => {}
-            Err(error) => {
-                output.findings.push(not_judged(
-                    &format!("{} obsolete extensions", editor.display_name),
-                    &error,
-                ));
-                continue;
-            }
-        }
-        for (name, candidate) in candidates {
-            let size = measured(&candidate, &mut output.unread);
-            if size.allocated == 0 {
-                continue;
-            }
-            let mut finding = Finding::sized(
-                format!("{} obsolete extension: {name}", editor.display_name),
-                Some(candidate),
-                size,
-                format!(
-                    "marked obsolete in {}/.obsolete; superseded after extension update or removal",
-                    editor.extensions_relative
-                ),
-                escalate(2, size.allocated),
-                Action::Trash,
-            )
-            .with_authority(TargetAuthority::ObsoleteExtension);
-            finding.rebuild_cost = Some(crate::report::RebuildCost::None);
-            output.findings.push(finding);
-        }
-    }
-    output
-}
-
-fn authorize_obsolete_extension(
-    target: &Path,
-    home: &Path,
-) -> Result<Option<&'static ObsoleteEditor>> {
-    super::reject_non_normal_raw_path(target, "obsolete extension")?;
-    let (Some(parent), Some(leaf)) = (target.parent(), target.file_name().and_then(OsStr::to_str))
-    else {
-        return Ok(None);
-    };
-    if !is_safe_obsolete_dir_name(leaf) {
-        return Ok(None);
-    }
-    for editor in OBSOLETE_EDITORS {
-        let extensions_dir = home.join(editor.extensions_relative);
-        if parent != extensions_dir {
-            continue;
-        }
-        let Some(names) = read_obsolete_manifest(&extensions_dir)? else {
-            return Ok(None);
-        };
-        if !names.iter().any(|name| name == leaf) {
-            return Ok(None);
-        }
-        let meta = std::fs::symlink_metadata(target)
-            .with_context(|| format!("cannot inspect {}", target.display()))?;
-        if !meta.file_type().is_dir() {
-            return Ok(None);
-        }
-        return Ok(Some(editor));
-    }
-    Ok(None)
 }
 
 fn is_builtin_cache_root(path: &Path, home: &Path) -> bool {
@@ -2456,91 +2192,6 @@ mod tests {
                 "overlapping ~/.gradle/caches must require Gradle liveness at apply"
             );
         }
-
-        crate::ops::remove_test_path(home);
-    }
-
-    #[test]
-    fn parse_obsolete_extensions_accepts_only_true_single_normal_segments() {
-        let raw = br#"{
-            "ms-python.python-2025.1.0": true,
-            "still-active-1.0.0": false,
-            "string-val": "true",
-            "../escape": true,
-            "nested/path": true,
-            "back\\slash": true,
-            ".git": true,
-            ".GIT": true,
-            ".": true,
-            "..": true,
-            "": true,
-            "rust-lang.rust-analyzer-0.3.1": true
-        }"#;
-        let parsed = parse_obsolete_extensions(raw).unwrap();
-        assert_eq!(
-            parsed,
-            vec![
-                "ms-python.python-2025.1.0".to_string(),
-                "rust-lang.rust-analyzer-0.3.1".to_string()
-            ]
-        );
-        assert!(parse_obsolete_extensions(br#"["not", "an", "object"]"#).is_err());
-    }
-
-    #[test]
-    fn obsolete_extensions_respect_editor_liveness_and_recheck_manifest() {
-        let home =
-            std::env::temp_dir().join(format!("devtrim-obsolete-ext-{}", std::process::id()));
-        crate::ops::remove_test_path(&home);
-        let ext_dir = home.join(".vscode/extensions");
-        let old_ext = ext_dir.join("vendor.old-1.0.0");
-        let active_ext = ext_dir.join("vendor.active-2.0.0");
-        std::fs::create_dir_all(&old_ext).unwrap();
-        std::fs::create_dir_all(&active_ext).unwrap();
-        std::fs::write(old_ext.join("bundle.js"), vec![b'x'; 8192]).unwrap();
-        std::fs::write(active_ext.join("bundle.js"), vec![b'y'; 8192]).unwrap();
-        std::fs::write(
-            ext_dir.join(".obsolete"),
-            r#"{"vendor.old-1.0.0": true, "vendor.active-2.0.0": false}"#,
-        )
-        .unwrap();
-
-        // While editor runs, obsolete extensions are skipped cleanly.
-        let running = scan_obsolete_extensions_with_probe(&home, |_| Ok(vec![4242]));
-        assert!(running.findings.is_empty());
-        assert!(
-            running
-                .diagnostics
-                .iter()
-                .any(|(_, msg)| msg.contains("VS Code is running"))
-        );
-
-        // When idle, only the `true` obsolete extension is offered.
-        let idle = scan_obsolete_extensions_with_probe(&home, |_| Ok(Vec::new()));
-        assert_eq!(idle.findings.len(), 1);
-        assert_eq!(idle.findings[0].target(), Some(old_ext.as_path()));
-        assert_eq!(
-            idle.findings[0].authority(),
-            TargetAuthority::ObsoleteExtension
-        );
-
-        // Apply authorization accepts the `true` entry and rejects the `false` sibling.
-        assert!(
-            authorize_obsolete_extension(&old_ext, &home)
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            authorize_obsolete_extension(&active_ext, &home)
-                .unwrap()
-                .is_none()
-        );
-
-        // Probe failure surfaces as an unjudged error finding.
-        let failed =
-            scan_obsolete_extensions_with_probe(&home, |_| Err(anyhow::anyhow!("pgrep failed")));
-        assert_eq!(failed.findings.len(), 1);
-        assert!(failed.findings[0].scan_error().is_some());
 
         crate::ops::remove_test_path(home);
     }

@@ -225,6 +225,12 @@ impl BoundedCommand for Command {
             if read_stderr {
                 stderr.drain_ready(OUTPUT_LIMIT, &mut chunk);
             }
+            if let Some(error) = stdout.take_error().or_else(|| stderr.take_error()) {
+                if status.is_none() {
+                    kill_and_reap(&mut child);
+                }
+                return Err(error);
+            }
             if read_stdout || read_stderr {
                 delay = FIRST_POLL;
             } else if status.is_none() {
@@ -295,11 +301,16 @@ impl<R: Read + AsFd> PipeReader<R> {
         self.pipe.as_ref().map(AsFd::as_fd)
     }
 
+    fn take_error(&mut self) -> Option<io::Error> {
+        self.error.take()
+    }
+
     fn drain_ready(&mut self, limit: u64, chunk: &mut [u8]) {
+        const MAX_CHUNKS_PER_POLL: usize = 16;
         let Some(pipe) = self.pipe.as_mut() else {
             return;
         };
-        loop {
+        for _ in 0..MAX_CHUNKS_PER_POLL {
             match pipe.read(chunk) {
                 Ok(0) => {
                     self.pipe = None;
@@ -319,8 +330,14 @@ impl<R: Read + AsFd> PipeReader<R> {
                         return;
                     }
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return;
+                }
                 Err(error) => {
                     self.pipe = None;
                     self.error = Some(error);

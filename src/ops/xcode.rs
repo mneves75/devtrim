@@ -19,29 +19,6 @@ pub(crate) struct Xcode;
 enum XcodeTargetKind {
     DeviceSupport,
     DerivedData,
-    XcodeCache,
-    CoreSimulatorCaches,
-}
-
-const XCODE_CACHE_RELATIVE: &str = "Caches/com.apple.dt.Xcode";
-const CORESIMULATOR_CACHES_RELATIVE: &str = "Developer/CoreSimulator/Caches";
-const SIMULATOR_PROCESS_PATTERN: &str =
-    r"(/Simulator\.app/Contents/MacOS/Simulator|CoreSimulatorService|/simctl([[:space:]]|$))";
-
-fn simulator_processes() -> Result<Vec<u32>> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    crate::safety::pgrep_pids(
-        std::process::Command::new("pgrep").args([
-            "-a",
-            "-U",
-            &uid,
-            "-f",
-            SIMULATOR_PROCESS_PATTERN,
-        ]),
-        crate::process::PROBE_TIMEOUT,
-        "the Simulator/CoreSimulator process probe",
-    )
-    .context("the Simulator/CoreSimulator process probe failed")
 }
 
 const DEVICE_SUPPORT_NOTE: &str = "debug symbols copied from a device; Xcode copies them again only from a connected device running this exact OS build, so a build no device still runs is needed only to symbolicate its crash logs";
@@ -97,57 +74,27 @@ impl Op for Xcode {
         ctx: &Ctx,
         _observations: &super::project::ScanObservations,
     ) -> Result<Vec<Finding>> {
-        let sim_caches = ctx.home.join("Library").join(CORESIMULATOR_CACHES_RELATIVE);
-        let sim_running = if std::fs::symlink_metadata(&sim_caches).is_ok() {
-            simulator_processes().map(|pids| !pids.is_empty())
-        } else {
-            Ok(false)
-        };
-        self.scan_with_activity(ctx, xcode_activity(), sim_running)
+        self.scan_with_xcode_build_state(ctx, xcode_activity())
     }
 
     fn apply(&self, findings: &[Finding], ctx: &Ctx) -> Result<ApplyOutcome> {
-        let mut needs_xcode_probe = false;
-        let mut needs_sim_probe = false;
-        for finding in findings {
-            if !matches!(finding.action, Action::Trash | Action::Shred) {
-                continue;
-            }
-            if let Some(path) = finding.target()
-                && let Ok(kind) = authorize_xcode_target(path, &ctx.home)
-            {
-                match kind {
-                    XcodeTargetKind::DerivedData | XcodeTargetKind::XcodeCache => {
-                        needs_xcode_probe = true;
-                    }
-                    XcodeTargetKind::CoreSimulatorCaches => {
-                        needs_sim_probe = true;
-                    }
-                    XcodeTargetKind::DeviceSupport => {}
-                }
-            }
-        }
-        let xcode_build_state = needs_xcode_probe.then(xcode_activity);
-        let sim_state = needs_sim_probe.then(|| simulator_processes().map(|pids| !pids.is_empty()));
-        self.apply_with_activity(findings, ctx, xcode_build_state, sim_state)
+        let needs_probe = findings.iter().any(|finding| {
+            matches!(finding.action, Action::Trash | Action::Shred)
+                && finding.target().is_some_and(|path| {
+                    authorize_xcode_target(path, &ctx.home)
+                        .is_ok_and(|kind| kind == XcodeTargetKind::DerivedData)
+                })
+        });
+        let xcode_build_state = needs_probe.then(xcode_activity);
+        self.apply_with_xcode_build_state(findings, ctx, xcode_build_state)
     }
 }
 
 impl Xcode {
-    #[cfg(test)]
     fn scan_with_xcode_build_state(
         &self,
         ctx: &Ctx,
         xcode_build_state: Result<XcodeActivity>,
-    ) -> Result<Vec<Finding>> {
-        self.scan_with_activity(ctx, xcode_build_state, Ok(false))
-    }
-
-    fn scan_with_activity(
-        &self,
-        ctx: &Ctx,
-        xcode_build_state: Result<XcodeActivity>,
-        sim_running: Result<bool>,
     ) -> Result<Vec<Finding>> {
         // A failed probe blocks DerivedData alone and is reported, never a
         // silently smaller plan with exit 0; DeviceSupport is still judged.
@@ -259,71 +206,6 @@ impl Xcode {
                 }
             }
         }
-        // Xcode's own cache (`~/Library/Caches/com.apple.dt.Xcode`) is offered
-        // only when no Xcode-family process is running; a failed probe records
-        // an unjudged error finding if the directory exists.
-        let xcode_cache = ctx.home.join("Library").join(XCODE_CACHE_RELATIVE);
-        if std::fs::symlink_metadata(&xcode_cache)
-            .map(|meta| meta.file_type().is_dir())
-            .unwrap_or(false)
-        {
-            match &activity {
-                Some(XcodeActivity::Idle) => match dir_measure(&xcode_cache) {
-                    Ok(size) if size.allocated > 0 => {
-                        findings.push(Finding::sized(
-                            "Xcode cache",
-                            Some(xcode_cache),
-                            size,
-                            "Xcode IDE and build cache under Library/Caches/com.apple.dt.Xcode; rebuilt on demand",
-                            escalate(2, size.allocated),
-                            Action::Trash,
-                        ));
-                    }
-                    Ok(_) => {}
-                    Err(error) => unread.push(UnreadFolder::new(&xcode_cache, &error)),
-                },
-                Some(XcodeActivity::Active { .. }) => {
-                    ctx.diagnostic(
-                        "info",
-                        "Xcode is running; skipping ~/Library/Caches/com.apple.dt.Xcode",
-                    );
-                }
-                None => {}
-            }
-        }
-        // CoreSimulator dyld runtime caches (`~/Library/Developer/CoreSimulator/Caches`)
-        // regenerate on simulator boot; refused while Simulator or CoreSimulator runs.
-        let sim_caches = ctx.home.join("Library").join(CORESIMULATOR_CACHES_RELATIVE);
-        if std::fs::symlink_metadata(&sim_caches)
-            .map(|meta| meta.file_type().is_dir())
-            .unwrap_or(false)
-        {
-            match &sim_running {
-                Ok(false) => match dir_measure(&sim_caches) {
-                    Ok(size) if size.allocated > 0 => {
-                        findings.push(Finding::sized(
-                            "CoreSimulator Caches",
-                            Some(sim_caches),
-                            size,
-                            "CoreSimulator runtime dyld caches; rebuilt on simulator boot",
-                            escalate(2, size.allocated),
-                            Action::Trash,
-                        ));
-                    }
-                    Ok(_) => {}
-                    Err(error) => unread.push(UnreadFolder::new(&sim_caches, &error)),
-                },
-                Ok(true) => {
-                    ctx.diagnostic(
-                        "info",
-                        "Simulator or CoreSimulator is running; skipping CoreSimulator Caches",
-                    );
-                }
-                Err(error) => {
-                    findings.push(unjudged_finding("CoreSimulator Caches", &sim_caches, error));
-                }
-            }
-        }
         // Archives are listed for visibility only: one that cannot be measured
         // joins the unread folders rather than withholding what was judged.
         let archives = ctx.home.join("Library/Developer/Xcode/Archives");
@@ -364,22 +246,11 @@ impl Xcode {
         }
         Ok(findings)
     }
-    #[cfg(test)]
     fn apply_with_xcode_build_state(
         &self,
         findings: &[Finding],
         ctx: &Ctx,
         xcode_build_state: Option<Result<XcodeActivity>>,
-    ) -> Result<ApplyOutcome> {
-        self.apply_with_activity(findings, ctx, xcode_build_state, Some(Ok(false)))
-    }
-
-    fn apply_with_activity(
-        &self,
-        findings: &[Finding],
-        ctx: &Ctx,
-        xcode_build_state: Option<Result<XcodeActivity>>,
-        sim_state: Option<Result<bool>>,
     ) -> Result<ApplyOutcome> {
         let mut outcome = ApplyOutcome::new(self.name());
         for finding in findings {
@@ -430,48 +301,6 @@ impl Xcode {
                         }
                         None => anyhow::bail!(
                             "missing Xcode build liveness result; refusing DerivedData target {}",
-                            path.display()
-                        ),
-                    }
-                }
-                if target_kind == XcodeTargetKind::XcodeCache {
-                    match xcode_build_state.as_ref() {
-                        Some(Ok(XcodeActivity::Idle)) => {}
-                        Some(Ok(XcodeActivity::Active { .. })) => {
-                            anyhow::bail!(
-                                "Xcode is running; refusing Xcode cache target {}",
-                                path.display()
-                            );
-                        }
-                        Some(Err(error)) => {
-                            anyhow::bail!(
-                                "cannot verify Xcode build activity; refusing Xcode cache target {}: {error:#}",
-                                path.display()
-                            );
-                        }
-                        None => anyhow::bail!(
-                            "missing Xcode build liveness result; refusing Xcode cache target {}",
-                            path.display()
-                        ),
-                    }
-                }
-                if target_kind == XcodeTargetKind::CoreSimulatorCaches {
-                    match sim_state.as_ref() {
-                        Some(Ok(false)) => {}
-                        Some(Ok(true)) => {
-                            anyhow::bail!(
-                                "Simulator or CoreSimulator is running; refusing CoreSimulator Caches target {}",
-                                path.display()
-                            );
-                        }
-                        Some(Err(error)) => {
-                            anyhow::bail!(
-                                "cannot verify Simulator activity; refusing CoreSimulator Caches target {}: {error:#}",
-                                path.display()
-                            );
-                        }
-                        None => anyhow::bail!(
-                            "missing Simulator liveness result; refusing CoreSimulator Caches target {}",
                             path.display()
                         ),
                     }
@@ -886,21 +715,15 @@ fn authorize_xcode_target(path: &Path, home: &Path) -> Result<XcodeTargetKind> {
         .any(|(_, relative, _)| {
             path.parent() == Some(home.join("Library").join(relative).as_path())
         });
-    let xcode_cache = home.join("Library").join(XCODE_CACHE_RELATIVE);
-    let sim_caches = home.join("Library").join(CORESIMULATOR_CACHES_RELATIVE);
     let kind = if device_support {
         XcodeTargetKind::DeviceSupport
     } else if path.parent() == Some(derived_data.as_path())
         || is_package_folder_child(path, &derived_data)?
     {
         XcodeTargetKind::DerivedData
-    } else if path == xcode_cache {
-        XcodeTargetKind::XcodeCache
-    } else if path == sim_caches {
-        XcodeTargetKind::CoreSimulatorCaches
     } else {
         anyhow::bail!(
-            "refusing Xcode target outside direct DeviceSupport or DerivedData children (or Xcode/CoreSimulator caches): {}",
+            "refusing Xcode target outside direct DeviceSupport or DerivedData children: {}",
             path.display()
         )
     };
@@ -2024,71 +1847,5 @@ mod tests {
                 "PV xcode/apfs-source-packages-fold: {folded:?} was authorized"
             );
         }
-    }
-
-    #[test]
-    fn xcode_cache_and_coresimulator_caches_honor_liveness_guards() {
-        let root = tempfile::Builder::new()
-            .prefix("devtrim-xcode-caches")
-            .tempdir()
-            .unwrap();
-        let home = root.path().canonicalize().unwrap();
-        let xcode_cache = home.join("Library/Caches/com.apple.dt.Xcode");
-        let sim_caches = home.join("Library/Developer/CoreSimulator/Caches");
-        std::fs::create_dir_all(&xcode_cache).unwrap();
-        std::fs::create_dir_all(&sim_caches).unwrap();
-        std::fs::write(xcode_cache.join("data.bin"), vec![b'a'; 8192]).unwrap();
-        std::fs::write(sim_caches.join("dyld.bin"), vec![b'b'; 8192]).unwrap();
-        let ctx = test_context(home.clone());
-
-        // Idle: both caches are offered.
-        let idle = Xcode
-            .scan_with_activity(&ctx, Ok(XcodeActivity::Idle), Ok(false))
-            .unwrap();
-        assert!(
-            idle.iter()
-                .any(|f| f.target() == Some(xcode_cache.as_path()))
-        );
-        assert!(
-            idle.iter()
-                .any(|f| f.target() == Some(sim_caches.as_path()))
-        );
-
-        // Active Xcode skips Xcode cache; active Simulator skips CoreSimulator Caches.
-        let active = Xcode
-            .scan_with_activity(
-                &ctx,
-                Ok(XcodeActivity::Active {
-                    open_files: Vec::new(),
-                }),
-                Ok(true),
-            )
-            .unwrap();
-        assert!(
-            !active
-                .iter()
-                .any(|f| f.target() == Some(xcode_cache.as_path()))
-        );
-        assert!(
-            !active
-                .iter()
-                .any(|f| f.target() == Some(sim_caches.as_path()))
-        );
-
-        // Apply refuses Xcode cache when Xcode is running and CoreSimulator Caches when Simulator is running.
-        let outcome = Xcode
-            .apply_with_activity(
-                &idle,
-                &ctx,
-                Some(Ok(XcodeActivity::Active {
-                    open_files: Vec::new(),
-                })),
-                Some(Ok(true)),
-            )
-            .unwrap();
-        assert_eq!(outcome.summary.items_touched, 0);
-        assert!(outcome.errors.len() >= 2);
-        assert!(xcode_cache.exists());
-        assert!(sim_caches.exists());
     }
 }

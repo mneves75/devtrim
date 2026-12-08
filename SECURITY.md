@@ -167,12 +167,14 @@ Non-negotiable boundaries:
   `~/Library` are protected. The preview drops a target the sink would refuse
   as protected, built-in or configured, and a scan root inside a protected
   system folder is named in a warning.
-  Only named managed Library subpaths are eligible. The `~/Library/Caches`
-  half of that carve-out is `safety::MANAGED_LIBRARY_CACHES`, a closed list of
-  exact directory names that is also the sole source the `caches` category
-  reads, so a path can never be previewed but refused, or protected but
-  unlisted. Matching is exact or `<entry>/`-prefixed, so a neighbour sharing a
-  name prefix stays protected.
+  Only named managed Library subpaths are eligible. Single-segment
+  `~/Library/Caches` entries live in `safety::MANAGED_LIBRARY_CACHES`, a closed
+  list read directly by `caches`; multi-segment carve-outs (such as
+  `Caches/Homebrew`, `Caches/pypoetry/cache/repositories`,
+  `Caches/pypoetry/artifacts`, and the Xcode/Toolchain subtrees) live in
+  `safety::MANAGED_LIBRARY_SUBPATHS`, so sibling subtrees like
+  `Caches/pypoetry/virtualenvs` stay protected. Matching is exact or
+  `<entry>/`-prefixed, so a neighbour sharing a name prefix stays protected.
 - `agents` never treats agent credentials, configuration, memories, skills,
   agent definitions, installed plugins, or `.claude.json` backups as
   candidates. Its regenerable tier is a closed list of exact `$HOME`-relative
@@ -731,18 +733,20 @@ with `--apply --expect-digest <sha256> --json`.
   `desktop/escape-text`); it matches the text constructors by their spelling, so it cannot see one
   reached under another name or a component handed a raw string, which only
   the Desktop crate's own test catches.
-  Starting in 0.22.0, the confirm dialog renders every target through
+  Starting in 0.22.0, the confirm dialog renders every target detail through
   `engine`'s injective printable-ASCII formatters (`byte_exact_path`,
-  `byte_exact_argv`, `byte_exact_label`): filesystem targets are double-quoted
-  with every control or non-ASCII character (including RTL letters, invisible
-  joiners, and homoglyphs) escaped as `\u{...}` and every non-UTF-8 byte
-  escaped as `\xNN`; typed commands render with explicit argument boundaries as
-  `argv: ["program", "arg1", ...]`. Every confirm row is therefore byte-exact
-  and strictly left-to-right printable ASCII (property-tested in
-  `byte_exact_confirm_renderers_are_injective_and_ascii_safe`), so non-UTF-8
-  and Hebrew/Arabic paths can be reviewed directly in the window; only a
-  synthetic finding lacking `exact_target` with `path_exact == false` is
-  refused.
+  `byte_exact_argv`): filesystem targets are double-quoted with `\n`, `\r`, and
+  `\t` using short escapes, every other control or non-ASCII character
+  (including RTL letters, invisible joiners, and homoglyphs) escaped as
+  `\u{...}`, and every non-UTF-8 byte escaped as `\xNN`; typed commands render
+  with explicit argument boundaries as `argv: ["program", "arg1", ...]`. Every
+  confirm row's target detail is therefore byte-exact and strictly
+  left-to-right printable ASCII (property-tested in
+  `byte_exact_confirm_renderers_are_injective_and_ascii_safe`), while labels
+  pass `byte_exact_label` (printable ASCII, truncated in layout when long).
+  Non-UTF-8 and Hebrew/Arabic paths can therefore be reviewed directly in the
+  window; only a synthetic finding lacking `exact_target` with
+  `path_exact == false` is refused.
 - **The CLI it starts is trusted by ownership, not by code identity.**
   `engine::verify_trusted_executable` requires the sibling `devtrim` to be a
   real file owned by the user or root, on volumes that enforce ownership, with

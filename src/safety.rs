@@ -654,156 +654,263 @@ fn verify_config_dir_fd(
     Ok(())
 }
 
-/// Walks and verifies every ancestor directory from `/` down to `parent`,
-/// returning `Ok(None)` when an ancestor does not exist. Symlinked ancestors
-/// (such as `/var -> private/var` on macOS) are allowed only when the symlink
-/// itself is owned by `euid` or root and its target directory passes the same
-/// ownership, mode, volume, and ACL checks.
-fn open_verified_config_parent(parent: &Path, euid: u32) -> Result<Option<std::fs::File>> {
-    use rustix::fs::{AtFlags, Mode, OFlags, open, openat, statat};
+/// Maximum symlink hops followed while resolving `~/.config/devtrim.toml`
+/// (matches macOS `MAXSYMLINKS` / POSIX `_POSIX_SYMLINK_MAX`).
+const MAX_CONFIG_SYMLINK_HOPS: usize = 32;
+
+/// Walks and verifies every ancestor directory and every intermediate symlink
+/// hop from `/` down to the final regular config file, returning `Ok(None)`
+/// only when no config file or symlink exists before observation.
+///
+/// Security invariants (D-20 / A-1):
+/// - Every directory opened along the walk (including every intermediate
+///   directory reached across any symlink target, such as `/var -> private/var`
+///   or Nix home-manager `~/.config/devtrim.toml -> /nix/store/...`) is opened
+///   with `O_NOFOLLOW | O_DIRECTORY` and verified by [`verify_config_dir_fd`].
+/// - Every symlink encountered is verified via `statat(SYMLINK_NOFOLLOW)` to be
+///   owned by `euid` or root before `readlinkat` expands its target into the
+///   remaining path queue, so no untrusted intermediate directory can ever be
+///   traversed by the kernel.
+/// - The final regular file is opened via `openat(..., O_NOFOLLOW)` from its
+///   verified destination parent descriptor (single resolution, no TOCTOU).
+/// - Once the config leaf itself has been observed (e.g., as a symlink), any
+///   subsequent `ENOENT` refuses fail-closed instead of silently falling back
+///   to default config and dropping `protect`.
+fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd::OwnedFd>> {
+    use rustix::fs::{AtFlags, Mode, OFlags, open, openat, readlinkat, statat};
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
 
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let follow_dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let file_flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
 
-    let mut segments = Vec::new();
-    for component in parent.components() {
+    let absolute = abs(path);
+    let mut pending: VecDeque<OsString> = VecDeque::new();
+    for component in absolute.components() {
         match component {
             std::path::Component::RootDir => {}
-            std::path::Component::Normal(seg) => segments.push(seg),
+            std::path::Component::Normal(seg) => pending.push_back(seg.to_os_string()),
             _ => bail!(
-                "refusing non-normal path component in config ancestor: {}",
-                parent.display()
+                "refusing non-normal path component in config path: {}",
+                path.display()
             ),
         }
     }
+    if pending.is_empty() {
+        bail!("config path has no filename: {}", path.display());
+    }
 
-    let mut current = std::fs::File::from(
-        open(Path::new("/"), dir_flags, Mode::empty())
-            .map_err(std::io::Error::from)
-            .context("cannot open root directory while verifying config")?,
-    );
-    verify_config_dir_fd(&current, segments.is_empty(), euid, Path::new("/"))?;
+    let open_verified_root = || -> Result<std::fs::File> {
+        let root_fd = std::fs::File::from(
+            open(Path::new("/"), dir_flags, Mode::empty())
+                .map_err(std::io::Error::from)
+                .context("cannot open root directory while verifying config")?,
+        );
+        verify_config_dir_fd(&root_fd, false, euid, Path::new("/"))?;
+        Ok(root_fd)
+    };
 
+    let mut current = open_verified_root()?;
+    let mut stack: Vec<(std::fs::File, PathBuf)> = Vec::new();
     let mut walked = PathBuf::from("/");
-    for (index, segment) in segments.iter().enumerate() {
-        walked.push(segment);
-        let next = match openat(&current, *segment, dir_flags, Mode::empty()) {
-            Ok(fd) => std::fs::File::from(fd),
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
-            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
-                // Symlinked ancestor (e.g. macOS `/var -> private/var`): verify
-                // the symlink itself is owned by `euid` or root before following.
-                let link_stat = match statat(&current, *segment, AtFlags::SYMLINK_NOFOLLOW) {
-                    Ok(stat) => stat,
-                    Err(rustix::io::Errno::NOENT) => return Ok(None),
-                    Err(error) => {
-                        return Err(std::io::Error::from(error)).with_context(|| {
-                            format!("cannot inspect config ancestor: {}", walked.display())
-                        });
+    let mut hops = 0usize;
+    let mut observed_config = false;
+
+    while let Some(segment) = pending.pop_front() {
+        let is_leaf = pending.is_empty();
+        let next_walked = walked.join(&segment);
+
+        if is_leaf {
+            match openat(&current, segment.as_os_str(), file_flags, Mode::empty()) {
+                Ok(fd) => {
+                    verify_config_dir_fd(&current, true, euid, &walked)?;
+                    return Ok(Some(fd));
+                }
+                Err(rustix::io::Errno::NOENT) if !observed_config => return Ok(None),
+                Err(rustix::io::Errno::NOENT) => {
+                    bail!(
+                        "refusing config that disappeared during symlink resolution: {}",
+                        path.display()
+                    );
+                }
+                Err(rustix::io::Errno::LOOP) => {
+                    verify_config_dir_fd(&current, true, euid, &walked)?;
+                    observed_config = true;
+                    hops += 1;
+                    if hops > MAX_CONFIG_SYMLINK_HOPS {
+                        bail!(
+                            "refusing config with too many symlink hops: {}",
+                            path.display()
+                        );
                     }
-                };
+                    let link_stat =
+                        statat(&current, segment.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
+                            .map_err(std::io::Error::from)
+                            .with_context(|| {
+                                format!("cannot inspect config symlink: {}", next_walked.display())
+                            })?;
+                    if !config_owner_trusted(link_stat.st_uid, euid) {
+                        bail!(
+                            "refusing config symlink owned by UID {} (expected {euid} or root): {}",
+                            link_stat.st_uid,
+                            next_walked.display()
+                        );
+                    }
+                    let target_raw = readlinkat(&current, segment.as_os_str(), Vec::new())
+                        .map_err(std::io::Error::from)
+                        .with_context(|| {
+                            format!("cannot read config symlink: {}", next_walked.display())
+                        })?;
+                    let target_path = PathBuf::from(OsString::from_vec(target_raw.into_bytes()));
+                    let mut expanded = Vec::new();
+                    let is_abs = target_path.is_absolute();
+                    for comp in target_path.components() {
+                        match comp {
+                            std::path::Component::RootDir | std::path::Component::CurDir => {}
+                            std::path::Component::ParentDir => {
+                                expanded.push(OsString::from(".."));
+                            }
+                            std::path::Component::Normal(part) => {
+                                expanded.push(part.to_os_string());
+                            }
+                            std::path::Component::Prefix(_) => {
+                                bail!(
+                                    "refusing non-normal config symlink target: {}",
+                                    target_path.display()
+                                );
+                            }
+                        }
+                    }
+                    if expanded.is_empty() {
+                        bail!(
+                            "refusing empty config symlink target at {}",
+                            next_walked.display()
+                        );
+                    }
+                    for part in expanded.into_iter().rev() {
+                        pending.push_front(part);
+                    }
+                    if is_abs {
+                        current = open_verified_root()?;
+                        stack.clear();
+                        walked = PathBuf::from("/");
+                    }
+                }
+                Err(error) => {
+                    return Err(std::io::Error::from(error))
+                        .with_context(|| format!("cannot read config: {}", path.display()));
+                }
+            }
+            continue;
+        }
+
+        if segment == ".." {
+            if let Some((parent_fd, parent_path)) = stack.pop() {
+                current = parent_fd;
+                walked = parent_path;
+            }
+            continue;
+        }
+        let is_immediate_parent = pending.len() == 1 && pending[0] != "..";
+        match openat(&current, segment.as_os_str(), dir_flags, Mode::empty()) {
+            Ok(fd) => {
+                let next_fd = std::fs::File::from(fd);
+                verify_config_dir_fd(&next_fd, is_immediate_parent, euid, &next_walked)?;
+                stack.push((current, walked));
+                current = next_fd;
+                walked = next_walked;
+            }
+            Err(rustix::io::Errno::NOENT) if !observed_config => return Ok(None),
+            Err(rustix::io::Errno::NOENT) => {
+                bail!(
+                    "refusing config whose symlink target ancestor disappeared: {}",
+                    next_walked.display()
+                );
+            }
+            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                let link_stat =
+                    match statat(&current, segment.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(stat) => stat,
+                        Err(rustix::io::Errno::NOENT) if !observed_config => return Ok(None),
+                        Err(error) => {
+                            return Err(std::io::Error::from(error)).with_context(|| {
+                                format!("cannot inspect config ancestor: {}", next_walked.display())
+                            });
+                        }
+                    };
                 if rustix::fs::FileType::from_raw_mode(link_stat.st_mode)
                     != rustix::fs::FileType::Symlink
                 {
                     bail!(
                         "refusing non-directory config ancestor: {}",
-                        walked.display()
+                        next_walked.display()
                     );
                 }
                 if !config_owner_trusted(link_stat.st_uid, euid) {
                     bail!(
                         "refusing symlinked config ancestor owned by UID {} (expected {euid} or root): {}",
                         link_stat.st_uid,
-                        walked.display()
+                        next_walked.display()
                     );
                 }
-                match openat(&current, *segment, follow_dir_flags, Mode::empty()) {
-                    Ok(fd) => std::fs::File::from(fd),
-                    Err(rustix::io::Errno::NOENT) => return Ok(None),
-                    Err(error) => {
-                        return Err(std::io::Error::from(error)).with_context(|| {
-                            format!("cannot open config ancestor: {}", walked.display())
-                        });
+                hops += 1;
+                if hops > MAX_CONFIG_SYMLINK_HOPS {
+                    bail!(
+                        "refusing config with too many symlink hops at {}",
+                        next_walked.display()
+                    );
+                }
+                let target_raw = readlinkat(&current, segment.as_os_str(), Vec::new())
+                    .map_err(std::io::Error::from)
+                    .with_context(|| {
+                        format!(
+                            "cannot read config ancestor symlink: {}",
+                            next_walked.display()
+                        )
+                    })?;
+                let target_path = PathBuf::from(OsString::from_vec(target_raw.into_bytes()));
+                let mut expanded = Vec::new();
+                let is_abs = target_path.is_absolute();
+                for comp in target_path.components() {
+                    match comp {
+                        std::path::Component::RootDir | std::path::Component::CurDir => {}
+                        std::path::Component::ParentDir => expanded.push(OsString::from("..")),
+                        std::path::Component::Normal(part) => expanded.push(part.to_os_string()),
+                        std::path::Component::Prefix(_) => {
+                            bail!(
+                                "refusing non-normal config symlink target: {}",
+                                target_path.display()
+                            );
+                        }
                     }
+                }
+                for part in expanded.into_iter().rev() {
+                    pending.push_front(part);
+                }
+                if is_abs {
+                    current = open_verified_root()?;
+                    stack.clear();
+                    walked = PathBuf::from("/");
                 }
             }
             Err(error) => {
-                return Err(std::io::Error::from(error))
-                    .with_context(|| format!("cannot open config ancestor: {}", walked.display()));
+                return Err(std::io::Error::from(error)).with_context(|| {
+                    format!("cannot open config ancestor: {}", next_walked.display())
+                });
             }
-        };
-        let is_immediate_parent = index + 1 == segments.len();
-        verify_config_dir_fd(&next, is_immediate_parent, euid, &walked)?;
-        current = next;
+        }
     }
-    Ok(Some(current))
+    Ok(None)
 }
 
 fn load_config(path: &Path) -> Result<FileCfg> {
-    use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
     use std::io::Read;
 
     let euid = rustix::process::geteuid().as_raw();
-    let absolute = abs(path);
-    let Some(parent) = absolute.parent() else {
-        bail!("config path has no parent: {}", path.display());
-    };
-    let Some(leaf) = absolute.file_name() else {
-        bail!("config path has no filename: {}", path.display());
-    };
-
-    // Fast path when the config file does not exist: avoid inspecting ancestors
-    // unless a config file is actually present.
-    match std::fs::symlink_metadata(&absolute) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(FileCfg::default()),
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("cannot inspect config: {}", path.display()));
-        }
-    }
-
-    // Verify every ancestor directory from `/` down to the config's parent
-    // before opening the leaf through the verified parent descriptor.
-    let Some(parent_fd) = open_verified_config_parent(parent, euid)? else {
+    let Some(descriptor) = open_verified_config_file(path, euid)? else {
         return Ok(FileCfg::default());
-    };
-    let link_stat = match statat(&parent_fd, leaf, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => stat,
-        Err(rustix::io::Errno::NOENT) => return Ok(FileCfg::default()),
-        Err(error) => {
-            return Err(std::io::Error::from(error))
-                .with_context(|| format!("cannot inspect config: {}", path.display()));
-        }
-    };
-    if !config_owner_trusted(link_stat.st_uid, euid) {
-        bail!(
-            "refusing config owned by UID {} (expected {euid} or root): {}",
-            link_stat.st_uid,
-            path.display()
-        );
-    }
-    // If the config leaf itself is a symlink (e.g. Nix home-manager into
-    // `/nix/store`), also verify the target's ancestor directory chain.
-    if rustix::fs::FileType::from_raw_mode(link_stat.st_mode) == rustix::fs::FileType::Symlink {
-        let resolved = std::fs::canonicalize(&absolute)
-            .with_context(|| format!("cannot resolve symlinked config: {}", path.display()))?;
-        if let Some(target_parent) = resolved.parent() {
-            let _ = open_verified_config_parent(target_parent, euid)?;
-        }
-    }
-    let descriptor = match openat(
-        &parent_fd,
-        leaf,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(descriptor) => descriptor,
-        Err(rustix::io::Errno::NOENT) => return Ok(FileCfg::default()),
-        Err(error) => {
-            return Err(std::io::Error::from(error))
-                .with_context(|| format!("cannot read config: {}", path.display()));
-        }
     };
     let stat = rustix::fs::fstat(&descriptor)
         .map_err(std::io::Error::from)
@@ -1898,7 +2005,8 @@ pub(crate) const REBUILT_BY_COMMAND: &[(&str, &str)] = &[
     ("CocoaPods", "pod install"),
 ];
 
-/// `~/Library` subtrees outside `Caches` that categories manage.
+/// `~/Library` subtrees outside `Caches` (plus exact multi-segment cache
+/// subtrees) that categories manage.
 pub(crate) const MANAGED_LIBRARY_SUBPATHS: &[&str] = &[
     "Developer/Toolchains",
     "Developer/Xcode/iOS DeviceSupport",
@@ -1906,10 +2014,8 @@ pub(crate) const MANAGED_LIBRARY_SUBPATHS: &[&str] = &[
     "Developer/Xcode/tvOS DeviceSupport",
     "Developer/Xcode/visionOS DeviceSupport",
     "Developer/Xcode/DerivedData",
-    "Developer/CoreSimulator/Caches",
     "Caches/Homebrew",
-    "Caches/com.apple.dt.Xcode",
-    "Caches/pypoetry/cache",
+    "Caches/pypoetry/cache/repositories",
     "Caches/pypoetry/artifacts",
 ];
 
@@ -5799,6 +5905,33 @@ mod tests {
         );
         std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(load_config(&link).unwrap().active_days, Some(9));
+
+        // Intermediate symlink hopping through a writable directory must be refused.
+        let hop_dir = root.join("writable-hop");
+        std::fs::create_dir_all(&hop_dir).unwrap();
+        let hop_link = hop_dir.join("inner.toml");
+        std::os::unix::fs::symlink(&target_file, &hop_link).unwrap();
+        std::fs::set_permissions(&hop_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let outer_link = config_dir.join("hopped.toml");
+        std::os::unix::fs::symlink(&hop_link, &outer_link).unwrap();
+        assert!(
+            load_config(&outer_link).is_err(),
+            "symlink chain passing through a writable intermediate directory must fail closed"
+        );
+        std::fs::set_permissions(&hop_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(load_config(&outer_link).unwrap().active_days, Some(9));
+
+        // A dangling config symlink (disappeared target after observing the leaf)
+        // must fail closed rather than silently falling back to default config.
+        let dangling = config_dir.join("dangling.toml");
+        std::os::unix::fs::symlink(target_dir.join("missing.toml"), &dangling).unwrap();
+        let Err(dangling_error) = load_config(&dangling) else {
+            panic!("dangling config symlink must fail closed rather than dropping protect");
+        };
+        assert!(
+            dangling_error.to_string().contains("disappeared"),
+            "unexpected dangling error: {dangling_error:#}"
+        );
     }
 
     #[test]

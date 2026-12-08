@@ -1707,55 +1707,6 @@ proptest! {
         prop_assert_eq!(argv_a == argv_b, args_a == args_b);
     }
 
-    /// 0.22: `parse_obsolete_extensions` accepts ONLY keys whose value is exact
-    /// JSON `true` and whose name is a single normal non-`.git` path component.
-    #[test]
-    fn parse_obsolete_extensions_never_admits_traversal_or_non_true_values(
-        entries in proptest::collection::vec(
-            (
-                prop_oneof![
-                    "[a-z0-9._-]{1,18}",
-                    Just("..".to_string()),
-                    Just(".".to_string()),
-                    Just(".git".to_string()),
-                    Just(".GIT".to_string()),
-                    Just("a/b".to_string()),
-                    Just("a\\b".to_string()),
-                    Just(String::new()),
-                ],
-                0u8..5,
-            ),
-            0..16,
-        )
-    ) {
-        let mut obj = serde_json::Map::new();
-        for (key, kind) in entries {
-            let val = match kind {
-                0 => serde_json::Value::Bool(true),
-                1 => serde_json::Value::Bool(false),
-                2 => serde_json::Value::String("true".into()),
-                3 => serde_json::Value::from(1),
-                _ => serde_json::Value::Null,
-            };
-            obj.insert(key, val);
-        }
-        let bytes = serde_json::to_vec(&serde_json::Value::Object(obj.clone())).unwrap();
-        let parsed = crate::ops::caches::parse_obsolete_extensions(&bytes).unwrap();
-        for name in &parsed {
-            prop_assert_eq!(obj.get(name), Some(&serde_json::Value::Bool(true)));
-            prop_assert!(!name.is_empty() && name != "." && name != "..");
-            prop_assert!(!name.contains(['/', '\\', '\0']));
-            prop_assert!(!name.eq_ignore_ascii_case(".git"));
-            let mut comps = Path::new(name).components();
-            prop_assert!(matches!(comps.next(), Some(Component::Normal(_))));
-            prop_assert!(comps.next().is_none());
-        }
-        let mut sorted = parsed.clone();
-        sorted.sort();
-        sorted.dedup();
-        prop_assert_eq!(parsed, sorted);
-    }
-
     /// D-21: MCP unattended apply eligibility holds iff `danger <= 8` and every
     /// actionable finding is `Action::Trash` (never `Shred` or `Command`).
     #[test]
