@@ -1,7 +1,7 @@
 //! Write-ahead apply journal and read-only history rendering.
 
 use anyhow::{Context, Result};
-use rustix::fs::{FlockOperation, Mode, OFlags, fchmod, flock, mkdirat, open, openat, renameat};
+use rustix::fs::{Mode, OFlags, fchmod, mkdirat, open, openat, renameat};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Permissions};
@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ops::project::{iso_from_epoch_days, unix_secs};
-use crate::safety::Ctx;
+use crate::safety::{Ctx, FlockGuard};
 
 const MAX_JOURNAL_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_JOURNAL_RECORD_BYTES: usize = 64 * 1024;
@@ -376,7 +376,7 @@ impl ApplyMonitor {
 pub(crate) struct JournalAttempt {
     record: JournalRecord,
     location: JournalLocation,
-    rotation_lock: File,
+    rotation_lock: FlockGuard,
 }
 
 /// Refuses with [`ApplyStopped`] once a stop was requested, counting the
@@ -546,15 +546,15 @@ fn append_at(location: &JournalLocation, record: &JournalRecord) -> Result<()> {
         anyhow::bail!("apply journal record exceeds {MAX_JOURNAL_RECORD_BYTES} byte limit");
     }
     line.push(b'\n');
-    let mut file = open_journal_file(location)?;
-    flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+    let mut guard = FlockGuard::lock_exclusive(open_journal_file(location)?)?;
+    let file = guard.file_mut();
     // A write cut short (ENOSPC is likely on the disk this tool is cleaning)
     // leaves a line with no terminator. Appending straight onto it would fuse
     // this record with that fragment, and `history` would discard both.
     let length = file.metadata()?.len();
     if length > 0 {
         let mut last = [0u8; 1];
-        std::os::unix::fs::FileExt::read_exact_at(&file, &mut last, length - 1)?;
+        std::os::unix::fs::FileExt::read_exact_at(file, &mut last, length - 1)?;
         if last != *b"\n" {
             line.insert(0, b'\n');
         }
@@ -886,28 +886,22 @@ fn open_regular_at(parent: &File, leaf: &OsStr, flags: OFlags, mode: Mode) -> io
     Ok(file)
 }
 
-fn try_acquire_rotation_lock(location: &JournalLocation) -> io::Result<Option<File>> {
+fn try_acquire_rotation_lock(location: &JournalLocation) -> io::Result<Option<FlockGuard>> {
     let file = open_journal_lock(location, true)?;
-    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(file)),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    FlockGuard::try_lock_exclusive(file)
 }
 
-fn acquire_apply_lock(location: &JournalLocation) -> Result<File> {
+fn acquire_apply_lock(location: &JournalLocation) -> Result<FlockGuard> {
     let lock_path = location.path.with_file_name("journal.lock");
     let file = open_journal_lock(location, true)
         .with_context(|| format!("cannot open apply journal lock: {}", lock_path.display()))?;
     file.set_permissions(Permissions::from_mode(0o600))
         .with_context(|| format!("cannot secure apply journal lock: {}", lock_path.display()))?;
-    flock(&file, FlockOperation::LockShared)
-        .map_err(io::Error::from)
-        .with_context(|| format!("cannot lock apply journal: {}", lock_path.display()))?;
-    Ok(file)
+    FlockGuard::lock_shared(file)
+        .with_context(|| format!("cannot lock apply journal: {}", lock_path.display()))
 }
 
-fn acquire_history_lock(location: &JournalLocation) -> Result<Option<File>> {
+fn acquire_history_lock(location: &JournalLocation) -> Result<Option<FlockGuard>> {
     let lock_path = location.path.with_file_name("journal.lock");
     let file = match open_journal_lock(location, false) {
         Ok(file) => file,
@@ -921,10 +915,9 @@ fn acquire_history_lock(location: &JournalLocation) -> Result<Option<File>> {
             });
         }
     };
-    flock(&file, FlockOperation::LockExclusive)
-        .map_err(io::Error::from)
-        .with_context(|| format!("cannot lock apply journal history: {}", lock_path.display()))?;
-    Ok(Some(file))
+    FlockGuard::lock_exclusive(file)
+        .with_context(|| format!("cannot lock apply journal history: {}", lock_path.display()))
+        .map(Some)
 }
 
 pub(crate) fn read_history(path: &Path, limit: usize) -> Result<History> {
@@ -999,7 +992,7 @@ fn read_history_snapshot(path: &Path, scope: HistoryScope) -> Result<History> {
 
 struct HistoryFile {
     display_path: PathBuf,
-    file: File,
+    file: FlockGuard,
     snapshot_len: u64,
 }
 
@@ -1014,18 +1007,16 @@ fn open_history_snapshot(location: &JournalLocation) -> Result<Vec<HistoryFile>>
         let history_path = location.path.with_file_name(&leaf);
         match open_regular_at(&location.parent, &leaf, OFlags::RDONLY, Mode::empty()) {
             Ok(file) => {
-                flock(&file, FlockOperation::LockShared)
-                    .map_err(io::Error::from)
-                    .with_context(|| {
-                        format!("cannot lock apply journal: {}", history_path.display())
-                    })?;
-                let metadata = file.metadata().with_context(|| {
+                let guard = FlockGuard::lock_shared(file).with_context(|| {
+                    format!("cannot lock apply journal: {}", history_path.display())
+                })?;
+                let metadata = guard.file().metadata().with_context(|| {
                     format!("cannot inspect apply journal: {}", history_path.display())
                 })?;
                 let snapshot_len = metadata.len();
                 files.push(HistoryFile {
                     display_path: history_path,
-                    file,
+                    file: guard,
                     snapshot_len,
                 });
             }
@@ -1138,6 +1129,7 @@ fn scan_history_generation(
         let start = position.saturating_sub(read_len as u64);
         history_file
             .file
+            .file_mut()
             .seek(SeekFrom::Start(start))
             .with_context(|| {
                 format!(
@@ -1147,6 +1139,7 @@ fn scan_history_generation(
             })?;
         history_file
             .file
+            .file_mut()
             .read_exact(&mut block[..read_len])
             .with_context(|| {
                 format!(

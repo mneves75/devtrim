@@ -289,11 +289,9 @@ impl AppState {
             self.status_banner = Some(format!("Nothing actionable to clean in '{category}'."));
             return;
         }
-        if overview
-            .findings
-            .iter()
-            .any(|f| f.category == category && f.is_actionable && !f.path_exact)
-        {
+        if overview.findings.iter().any(|f| {
+            f.category == category && f.is_actionable && !f.path_exact && f.exact_target.is_none()
+        }) {
             self.status_banner = Some(INEXACT_PATH.into());
             return;
         }
@@ -351,7 +349,7 @@ impl AppState {
         if plan
             .findings
             .iter()
-            .any(|f| f.is_actionable && !f.path_exact)
+            .any(|f| f.is_actionable && !f.path_exact && f.exact_target.is_none())
         {
             self.status_banner = Some(INEXACT_PATH.into());
             return;
@@ -497,6 +495,7 @@ impl AppState {
                 project: Some("/Users/dev/Projects/analytics".into()),
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "artifacts".into(),
@@ -512,6 +511,7 @@ impl AppState {
                 project: Some("/Users/dev/Projects/atlas".into()),
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "artifacts".into(),
@@ -527,6 +527,7 @@ impl AppState {
                 project: Some("/Users/dev/Projects/landing".into()),
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "caches".into(),
@@ -542,6 +543,7 @@ impl AppState {
                 project: None,
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "caches".into(),
@@ -557,6 +559,7 @@ impl AppState {
                 project: None,
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "node-modules".into(),
@@ -572,6 +575,7 @@ impl AppState {
                 project: Some("/Users/dev/Projects/landing".into()),
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "agents".into(),
@@ -587,6 +591,7 @@ impl AppState {
                 project: None,
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "agents".into(),
@@ -602,6 +607,7 @@ impl AppState {
                 project: None,
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
             FindingItem {
                 category: "agents".into(),
@@ -617,6 +623,7 @@ impl AppState {
                 project: None,
                 is_actionable: true,
                 path_exact: true,
+                exact_target: None,
             },
         ];
 
@@ -780,16 +787,21 @@ impl AppState {
 const INEXACT_PATH: &str = "A target's name or command is not valid UTF-8 or holds right-to-left letters, so this window cannot show it exactly. Review this plan with the devtrim CLI.";
 
 fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
+    let label = devtrim::engine::byte_exact_label(&finding.label);
     match &finding.action {
         Action::Command { program, args } => ConfirmTarget {
-            label: finding.label.clone(),
-            detail: format!("command: {program} {}", args.join(" ")),
+            label,
+            detail: format!("argv: {}", devtrim::engine::byte_exact_argv(program, args)),
             size_bytes: finding.size_bytes,
             is_permanent_command: true,
         },
         _ => ConfirmTarget {
-            label: finding.label.clone(),
-            detail: finding.path.clone().unwrap_or_else(|| finding.note.clone()),
+            label,
+            detail: finding.exact_target.clone().unwrap_or_else(|| {
+                devtrim::engine::byte_exact_bytes(
+                    finding.path.as_deref().unwrap_or(&finding.note).as_bytes(),
+                )
+            }),
             size_bytes: finding.size_bytes,
             is_permanent_command: false,
         },

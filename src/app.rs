@@ -74,15 +74,16 @@ fn incompatible_flags(cli: &cli::Cli) -> Option<(&'static str, String)> {
     let (operation, allow_apply, allow_yes, allow_yolo, allow_shred) = match cli.command.as_ref() {
         None | Some(cli::Command::Tui) => ("tui", false, false, false, false),
         Some(cli::Command::Scan { .. }) => ("scan", false, false, false, true),
-        Some(cli::Command::Clean { target }) if *target == cli::Target::Leftovers => {
-            ("leftovers", false, false, false, false)
-        }
-        Some(cli::Command::Clean { target })
-            if matches!(*target, cli::Target::Docker | cli::Target::Simulators) =>
-        {
-            (target.as_str(), true, true, true, false)
-        }
-        Some(cli::Command::Clean { target }) => (target.as_str(), true, true, true, true),
+        Some(cli::Command::Clean {
+            target: Some(cli::CleanTarget::Leftovers),
+        }) => ("leftovers", false, false, false, false),
+        Some(cli::Command::Clean {
+            target: Some(target @ (cli::CleanTarget::Docker | cli::CleanTarget::Simulators)),
+        }) => (target.as_str(), true, true, true, false),
+        Some(cli::Command::Clean {
+            target: Some(target),
+        }) => (target.as_str(), true, true, true, true),
+        Some(cli::Command::Clean { target: None }) => ("clean", true, true, true, true),
         Some(cli::Command::Purge) => ("purge", true, true, true, true),
         Some(cli::Command::Free { .. }) => ("free", true, true, true, true),
         Some(cli::Command::Growth { .. }) => ("growth", false, false, false, false),
@@ -633,8 +634,11 @@ fn run_icloud(ctx: &safety::Ctx) -> Result<ExitCode> {
     Ok(exit_status(&errors))
 }
 
-fn clean(target: cli::Target, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
-    run_op(ops::for_target(target).as_ref(), cli, ctx)
+fn clean(target: Option<cli::CleanTarget>, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
+    match target.and_then(cli::CleanTarget::into_target) {
+        Some(single) => run_op(ops::for_target(single).as_ref(), cli, ctx),
+        None => run_clean_all(cli, ctx),
+    }
 }
 
 /// Shared preview/confirm/apply flow for every `Op`, whether it is reached
@@ -743,6 +747,25 @@ fn run_op(operation: &dyn ops::Op, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<
     }
 }
 
+fn run_clean_all(cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
+    if !ctx.json {
+        eprintln!("{} scanning all actionable categories…", "devtrim".bold());
+        ctx.diagnostic("info", ctx.roots_note());
+    }
+    let plan = ops::plan_clean_all(ctx, cli.shred);
+    let findings = plan.findings();
+    run_routed_plan(
+        "clean",
+        &findings,
+        &plan.errors,
+        None,
+        "nothing actionable to clean",
+        cli,
+        ctx,
+        || ops::apply_clean_all(&plan, ctx),
+    )
+}
+
 fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
     if !ctx.json {
         eprintln!(
@@ -754,80 +777,117 @@ fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<Exit
     }
     let plan = free::plan(ctx, target_bytes, cli.shred);
     let findings = plan.findings();
+    let shortfall_note = (plan.shortfall_bytes() > 0).then(|| {
+        format!(
+            "{} selected {} of {} requested ({} shortfall)",
+            "note:".yellow(),
+            report::gb(plan.selected_bytes),
+            report::gb(plan.target_bytes),
+            report::gb(plan.shortfall_bytes())
+        )
+    });
+    run_routed_plan(
+        "free",
+        &findings,
+        &plan.errors,
+        shortfall_note.as_deref(),
+        "nothing actionable to reclaim",
+        cli,
+        ctx,
+        || free::apply(&plan, ctx),
+    )
+}
+
+/// Shared preview, `--expect-digest`, confirmation gate, journal preflight,
+/// and apply driver for multi-category routed commands (`clean` and `free`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared driver keeps multi-category preview/digest/gate/apply invariants identical across clean and free"
+)]
+fn run_routed_plan<F>(
+    operation: &'static str,
+    findings: &[report::Finding],
+    plan_errors: &[String],
+    preview_note: Option<&str>,
+    empty_message: &str,
+    cli: &cli::Cli,
+    ctx: &safety::Ctx,
+    apply_fn: F,
+) -> Result<ExitCode>
+where
+    F: FnOnce() -> Result<ops::ApplyOutcome>,
+{
     let actionable = findings.iter().any(|f| f.action.is_actionable());
     if !cli.apply {
         if ctx.json {
-            report::print_json("free", false, &findings, None, &plan.errors)?;
+            report::print_json(operation, false, findings, None, plan_errors)?;
         } else if findings.is_empty() {
-            report::print_line(&format!("{} nothing actionable to reclaim", "✓".green()))?;
+            report::print_line(&format!("{} {empty_message}", "✓".green()))?;
+            for error in plan_errors {
+                eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
+            }
         } else {
-            report::print_human(&findings)?;
-            if plan.shortfall_bytes() > 0 {
-                report::print_line(&format!(
-                    "{} selected {} of {} requested ({} shortfall)",
-                    "note:".yellow(),
-                    report::gb(plan.selected_bytes),
-                    report::gb(plan.target_bytes),
-                    report::gb(plan.shortfall_bytes())
-                ))?;
+            report::print_human(findings)?;
+            if let Some(note) = preview_note {
+                report::print_line(note)?;
             }
             report::print_line(&format!(
                 "\n{} no changes made. Re-run with {} to act.",
                 "dry-run".yellow().bold(),
                 "--apply".cyan()
             ))?;
-            for error in &plan.errors {
+            for error in plan_errors {
                 eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
             }
         }
-        return Ok(exit_status(&plan.errors));
+        return Ok(exit_status(plan_errors));
     }
 
     if let Some(expected_digest) = cli.expect_digest.as_deref() {
-        let fresh_digest = report::plan_digest("free", &findings);
+        let fresh_digest = report::plan_digest(operation, findings);
         if expected_digest != fresh_digest {
             return command_error(
-                "free",
+                operation,
                 false,
-                &findings,
+                findings,
                 ctx,
                 anyhow::anyhow!(
-                    "free plan drifted since preview (expected digest {expected_digest}, fresh {fresh_digest}); re-preview before applying"
+                    "{operation} plan drifted since preview (expected digest {expected_digest}, fresh {fresh_digest}); re-preview before applying"
                 ),
             );
         }
     }
     if !actionable && let Err(error) = journal::check_writable(ctx) {
-        return command_error("free", false, &findings, ctx, error);
+        return command_error(operation, false, findings, ctx, error);
     }
     if findings.is_empty() {
         if ctx.json {
-            let mut empty_outcome = ops::ApplyOutcome::new("free");
-            empty_outcome.errors.extend(plan.errors);
-            return print_outcome("free", &findings, &empty_outcome, ctx);
+            let mut empty_outcome = ops::ApplyOutcome::new(operation);
+            empty_outcome.errors.extend_from_slice(plan_errors);
+            return print_outcome(operation, findings, &empty_outcome, ctx);
         }
-        report::print_line(&format!("{} nothing actionable to reclaim", "✓".green()))?;
-        for error in &plan.errors {
+        report::print_line(&format!("{} {empty_message}", "✓".green()))?;
+        for error in plan_errors {
             eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
         }
-        return Ok(exit_status(&plan.errors));
+        return Ok(exit_status(plan_errors));
     }
     if !ctx.json {
-        report::print_human(&findings)?;
+        report::print_human(findings)?;
     }
-    let danger = safety::plan_danger(&findings);
-    if let Err(error) = safety::gate(danger, ctx, &findings) {
-        return command_error("free", false, &findings, ctx, error);
+    let danger = safety::plan_danger(findings);
+    if let Err(error) = safety::gate(danger, ctx, findings) {
+        return command_error(operation, false, findings, ctx, error);
     }
     if let Err(error) = journal::check_writable(ctx) {
-        return command_error("free", false, &findings, ctx, error);
+        return command_error(operation, false, findings, ctx, error);
     }
-    match volume::measure_apply(&ctx.home, || free::apply(&plan, ctx)) {
+    match volume::measure_apply(&ctx.home, apply_fn) {
         Ok(mut outcome) => {
-            outcome.errors.extend(plan.errors);
-            print_outcome("free", &findings, &outcome, ctx)
+            outcome.errors.extend_from_slice(plan_errors);
+            print_outcome(operation, findings, &outcome, ctx)
         }
-        Err(error) => command_error("free", true, &findings, ctx, error),
+        Err(error) => command_error(operation, true, findings, ctx, error),
     }
 }
 

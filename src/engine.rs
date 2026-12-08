@@ -51,6 +51,10 @@ pub struct FindingItem {
     /// False when the target's name is not valid UTF-8: `path` then had bytes
     /// replaced and stands for more than one possible target.
     pub path_exact: bool,
+    /// Byte-exact, injective printable-ASCII rendering of the raw target path
+    /// bytes (double-quoted, `\u{...}` for non-ASCII/controls, `\xNN` for
+    /// non-UTF-8 bytes), populated whenever the finding targets a path.
+    pub exact_target: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -186,8 +190,90 @@ fn to_finding_item(category: &str, finding: &report::Finding) -> FindingItem {
         path_exact: finding
             .target()
             .is_none_or(|target| target.to_str().is_some()),
+        exact_target: finding.target().map(byte_exact_path),
         is_actionable: finding.action.is_actionable(),
     }
+}
+
+/// Byte-exact, injective printable-ASCII rendering of arbitrary bytes, bounded
+/// in double quotes (`"..."`) so leading, trailing, and repeated spaces are
+/// visually explicit.
+///
+/// Every output byte lies in `0x20..=0x7E` (no RTL reordering, no zero-width
+/// joiners, no homoglyphs, no control characters):
+/// - `"` -> `\"`, `\` -> `\\`, `\n` -> `\n`, `\r` -> `\r`, `\t` -> `\t`
+/// - any other ASCII control (`< 0x20` or `0x7F`) or non-ASCII scalar (`>= 0x80`) -> `\u{<hex>}`
+/// - any invalid UTF-8 byte -> `\x<2-hex>`
+///
+/// Because valid UTF-8 scalars (`\u{...}` / literals) and invalid UTF-8 bytes
+/// (`\xNN`) are disjoint and `\` is always escaped, `byte_exact_bytes(a) ==
+/// byte_exact_bytes(b)` holds if and only if `a == b`.
+pub fn byte_exact_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(bytes.len().saturating_add(2));
+    out.push('"');
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                ' '..='~' => out.push(ch),
+                other => {
+                    let _ = write!(&mut out, "\\u{{{:x}}}", other as u32);
+                }
+            }
+        }
+        for &byte in chunk.invalid() {
+            let _ = write!(&mut out, "\\x{byte:02x}");
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Byte-exact printable-ASCII rendering of a filesystem path's raw OS bytes.
+pub fn byte_exact_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    byte_exact_bytes(path.as_os_str().as_bytes())
+}
+
+/// Byte-exact printable-ASCII rendering of a typed command with explicit
+/// argument boundaries: `["program", "arg1", "arg2"]`.
+pub fn byte_exact_argv(program: &str, args: &[String]) -> String {
+    let mut out = String::from("[");
+    out.push_str(&byte_exact_bytes(program.as_bytes()));
+    for arg in args {
+        out.push_str(", ");
+        out.push_str(&byte_exact_bytes(arg.as_bytes()));
+    }
+    out.push(']');
+    out
+}
+
+/// Byte-exact printable-ASCII rendering for a confirm-row label (unquoted for
+/// readability when purely printable ASCII, escaping `\` and every control or
+/// non-ASCII scalar so RTL and homoglyphs can never spoof a label).
+pub fn byte_exact_label(label: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(label.len());
+    for ch in label.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ' '..='~' => out.push(ch),
+            other => {
+                let _ = write!(&mut out, "\\u{{{:x}}}", other as u32);
+            }
+        }
+    }
+    out
 }
 
 pub fn format_bytes(bytes: u64) -> String {

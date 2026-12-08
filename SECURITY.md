@@ -167,12 +167,14 @@ Non-negotiable boundaries:
   `~/Library` are protected. The preview drops a target the sink would refuse
   as protected, built-in or configured, and a scan root inside a protected
   system folder is named in a warning.
-  Only named managed Library subpaths are eligible. The `~/Library/Caches`
-  half of that carve-out is `safety::MANAGED_LIBRARY_CACHES`, a closed list of
-  exact directory names that is also the sole source the `caches` category
-  reads, so a path can never be previewed but refused, or protected but
-  unlisted. Matching is exact or `<entry>/`-prefixed, so a neighbour sharing a
-  name prefix stays protected.
+  Only named managed Library subpaths are eligible. Single-segment
+  `~/Library/Caches` entries live in `safety::MANAGED_LIBRARY_CACHES`, a closed
+  list read directly by `caches`; multi-segment carve-outs (such as
+  `Caches/Homebrew`, `Caches/pypoetry/cache/repositories`,
+  `Caches/pypoetry/artifacts`, and the Xcode/Toolchain subtrees) live in
+  `safety::MANAGED_LIBRARY_SUBPATHS`, so sibling subtrees like
+  `Caches/pypoetry/virtualenvs` stay protected. Matching is exact or
+  `<entry>/`-prefixed, so a neighbour sharing a name prefix stays protected.
 - `agents` never treats agent credentials, configuration, memories, skills,
   agent definitions, installed plugins, or `.claude.json` backups as
   candidates. Its regenerable tier is a closed list of exact `$HOME`-relative
@@ -731,23 +733,20 @@ with `--apply --expect-digest <sha256> --json`.
   `desktop/escape-text`); it matches the text constructors by their spelling, so it cannot see one
   reached under another name or a component handed a raw string, which only
   the Desktop crate's own test catches.
-  The escape leaves most printable characters literal and draws a backslash
-  doubled, so a row is not a byte-exact rendering of its target, in the
-  window or in the CLI's human output. Literal characters can still make a
-  row ambiguous: a trailing or doubled space, an
-  invisible letter, a look-alike letter or a slash-like symbol can make a row
-  read as another name. Whoever chose the name controls only what lies under
-  it, and the digest binds the real target, so a misread row cannot add or
-  change a target. For a name that is valid UTF-8, the quoted string in
-  `--json` output holds its exact characters, though telling look-alikes
-  apart there still means reading the code points; a name that is not valid
-  UTF-8 has bytes replaced in every output, JSON included. Two cases are refused in the window instead of drawn: a
-  target whose name is not valid UTF-8, and a row (path, label or typed
-  command line) holding a right-to-left letter, which reorders across `/` and
-  spaces. The refusal is by block, not by context, so under a home folder or
-  scan root named in Hebrew or Arabic every review whose rows hold a path
-  below it is refused and has to use the CLI. A byte-exact row with explicit argument boundaries,
-  replacing these refusals, is planned for 0.21.2.
+  Starting in 0.22.0, the confirm dialog renders every target detail through
+  `engine`'s injective printable-ASCII formatters (`byte_exact_path`,
+  `byte_exact_argv`): filesystem targets are double-quoted with `\n`, `\r`, and
+  `\t` using short escapes, every other control or non-ASCII character
+  (including RTL letters, invisible joiners, and homoglyphs) escaped as
+  `\u{...}`, and every non-UTF-8 byte escaped as `\xNN`; typed commands render
+  with explicit argument boundaries as `argv: ["program", "arg1", ...]`. Every
+  confirm row's target detail is therefore byte-exact and strictly
+  left-to-right printable ASCII (property-tested in
+  `byte_exact_confirm_renderers_are_injective_and_ascii_safe`), while labels
+  pass `byte_exact_label` (printable ASCII, truncated in layout when long).
+  Non-UTF-8 and Hebrew/Arabic paths can therefore be reviewed directly in the
+  window; only a synthetic finding lacking `exact_target` with
+  `path_exact == false` is refused.
 - **The CLI it starts is trusted by ownership, not by code identity.**
   `engine::verify_trusted_executable` requires the sibling `devtrim` to be a
   real file owned by the user or root, on volumes that enforce ownership, with

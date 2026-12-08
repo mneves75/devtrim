@@ -577,44 +577,361 @@ const CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 /// A config owned by the current user or by root: root can already change
 /// anything this user runs, and Nix home-manager links `~/.config/devtrim.toml`
 /// to a root-owned file in `/nix/store`. Any other owner could steer cleanup.
-fn config_owner_trusted(owner: u32, euid: u32) -> bool {
+pub(crate) fn config_owner_trusted(owner: u32, euid: u32) -> bool {
     owner == euid || owner == 0
+}
+
+/// Verifies one ancestor directory descriptor in a config path: ownership-enforcing
+/// volume, trusted owner (`euid` or root), no group/world write permission (sticky
+/// allowed only above the immediate parent), no macOS ACL `allow` grant, and
+/// unchanged `(mode, uid, ctime)` across the mode and ACL reads.
+fn verify_config_dir_fd(
+    fd: &std::fs::File,
+    is_immediate_parent: bool,
+    euid: u32,
+    label: &Path,
+) -> Result<()> {
+    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+    let stat = rustix::fs::fstat(fd)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot inspect config ancestor: {}", label.display()))?;
+    if !config_owner_trusted(stat.st_uid, euid) {
+        bail!(
+            "refusing config ancestor owned by UID {} (expected {euid} or root): {}",
+            stat.st_uid,
+            label.display()
+        );
+    }
+    let volume = rustix::fs::fstatfs(fd)
+        .map_err(std::io::Error::from)
+        .with_context(|| {
+            format!(
+                "cannot read the volume of config ancestor: {}",
+                label.display()
+            )
+        })?;
+    if volume.f_flags & MNT_IGNORE_OWNERSHIP != 0 {
+        bail!(
+            "refusing config ancestor on a volume that ignores ownership: {}",
+            label.display()
+        );
+    }
+    let mode = u32::from(stat.st_mode) & 0o7777;
+    let group_or_world_writable = (mode & 0o022) != 0;
+    let sticky = (mode & 0o1000) != 0;
+    if group_or_world_writable && (is_immediate_parent || !sticky) {
+        bail!(
+            "refusing config ancestor that its group or others can write (mode {mode:o}; check contents, then chmod go-w): {}",
+            label.display()
+        );
+    }
+    if apfs_size::fd_has_acl_allow(fd).with_context(|| {
+        format!(
+            "cannot inspect ACLs of config ancestor: {}",
+            label.display()
+        )
+    })? {
+        bail!(
+            "refusing config ancestor: an extended ACL grants access to another account: {}",
+            label.display()
+        );
+    }
+    let recheck = rustix::fs::fstat(fd)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("cannot inspect config ancestor: {}", label.display()))?;
+    if (
+        recheck.st_mode,
+        recheck.st_uid,
+        recheck.st_ctime,
+        recheck.st_ctime_nsec,
+    ) != (stat.st_mode, stat.st_uid, stat.st_ctime, stat.st_ctime_nsec)
+    {
+        bail!(
+            "refusing config ancestor whose permissions changed while they were checked: {}",
+            label.display()
+        );
+    }
+    Ok(())
+}
+
+/// Maximum symlink hops followed while resolving `~/.config/devtrim.toml`
+/// (matches macOS `MAXSYMLINKS` / POSIX `_POSIX_SYMLINK_MAX`).
+const MAX_CONFIG_SYMLINK_HOPS: usize = 32;
+
+/// Walks and verifies every ancestor directory and every intermediate symlink
+/// hop from `/` down to the final regular config file, returning `Ok(None)`
+/// only when no config file or symlink exists before observation.
+///
+/// Security invariants (D-20 / A-1):
+/// - Every directory opened along the walk (including every intermediate
+///   directory reached across any symlink target, such as `/var -> private/var`
+///   or Nix home-manager `~/.config/devtrim.toml -> /nix/store/...`) is opened
+///   with `O_NOFOLLOW | O_DIRECTORY` and verified by [`verify_config_dir_fd`].
+/// - Every symlink encountered is verified via `statat(SYMLINK_NOFOLLOW)` to be
+///   owned by `euid` or root before `readlinkat` expands its target into the
+///   remaining path queue, so no untrusted intermediate directory can ever be
+///   traversed by the kernel.
+/// - The final regular file is opened via `openat(..., O_NOFOLLOW)` from its
+///   verified destination parent descriptor (single resolution, no TOCTOU).
+/// - Once the config leaf itself has been observed (e.g., as a symlink), any
+///   subsequent `ENOENT` refuses fail-closed instead of silently falling back
+///   to default config and dropping `protect`.
+fn requires_directory_target(bytes: &[u8]) -> bool {
+    bytes.ends_with(b"/")
+        || bytes == b"."
+        || bytes.ends_with(b"/.")
+        || bytes == b".."
+        || bytes.ends_with(b"/..")
+}
+
+fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd::OwnedFd>> {
+    use rustix::fs::{AtFlags, Mode, OFlags, open, openat, readlinkat, statat};
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file_flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+
+    let absolute = abs(path);
+    if requires_directory_target(path.as_os_str().as_bytes()) {
+        bail!(
+            "refusing config path requiring a directory target: {}",
+            path.display()
+        );
+    }
+    let mut pending: VecDeque<OsString> = VecDeque::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(seg) => pending.push_back(seg.to_os_string()),
+            _ => bail!(
+                "refusing non-normal path component in config path: {}",
+                path.display()
+            ),
+        }
+    }
+    if pending.is_empty() {
+        bail!("config path has no filename: {}", path.display());
+    }
+
+    let open_verified_root = || -> Result<std::fs::File> {
+        let root_fd = std::fs::File::from(
+            open(Path::new("/"), dir_flags, Mode::empty())
+                .map_err(std::io::Error::from)
+                .context("cannot open root directory while verifying config")?,
+        );
+        verify_config_dir_fd(&root_fd, false, euid, Path::new("/"))?;
+        Ok(root_fd)
+    };
+
+    let mut current = open_verified_root()?;
+    let mut stack: Vec<(std::fs::File, PathBuf)> = Vec::new();
+    let mut walked = PathBuf::from("/");
+    let mut hops = 0usize;
+    let mut observed_config = false;
+
+    while let Some(segment) = pending.pop_front() {
+        let is_leaf = pending.is_empty();
+        let next_walked = walked.join(&segment);
+
+        if is_leaf {
+            match openat(&current, segment.as_os_str(), file_flags, Mode::empty()) {
+                Ok(fd) => {
+                    verify_config_dir_fd(&current, true, euid, &walked)?;
+                    return Ok(Some(fd));
+                }
+                Err(rustix::io::Errno::NOENT) if !observed_config => return Ok(None),
+                Err(rustix::io::Errno::NOENT) => {
+                    bail!(
+                        "refusing config that disappeared during symlink resolution: {}",
+                        path.display()
+                    );
+                }
+                Err(rustix::io::Errno::LOOP) => {
+                    verify_config_dir_fd(&current, true, euid, &walked)?;
+                    observed_config = true;
+                    hops += 1;
+                    if hops > MAX_CONFIG_SYMLINK_HOPS {
+                        bail!(
+                            "refusing config with too many symlink hops: {}",
+                            path.display()
+                        );
+                    }
+                    let link_stat =
+                        statat(&current, segment.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
+                            .map_err(std::io::Error::from)
+                            .with_context(|| {
+                                format!("cannot inspect config symlink: {}", next_walked.display())
+                            })?;
+                    if !config_owner_trusted(link_stat.st_uid, euid) {
+                        bail!(
+                            "refusing config symlink owned by UID {} (expected {euid} or root): {}",
+                            link_stat.st_uid,
+                            next_walked.display()
+                        );
+                    }
+                    let target_raw = readlinkat(&current, segment.as_os_str(), Vec::new())
+                        .map_err(std::io::Error::from)
+                        .with_context(|| {
+                            format!("cannot read config symlink: {}", next_walked.display())
+                        })?;
+                    let target_bytes = target_raw.into_bytes();
+                    if requires_directory_target(&target_bytes) {
+                        bail!(
+                            "refusing config symlink requiring a directory target: {}",
+                            next_walked.display()
+                        );
+                    }
+                    let target_path = PathBuf::from(OsString::from_vec(target_bytes));
+                    let mut expanded = Vec::new();
+                    let is_abs = target_path.is_absolute();
+                    for comp in target_path.components() {
+                        match comp {
+                            std::path::Component::RootDir | std::path::Component::CurDir => {}
+                            std::path::Component::ParentDir => {
+                                expanded.push(OsString::from(".."));
+                            }
+                            std::path::Component::Normal(part) => {
+                                expanded.push(part.to_os_string());
+                            }
+                            std::path::Component::Prefix(_) => {
+                                bail!(
+                                    "refusing non-normal config symlink target: {}",
+                                    target_path.display()
+                                );
+                            }
+                        }
+                    }
+                    if expanded.is_empty() {
+                        bail!(
+                            "refusing empty config symlink target at {}",
+                            next_walked.display()
+                        );
+                    }
+                    for part in expanded.into_iter().rev() {
+                        pending.push_front(part);
+                    }
+                    if is_abs {
+                        current = open_verified_root()?;
+                        stack.clear();
+                        walked = PathBuf::from("/");
+                    }
+                }
+                Err(error) => {
+                    return Err(std::io::Error::from(error))
+                        .with_context(|| format!("cannot read config: {}", path.display()));
+                }
+            }
+            continue;
+        }
+
+        if segment == ".." {
+            if let Some((parent_fd, parent_path)) = stack.pop() {
+                current = parent_fd;
+                walked = parent_path;
+            }
+            continue;
+        }
+        let is_immediate_parent = pending.len() == 1 && pending[0] != "..";
+        match openat(&current, segment.as_os_str(), dir_flags, Mode::empty()) {
+            Ok(fd) => {
+                let next_fd = std::fs::File::from(fd);
+                verify_config_dir_fd(&next_fd, is_immediate_parent, euid, &next_walked)?;
+                stack.push((current, walked));
+                current = next_fd;
+                walked = next_walked;
+            }
+            Err(rustix::io::Errno::NOENT) if !observed_config => return Ok(None),
+            Err(rustix::io::Errno::NOENT) => {
+                bail!(
+                    "refusing config whose symlink target ancestor disappeared: {}",
+                    next_walked.display()
+                );
+            }
+            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                let link_stat =
+                    match statat(&current, segment.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(stat) => stat,
+                        Err(rustix::io::Errno::NOENT) if !observed_config => return Ok(None),
+                        Err(error) => {
+                            return Err(std::io::Error::from(error)).with_context(|| {
+                                format!("cannot inspect config ancestor: {}", next_walked.display())
+                            });
+                        }
+                    };
+                if rustix::fs::FileType::from_raw_mode(link_stat.st_mode)
+                    != rustix::fs::FileType::Symlink
+                {
+                    bail!(
+                        "refusing non-directory config ancestor: {}",
+                        next_walked.display()
+                    );
+                }
+                if !config_owner_trusted(link_stat.st_uid, euid) {
+                    bail!(
+                        "refusing symlinked config ancestor owned by UID {} (expected {euid} or root): {}",
+                        link_stat.st_uid,
+                        next_walked.display()
+                    );
+                }
+                hops += 1;
+                if hops > MAX_CONFIG_SYMLINK_HOPS {
+                    bail!(
+                        "refusing config with too many symlink hops at {}",
+                        next_walked.display()
+                    );
+                }
+                let target_raw = readlinkat(&current, segment.as_os_str(), Vec::new())
+                    .map_err(std::io::Error::from)
+                    .with_context(|| {
+                        format!(
+                            "cannot read config ancestor symlink: {}",
+                            next_walked.display()
+                        )
+                    })?;
+                let target_path = PathBuf::from(OsString::from_vec(target_raw.into_bytes()));
+                let mut expanded = Vec::new();
+                let is_abs = target_path.is_absolute();
+                for comp in target_path.components() {
+                    match comp {
+                        std::path::Component::RootDir | std::path::Component::CurDir => {}
+                        std::path::Component::ParentDir => expanded.push(OsString::from("..")),
+                        std::path::Component::Normal(part) => expanded.push(part.to_os_string()),
+                        std::path::Component::Prefix(_) => {
+                            bail!(
+                                "refusing non-normal config symlink target: {}",
+                                target_path.display()
+                            );
+                        }
+                    }
+                }
+                for part in expanded.into_iter().rev() {
+                    pending.push_front(part);
+                }
+                if is_abs {
+                    current = open_verified_root()?;
+                    stack.clear();
+                    walked = PathBuf::from("/");
+                }
+            }
+            Err(error) => {
+                return Err(std::io::Error::from(error)).with_context(|| {
+                    format!("cannot open config ancestor: {}", next_walked.display())
+                });
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn load_config(path: &Path) -> Result<FileCfg> {
     use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
 
     let euid = rustix::process::geteuid().as_raw();
-    let link_meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(FileCfg::default()),
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("cannot inspect config: {}", path.display()));
-        }
-    };
-    if !config_owner_trusted(link_meta.uid(), euid) {
-        bail!(
-            "refusing config owned by UID {} (expected {euid} or root): {}",
-            link_meta.uid(),
-            path.display()
-        );
-    }
-    let descriptor = match rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::NOCTTY
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    ) {
-        Ok(descriptor) => descriptor,
-        Err(rustix::io::Errno::NOENT) => return Ok(FileCfg::default()),
-        Err(error) => {
-            return Err(std::io::Error::from(error))
-                .with_context(|| format!("cannot read config: {}", path.display()));
-        }
+    let Some(descriptor) = open_verified_config_file(path, euid)? else {
+        return Ok(FileCfg::default());
     };
     let stat = rustix::fs::fstat(&descriptor)
         .map_err(std::io::Error::from)
@@ -967,23 +1284,62 @@ impl VerifiedTarget {
     }
 }
 
+/// An advisory `flock(2)` guard that explicitly calls `flock(Unlock)` in `Drop`.
+///
+/// On macOS, `flock(2)` locks belong to the open file description rather than
+/// the descriptor. If another thread forks a child process in the window before
+/// `O_CLOEXEC` closes duplicated descriptors at `exec`, simply dropping `File`
+/// (`close`) can leave the lock held until the child finishes `exec`. Unlocking
+/// explicitly before closing releases the lock immediately for all holders of
+/// that open file description.
+#[derive(Debug)]
+pub(crate) struct FlockGuard {
+    file: std::fs::File,
+}
+
+impl FlockGuard {
+    pub(crate) fn lock_exclusive(file: std::fs::File) -> std::io::Result<Self> {
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+            .map_err(std::io::Error::from)?;
+        Ok(Self { file })
+    }
+
+    pub(crate) fn lock_shared(file: std::fs::File) -> std::io::Result<Self> {
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockShared)
+            .map_err(std::io::Error::from)?;
+        Ok(Self { file })
+    }
+
+    pub(crate) fn try_lock_exclusive(file: std::fs::File) -> std::io::Result<Option<Self>> {
+        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+            Err(error) => Err(std::io::Error::from(error)),
+        }
+    }
+
+    pub(crate) fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+
+    pub(crate) fn file_mut(&mut self) -> &mut std::fs::File {
+        &mut self.file
+    }
+}
+
+impl Drop for FlockGuard {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 /// uv's cache lock, held exclusively for as long as this value lives. Its only
 /// constructor takes the lock, so holding one proves no uv process is using
 /// that cache — the condition for tolerating uv's marker there.
 #[derive(Debug)]
 pub(crate) struct UvCacheLock {
     root: PathBuf,
-    file: std::fs::File,
-}
-
-impl Drop for UvCacheLock {
-    /// Releases the lock explicitly. A `flock` belongs to the open file
-    /// description, which a child forked in the moment before its close-on-exec
-    /// runs shares; closing only this descriptor could leave uv's cache locked
-    /// until that child execs.
-    fn drop(&mut self) {
-        let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
-    }
+    _guard: FlockGuard,
 }
 
 /// A uv process holds a shared `flock` on `<cache>/.lock` while it uses the
@@ -995,7 +1351,7 @@ impl Drop for UvCacheLock {
 /// until the removal completes keeps a new uv process from starting in the
 /// tree. Like uv, this creates the lock file when it is missing.
 pub(crate) fn lock_uv_cache(root: &Path) -> Result<UvCacheLock> {
-    use rustix::fs::{FlockOperation, Mode, OFlags};
+    use rustix::fs::{Mode, OFlags};
 
     // The lock is taken before the sink validates the target, so it must not
     // reach through a symlink and create a file in the directory behind it.
@@ -1032,12 +1388,12 @@ pub(crate) fn lock_uv_cache(root: &Path) -> Result<UvCacheLock> {
     {
         bail!("uv's cache lock is not a regular file: {}", lock.display());
     }
-    match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(UvCacheLock {
+    match FlockGuard::try_lock_exclusive(file) {
+        Ok(Some(guard)) => Ok(UvCacheLock {
             root: root.to_path_buf(),
-            file,
+            _guard: guard,
         }),
-        Err(rustix::io::Errno::WOULDBLOCK) => bail!(
+        Ok(None) => bail!(
             "uv is using its cache (a uv process holds {}); retry after it exits",
             lock.display()
         ),
@@ -1644,6 +2000,22 @@ pub(crate) const MANAGED_LIBRARY_CACHES: &[DeletionEntry] = &[
                    @types`). Clearing it is the vendor's documented fix for a \
                    corrupt acquisition.",
     },
+    DeletionEntry {
+        label: "mise download cache",
+        relative: "mise",
+        evidence: "mise directories documentation (mise.jdx.dev/directories.html): \
+                   `~/Library/Caches/mise` on macOS holds transient HTTP and \
+                   download caches cleared by `mise cache clear`; installed tool \
+                   versions and shims live separately under `~/.local/share/mise`.",
+    },
+    DeletionEntry {
+        label: "Yarn Classic cache",
+        relative: "Yarn",
+        evidence: "Yarn Classic documentation (classic.yarnpkg.com/en/docs/cli/cache): \
+                   `~/Library/Caches/Yarn` on macOS holds downloaded package \
+                   tarballs cleared by `yarn cache clean`; Yarn Berry global \
+                   state lives separately under `~/.yarn/berry`.",
+    },
 ];
 
 /// Managed caches their owner does not rebuild on next use, with the command
@@ -1654,7 +2026,8 @@ pub(crate) const REBUILT_BY_COMMAND: &[(&str, &str)] = &[
     ("CocoaPods", "pod install"),
 ];
 
-/// `~/Library` subtrees outside `Caches` that categories manage.
+/// `~/Library` subtrees outside `Caches` (plus exact multi-segment cache
+/// subtrees) that categories manage.
 pub(crate) const MANAGED_LIBRARY_SUBPATHS: &[&str] = &[
     "Developer/Toolchains",
     "Developer/Xcode/iOS DeviceSupport",
@@ -1663,6 +2036,8 @@ pub(crate) const MANAGED_LIBRARY_SUBPATHS: &[&str] = &[
     "Developer/Xcode/visionOS DeviceSupport",
     "Developer/Xcode/DerivedData",
     "Caches/Homebrew",
+    "Caches/pypoetry/cache/repositories",
+    "Caches/pypoetry/artifacts",
 ];
 
 fn is_managed_library_subpath(relative: &Path) -> bool {
@@ -4554,6 +4929,9 @@ mod tests {
             // DENO_DIR holds default-path Deno KV databases and localStorage.
             "Library/Caches/deno",
             "Library/Caches/deno/location_data",
+            // Poetry virtualenvs hold project environments; only `cache` and `artifacts` are carved out.
+            "Library/Caches/pypoetry",
+            "Library/Caches/pypoetry/virtualenvs",
             // A listed name is not a prefix licence for its neighbours.
             "Library/Caches/ms-playwright-extra",
             "Library/Caches/pip-secrets",
@@ -5491,6 +5869,122 @@ mod tests {
     }
 
     #[test]
+    fn load_config_refuses_writable_ancestor_directories() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = crate::ops::TestFixture::new("devtrim-config-ancestors");
+        let root = fixture.path();
+        let config_dir = root.join("sub").join(".config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let config_file = config_dir.join("devtrim.toml");
+        std::fs::write(&config_file, "active_days = 10\n").unwrap();
+
+        // Positive control: private ancestor chain loads cleanly.
+        assert_eq!(load_config(&config_file).unwrap().active_days, Some(10));
+
+        // Group-writable immediate parent is refused.
+        std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let Err(error) = load_config(&config_file) else {
+            panic!("PV safety/config-ancestor: group-writable parent must fail closed");
+        };
+        assert!(
+            error.to_string().contains("config ancestor"),
+            "PV safety/config-ancestor: group-writable parent must fail closed: {error:#}"
+        );
+        // Sticky bit on the immediate parent still refuses (sticky only exempts
+        // shared ancestors like `/private/tmp` above the immediate parent).
+        std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(
+            load_config(&config_file).is_err(),
+            "sticky immediate parent must fail closed"
+        );
+        std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Group-writable higher ancestor (non-sticky) is also refused.
+        let sub = root.join("sub");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let Err(error) = load_config(&config_file) else {
+            panic!("non-sticky writable higher ancestor must fail closed");
+        };
+        assert!(
+            error.to_string().contains("config ancestor"),
+            "non-sticky writable higher ancestor must fail closed: {error:#}"
+        );
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Symlinked config leaf pointing into a writable target directory is refused.
+        let target_dir = root.join("writable-target");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target_file = target_dir.join("real.toml");
+        std::fs::write(&target_file, "active_days = 9\n").unwrap();
+        std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let link = config_dir.join("linked.toml");
+        std::os::unix::fs::symlink(&target_file, &link).unwrap();
+        assert!(
+            load_config(&link).is_err(),
+            "symlinked config pointing into writable target dir must fail closed"
+        );
+        std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(load_config(&link).unwrap().active_days, Some(9));
+
+        // Intermediate symlink hopping through a writable directory must be refused.
+        let hop_dir = root.join("writable-hop");
+        std::fs::create_dir_all(&hop_dir).unwrap();
+        let hop_link = hop_dir.join("inner.toml");
+        std::os::unix::fs::symlink(&target_file, &hop_link).unwrap();
+        std::fs::set_permissions(&hop_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let outer_link = config_dir.join("hopped.toml");
+        std::os::unix::fs::symlink(&hop_link, &outer_link).unwrap();
+        assert!(
+            load_config(&outer_link).is_err(),
+            "symlink chain passing through a writable intermediate directory must fail closed"
+        );
+        std::fs::set_permissions(&hop_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(load_config(&outer_link).unwrap().active_days, Some(9));
+
+        // A dangling config symlink (disappeared target after observing the leaf)
+        // must fail closed rather than silently falling back to default config.
+        let dangling = config_dir.join("dangling.toml");
+        std::os::unix::fs::symlink(target_dir.join("missing.toml"), &dangling).unwrap();
+        let Err(dangling_error) = load_config(&dangling) else {
+            panic!("dangling config symlink must fail closed rather than dropping protect");
+        };
+        assert!(
+            dangling_error.to_string().contains("disappeared"),
+            "unexpected dangling error: {dangling_error:#}"
+        );
+    }
+
+    #[test]
+    fn flock_guard_explicitly_unlocks_on_drop() {
+        let fixture = crate::ops::TestFixture::new("devtrim-flock-guard");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let lock_path = fixture.path().join("test.lock");
+        let f1 = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        let guard = FlockGuard::lock_shared(f1).unwrap();
+        // While held, a separate open file description cannot acquire an exclusive lock.
+        let f2 = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        assert!(FlockGuard::try_lock_exclusive(f2).unwrap().is_none());
+        drop(guard);
+        let f3 = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        assert!(FlockGuard::try_lock_exclusive(f3).unwrap().is_some());
+    }
+
+    #[test]
     fn validate_config_protect_for_command_rejects_protected_and_changed_alias() {
         let fixture = crate::ops::TestFixture::new("devtrim-cmd-protect");
         std::fs::create_dir_all(fixture.path()).unwrap();
@@ -5536,6 +6030,29 @@ mod tests {
         assert!(
             validate_config_protect_for_command(&dev_b, &aliased_protect).is_err(),
             "PV safety/cmd-protect: changed protect alias must fail closed"
+        );
+    }
+
+    #[test]
+    fn config_symlink_requiring_directory_target_is_refused() {
+        let fixture = crate::ops::TestFixture::new("devtrim-config-trailing-slash");
+        let dir = fixture.path().join("cfg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.toml");
+        std::fs::write(&real, "active_days = 7\n").unwrap();
+
+        let slash_link = dir.join("slash.toml");
+        std::os::unix::fs::symlink(format!("{}/", real.display()), &slash_link).unwrap();
+        assert!(
+            load_config(&slash_link).is_err(),
+            "symlink ending in / pointing to regular file must be refused"
+        );
+
+        let dot_link = dir.join("dot.toml");
+        std::os::unix::fs::symlink(format!("{}/.", real.display()), &dot_link).unwrap();
+        assert!(
+            load_config(&dot_link).is_err(),
+            "symlink ending in /. pointing to regular file must be refused"
         );
     }
 }

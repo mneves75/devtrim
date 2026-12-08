@@ -10,7 +10,7 @@ use clap_complete::Shell;
     version,
     about = "Developer-machine disk hygiene: measure, classify, trim — safely.",
     long_about = None,
-    after_help = "Examples:\n  devtrim                           open the interactive interface\n  devtrim scan                      preview every category; nothing changes\n  devtrim clean caches              preview one category\n  devtrim clean caches --apply      ask, then move exactly the previewed items to the Trash\n  devtrim explain ~/Library/Caches  why a path is or is not offered\n  devtrim history                   what earlier applies changed\n  devtrim scan --json               one JSON document for scripts"
+    after_help = "Examples:\n  devtrim                           open the interactive interface\n  devtrim scan                      preview every category; nothing changes\n  devtrim clean                     preview every actionable category; nothing changes\n  devtrim clean caches              preview one category\n  devtrim clean caches --apply      ask, then move exactly the previewed items to the Trash\n  devtrim explain ~/Library/Caches  why a path is or is not offered\n  devtrim history                   what earlier applies changed\n  devtrim scan --json               one JSON document for scripts"
 )]
 pub(crate) struct Cli {
     #[command(subcommand)]
@@ -55,11 +55,11 @@ pub(crate) enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Clean one category
+    /// Clean all actionable categories (default) or one named category
     Clean {
-        /// caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | leftovers
+        /// all (default) | caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | leftovers
         #[arg(value_enum)]
-        target: Target,
+        target: Option<CleanTarget>,
     },
     /// Remove stale node_modules and build artifacts across projects, largest first (Trash unless --shred)
     Purge,
@@ -187,6 +187,43 @@ pub(crate) enum Command {
     },
     /// Print the bundled coding-agent SKILL.md reference
     Skill,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CleanTarget {
+    All,
+    Caches,
+    NodeModules,
+    Artifacts,
+    Simulators,
+    Xcode,
+    Docker,
+    Toolchains,
+    Installers,
+    Agents,
+    Leftovers,
+}
+
+impl CleanTarget {
+    pub(crate) fn into_target(self) -> Option<Target> {
+        match self {
+            Self::All => None,
+            Self::Caches => Some(Target::Caches),
+            Self::NodeModules => Some(Target::NodeModules),
+            Self::Artifacts => Some(Target::Artifacts),
+            Self::Simulators => Some(Target::Simulators),
+            Self::Xcode => Some(Target::Xcode),
+            Self::Docker => Some(Target::Docker),
+            Self::Toolchains => Some(Target::Toolchains),
+            Self::Installers => Some(Target::Installers),
+            Self::Agents => Some(Target::Agents),
+            Self::Leftovers => Some(Target::Leftovers),
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &'static str {
+        self.into_target().map_or("clean", |target| target.as_str())
+    }
 }
 
 impl Target {

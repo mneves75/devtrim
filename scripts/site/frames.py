@@ -285,7 +285,9 @@ def progress(binary, home, rows, columns):
             grid = colored_screen(session.output, rows, columns)
             release.write_text("")
             session.wait_for_screen("Stopped by you")
-            session.process.kill()
+            session.send(b"q")
+            while session.process.poll() is None:
+                session.read_output()
             return grid
     finally:
         kill_marked(marker)
@@ -409,8 +411,11 @@ def main():
         shutil.rmtree(home)
     source = page.read_text()
     for name, body in frames.items():
-        pattern = re.compile(rf"(<!-- {re.escape(name)} -->\n).*?(<!-- /{re.escape(name)} -->)", re.S)
-        source, count = pattern.subn(lambda match: match.group(1) + body + "\n" + match.group(2), source)
+        pattern = re.compile(rf"(<!-- {re.escape(name)} -->\n?).*?(<!-- /{re.escape(name)} -->)", re.S)
+        source, count = pattern.subn(
+            lambda match: match.group(1) + body + ("\n" if match.group(1).endswith("\n") else "") + match.group(2),
+            source,
+        )
         if count != 1:
             raise AssertionError(f"{page} must hold exactly one {name} marker pair, found {count}")
     page.write_text(source)

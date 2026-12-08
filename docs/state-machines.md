@@ -1,6 +1,6 @@
 # State machines
 
-This page maps the nine state machines devtrim's safety rests on. For each it
+This page maps the ten state machines devtrim's safety rests on. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -19,12 +19,13 @@ Line numbers refer to the tree on branch `main`.
 | 1. Process registry | explicit (`RegistryPhase` + `Registry`) | `formal/ProcessRegistry.tla` |
 | 2. TUI screen and worker | explicit (`Screen` + `BackgroundWork`) | `formal/PreviewApply.tla` (approval part) |
 | 3. Finding lifecycle | implicit | `formal/PreviewApply.tla` |
-| 4. Journal | implicit (files plus flocks) | `formal/JournalWAL.tla`; stop protocol: `journal::tests::stop_model` |
+| 4. Journal | explicit lock guard (`FlockGuard`) plus WAL files | `formal/JournalWAL.tla`; stop protocol: `journal::tests::stop_model` |
 | 5. Permanent-deletion quarantine | explicit (`QuarantineCleanup`) | `formal/Quarantine.tla` |
 | 6. `trash-empty --only-devtrim` matching | implicit | `formal/TrashOwnership.tla` |
 | 7. Local Docker `buildx` pinning | implicit (`PrivateDockerConfigGuard`) | `formal/BuildxPin.tla` |
 | 8. `uv` cache lock and stop admission | implicit (`Admission` + `UvCacheLock`) | `formal/UvLockStop.tla` |
 | 9. Cryptographic plan-digest & approval binding | explicit (`ConfirmPhase` + `plan_digest` + `--expect-digest`) | `formal/PlanApplyBinding.tla` |
+| 10. Multi-category routed cleanup | explicit (`CleanAllPlan` + `ops::apply_routed` + `PlannedRoute`) | `formal/CompositeClean.tla` |
 
 ---
 
@@ -386,6 +387,29 @@ mismatch).
 
 ---
 
+## 10. Multi-category routed cleanup (`src/ops/mod.rs`, `src/app.rs`, `src/free.rs`, `src/mcp.rs`)
+
+**Kind: explicit (`CleanAllPlan`, `PlannedRoute`, `ops::apply_routed`).** Both
+unified `devtrim clean` (`devtrim clean all`) and goal-based `devtrim free
+<SIZE>` share one preview/digest/gate/apply driver (`app::run_routed_plan`) and
+one category router (`ops::apply_routed`). Multi-category plans never create
+deletion authority of their own: every actionable item is routed back to its
+owning category's `Op::apply` for independent reassertion, liveness probing,
+locking, and write-ahead journaling. Report-only `leftovers` and unknown
+categories are refused at both preview and routing time.
+
+**States:** `Init → Previewed → Applied` (with optional `Drift`, `ToolStarts`,
+`ToolStops` interleavings between preview and apply).
+
+**Invariants**, model-checked in `formal/CompositeClean.tla`:
+
+- Report-only `leftovers` is never applied (`NoLeftoversApplied`; `_MutantLeftovers` fails);
+- Digest-bound applies refuse any drift since preview (`NoDriftedApply`; `_MutantDigest` fails);
+- Unattended MCP applies never execute permanent commands (`NoPermanentViaMcp`; `_MutantMcpCommand` fails);
+- Owning category liveness is reasserted before mutation (`NoUnownedOrLiveApply`; `_MutantLiveness` fails).
+
+---
+
 ## Running the models
 
 Run the check with:
@@ -414,4 +438,4 @@ requires the result each cfg's first line declares:
 
 The script fails when any model lacks an ok cfg, a mutant or a reach control.
 
-**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-06 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 46 configurations of the 8 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.
+**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-08 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 52 configurations of the 9 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.

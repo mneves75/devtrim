@@ -789,21 +789,158 @@ fn escape_script_json(raw: &str) -> String {
     escaped
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn kind_code(kind: &str) -> &'static str {
+    match kind {
+        "directory" => "d",
+        "file" => "f",
+        "symlink" => "l",
+        _ => "s",
+    }
+}
+
+#[derive(Serialize)]
+struct CompactNode<'a> {
+    n: &'a str,
+    k: &'static str,
+    #[serde(skip_serializing_if = "is_zero")]
+    b: u64,
+    #[serde(skip_serializing_if = "is_false")]
+    p: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    sb: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    se: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    c: Vec<CompactNode<'a>>,
+}
+
+impl<'a> CompactNode<'a> {
+    fn from_node(node: &'a Node) -> Self {
+        Self {
+            n: &node.name,
+            k: kind_code(node.kind),
+            b: node.bytes,
+            p: node.partial,
+            sb: node.summarized_bytes,
+            se: node.summarized_entries,
+            c: node.children.iter().map(Self::from_node).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CompactSnapshot<'a> {
+    schema_version: u8,
+    operation: &'static str,
+    root: &'a str,
+    output_file: &'a str,
+    generated_unix_seconds: u64,
+    inventory: CompactNode<'a>,
+    coverage: &'a Coverage,
+    volume: &'a Volume,
+    recommendations: &'a Recommendations,
+    errors: &'a [String],
+}
+
+fn html_escape(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    let mut last = 0;
+    for (index, character) in raw.char_indices() {
+        let replacement = match character {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => continue,
+        };
+        escaped.push_str(&raw[last..index]);
+        escaped.push_str(replacement);
+        last = index + character.len_utf8();
+    }
+    escaped.push_str(&raw[last..]);
+    escaped
+}
+
+fn render_template(template: &str, replacements: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("__") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        if let Some(&(token, value)) = replacements
+            .iter()
+            .find(|&&(token, _)| after.starts_with(token))
+        {
+            out.push_str(value);
+            rest = &after[token.len()..];
+        } else {
+            out.push_str("__");
+            rest = &after[2..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn document(snapshot: &Snapshot) -> Result<String> {
+    // Embedded HTML snapshots compact inventory nodes (omitting redundant child
+    // paths and zero/false defaults) while `--json` stdout keeps the full shape.
+    let compact = CompactSnapshot {
+        schema_version: snapshot.schema_version,
+        operation: snapshot.operation,
+        root: &snapshot.root,
+        output_file: &snapshot.output_file,
+        generated_unix_seconds: snapshot.generated_unix_seconds,
+        inventory: CompactNode::from_node(&snapshot.inventory),
+        coverage: &snapshot.coverage,
+        volume: &snapshot.volume,
+        recommendations: &snapshot.recommendations,
+        errors: &snapshot.errors,
+    };
     // Script data is inert, but its HTML raw-text terminator still needs escaping.
-    let raw = serde_json::to_string(snapshot)?;
+    let raw = serde_json::to_string(&compact)?;
     let data = escape_script_json(&raw);
+    let root_html = html_escape(&snapshot.root);
+    let current_name_html = html_escape(&snapshot.inventory.name);
+    let (banner_attrs, banner_text) = if snapshot.errors.is_empty() {
+        (" hidden", "")
+    } else {
+        ("", "<span>Snapshot has warnings.</span>")
+    };
+    let recs_class = if snapshot.recommendations.categories.is_empty() {
+        ""
+    } else {
+        " class=\"has-recs\""
+    };
     let policy = format!(
         "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; img-src 'none'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
         base64(&Sha256::digest(JS.as_bytes())),
         base64(&Sha256::digest(CSS.as_bytes()))
     );
-    // Insert data last: filenames containing template markers must stay labels.
-    Ok(HTML
-        .replace("__CSP__", &policy)
-        .replace("__CSS__", CSS)
-        .replace("__JS__", JS)
-        .replace("__DATA__", &data))
+    // Single-pass substitution keeps marker strings inside filenames or data inert.
+    Ok(render_template(
+        HTML,
+        &[
+            ("__CSP__", &policy),
+            ("__CSS__", CSS),
+            ("__ROOT__", &root_html),
+            ("__BANNER_ATTRS__", banner_attrs),
+            ("__BANNER_TEXT__", banner_text),
+            ("__CURRENT_NAME__", &current_name_html),
+            ("__RECS_CLASS__", recs_class),
+            ("__DATA__", &data),
+            ("__JS__", JS),
+        ],
+    ))
 }
 
 pub(crate) fn run(

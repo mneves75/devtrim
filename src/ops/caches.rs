@@ -83,6 +83,23 @@ const CACHES: &[DeletionEntry] = &[
                    re-extracts or re-downloads it, which is why Cargo's own CI \
                    guidance excludes it from caching.",
     },
+    DeletionEntry {
+        label: "Poetry repository metadata cache",
+        relative: "Library/Caches/pypoetry/cache/repositories",
+        evidence: "Poetry 2.2.1 `src/poetry/config/config.py:274-275` \
+                   (`repository_cache_directory = cache_dir / \"cache\" / \"repositories\"`) \
+                   and `src/poetry/console/commands/cache/clear.py:31-56`: \
+                   stores regenerable repository metadata cleared by `poetry \
+                   cache clear`; sibling `virtualenvs` stays protected.",
+    },
+    DeletionEntry {
+        label: "Poetry downloaded artifacts cache",
+        relative: "Library/Caches/pypoetry/artifacts",
+        evidence: "Poetry 2.2.1 `src/poetry/config/config.py:279-280` \
+                   (`artifacts_directory = cache_dir / \"artifacts\"`): stores \
+                   downloaded wheels and sdists re-fetched on install; sibling \
+                   `virtualenvs` stays protected.",
+    },
 ];
 
 const _: () = assert!(

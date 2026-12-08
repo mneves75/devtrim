@@ -4,10 +4,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="description" content="devtrim is a local-first disk cleaner for macOS developer machines. It measures, classifies and trims caches and build output, previews every action, scores its danger and moves files to the Trash first.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-ddEQDABY8QwZhiRjQq08zr3XNgTTSs/tfkRSNIp3rag='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=' 'sha256-ddEQDABY8QwZhiRjQq08zr3XNgTTSs/tfkRSNIp3rag='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>devtrim — measure · classify · trim</title><link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles.css">
+<script>document.documentElement.classList.add("js")</script>
 </head><body class="home">
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="bar"><div class="wrap bar-row">
@@ -29,7 +30,7 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 <div class="walk" data-walk>
 <div class="walk-tabs" role="tablist" aria-label="Walk through one cleanup" hidden></div>
 <ol class="walk-steps"><li id="step-scan">
-<figure><figcaption><strong>Scan.</strong> Each category is listed as it finishes, with its size and count; the rest show as waiting.</figcaption><!-- tui:scanning --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: scan in progress"><code><span class="v b"> devtrim </span><span class="v">v0.17.0 · Scan everything                                                                  </span>
+<figure><figcaption><strong>Scan.</strong> Each category is listed as it finishes, with its size and count; the rest show as waiting.</figcaption><!-- tui:scanning --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: scan in progress"><code><span class="v b"> devtrim </span><span class="v">v0.22.0 · Scan everything                                                                  </span>
 ┌ Working ─────────────────────────────────────────────────────────────────────────────────────────┐
 │                                       Scanning everything…                                       │
 │                                   <span class="g">████████████████▊</span><span class="k">······· 70%</span>                                   │
@@ -54,8 +55,9 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
  <span class="c">q</span> quit
  <span class="k">q stops the scan and quits; other keys wait for the results.</span></code></pre></div><!-- /tui:scanning --></figure></li>
 <li id="step-overview">
-<figure><figcaption><strong>Overview.</strong> A scan ends on the home: the total it found, what each category can give back, and the highlight on the largest one that moves to the Trash.</figcaption><!-- tui:overview --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: home after a scan"><code><span class="v b"> devtrim </span><span class="v">v0.17.0 · Menu                                                                             </span>
+<figure><figcaption><strong>Overview.</strong> A scan ends on the home: the total it found, what each category can give back, and the highlight on the largest one that moves to the Trash.</figcaption><!-- tui:overview --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: home after a scan"><code><span class="v b"> devtrim </span><span class="v">v0.22.0 · Menu                                                                             </span>
   <span class="b">Reclaimable: 7.8 GB in 2 categories</span><span class="k"> · </span><span class="g">largest to Trash: Build artifacts 6.7 GB</span>
+
   <span class="c">1</span>  Scan everything                                                     <span class="g">7.8 GB · 4 items</span>  <span class="u">read-only</span>
   <span class="c">2</span>  <span class="k">Caches</span>                                                                          <span class="k">none</span>  <span class="k"> to Trash</span>
   <span class="c">3</span>  node_modules                                                         <span class="g">1.1 GB · 1 item</span>  <span class="k"> to Trash</span>
@@ -70,6 +72,10 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
   <span class="c">9</span>  <span class="k">Agent leftovers</span>                                                                 <span class="k">none</span>  <span class="u">read-only</span>
   <span class="c">i</span>  iCloud status                                                                         <span class="u">read-only</span>
   <span class="c">0</span>  Empty Trash                                                                           <span class="r">PERMANENT</span>
+
+
+
+
  <span class="c">↑↓</span> move<span class="k"> · </span><span class="c">Enter</span> open<span class="k"> · </span><span class="c">v</span> report<span class="k"> · </span><span class="c">q</span> quit<span class="k"> · </span><span class="c">?</span> keys
  <span class="k">Regenerable outputs in conclusively stale Git repositories.</span></code></pre></div><!-- /tui:overview --></figure></li>
 <li id="step-preview">
@@ -111,6 +117,8 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 └──────────────────────────────────────────────────────────────────────────────────┘</code></pre></div><!-- /tui:select --></figure></li>
 <li id="step-confirm">
 <figure><figcaption><strong>Confirm.</strong> The confirmation names the exact plan, how many findings it covers and how many you left out.</figcaption><!-- tui:confirm --><div class="term-frame" data-cols="84" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: confirm exact plan"><code>┌ TRASH-FIRST · 3/4 selected · 7.2 GB · danger-5 ──────────────────────────────────┐
+
+
   ┌ Confirm exact plan · danger-5 ───────────────────────────────────────────────┐
   │<span class="b">Moves 3 items (7.2 GB) to the Trash.</span>                                          │
   │<span class="k">Recoverable from the Trash until it is emptied.</span>                               │
@@ -119,9 +127,13 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
   │<span class="k">warranties; you assume the risk for the exact targets shown. Keep backups and</span> │
   │<span class="k">grant macOS permissions manually only when you understand the request.</span>        │
   └──────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
  <span class="c">y</span> apply<span class="k"> · </span><span class="c">n/Esc</span> cancel</code></pre></div><!-- /tui:confirm --></figure></li>
 <li id="step-progress">
-<figure><figcaption><strong>Apply.</strong> The plan runs one finding at a time with its count and size, and a stop key ends it after the current item, never inside one.</figcaption><!-- tui:progress --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: apply stopping after this item"><code><span class="v b"> devtrim </span><span class="v">v0.17.0 · Project purge                                                                    </span>
+<figure><figcaption><strong>Apply.</strong> The plan runs one finding at a time with its count and size, and a stop key ends it after the current item, never inside one.</figcaption><!-- tui:progress --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: apply stopping after this item"><code><span class="v b"> devtrim </span><span class="v">v0.22.0 · Project purge                                                                    </span>
 ┌ Working ─────────────────────────────────────────────────────────────────────────────────────────┐
 │                                 Stopping after the current item…                                 │
 │                                   <span class="g">██████</span><span class="k">·················· 25%</span>                                   │
@@ -143,6 +155,7 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 │                                                                                                  │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
+
  <span class="y">Quitting is refused until this apply returns.</span></code></pre></div><!-- /tui:progress --></figure></li>
 </ol></div>
 <dl class="pillars" aria-label="Core guarantees"><div>
@@ -175,7 +188,7 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 </div>
 </section><section class="band slot" id="analyze" aria-labelledby="analyze-h"><div class="wrap">
 <h2 id="analyze-h">Find where the space went.</h2><div class="analyze-split">
-<figure><!-- tui:analyze --><div class="term-frame" data-cols="80" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: analyze with verdicts"><code><span class="v b"> devtrim </span><span class="v">v0.17.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB                 </span>
+<figure><!-- tui:analyze --><div class="term-frame" data-cols="80" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: analyze with verdicts"><code><span class="v b"> devtrim </span><span class="v">v0.22.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB                 </span>
 ┌ Contents ────────────────────────────────────────────────────────────────────┐
 │<span class="g b">▶    7.8 GB ████████████████████████ HOLDS 4     dev/                         </span>│
 │  <span class="c">    28 KB </span><span class="k">                         </span><span class="k b">NOT OFFERED </span>unused-a-project-whose-direct│
@@ -212,19 +225,25 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 Categories
   artifacts        6.7 GB      3 finding(s)   devtrim clean artifacts --apply
   node-modules     1.1 GB      1 finding(s)   devtrim clean node-modules --apply
+
 artifacts
+
 ~/dev/payments-api · 5.9 GB in 1 item(s)
    5.9 GB  danger:5  stale target artifacts  ~/dev/payments-api/target
            └─ repo last active 2020-01-01 UTC; corroboration: sibling Cargo.toml; comes back with: cargo build; action: move to Trash
+
 ~/dev/storefront · 819 MB in 2 item(s)
    614 MB  danger:5  stale .next artifacts  ~/dev/storefront/.next
            └─ repo last active 2020-01-01 UTC; corroboration: sibling package.json; comes back with: the project&#x27;s build; action: move to Trash
    205 MB  danger:5  stale .turbo artifacts  ~/dev/storefront/.turbo
            └─ repo last active 2020-01-01 UTC; corroboration: sibling package.json; comes back with: the project&#x27;s build; action: move to Trash
+
 node-modules
+
 ~/dev/storefront · 1.1 GB in 1 item(s)
    1.1 GB  danger:5  stale node_modules  ~/dev/storefront/node_modules
            └─ repo last active 2020-01-01 UTC; lockfile: none; action: move to Trash
+
 7.8 GB actionable across 4 finding(s)
 Pick items one by one in the interactive view: devtrim. Project build output together: devtrim purge.</code></pre></div><!-- /cli:scan --><figcaption>The same two demo projects through <code>devtrim scan</code>: one line per category, largest first, with the command that acts on it.</figcaption></figure>
 </div>
@@ -236,23 +255,24 @@ Pick items one by one in the interactive view: devtrim. Project build output tog
 <figure><!-- cli:refusals --><pre class="term" role="region" tabindex="0" aria-label="devtrim refusals"><code><span class="k">$</span> devtrim purge --apply &lt; /dev/null
 <span class="r">error: non-interactive run: re-run with -y to confirm danger-5 operations</span>
 <span class="k">exit 1</span>
+
 <span class="k">$</span> devtrim largest --apply &lt; /dev/null
 <span class="r">error: largest does not accept flag(s): --apply</span>
 <span class="k">exit 2</span></code></pre><!-- /cli:refusals --><figcaption>Real refusals from the current binary: a piped apply without consent, and a mutation flag on a report.</figcaption></figure>
 </div>
 <div class="verify">
-<h3>Verify a release before you run it</h3><p>SHA-256 sums are in the <a class="text-link" href="https://github.com/mneves75/devtrim/releases/tag/v0.21.1">release assets</a>, and every release carries signed build provenance.</p><pre role="region" tabindex="0" aria-label="Release verification commands"><code>shasum -a 256 -c SHA256SUMS.txt
+<h3>Verify a release before you run it</h3><p>SHA-256 sums are in the <a class="text-link" href="https://github.com/mneves75/devtrim/releases/tag/v0.22.0">release assets</a>, and every release carries signed build provenance.</p><pre role="region" tabindex="0" aria-label="Release verification commands"><code>shasum -a 256 -c SHA256SUMS.txt
 gh attestation verify devtrim-*-macos-arm64.zip \
   --repo mneves75/devtrim \
   --signer-workflow mneves75/devtrim/.github/workflows/release.yml \
   --deny-self-hosted-runners</code></pre><p>The threat model and how to report a vulnerability are in <a class="text-link" href="https://github.com/mneves75/devtrim/blob/main/SECURITY.md">SECURITY.md</a>.</p></div>
 </div>
 </section><section class="install" id="install" aria-labelledby="install-h"><div class="wrap">
-<h2 id="install-h">Install v0.21.1.</h2><div class="install-grid">
+<h2 id="install-h">Install v0.22.0.</h2><div class="install-grid">
 <div>
 <h3>Homebrew</h3><div class="cmd"><pre role="region" tabindex="0" aria-label="Homebrew install command"><code id="brew-install">brew install mneves75/devtrim/devtrim</code></pre><button class="copy" type="button" data-copy="brew-install" hidden>Copy</button>
 </div>
-<p>Installs the attested release binary plus shell completions and the man page.</p><a class="btn primary" href="https://github.com/mneves75/devtrim/releases/download/v0.21.1/devtrim-0.21.1-macos-arm64.zip">Download for Apple silicon</a>
+<p>Installs the attested release binary plus shell completions and the man page.</p><a class="btn primary" href="https://github.com/mneves75/devtrim/releases/download/v0.22.0/devtrim-0.22.0-macos-arm64.zip">Download for Apple silicon</a>
 </div>
 <div>
 <h3>Build from source</h3><pre role="region" tabindex="0" aria-label="Build from source commands"><code>git clone https://github.com/mneves75/devtrim
@@ -268,7 +288,7 @@ open desktop/dist/Devtrim.app</code></pre><p>An optional menu bar companion, bui
 <p class="as-is">It changes nothing without <code>--apply</code> and keeps the safety net until you empty the Trash. Provided AS IS; you accept the risk for applied targets.</p></div>
 </section></main>
 <footer class="site-foot"><div class="wrap">
-<ul><li class="foot-name">devtrim v0.21.1</li><li><a href="MANUAL.html">Manual</a></li><li><a href="llms.txt">llms.txt</a></li><li><a href="https://github.com/mneves75/devtrim">GitHub</a></li><li><a href="https://github.com/mneves75/devtrim/releases/tag/v0.21.1">Releases</a></li><li><a href="https://github.com/mneves75/devtrim/blob/main/SECURITY.md">Security</a></li><li>Apache-2.0</li></ul>
+<ul><li class="foot-name">devtrim v0.22.0</li><li><a href="MANUAL.html">Manual</a></li><li><a href="llms.txt">llms.txt</a></li><li><a href="https://github.com/mneves75/devtrim">GitHub</a></li><li><a href="https://github.com/mneves75/devtrim/releases/tag/v0.22.0">Releases</a></li><li><a href="https://github.com/mneves75/devtrim/blob/main/SECURITY.md">Security</a></li><li>Apache-2.0</li></ul>
 </div>
 </footer><output class="sr-only" id="copy-status"></output><script>{const walk=document.querySelector("[data-walk]"),tablist=walk.querySelector("[role=tablist]"),panels=[...walk.querySelectorAll(".walk-steps > li")].filter(li=>li.querySelector(".term-frame")),tabs=panels.map(panel=>{const caption=panel.querySelector("figcaption"),lead=caption.querySelector("strong").textContent,id="tab-"+panel.id.replace(/^step-/,""),tab=document.createElement("button");tab.type="button";tab.id=id;tab.setAttribute("role","tab");const name=document.createElement("span");name.className="tab-name";name.id=id+"-name";name.textContent=lead.replace(/\.$/,"");const note=document.createElement("span");note.className="tab-note";note.id=id+"-note";note.textContent=caption.textContent.slice(lead.length).trim();tab.append(name,note);tab.setAttribute("aria-labelledby",name.id);tab.setAttribute("aria-describedby",note.id);tablist.append(tab);panel.setAttribute("role","tabpanel");panel.setAttribute("aria-labelledby",id);return tab});if(tabs.length>1){walk.querySelector(".walk-steps").setAttribute("role","none");const wide=matchMedia("(width >= 72rem)"),orient=()=>tablist.setAttribute("aria-orientation",wide.matches?"vertical":"horizontal"),show=(index,focus,scroll)=>{tabs.forEach((tab,i)=>{const on=i===index;tab.setAttribute("aria-selected",String(on));tab.tabIndex=on?0:-1;panels[i].hidden=on?false:"until-found";panels[i].classList.toggle("is-off",!on)});if(scroll&&!wide.matches)tabs[index].scrollIntoView({block:"nearest",inline:"nearest"});if(focus)tabs[index].focus()};tabs.forEach((tab,i)=>tab.addEventListener("click",()=>show(i,false,true)));panels.forEach((panel,i)=>panel.addEventListener("beforematch",()=>show(i,false,true)));tablist.addEventListener("keydown",event=>{const at=tabs.indexOf(document.activeElement),last=tabs.length-1,keys=wide.matches?{ArrowDown:at+1,ArrowUp:at-1}:{ArrowRight:at+1,ArrowLeft:at-1},next={...keys,Home:0,End:last}[event.key];if(next===undefined||at<0)return;event.preventDefault();show(next<0?last:next>last?0:next,true,true)});if(!CSS.supports("animation-timeline","scroll(self inline)")){const first=tabs[0],last=tabs[tabs.length-1],observer=new IntersectionObserver(entries=>{for(const entry of entries)tablist.classList.toggle(entry.target===first?"more-start":"more-end",entry.intersectionRatio<1)},{root:tablist,threshold:1,rootMargin:"1px"});observer.observe(first);observer.observe(last)}wide.addEventListener("change",orient);orient();tablist.hidden=false;walk.classList.add("is-tabs");show(0,false,false)}const status=document.getElementById("copy-status");for(const button of document.querySelectorAll("button[data-copy]")){const source=document.getElementById(button.dataset.copy);button.setAttribute("aria-label","Copy the install command");button.hidden=false;button.addEventListener("click",async()=>{let done=true;try{await navigator.clipboard.writeText(source.textContent)}catch{done=false}button.dataset.state=done?"done":"failed";button.textContent=done?"Copied":"Select it";status.textContent=done?"Install command copied":"Copy is blocked; select the command instead";setTimeout(()=>{button.textContent="Copy";delete button.dataset.state;status.textContent=""},1800)})}}</script></body>
 </html>

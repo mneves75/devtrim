@@ -352,6 +352,98 @@ pub(crate) fn scan_all(ctx: &Ctx) -> ScanResult {
     scan_all_observed(ctx, None)
 }
 
+/// Previewed multi-category cleanup plan for unified `devtrim clean` / `devtrim clean all`.
+///
+/// Creates zero deletion authority of its own: it collects only already-authorized
+/// actionable findings from [`scan_all`] (excluding report-only `leftovers`) and
+/// routes every item back through [`apply_routed`] to its owning category's `Op::apply`.
+#[derive(Debug, Clone)]
+pub(crate) struct CleanAllPlan {
+    pub(crate) items: Vec<(&'static str, Finding)>,
+    pub(crate) errors: Vec<String>,
+}
+
+impl CleanAllPlan {
+    pub(crate) fn findings(&self) -> Vec<Finding> {
+        self.items
+            .iter()
+            .map(|(_, finding)| finding.clone())
+            .collect()
+    }
+}
+
+pub(crate) fn plan_clean_all(ctx: &Ctx, shred: bool) -> CleanAllPlan {
+    let mut scan = scan_all(ctx);
+    crate::report::effective_actions(&mut scan.findings, shred);
+    let mut items = Vec::new();
+    for section in &scan.sections {
+        if section.category == "leftovers" {
+            continue;
+        }
+        for finding in &scan.findings[section.range.clone()] {
+            if finding.action.is_actionable() {
+                items.push((section.category, finding.clone()));
+            }
+        }
+    }
+    CleanAllPlan {
+        items,
+        errors: scan.errors,
+    }
+}
+
+/// Applies multi-category findings by routing each batch back to its owning
+/// category's [`Op::apply`], preserving every category's independent
+/// reassertions, liveness probes, locks, journal writes, and `VerifiedTarget`
+/// sink. Refuses any finding whose category is unknown or report-only.
+pub(crate) fn apply_routed(
+    operation_name: &str,
+    items: &[(&'static str, Finding)],
+    ctx: &Ctx,
+) -> Result<ApplyOutcome> {
+    let mut grouped: std::collections::BTreeMap<&'static str, Vec<Finding>> =
+        std::collections::BTreeMap::new();
+    for (category, finding) in items {
+        if finding.action.is_actionable() {
+            grouped.entry(*category).or_default().push(finding.clone());
+        }
+    }
+    let mut outcome = ApplyOutcome::new(operation_name);
+    for operation in all() {
+        let name = operation.name();
+        let Some(batch) = grouped.remove(name) else {
+            continue;
+        };
+        if batch.is_empty() {
+            continue;
+        }
+        if name == "leftovers" {
+            outcome.fail(anyhow::anyhow!(
+                "refusing {} finding(s) for report-only category `leftovers`",
+                batch.len()
+            ));
+            continue;
+        }
+        match operation.apply(&batch, ctx) {
+            Ok(part) => outcome.merge(part),
+            Err(error) => outcome.fail(error.context(name)),
+        }
+    }
+    for (unknown_category, batch) in grouped {
+        if !batch.is_empty() {
+            outcome.fail(anyhow::anyhow!(
+                "refusing {} finding(s) for unknown category `{unknown_category}`",
+                batch.len()
+            ));
+        }
+    }
+    Ok(outcome)
+}
+
+pub(crate) fn apply_clean_all(plan: &CleanAllPlan, ctx: &Ctx) -> Result<ApplyOutcome> {
+    apply_routed("clean", &plan.items, ctx)
+}
+
 /// What one category's scan came to, sent the moment it returns, in
 /// completion order, so a screen can show a long scan as it goes.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -369,11 +369,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "plan",
-            "description": "Preview an exact cleanup plan for one category or `purge`, returning `plan_digest` and danger score (read-only).",
+            "description": "Preview an exact cleanup plan for one category, `clean` (all actionable categories), or `purge`, returning `plan_digest` and danger score (read-only).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "operation": { "type": "string", "description": "caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | purge" }
+                    "operation": { "type": "string", "description": "clean | caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | purge" }
                 },
                 "required": ["operation"],
                 "additionalProperties": false
@@ -453,7 +453,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "operation": { "type": "string", "description": "caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | purge | free" },
+                    "operation": { "type": "string", "description": "clean | caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | purge | free" },
                     "size": { "type": "string", "description": "Required when operation is `free`" },
                     "plan_digest": { "type": "string", "description": "Exact SHA-256 digest returned by `plan` or `free_plan`" },
                     "dry_run": { "type": "boolean", "default": true },
@@ -746,11 +746,17 @@ fn tool_explain_path(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
     }))
 }
 
+enum PlannedRoute {
+    Single,
+    Free(free::FreePlan),
+    CleanAll(ops::CleanAllPlan),
+}
+
 fn preview_operation(
     ctx: &safety::Ctx,
     operation: &str,
     size_str: Option<&str>,
-) -> Result<(Vec<report::Finding>, Option<free::FreePlan>, Vec<String>)> {
+) -> Result<(Vec<report::Finding>, PlannedRoute, Vec<String>)> {
     if operation == "free" {
         let Some(size_text) = size_str else {
             bail!("operation `free` requires `size` (e.g. `20GiB`)");
@@ -759,7 +765,13 @@ fn preview_operation(
         let plan = free::plan(ctx, parsed.bytes, false);
         let findings = plan.findings();
         let errors = plan.errors.clone();
-        return Ok((findings, Some(plan), errors));
+        return Ok((findings, PlannedRoute::Free(plan), errors));
+    }
+    if operation == "clean" {
+        let plan = ops::plan_clean_all(ctx, false);
+        let findings = plan.findings();
+        let errors = plan.errors.clone();
+        return Ok((findings, PlannedRoute::CleanAll(plan), errors));
     }
     if operation == "purge" {
         let mut findings =
@@ -770,7 +782,7 @@ fn preview_operation(
             .filter_map(report::Finding::scan_error)
             .map(str::to_owned)
             .collect();
-        return Ok((findings, None, errors));
+        return Ok((findings, PlannedRoute::Single, errors));
     }
     let Some(target) = target_from_name(operation) else {
         bail!("unsupported operation `{operation}`");
@@ -786,7 +798,7 @@ fn preview_operation(
         .filter_map(report::Finding::scan_error)
         .map(str::to_owned)
         .collect();
-    Ok((findings, None, errors))
+    Ok((findings, PlannedRoute::Single, errors))
 }
 
 /// Whether every action in the plan is a Trash move. An allow-list: whatever
@@ -800,7 +812,7 @@ fn trash_only(findings: &[report::Finding]) -> bool {
 
 /// The one rule for what `apply` may run without the user at a terminal. The
 /// previews report it and `apply` enforces it, so they cannot disagree.
-fn unattended_eligible(danger: u8, findings: &[report::Finding]) -> bool {
+pub(crate) fn unattended_eligible(danger: u8, findings: &[report::Finding]) -> bool {
     danger <= MAX_UNATTENDED_DANGER && trash_only(findings)
 }
 
@@ -840,13 +852,13 @@ fn tool_free_plan(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<
     let Some(size) = args.get("size").and_then(Value::as_str) else {
         bail!("free_plan requires string `size`");
     };
-    let (findings, free_plan, errors) = preview_operation(ctx, "free", Some(size))?;
+    let (findings, route, errors) = preview_operation(ctx, "free", Some(size))?;
     let danger = safety::plan_danger(&findings);
     let digest = report::plan_digest("free", &findings);
-    let shortfall = free_plan
-        .as_ref()
-        .map_or(0, free::FreePlan::shortfall_bytes);
-    let target_bytes = free_plan.as_ref().map_or(0, |p| p.target_bytes);
+    let (shortfall, target_bytes) = match &route {
+        PlannedRoute::Free(plan) => (plan.shortfall_bytes(), plan.target_bytes),
+        PlannedRoute::Single | PlannedRoute::CleanAll(_) => (0, 0),
+    };
     Ok(json!({
         "operation": "free",
         "target_bytes": target_bytes,
@@ -888,7 +900,7 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
         .unwrap_or(false);
     let supplied_digest = args.get("plan_digest").and_then(Value::as_str);
 
-    let (findings, free_plan, scan_errors) = preview_operation(ctx, operation, size)?;
+    let (findings, route, scan_errors) = preview_operation(ctx, operation, size)?;
     let fresh_digest = report::plan_digest(operation, &findings);
     let danger = safety::plan_danger(&findings);
     let trash_only = trash_only(&findings);
@@ -898,6 +910,8 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
             "devtrim free {} --apply --expect-digest {fresh_digest}",
             size.unwrap_or("<SIZE>")
         )
+    } else if operation == "clean" {
+        format!("devtrim clean --apply --expect-digest {fresh_digest}")
     } else if operation == "purge" {
         format!("devtrim purge --apply --expect-digest {fresh_digest}")
     } else {
@@ -971,15 +985,16 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
     }
     journal::check_writable(ctx)?;
 
-    let mut outcome = volume::measure_apply(&ctx.home, || {
-        if let Some(ref free_plan) = free_plan {
-            free::apply(free_plan, ctx)
-        } else if operation == "purge" {
-            ops::purge::Purge.apply(&findings, ctx)
-        } else if let Some(target) = target_from_name(operation) {
-            ops::for_target(target).apply(&findings, ctx)
-        } else {
-            bail!("unsupported operation `{operation}`")
+    let mut outcome = volume::measure_apply(&ctx.home, || match &route {
+        PlannedRoute::Free(free_plan) => free::apply(free_plan, ctx),
+        PlannedRoute::CleanAll(clean_plan) => ops::apply_clean_all(clean_plan, ctx),
+        PlannedRoute::Single if operation == "purge" => ops::purge::Purge.apply(&findings, ctx),
+        PlannedRoute::Single => {
+            if let Some(target) = target_from_name(operation) {
+                ops::for_target(target).apply(&findings, ctx)
+            } else {
+                bail!("unsupported operation `{operation}`")
+            }
         }
     })?;
     outcome.errors.extend(ctx.take_journal_errors());

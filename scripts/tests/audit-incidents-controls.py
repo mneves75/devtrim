@@ -7,7 +7,9 @@ replays the real drift the ledger exists for: 33fe4e2's VM-disk test, removed
 in 0.11.0 without anything noticing.
 """
 
+import contextlib
 import importlib.util
+import io
 import subprocess
 import sys
 import tempfile
@@ -63,6 +65,24 @@ def run(ledger: str) -> subprocess.CompletedProcess:
         path.unlink()
 
 
+def run_in_process(ledger: str, real_tests: list[str]) -> subprocess.CompletedProcess:
+    module = load_audit()
+    module.runnable_tests = lambda: real_tests
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as handle:
+        handle.write(ledger)
+        path = Path(handle.name)
+    stdout, stderr = io.StringIO(), io.StringIO()
+    saved_argv = sys.argv
+    sys.argv = [str(AUDIT), "--ledger", str(path)]
+    try:
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            returncode = module.main()
+        return subprocess.CompletedProcess(sys.argv, returncode, stdout.getvalue(), stderr.getvalue())
+    finally:
+        sys.argv = saved_argv
+        path.unlink()
+
+
 def load_audit():
     spec = importlib.util.spec_from_file_location("audit_incidents", AUDIT)
     module = importlib.util.module_from_spec(spec)
@@ -78,7 +98,7 @@ def refused(name: str, failures: list[str], expected: str) -> int:
     return 0
 
 
-def module_failures() -> int:
+def module_failures() -> tuple[int, list[str]]:
     """Defects a ledger edit alone cannot plant: a tagged declared version, a
     namesake compiled out beside one that runs, and a test listing that fails."""
     count = 0
@@ -107,25 +127,27 @@ def module_failures() -> int:
 
     module.subprocess = FailingCargo
     count += refused("test listing fails", module.audit(LEDGER), "failed")
-    return count
+    return count, real
 
 
 MODULE_CONTROLS = 3
 
 
 def main() -> int:
-    failures = 0
-    failures += module_failures()
+    failures, real_tests = module_failures()
     original = run(LEDGER)
     if original.returncode != 0:
         print(f"FAIL the unmodified ledger must pass:\n{original.stdout}{original.stderr}")
         failures += 1
-    for name, (before, after), expected in CONTROLS:
+    for index, (name, (before, after), expected) in enumerate(CONTROLS):
         if LEDGER.count(before) != 1:
             print(f"FAIL {name}: anchor {before!r} must occur exactly once")
             failures += 1
             continue
-        result = run(LEDGER.replace(before, after))
+        planted = LEDGER.replace(before, after)
+        # Exercise the real subprocess CLI for the first refusal, then reuse
+        # the verified runnable test list for remaining ledger mutations.
+        result = run(planted) if index == 0 else run_in_process(planted, real_tests)
         if result.returncode != 1 or expected not in result.stdout:
             print(f"FAIL {name}: expected exit 1 naming {expected!r}, got {result.returncode}:\n{result.stdout}{result.stderr}")
             failures += 1

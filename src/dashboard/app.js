@@ -10,10 +10,17 @@ const yieldToMain=()=>"scheduler"in window&&"yield"in window.scheduler?scheduler
 const rowNodes=new WeakMap();
 const units=["B","KiB","MiB","GiB","TiB","PiB","EiB"];
 const size=value=>{if(value===null||value===undefined)return"Unavailable";let unit=0;while(value>=1024&&unit<units.length-1){value/=1024;unit++}return`${(unit?fmt1:fmt0).format(value)} ${units[unit]}`};
-const root=snapshot.inventory;
+const kinds={d:"directory",f:"file",l:"symlink",s:"special"};
 const parents=new Map();
-const index=(node,parent)=>{parents.set(node,parent);for(const child of node.children)index(child,node)};
-index(root,null);
+const hydrate=(raw,parent,parentPath)=>{
+if(raw.name!==undefined){parents.set(raw,parent);for(const child of raw.children)hydrate(child,raw,raw.path);return raw}
+const path=parent?(parentPath==="/"?"/"+raw.n:parentPath+"/"+raw.n):snapshot.root;
+const node={name:raw.n,path,kind:kinds[raw.k]||"special",bytes:raw.b||0,partial:!!raw.p,summarized_bytes:raw.sb||0,summarized_entries:raw.se||0,children:[]};
+parents.set(node,parent);
+if(raw.c)node.children=raw.c.map(child=>hydrate(child,node,path));
+return node;
+};
+const root=hydrate(snapshot.inventory,null,"");
 let current=root;
 let limit=100;
 let searchFrame=0;
@@ -80,7 +87,7 @@ notices.push(`${failures.size} cleanup ${failures.size===1?"category unavailable
 const details=make("button","Show diagnostics");
 details.type="button";
 details.addEventListener("click",()=>{const disclosure=byId("diagnostics-disclosure");disclosure.open=true;disclosure.querySelector("summary").focus()});
-banner.append(make("span",notices.join(" ")),details);
+banner.replaceChildren(make("span",notices.join(" ")),details);
 }
 const diagnostics=[...snapshot.coverage.errors,...(snapshot.volume.error?[snapshot.volume.error]:[]),...snapshot.recommendations.errors,snapshot.recommendations.roots_note,...snapshot.recommendations.diagnostics];
 if(snapshot.errors.length)diagnostics.unshift("Resolve the access or tool errors below, then rerun devtrim dashboard with the same path. Category preview commands also retry their own probes.");

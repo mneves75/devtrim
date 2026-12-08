@@ -116,6 +116,91 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
     report
 }
 
+/// Validates `repository/.git/HEAD` without following symlinks or blocking on
+/// FIFOs: must be a regular file <= 1024 bytes whose trimmed first line is
+/// either `ref: refs/...` or a 40- or 64-character ASCII hex object ID.
+fn has_valid_regular_head(dot_git: &Path) -> bool {
+    use rustix::fs::{Mode, OFlags};
+    use std::io::Read as _;
+
+    const MAX_HEAD_BYTES: u64 = 1024;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let Ok(fd) = rustix::fs::open(dot_git.join("HEAD"), flags, Mode::empty()) else {
+        return false;
+    };
+    let file = std::fs::File::from(fd);
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_HEAD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_HEAD_BYTES
+    {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let line = text.trim_end_matches(['\r', '\n']);
+    if let Some(reference) = line.strip_prefix("ref:") {
+        let target = reference.trim_start_matches([' ', '\t']);
+        target.starts_with("refs/")
+            && !target.ends_with('/')
+            && !target.ends_with(".lock")
+            && !target.contains("..")
+            && !target.contains("@{")
+            && target.bytes().all(|byte| {
+                byte > 0x20
+                    && byte < 0x7f
+                    && !matches!(byte, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+            })
+            && target
+                .split('/')
+                .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with('.'))
+    } else {
+        matches!(line.len(), 40 | 64) && line.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+}
+
+/// True only when `repository/.git` is a real directory with real `objects` and
+/// `refs` directories, a valid regular non-symlink `HEAD`, and neither
+/// `commondir` nor `worktrees` exists inside it, so Git can only report the
+/// main worktree (`records.len() == 1`) and has no linked worktrees. Any linked
+/// worktree (`.git` file), symlink, malformed/directory `HEAD`, `commondir`,
+/// existing `worktrees` directory, or I/O error returns `false` and falls
+/// through to `git worktree list --porcelain -z`.
+fn has_no_linked_worktrees_fast(repository: &Path) -> bool {
+    let dot_git = repository.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    if !meta.file_type().is_dir() {
+        return false;
+    }
+    let objects_ok = std::fs::symlink_metadata(dot_git.join("objects"))
+        .is_ok_and(|metadata| metadata.file_type().is_dir());
+    let refs_ok = std::fs::symlink_metadata(dot_git.join("refs"))
+        .is_ok_and(|metadata| metadata.file_type().is_dir());
+    if !objects_ok || !refs_ok || !has_valid_regular_head(&dot_git) {
+        return false;
+    }
+    let commondir_absent = matches!(
+        std::fs::symlink_metadata(dot_git.join("commondir")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    );
+    let worktrees_absent = matches!(
+        std::fs::symlink_metadata(dot_git.join("worktrees")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    );
+    commondir_absent && worktrees_absent
+}
+
 /// The rows for one repository: its main worktree and each linked one, or
 /// nothing when it has no linked worktree. A worktree read only in part keeps
 /// its row and adds one entry to `errors`.
@@ -127,6 +212,10 @@ fn list_repository(
     listed: &mut HashSet<(u64, u64)>,
     errors: &mut Vec<String>,
 ) -> Result<Vec<Finding>> {
+    if has_no_linked_worktrees_fast(repository) {
+        listed.extend(identity(repository));
+        return Ok(Vec::new());
+    }
     let records = parse_porcelain(&project::worktree_listing(repository)?)
         .with_context(|| format!("cannot read the worktree list of {}", repository.display()))?;
     listed.extend(identity(repository));
@@ -536,6 +625,52 @@ worktree /w/\xffraw\0HEAD 3333\0branch refs/heads/topic\0locked on usb\0prunable
             leads_back(&linked, std::slice::from_ref(&scan_root), common).is_err(),
             "PV worktrees/commondir-symlink: symlinked commondir target was accepted"
         );
+
+        crate::ops::remove_test_path(&root);
+    }
+
+    #[test]
+    fn worktree_fast_path_rejects_malformed_head_and_missing_git_subdirs() {
+        let root = std::env::temp_dir().join(format!(
+            "devtrim-worktrees-malformed-head-{}",
+            std::process::id()
+        ));
+        crate::ops::remove_test_path(&root);
+        let repo = root.join("repo");
+        let dot_git = repo.join(".git");
+        std::fs::create_dir_all(dot_git.join("objects")).unwrap();
+        std::fs::create_dir_all(dot_git.join("refs")).unwrap();
+
+        // Directory named HEAD must fall through to hardened Git.
+        std::fs::create_dir_all(dot_git.join("HEAD")).unwrap();
+        assert!(!has_no_linked_worktrees_fast(&repo));
+        std::fs::remove_dir(dot_git.join("HEAD")).unwrap();
+
+        // Broken symlink named HEAD must fall through to hardened Git.
+        std::os::unix::fs::symlink(dot_git.join("missing"), dot_git.join("HEAD")).unwrap();
+        assert!(!has_no_linked_worktrees_fast(&repo));
+        std::fs::remove_file(dot_git.join("HEAD")).unwrap();
+
+        // Valid regular HEAD file with objects/refs and no commondir/worktrees passes.
+        std::fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(has_no_linked_worktrees_fast(&repo));
+
+        // Detached valid 40-hex SHA HEAD passes; garbage or non-refs/ symbolic HEAD falls through.
+        std::fs::write(dot_git.join("HEAD"), format!("{}\n", "a".repeat(40))).unwrap();
+        assert!(has_no_linked_worktrees_fast(&repo));
+        for invalid in [
+            "not-a-valid-head\n",
+            "ref: HEAD\n",
+            "ref: refs/\n",
+            "ref: refs/heads/a..b\n",
+            "ref: refs/heads/main.lock\n",
+        ] {
+            std::fs::write(dot_git.join("HEAD"), invalid).unwrap();
+            assert!(
+                !has_no_linked_worktrees_fast(&repo),
+                "invalid HEAD {invalid:?} must fall through to hardened Git"
+            );
+        }
 
         crate::ops::remove_test_path(&root);
     }

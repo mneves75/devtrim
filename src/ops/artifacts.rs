@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use super::project::{
     ScanObservations, UnreadFolder, activity_window, has_git_marker, is_directory_if_present,
-    iso_days_ago, listed_repositories, nearest_repo, normalized_roots, orphaned_worktree,
-    owning_repo, repo_has_active_build, repo_last_activity, tracks_files_under, unborn_branch,
-    unjudged_finding, unread_folders_finding,
+    iso_days_ago, listed_repositories, normalized_roots, owning_repo, repo_has_active_build,
+    repo_last_activity, tracks_files_under, unborn_branch, unjudged_finding,
+    unread_folders_finding,
 };
 use super::{
     Action, ApplyOutcome, Finding, Op, apply_filesystem_finding, has_node_modules_ancestor,
@@ -99,10 +99,10 @@ impl Op for Artifacts {
         let mut groups: BTreeMap<PathBuf, Vec<&ArtifactCandidate>> = BTreeMap::new();
         for scanned in &root_scans {
             for candidate in &scanned.artifacts {
-                match owning_repo(&candidate.path, &ctx.home) {
+                match observations.owning_repo(&candidate.path, &ctx.home) {
                     Ok(Some(owner)) => groups.entry(owner).or_default().push(candidate),
                     Ok(None) => {
-                        if matches!(nearest_repo(&candidate.path), Ok(Some(_))) {
+                        if matches!(observations.nearest_repo(&candidate.path), Ok(Some(_))) {
                             home_held = home_held.saturating_add(1);
                         }
                     }
@@ -126,7 +126,6 @@ impl Op for Artifacts {
         let mut orphaned = 0usize;
         let mut orphans = Vec::new();
         let mut unborn = Vec::new();
-        let process_cwds = observations.process_cwds()?;
         let grouped: Vec<(PathBuf, Vec<&ArtifactCandidate>)> = groups.into_iter().collect();
         let evaluated = super::project::map_indexed_parallel(&grouped, |(owner, candidates)| {
             // A repository whose checks fail offers nothing — not even a
@@ -138,10 +137,10 @@ impl Op for Artifacts {
             let (mut tracked_here, mut keypairs_here, mut repositories_here, mut states_here) =
                 (0usize, 0, 0, 0);
             let result = (|| -> Result<ArtifactRepoOutcome> {
-                if orphaned_worktree(owner)? {
+                if observations.orphaned_worktree(owner)? {
                     return Ok(ArtifactRepoOutcome::Orphaned(candidates.len()));
                 }
-                if repo_has_active_build(owner, process_cwds, &ctx.home)? {
+                if observations.repo_has_active_build(owner, &ctx.home)? {
                     return Ok(ArtifactRepoOutcome::Busy(candidates.len()));
                 }
                 let Some(last_activity) =

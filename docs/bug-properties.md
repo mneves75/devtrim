@@ -3,8 +3,8 @@
 Every `fix` commit reachable from `main` (69 at `9de1dbe`,
 `git log --oneline main | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
 and safety invariants (`docs/invariants.md` `F7`, `9cfb9f7` D-13/`lsof`,
-`src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, and `src/growth.rs`), classified by what would catch the bug
-again. The 25 properties live in `src/properties.rs`
+`src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, `src/growth.rs`, `src/engine.rs`, and `src/mcp.rs`), classified by what would catch the bug
+again. The 28 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
 - **property**: a property in `src/properties.rs` guards it, and was run red
@@ -162,6 +162,9 @@ counterexamples below are proptest's shrunk minimal inputs.
 | clean_path_eliminates_parent_and_current_components | mutant: `protect_component_matches` without `.nfc()` (raw ASCII case bytes) | `protect_segments = ["Café"], use_nfd_in_protect = false` (`"/nonexistent-devtrim-properties/Cafe\u{301}"`) | `"/nonexistent-devtrim-properties/Cafe\u{301}" failed to match protect entry "/nonexistent-devtrim-properties/Café"` |
 | lsof_open_file_parser_refuses_unnamed_and_resets_sets | `parse_lsof_open_files` at `9cfb9f7^` (omits `refuse_unnamed(file_type)?;` and `device = None;`) | `entries = [PathFile { file_descriptor: 3, kind: "REG", device: 1, segments: ["Users"] }], damage = UnnamedMiddle, target_index = 0` | `damaged lsof listing (UnnamedMiddle) was accepted` |
 | worktree_gitdir_rejects_non_normal_endings | `ends_with_non_normal_component` at `99eb991^` (`/` or `/.` only) | `Path::new(".")` | `assertion failed: crate::worktrees::ends_with_non_normal_component(Path::new("."))` |
+| byte_exact_confirm_renderers_are_injective_and_ascii_safe | pre-0.22 `terminal_safe` / space-joined argv (D-22) | `args_a = ["a b"]`, `args_b = ["a", "b"]` / raw RTL `\u{5d0}` | ambiguous space-joined argv collides and raw RTL violates `reads_left_to_right` |
+| mcp_unattended_eligibility_forbids_non_trash_and_high_danger | pre-0.21.1 `unattended_eligible` allowing `Action::Command` (D-21) | `danger = 4`, `Action::Command` | command action admitted unattended |
+| config_owner_trust_accepts_only_euid_or_root | mutant: trust any non-root UID (D-20 / A-1) | `owner = 502, euid = 501` | foreign account UID trusted |
 
 The raw runs are kept outside the tree: `.scratch/props/red1.txt` (batch 1:
 036a760, 0a1a9c2, 0e4e8aa, d03e320, cfd066c, 728ec4f lsof, 0c761f8, 15bf6af,

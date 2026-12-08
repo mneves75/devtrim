@@ -22,6 +22,8 @@ enum CachedActivity {
 type ActivityObservation = Arc<OnceLock<std::result::Result<CachedActivity, String>>>;
 type ProjectRootObservation = Arc<OnceLock<std::result::Result<Arc<ProjectRootScan>, String>>>;
 type TrackedObservation = Arc<OnceLock<std::result::Result<Arc<Mutex<TrackedIndex>>, String>>>;
+type DirOwnerObservation = Arc<OnceLock<std::result::Result<Option<PathBuf>, String>>>;
+type BoolObservation = Arc<OnceLock<std::result::Result<bool, String>>>;
 
 #[derive(Default)]
 pub(crate) struct ProjectRootScan {
@@ -94,6 +96,9 @@ pub(crate) struct ScanObservations {
     commits: Mutex<BTreeMap<PathBuf, ActivityObservation>>,
     project_roots: Mutex<BTreeMap<PathBuf, ProjectRootObservation>>,
     tracked: Mutex<BTreeMap<PathBuf, TrackedObservation>>,
+    nearest_repos: Mutex<BTreeMap<PathBuf, DirOwnerObservation>>,
+    orphaned: Mutex<BTreeMap<PathBuf, BoolObservation>>,
+    active_builds: Mutex<BTreeMap<PathBuf, BoolObservation>>,
 }
 
 impl ScanObservations {
@@ -159,6 +164,42 @@ impl ScanObservations {
         index.holds_tracked_files(target)
     }
 
+    pub(crate) fn nearest_repo(&self, path: &Path) -> Result<Option<PathBuf>> {
+        let Some(parent) = path.parent() else {
+            return Ok(None);
+        };
+        let slot = observation_slot(&self.nearest_repos, parent);
+        match slot
+            .get_or_init(|| nearest_repo_including(parent).map_err(|error| format!("{error:#}")))
+        {
+            Ok(owner) => Ok(owner.clone()),
+            Err(error) => Err(anyhow::anyhow!("{error}")),
+        }
+    }
+
+    pub(crate) fn owning_repo(&self, path: &Path, home: &Path) -> Result<Option<PathBuf>> {
+        Ok(filter_owning_repo(self.nearest_repo(path)?, home))
+    }
+
+    pub(crate) fn orphaned_worktree(&self, owner: &Path) -> Result<bool> {
+        let slot = observation_slot(&self.orphaned, owner);
+        match slot.get_or_init(|| orphaned_worktree(owner).map_err(|error| format!("{error:#}"))) {
+            Ok(value) => Ok(*value),
+            Err(error) => Err(anyhow::anyhow!("{error}")),
+        }
+    }
+
+    pub(crate) fn repo_has_active_build(&self, owner: &Path, home: &Path) -> Result<bool> {
+        let cwds = self.process_cwds()?;
+        let slot = observation_slot(&self.active_builds, owner);
+        match slot.get_or_init(|| {
+            repo_has_active_build(owner, cwds, home).map_err(|error| format!("{error:#}"))
+        }) {
+            Ok(value) => Ok(*value),
+            Err(error) => Err(anyhow::anyhow!("{error}")),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn with_process_cwds(process_cwds: Vec<crate::safety::ProcessCwd>) -> Self {
         Self {
@@ -168,29 +209,49 @@ impl ScanObservations {
     }
 }
 
+fn filter_owning_repo(nearest: Option<PathBuf>, home: &Path) -> Option<PathBuf> {
+    nearest.filter(|repo| !crate::safety::holds_home(repo, home))
+}
+
 /// The nearest repository above `path` that can speak for it. A repository
 /// at or above the home folder — dotfiles kept as a repository at `~` — is
 /// never an owner: its last commit says nothing about a project below it
 /// that has no repository of its own, so such a project is not judged at
 /// all, at scan or at apply (`safety::holds_home` decides, failing closed).
 pub(crate) fn owning_repo(path: &Path, home: &Path) -> Result<Option<PathBuf>> {
-    Ok(nearest_repo(path)?.filter(|repo| !crate::safety::holds_home(repo, home)))
+    Ok(filter_owning_repo(nearest_repo(path)?, home))
 }
 
 /// The nearest folder above `path` holding a Git marker, whatever it is: a
 /// scan uses it to name what `owning_repo` declined.
 pub(crate) fn nearest_repo(path: &Path) -> Result<Option<PathBuf>> {
-    let mut current = path.to_path_buf();
-    while current.parent().is_some() {
-        current.pop();
+    let Some(parent) = path.parent() else {
+        return Ok(None);
+    };
+    nearest_repo_including(parent)
+}
+
+fn nearest_repo_including(start: &Path) -> Result<Option<PathBuf>> {
+    let mut current = start.to_path_buf();
+    loop {
         if has_git_marker(&current)? {
             return Ok(Some(current));
         }
+        if !current.pop() {
+            return Ok(None);
+        }
     }
-    Ok(None)
 }
 
 pub(crate) fn has_git_marker(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path.join(".git")) {
+        Ok(_) => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot inspect Git marker under {}", path.display()));
+        }
+    }
     match std::fs::read_dir(path) {
         Ok(entries) => {
             for entry in entries {
