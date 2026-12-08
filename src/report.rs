@@ -228,6 +228,9 @@ pub(crate) enum TargetAuthority {
     /// A direct child of the Homebrew cache, offered instead of the whole
     /// cache when a Git clone Homebrew keeps sits beside it.
     BrewCacheEntry,
+    /// A superseded extension directory listed as `true` in VS Code or Cursor's
+    /// `.obsolete` manifest under `~/.vscode/extensions` or `~/.cursor/extensions`.
+    ObsoleteExtension,
 }
 
 #[derive(

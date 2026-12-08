@@ -9,7 +9,7 @@
 
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use rustix::fs::{FlockOperation, Mode, OFlags, flock, mkdirat, open, openat, renameat};
+use rustix::fs::{Mode, OFlags, mkdirat, open, openat, renameat};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::ops;
 use crate::ops::project::unix_secs;
 use crate::report;
-use crate::safety::Ctx;
+use crate::safety::{Ctx, FlockGuard};
 use crate::volume;
 
 const DAY_SECS: u64 = 86_400;
@@ -272,8 +272,7 @@ pub(crate) fn append_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
         .with_context(|| format!("cannot open snapshot lock {}", lock_path.display()))?,
     );
     verify_owned_regular_single_link(&lock_file, &lock_path)?;
-    flock(&lock_file, FlockOperation::LockExclusive)
-        .map_err(io::Error::from)
+    let _lock = FlockGuard::lock_exclusive(lock_file)
         .with_context(|| format!("cannot lock {}", lock_path.display()))?;
 
     let mut kept = read_snapshots_at(&dir, leaf, path)?;

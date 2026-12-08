@@ -363,7 +363,34 @@ mod tests {
             "the refusal must say where to review the plan"
         );
 
-        // A typed command has no filesystem target; its row is the command line.
+        // A finding with `path_exact == false` and an `exact_target` byte-exact
+        // rendering (as produced by `engine::to_finding_item`) CAN be reviewed
+        // because every non-UTF-8 byte is rendered explicitly as `\xNN`.
+        let mut state = AppState::sample_fixture();
+        let cache = state
+            .overview
+            .as_mut()
+            .unwrap()
+            .findings
+            .iter_mut()
+            .find(|finding| finding.category == "caches")
+            .unwrap();
+        cache.path_exact = false;
+        cache.exact_target = Some(devtrim::engine::byte_exact_bytes(b"/tmp/bad\xffname"));
+        state.open_confirm_category("caches");
+        assert!(
+            state.confirm.is_open(),
+            "a non-UTF-8 target with a byte-exact rendering must open for review"
+        );
+        if let ConfirmPhase::Reviewing { targets, .. } = &state.confirm {
+            assert!(
+                targets.iter().any(|t| t.detail == "\"/tmp/bad\\xffname\""),
+                "confirm row must show byte-exact \\xff escape: {targets:?}"
+            );
+        }
+
+        // A typed command renders with explicit argument boundaries and escapes
+        // right-to-left letters to `\u{...}` so no RTL reordering can occur.
         let mut state = AppState::sample_fixture();
         let cache = state
             .overview
@@ -386,16 +413,26 @@ mod tests {
         };
         state.open_confirm_category("caches");
         assert!(
-            !state.confirm.is_open(),
-            "a command row with right-to-left letters was offered for review"
+            state.confirm.is_open(),
+            "byte-exact command row with escaped RTL opens safely"
         );
+        if let ConfirmPhase::Reviewing { targets, .. } = &state.confirm {
+            assert!(
+                targets.iter().any(|t| {
+                    t.detail
+                        == "argv: [\"docker\", \"--host\", \"unix:///tmp/\\u{5d0}\\u{5d1}/\\u{5d2}.sock\"]"
+                }),
+                "command row must use explicit byte-exact argv boundaries: {targets:?}"
+            );
+        }
+        state.confirm = ConfirmPhase::Closed;
         state.open_confirm_free(&command_plan, "10GiB".into(), false);
         assert!(
-            !state.confirm.is_open(),
-            "a free plan with a right-to-left command row was offered for review"
+            state.confirm.is_open(),
+            "free plan with byte-exact command row opens safely"
         );
 
-        // The label is drawn too: a Docker builder's name lands there.
+        // Labels with right-to-left letters are also rendered byte-exact ASCII.
         let mut state = AppState::sample_fixture();
         state
             .overview
@@ -408,9 +445,17 @@ mod tests {
             .label = "builder \u{627}\u{628}".into();
         state.open_confirm_category("caches");
         assert!(
-            !state.confirm.is_open(),
-            "a label with right-to-left letters was offered for review"
+            state.confirm.is_open(),
+            "byte-exact label with escaped RTL opens safely"
         );
+        if let ConfirmPhase::Reviewing { targets, .. } = &state.confirm {
+            assert!(
+                targets
+                    .iter()
+                    .any(|t| t.label == "builder \\u{627}\\u{628}"),
+                "label must escape RTL to \\u{{...}}: {targets:?}"
+            );
+        }
     }
 
     #[test]

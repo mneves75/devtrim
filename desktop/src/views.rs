@@ -301,10 +301,27 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
                 .truncate(),
         )
         .child(
-            Switch::new(state.shred_preview)
-                .label("Shred preview")
-                .on_toggle(|s: &mut AppState| s.toggle_shred_preview())
-                .build(kit),
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text("Shred preview")
+                        .font(kit.ty.text_small)
+                        .color(if state.shred_preview {
+                            kit.c.text_strong
+                        } else {
+                            kit.c.text_base
+                        })
+                        .single_line(),
+                )
+                .child(
+                    Switch::new(state.shred_preview)
+                        .standard()
+                        .label("Shred preview")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| s.toggle_shred_preview())
+                        .build(kit),
+                ),
         )
         .child(
             Button::new(theme_label)
@@ -1460,15 +1477,16 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(
-                                    text(item.label.clone())
+                                    rune::text(devtrim::engine::display_block(&item.label))
                                         .font(kit.ty.ui_medium)
                                         .color(kit.c.text_strong)
                                         .truncate(),
                                 )
                                 .child(
-                                    // The whole path: the digest binds it, so the
-                                    // person approving has to be able to read it.
-                                    text(item.detail.clone())
+                                    // Byte-exact printable-ASCII target (quoted path or explicit argv array):
+                                    // rendered via display_block so backslashes in `\u{...}`/`\xNN` stay exact
+                                    // without doubling, while still passing the root escape audit.
+                                    rune::text(devtrim::engine::display_block(&item.detail))
                                         .key(format!("confirm-target-path-{idx}"))
                                         .font(small_mono(kit))
                                         .color(kit.c.text_muted)

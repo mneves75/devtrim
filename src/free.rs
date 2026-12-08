@@ -8,7 +8,6 @@
 
 use anyhow::Result;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 
 use crate::ops::{self, ApplyOutcome};
 use crate::report::{self, Finding};
@@ -96,33 +95,5 @@ pub(crate) fn select_least_regret(
 /// preserving every category's independent reassertions, liveness probes,
 /// journal writes, and `VerifiedTarget` sink.
 pub(crate) fn apply(plan: &FreePlan, ctx: &Ctx) -> Result<ApplyOutcome> {
-    let mut grouped: BTreeMap<&'static str, Vec<Finding>> = BTreeMap::new();
-    for (category, finding) in &plan.items {
-        if finding.action.is_actionable() {
-            grouped.entry(*category).or_default().push(finding.clone());
-        }
-    }
-    let mut outcome = ApplyOutcome::new("free");
-    for operation in ops::all() {
-        let name = operation.name();
-        let Some(batch) = grouped.remove(name) else {
-            continue;
-        };
-        if batch.is_empty() {
-            continue;
-        }
-        match operation.apply(&batch, ctx) {
-            Ok(part) => outcome.merge(part),
-            Err(error) => outcome.fail(error.context(name)),
-        }
-    }
-    for (unknown_category, batch) in grouped {
-        if !batch.is_empty() {
-            outcome.fail(anyhow::anyhow!(
-                "refusing {} finding(s) for unknown category `{unknown_category}`",
-                batch.len()
-            ));
-        }
-    }
-    Ok(outcome)
+    ops::apply_routed("free", &plan.items, ctx)
 }

@@ -2754,3 +2754,117 @@ fn eval_preview_drops_targets_inside_a_protected_system_folder() {
     );
     assert!(preview.status.success(), "{document}");
 }
+
+#[test]
+fn eval_unified_clean_previews_and_routes_through_owning_categories() {
+    let sandbox = Sandbox::in_target("eval-unified-clean");
+    let home = sandbox.path().canonicalize().unwrap();
+    let dev = home.join("dev");
+    let project = dev.join("old-app");
+    stale_next_project(&sandbox, &project);
+    let pip_cache = home.join("Library/Caches/pip");
+    std::fs::create_dir_all(&pip_cache).unwrap();
+    std::fs::write(pip_cache.join("wheel.whl"), vec![b'w'; 8192]).unwrap();
+    let mise_cache = home.join("Library/Caches/mise");
+    std::fs::create_dir_all(&mise_cache).unwrap();
+    std::fs::write(mise_cache.join("index.json"), vec![b'm'; 4096]).unwrap();
+    // Poetry virtualenvs stay protected; only cache/artifacts are offered.
+    let poetry_cache = home.join("Library/Caches/pypoetry/cache");
+    let poetry_venv = home.join("Library/Caches/pypoetry/virtualenvs/app-venv");
+    std::fs::create_dir_all(&poetry_cache).unwrap();
+    std::fs::create_dir_all(&poetry_venv).unwrap();
+    std::fs::write(poetry_cache.join("meta.json"), vec![b'p'; 4096]).unwrap();
+    std::fs::write(poetry_venv.join("pyvenv.cfg"), b"home = /usr/bin\n").unwrap();
+
+    // Bare `devtrim clean` and `devtrim clean all` produce identical preview plans.
+    let bare = run(
+        &sandbox,
+        &["clean", "--root", dev.to_str().unwrap(), "--json"],
+    );
+    let explicit = run(
+        &sandbox,
+        &["clean", "all", "--root", dev.to_str().unwrap(), "--json"],
+    );
+    assert!(
+        bare.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bare.stderr)
+    );
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    let bare_doc = json(&bare);
+    let explicit_doc = json(&explicit);
+    assert_eq!(bare_doc["operation"], "clean");
+    assert_eq!(bare_doc, explicit_doc);
+
+    let targets = actionable_targets(&bare_doc);
+    assert!(
+        targets.contains(&pip_cache),
+        "pip cache missing: {bare_doc}"
+    );
+    assert!(
+        targets.contains(&mise_cache),
+        "mise cache missing: {bare_doc}"
+    );
+    assert!(
+        targets.contains(&poetry_cache),
+        "poetry cache missing: {bare_doc}"
+    );
+    assert!(
+        !targets.iter().any(|p| p.starts_with(&poetry_venv)),
+        "poetry virtualenvs must remain protected: {bare_doc}"
+    );
+    assert!(
+        targets.contains(&project.join(".next")),
+        "stale artifact missing: {bare_doc}"
+    );
+
+    // Drifted --expect-digest refuses without touching anything.
+    let drifted = run(
+        &sandbox,
+        &[
+            "clean",
+            "--root",
+            dev.to_str().unwrap(),
+            "--apply",
+            "--shred",
+            "--yolo",
+            "--expect-digest",
+            &"0".repeat(64),
+            "--json",
+        ],
+    );
+    assert!(!drifted.status.success());
+    assert!(pip_cache.exists());
+    assert!(project.join(".next").exists());
+
+    // Applying routes each finding through its owning category and leaves virtualenvs intact.
+    let applied = run(
+        &sandbox,
+        &[
+            "clean",
+            "--root",
+            dev.to_str().unwrap(),
+            "--apply",
+            "--shred",
+            "--yolo",
+            "--json",
+        ],
+    );
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stdout)
+    );
+    assert!(!pip_cache.exists());
+    assert!(!mise_cache.exists());
+    assert!(!poetry_cache.exists());
+    assert!(!project.join(".next").exists());
+    assert!(
+        poetry_venv.join("pyvenv.cfg").exists(),
+        "protected Poetry virtualenvs must never be removed"
+    );
+}
