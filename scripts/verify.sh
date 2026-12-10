@@ -23,7 +23,10 @@ compiler_bin=$(dirname "$compiler")
 unset RUSTC RUSTDOC
 export PATH="$compiler_bin:$PATH"
 export CARGO_NET_OFFLINE=true
-run agent-docs cmp -s AGENTS.md CLAUDE.md
+check_agent_docs() {
+  printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md
+}
+run agent-docs check_agent_docs
 run pageload-control-validation python3 -B scripts/tests/pageload-controls-validation.py
 run verify-live-controls python3 -B scripts/tests/verify-live-controls.py
 run csp python3 -B scripts/site/csp.py --check index.html MANUAL.html

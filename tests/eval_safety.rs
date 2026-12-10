@@ -1686,7 +1686,7 @@ fn eval_local_hooks_installer_keeps_hooks_outside_working_tree() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let installer = manifest_dir.join("scripts/install-hooks.sh");
     assert!(installer.is_file(), "scripts/install-hooks.sh must exist");
-    for relative_path in ["AGENTS.md", "CLAUDE.md", ".githooks/pre-push"] {
+    for relative_path in ["AGENTS.md", ".githooks/pre-push"] {
         let text = std::fs::read_to_string(manifest_dir.join(relative_path)).unwrap();
         assert!(
             !text.contains("core.hooksPath .githooks"),
@@ -1697,6 +1697,11 @@ fn eval_local_hooks_installer_keeps_hooks_outside_working_tree() {
             "{relative_path} must instruct running scripts/install-hooks.sh"
         );
     }
+    assert_eq!(
+        std::fs::read_to_string(manifest_dir.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n",
+        "CLAUDE.md must import @AGENTS.md"
+    );
 
     let sandbox = Sandbox::in_target("eval-hooks-installer");
     let repo = sandbox.path().join("repo");

@@ -195,7 +195,7 @@ require_fixed "$release_workflow" 'npm run format:check'
 require_fixed "$release_workflow" 'npm run build'
 require_fixed "$release_workflow" 'for target in validate_path clean_path docker_size probe_parsers config_parse'
 require_fixed "$release_workflow" 'cargo fuzz run "$target" -- -max_total_time=60'
-require_fixed "$release_workflow" 'cmp -s AGENTS.md CLAUDE.md'
+require_fixed "$release_workflow" "printf '%s\\n' '@AGENTS.md' | cmp -s - CLAUDE.md"
 require_fixed "$release_workflow" '--signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"'
 require_fixed "$release_workflow" 'ERROR: release gates changed the checkout'
 require_fixed "$release_workflow" 'ERROR: fuzz gates changed the checkout'
@@ -1197,13 +1197,14 @@ install_hooks_script="$repo_root/scripts/install-hooks.sh"
 require_fixed "$install_hooks_script" 'git config --local --replace-all core.hooksPath "$hooks"'
 for doc_or_hook in \
   "$repo_root/AGENTS.md" \
-  "$repo_root/CLAUDE.md" \
   "$repo_root/.githooks/pre-push"; do
   require_fixed "$doc_or_hook" "scripts/install-hooks.sh"
   if grep -Fq "core.hooksPath .githooks" "$doc_or_hook"; then
     fail "$doc_or_hook must not instruct pointing core.hooksPath at .githooks"
   fi
 done
+printf '%s\n' '@AGENTS.md' | cmp -s - "$repo_root/CLAUDE.md" ||
+  fail "$repo_root/CLAUDE.md must equal @AGENTS.md"
 
 hooks_fixture=$(mktemp -d "${TMPDIR:-/tmp}/devtrim-hooks-policy.XXXXXX")
 (

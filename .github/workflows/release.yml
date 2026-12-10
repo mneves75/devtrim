@@ -221,8 +221,8 @@ jobs:
           done
           scripts/tests/shellcheck-tracked.sh
           actionlint
-          cmp -s AGENTS.md CLAUDE.md || {
-            echo "ERROR: AGENTS.md and CLAUDE.md differ"
+          printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md || {
+            echo "ERROR: CLAUDE.md must be @AGENTS.md"
             exit 1
           }
 

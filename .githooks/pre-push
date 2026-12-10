@@ -10,8 +10,8 @@ zero=0000000000000000000000000000000000000000
 # Chained with &&: `set -e` does not apply inside a function called where its status is
 # tested (`checks || status=$?`), so each failure must end the chain itself.
 checks() {
-  if ! cmp -s AGENTS.md CLAUDE.md; then
-    echo "pre-push: AGENTS.md and CLAUDE.md differ" >&2
+  if ! printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md; then
+    echo "pre-push: CLAUDE.md must be @AGENTS.md" >&2
     return 1
   fi
   rustup run 1.100.0 cargo fmt --all -- --check &&
