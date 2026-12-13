@@ -13,7 +13,6 @@ const size=value=>{if(value===null||value===undefined)return"Unavailable";let un
 const kinds={d:"directory",f:"file",l:"symlink",s:"special"};
 const parents=new Map();
 const hydrate=(raw,parent,parentPath)=>{
-if(raw.name!==undefined){parents.set(raw,parent);for(const child of raw.children)hydrate(child,raw,raw.path);return raw}
 const path=parent?(parentPath==="/"?"/"+raw.n:parentPath+"/"+raw.n):snapshot.root;
 const node={name:raw.n,path,kind:kinds[raw.k]||"special",bytes:raw.b||0,partial:!!raw.p,summarized_bytes:raw.sb||0,summarized_entries:raw.se||0,children:[]};
 parents.set(node,parent);
@@ -23,6 +22,7 @@ return node;
 const root=hydrate(snapshot.inventory,null,"");
 let current=root;
 let limit=100;
+let results=[];
 let searchFrame=0;
 let searchSeq=0;
 const findingByPath=new Map();
@@ -61,6 +61,7 @@ const mapEl=byId("map");
 const searchEl=byId("search");
 const sortEl=byId("sort");
 const foldersEl=byId("folders");
+if(snapshot.coverage.retained_nodes<5)foldersEl.parentElement.classList.add("compact");
 const crumbsEl=byId("breadcrumbs");
 const backEl=byId("back");
 const moreEl=byId("more");
@@ -74,21 +75,9 @@ text("coverage-label",snapshot.coverage.partial?"Partial lower bound · some ent
 text("available",size(snapshot.volume.available_bytes));
 text("capacity",snapshot.volume.capacity_bytes===null?"Volume metrics unavailable; see diagnostics":`of ${size(snapshot.volume.capacity_bytes)} volume capacity`);
 text("candidates",snapshot.recommendations.categories.length.toLocaleString());
-text("bounds",`Overview: up to ${snapshot.coverage.max_depth} levels and ${snapshot.coverage.max_nodes.toLocaleString()} entries. ${snapshot.coverage.summarized_entries.toLocaleString()} entries have summarized detail; their measured bytes remain included. Symlinks are not followed; foreign filesystems are not traversed.`);
-if(snapshot.errors.length){
-const banner=byId("banner");
-banner.hidden=false;
-const notices=[snapshot.coverage.partial?"Map is a partial lower bound.":"Map measurement is complete."];
-if(snapshot.volume.error)notices.push("Volume data unavailable.");
-if(snapshot.recommendations.errors.length){
-const failures=new Set(snapshot.recommendations.errors.map(error=>error.split(":",1)[0]));
-notices.push(`${failures.size} cleanup ${failures.size===1?"category unavailable":"categories unavailable"}.`);
-}
-const details=make("button","Show diagnostics");
-details.type="button";
-details.addEventListener("click",()=>{const disclosure=byId("diagnostics-disclosure");disclosure.open=true;disclosure.querySelector("summary").focus()});
-banner.replaceChildren(make("span",notices.join(" ")),details);
-}
+const showDiagnostics=byId("show-diagnostics");
+showDiagnostics.disabled=false;
+showDiagnostics.addEventListener("click",()=>{const disclosure=byId("diagnostics-disclosure");disclosure.open=true;disclosure.querySelector("summary").focus()});
 const diagnostics=[...snapshot.coverage.errors,...(snapshot.volume.error?[snapshot.volume.error]:[]),...snapshot.recommendations.errors,snapshot.recommendations.roots_note,...snapshot.recommendations.diagnostics];
 if(snapshot.errors.length)diagnostics.unshift("Resolve the access or tool errors below, then rerun devtrim dashboard with the same path. Category preview commands also retry their own probes.");
 if(snapshot.coverage.issue_count>snapshot.coverage.errors.length)diagnostics.push(`${snapshot.coverage.issue_count-snapshot.coverage.errors.length} additional inventory issues; individual diagnostics are limited to 256.`);
@@ -165,6 +154,7 @@ svg.append(svgFrag);
 mapEl.replaceChildren(svg);
 };
 const renderList=async()=>{
+moreEl.disabled=true;
 const seq=++searchSeq;
 const query=searchEl.value.trim().toLocaleLowerCase();
 let entries;
@@ -188,9 +178,17 @@ deadline=performance.now()+40;
 }
 }else{entries=current.children.slice()}
 entries.sort(sortEl.value==="name"?(left,right)=>collator.compare(left.name,right.name)||collator.compare(left.path,right.path):(left,right)=>right.bytes-left.bytes||collator.compare(left.path,right.path));
-text("list-count",`${entries.length.toLocaleString()} ${query?"matching retained entries in this subtree":"retained entries in this folder"}${current.summarized_entries?" · additional measured detail summarized":""}`);
+text("list-count",`${entries.length.toLocaleString()} ${query?"matching ":""}retained ${entries.length===1?"entry":"entries"} in this ${query?"subtree":"folder"}${current.summarized_entries?" · additional measured detail summarized":""}`);
+results=entries;
+moreEl.disabled=false;
+foldersEl.replaceChildren();
+foldersEl.scrollTop=0;
+if(!entries.length)foldersEl.append(make("li",query?"No matching retained entries. Search covers the overview, not summarized descendants.":current.summarized_entries?"Deeper detail is summarized. Generate a new dashboard rooted here for a closer view.":"This folder has no retained children.","empty"));
+appendRows(0);
+};
+const appendRows=start=>{
 const listFrag=document.createDocumentFragment();
-for(const node of entries.slice(0,limit)){
+for(const node of results.slice(start,limit)){
 const item=make("li");
 const button=make("button",undefined,"folder-row");
 button.type="button";
@@ -201,9 +199,10 @@ rowNodes.set(button,node);
 item.append(button);
 listFrag.append(item);
 }
-if(!entries.length)listFrag.append(make("li",query?"No matching retained entries. Search covers the overview, not summarized descendants.":current.summarized_entries?"Deeper detail is summarized. Generate a new dashboard rooted here for a closer view.":"This folder has no retained children.","empty"));
-foldersEl.replaceChildren(listFrag);
-moreEl.hidden=entries.length<=limit;
+const first=listFrag.firstElementChild;
+foldersEl.append(listFrag);
+moreEl.hidden=results.length<=limit;
+if(start)first?.firstElementChild.focus();
 };
 const render=()=>{
 const crumbs=[];
@@ -229,9 +228,9 @@ info(current);
 };
 foldersEl.addEventListener("click",event=>{const button=event.target.closest("button.folder-row");const node=button&&rowNodes.get(button);if(node)navigate(node)});
 backEl.addEventListener("click",()=>{const parent=parents.get(current);if(parent)navigate(parent)});
-searchEl.addEventListener("input",()=>{++searchSeq;limit=100;cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(renderList)});
+searchEl.addEventListener("input",()=>{++searchSeq;moreEl.disabled=true;limit=100;cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(renderList)});
 sortEl.addEventListener("change",renderList);
-moreEl.addEventListener("click",()=>{limit+=100;renderList()});
+moreEl.addEventListener("click",()=>{const start=limit;limit+=100;appendRows(start)});
 const recommendations=byId("recommendations");
 const recFrag=document.createDocumentFragment();
 for(const category of snapshot.recommendations.categories){
@@ -258,7 +257,7 @@ field.setAttribute("aria-label",`${category.category} preview command`);
 const button=make("button","Copy preview command");
 button.type="button";
 button.addEventListener("click",async()=>{
-try{await navigator.clipboard.writeText(category.preview_command);text("copy-status",`Copied ${category.preview_command}. Run it in your terminal for a fresh preview.`)}
+try{await navigator.clipboard.writeText(category.preview_command);text("copy-status",`Copied the ${category.category} preview command. Run it in your terminal.`)}
 catch{field.focus();field.select();text("copy-status","Clipboard unavailable. The preview command is selected; copy it from the field.")}
 });
 section.append(field,button);

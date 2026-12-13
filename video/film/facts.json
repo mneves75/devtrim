@@ -1415,8 +1415,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html"
  },
  {
-  "id": "f94e7b7ee",
-  "text": "v0.22.0 Filter sections Theme: Dark",
+  "id": "f094d9314",
+  "text": "v0.23.0 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1437,6 +1437,11 @@
  {
   "id": "f0eb95fb6",
   "text": "Quick start",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-list"
+ },
+ {
+  "id": "f7d693692",
+  "text": "Local data and removal",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-list"
  },
  {
@@ -1690,11 +1695,6 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "f7d693692",
-  "text": "Local data and removal",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
- },
- {
   "id": "f9c673e71",
   "text": "devtrim has no account, backend or telemetry store. HTML reports contain local paths, sizes and diagnostics. Keep the printed output path: an explicit --output, or devtrim-dashboard-<random>.html in the OS temporary directory. devtrim does not expire reports; the OS controls temporary-directory cleanup. JSON exports, terminal logs, screenshots and shared copies remain where you put them.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
@@ -1935,8 +1935,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
-  "id": "f2e01e49b",
-  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest. It only moves items to the Trash: a plan at danger >= 9, or one holding permanent deletion or a typed command (a Docker prune, a simulator delete), is always refused, and the refusal names the command to run yourself. Run devtrim skill to print the embedded SKILL.md.",
+  "id": "f7fe662a6",
+  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest. It only moves items to the Trash: a plan at danger >= 9, or one holding permanent deletion or a typed command (a Docker prune, a simulator delete), is always refused, and the refusal names the command to run yourself. For clients that read structuredContent, devtrim mcp --structured-only omits duplicate text on successful calls. Errors keep their text. A list_findings category filter limits both the scan and its errors to that category. Run devtrim skill to print the embedded SKILL.md.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
@@ -2867,6 +2867,11 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
+ },
+ {
+  "id": "fd2cc8e90",
+  "text": "devtrim v0.23.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {

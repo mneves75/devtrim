@@ -2,7 +2,9 @@
 // Measure cold page loads of the shipped HTML pages in headless Chrome over the
 // DevTools protocol, with no dependency beyond Node's built-in WebSocket.
 //
-// usage: node scripts/perf/pageload.mjs <chrome> <base-url> <runs> <budget-ms> <page>...
+// usage: node scripts/perf/pageload.mjs <chrome> <base-url> <runs> <budget-ms> [--slow-flows] <page>...
+// --slow-flows exercises the shipped site on 400 ms RTT, 500/250 kbit/s.
+// It fails on any observed layout shift, including shifts after input.
 //
 // Every sample opens a fresh tab with the HTTP cache disabled, so it is a cold
 // load of the page and every subresource it requests; one unmeasured load per
@@ -18,19 +20,19 @@
 // subresource loaded, every image decoded, no Content-Security-Policy
 // violation fired, and both timings are finite and positive. The run exits 1
 // when any page's median or p95 of either timing reaches the budget, and 2 on
-// a broken sample or measurement error. These are local numbers — loopback
-// server, no network or CPU throttling — not what a visitor on a real network
-// sees.
+// a broken sample or measurement error. Default runs are unthrottled.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const [chrome, base, runsText, budgetText, ...pages] = process.argv.slice(2);
+const slowFlows = pages[0] === "--slow-flows";
+if (slowFlows) pages.shift();
 const runs = Number(runsText);
 const budget = Number(budgetText);
 if (!chrome || !base || !Number.isInteger(runs) || runs < 1 || !(budget > 0) || pages.length === 0) {
-  console.error("usage: pageload.mjs <chrome> <base-url> <runs> <budget-ms> <page>...");
+  console.error("usage: pageload.mjs <chrome> <base-url> <runs> <budget-ms> [--slow-flows] <page>...");
   process.exit(2);
 }
 const VIEWPORTS = [
@@ -131,6 +133,18 @@ function connect(url) {
 // Runs before any page script; CDP-injected scripts are not subject to the
 // page's CSP, so they can observe the violations it reports.
 const OBSERVE = `
+  window.__shifts = [];
+  if (${slowFlows} && !PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
+    window.__shifts.push({error: "LayoutShift API unavailable"});
+  }
+  if (${slowFlows}) new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      window.__shifts.push({
+        ms: entry.startTime, value: entry.value, recentInput: entry.hadRecentInput,
+        sources: entry.sources.map(({ node }) => node?.id || node?.className || node?.nodeName),
+      });
+    }
+  }).observe({ type: "layout-shift", buffered: true });
   window.__lcp = 0;
   window.__lcpElementId = null;
   window.__csp = [];
@@ -188,12 +202,87 @@ const READ = `(async () => {
   });
 })()`;
 
+async function exerciseSite() {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 300));
+  const filter = document.querySelector("#filter");
+  const list = document.querySelector("#folders");
+  if (list) {
+    // Use a synthetic devtrim dashboard with at least 201 direct children.
+    const more = document.querySelector("#more");
+    const search = document.querySelector("#search");
+    const first = list.firstElementChild;
+    if (list.childElementCount !== 100 || more.hidden) throw new Error("Expected a paginated dashboard");
+    more.focus();
+    more.click();
+    await settle();
+    if (list.firstElementChild !== first || list.childElementCount !== 200 ||
+        !list.children[100].contains(document.activeElement)) throw new Error("Pagination lost rows or focus");
+    for (const query of ["<>[no-matches]⚡", ""]) {
+      search.focus();
+      search.value = query;
+      search.dispatchEvent(new Event("input"));
+      await settle();
+      if (list.querySelectorAll(".folder-row").length !== (query ? 0 : 100)) {
+        throw new Error("Dashboard search did not reset its results");
+      }
+    }
+  } else if (filter) {
+    const links = [...document.querySelectorAll("#toc-list a")];
+    const sections = [...document.querySelectorAll("main > section")];
+    if (!sections.length || sections.some(s => !links.some(a => a.hash === "#" + s.id))) {
+      throw new Error("Missing contents link");
+    }
+    document.querySelector("#theme-toggle").click();
+    await settle();
+    for (const query of ["docker", "no-such-section-xyz", ""]) {
+      filter.value = query;
+      filter.dispatchEvent(new Event("input"));
+      await settle();
+      const visible = sections.filter(s => !s.hidden).length;
+      const matches = sections.filter(s => s.textContent.toLowerCase().includes(query));
+      if (visible !== matches.length || matches.some(s => s.hidden)) throw new Error("Filtering failed: " + query);
+    }
+    const summary = document.querySelector("#toc-contents summary");
+    if (summary.offsetHeight) {
+      summary.click();
+      await settle();
+      if (!links[0].offsetHeight) throw new Error("Contents did not open");
+      summary.click();
+    }
+  } else {
+    const tabs = document.querySelectorAll("[role=tab]");
+    if (tabs.length < 2) throw new Error("No walkthrough tabs");
+    for (const tab of tabs) {
+      tab.click();
+      await settle();
+      if (tab.getAttribute("aria-selected") !== "true") throw new Error("Tab did not activate");
+    }
+    const videos = document.querySelectorAll("video");
+    if (videos.length !== 2 || [...videos].some(v => v.poster)) throw new Error("Expected two deferred posters");
+    for (const video of videos) {
+      video.scrollIntoView({behavior: "instant", block: "center"});
+      // A separate Image() would fetch the poster itself and hide a broken video.
+      const loaded = () => video.poster && performance.getEntriesByName(video.poster, "resource")
+        .some(entry => entry.responseStatus === 200 && entry.encodedBodySize > 0);
+      for (let attempt = 0; attempt < 12 && !loaded(); attempt++) await settle();
+      if (!loaded()) throw new Error("Missing poster request for " + video.src);
+    }
+  }
+  await settle();
+  return { shifts: window.__shifts, csp: window.__csp };
+}
+
 async function sample(cdp, url, viewport) {
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   try {
     await cdp.send("Network.enable", {}, sessionId);
     await cdp.send("Network.setCacheDisabled", { cacheDisabled: true }, sessionId);
+    if (slowFlows) {
+      await cdp.send("Network.emulateNetworkConditions", {
+        offline: false, latency: 400, downloadThroughput: 500000 / 8, uploadThroughput: 250000 / 8,
+      }, sessionId);
+    }
     await cdp.send("Emulation.setDeviceMetricsOverride", viewport, sessionId);
     await cdp.send("Page.enable", {}, sessionId);
     await cdp.send("Page.bringToFront", {}, sessionId);
@@ -206,7 +295,15 @@ async function sample(cdp, url, viewport) {
       { expression: READ, returnByValue: true, awaitPromise: true },
       sessionId,
     );
-    return JSON.parse(result.value);
+    const sample = JSON.parse(result.value);
+    if (slowFlows) {
+      const flow = await cdp.send("Runtime.evaluate", {
+        expression: `(${exerciseSite})()`, returnByValue: true, awaitPromise: true,
+      }, sessionId);
+      if (flow.exceptionDetails) throw new Error(flow.result.description);
+      Object.assign(sample, flow.result.value);
+    }
+    return sample;
   } finally {
     await cdp.send("Target.closeTarget", { targetId });
   }
@@ -218,6 +315,7 @@ function broken(s) {
   if (s.failed.length) reasons.push(`failed requests ${s.failed.join(", ")}`);
   if (s.undecoded.length) reasons.push(`undecoded images ${s.undecoded.join(", ")}`);
   if (s.csp.length) reasons.push(`CSP violations ${s.csp.join("; ")}`);
+  if (s.shifts?.length) reasons.push(`layout shifts ${JSON.stringify(s.shifts)}`);
   if (!(Number.isFinite(s.load) && s.load > 0)) reasons.push(`load ${s.load}`);
   if (!(Number.isFinite(s.lcp) && s.lcp > 0)) reasons.push(`no LCP observed (${s.lcp})`);
   if (s.visibility !== "visible") reasons.push(`document visibility ${s.visibility}`);
@@ -271,6 +369,7 @@ try {
           load: round(s.load),
           lcp: round(s.lcp),
           lcp_element_id: s.lcp_element_id,
+          shifts: s.shifts,
         })),
       });
     }

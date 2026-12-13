@@ -307,6 +307,9 @@ fn offline_snapshot_maps_real_bytes_without_mutating_the_inventory() {
     assert!(raw_data["inventory"].get("se").is_none());
     assert_eq!(embedded(&document)["inventory"], metadata["inventory"]);
     assert!(document.contains("Content-Security-Policy"));
+    let markup = document.split_once("<script").unwrap().0;
+    assert!(markup.contains("Overview: up to 6 levels and 10000 entries."));
+    assert!(markup.contains("role=\"status\" hidden"));
     before
         .diff(&Tree::snapshot(&mapped), &Allowed::default())
         .unwrap();
@@ -606,10 +609,11 @@ fn partial_inventory_keeps_readable_bytes_and_does_not_follow_symlinks() {
     assert!(children.iter().any(|entry| entry["name"] == "linked"
         && entry["kind"] == "symlink"
         && entry["bytes"] == link));
-    assert_eq!(
-        embedded(&std::fs::read_to_string(output).unwrap())["coverage"]["partial"],
-        true
-    );
+    let document = std::fs::read_to_string(output).unwrap();
+    assert_eq!(embedded(&document)["coverage"]["partial"], true);
+    let markup = document.split_once("<script").unwrap().0;
+    assert!(markup.contains("Map is a partial lower bound."));
+    assert!(markup.contains("Show diagnostics</button>"));
     before
         .diff(&Tree::snapshot(&mapped), &Allowed::default())
         .unwrap();
