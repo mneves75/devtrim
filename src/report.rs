@@ -722,33 +722,45 @@ pub(crate) fn item_results(
     findings: &[Finding],
     records: &[crate::journal::JournalRecord],
 ) -> Vec<ItemResult> {
+    #[derive(Eq, Hash, PartialEq)]
+    enum Key<'a> {
+        Target(&'a Path),
+        Command(&'a str, &'a [String]),
+    }
+
+    // A repeated attempt can add a failure, but never erase the first one.
+    let mut outcomes = std::collections::HashMap::with_capacity(records.len());
+    for record in records {
+        let key = match (record.argv.as_deref(), record.exact_target.as_deref()) {
+            (Some([program, args @ ..]), _) => Key::Command(program, args),
+            (None, Some(path)) => Key::Target(path),
+            _ => continue,
+        };
+        let error = outcomes.entry(key).or_insert(None);
+        if error.is_none() {
+            *error = record.error.as_ref();
+        }
+    }
+
     findings
         .iter()
         .enumerate()
         .filter(|(_, finding)| finding.action.is_actionable())
         .map(|(index, finding)| {
-            let target = finding.target();
-            let argv = finding.command_authority().map(|authority| {
-                let (program, args) = authority.parts();
-                std::iter::once(program.to_owned())
-                    .chain(args)
-                    .collect::<Vec<_>>()
-            });
-            let journaled = |record: &&crate::journal::JournalRecord| match finding.action {
-                Action::Command { .. } => argv.is_some() && record.argv == argv,
-                _ => {
-                    target.is_some()
-                        && record.exact_target.as_deref() == target
-                        && record.argv.is_none()
+            let command;
+            let key = match finding.action {
+                Action::Command { .. } => {
+                    command = finding.command_authority().map(CommandAuthority::parts);
+                    command
+                        .as_ref()
+                        .map(|(program, args)| Key::Command(program, args))
                 }
+                _ => finding.target().map(Key::Target),
             };
-            let mut matched = records.iter().filter(journaled).peekable();
-            let (status, error) = if matched.peek().is_none() {
-                ("not_attempted", None)
-            } else if let Some(failed) = matched.find(|record| record.error.is_some()) {
-                ("error", failed.error.clone())
-            } else {
-                ("ok", None)
+            let (status, error) = match key.and_then(|key| outcomes.get(&key).copied()) {
+                None => ("not_attempted", None),
+                Some(None) => ("ok", None),
+                Some(Some(message)) => ("error", Some(message.clone())),
             };
             ItemResult {
                 finding: index,
@@ -1189,9 +1201,12 @@ pub fn print_apply_json(
 }
 
 fn write_response(response: &Response) -> std::io::Result<()> {
-    let mut output = serde_json::to_string_pretty(&response)
-        .unwrap_or_else(|_| r#"{"operation":"unknown","applied":false,"findings":[],"errors":["serialization failed"]}"#.into())
-        .into_bytes();
+    let output = serde_json::to_vec(response)
+        .unwrap_or_else(|_| br#"{"operation":"unknown","applied":false,"findings":[],"errors":["serialization failed"]}"#.to_vec());
+    write_json_line(output)
+}
+
+pub(crate) fn write_json_line(mut output: Vec<u8>) -> std::io::Result<()> {
     output.push(b'\n');
     write_stdout(&output)
 }

@@ -891,6 +891,33 @@ fn render_template(template: &str, replacements: &[(&str, &str)]) -> String {
     out
 }
 
+// Render before the inventory script arrives so notices never displace the explorer.
+fn banner_message(snapshot: &Snapshot) -> String {
+    if snapshot.errors.is_empty() {
+        return String::new();
+    }
+    let mut message = String::from(if snapshot.coverage.partial {
+        "Map is a partial lower bound."
+    } else {
+        "Map measurement is complete."
+    });
+    if snapshot.volume.error.is_some() {
+        message.push_str(" Volume data unavailable.");
+    }
+    let failures = snapshot
+        .recommendations
+        .errors
+        .iter()
+        .filter_map(|error| error.split(':').next())
+        .collect::<std::collections::BTreeSet<_>>();
+    match failures.len() {
+        0 => {}
+        1 => message.push_str(" 1 cleanup category unavailable."),
+        count => message.push_str(&format!(" {count} cleanup categories unavailable.")),
+    }
+    message
+}
+
 fn document(snapshot: &Snapshot) -> Result<String> {
     // Embedded HTML snapshots compact inventory nodes (omitting redundant child
     // paths and zero/false defaults) while `--json` stdout keeps the full shape.
@@ -911,10 +938,11 @@ fn document(snapshot: &Snapshot) -> Result<String> {
     let data = escape_script_json(&raw);
     let root_html = html_escape(&snapshot.root);
     let current_name_html = html_escape(&snapshot.inventory.name);
-    let (banner_attrs, banner_text) = if snapshot.errors.is_empty() {
-        (" hidden", "")
+    let banner_text = banner_message(snapshot);
+    let banner_attrs = if banner_text.is_empty() {
+        " hidden"
     } else {
-        ("", "<span>Snapshot has warnings.</span>")
+        ""
     };
     let recs_class = if snapshot.recommendations.categories.is_empty() {
         ""
@@ -934,7 +962,13 @@ fn document(snapshot: &Snapshot) -> Result<String> {
             ("__CSS__", CSS),
             ("__ROOT__", &root_html),
             ("__BANNER_ATTRS__", banner_attrs),
-            ("__BANNER_TEXT__", banner_text),
+            ("__BANNER_TEXT__", &html_escape(&banner_text)),
+            ("__DEPTH__", &snapshot.coverage.max_depth.to_string()),
+            ("__NODES__", &snapshot.coverage.max_nodes.to_string()),
+            (
+                "__SUMMARIZED__",
+                &snapshot.coverage.summarized_entries.to_string(),
+            ),
             ("__CURRENT_NAME__", &current_name_html),
             ("__RECS_CLASS__", recs_class),
             ("__DATA__", &data),

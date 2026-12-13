@@ -193,8 +193,7 @@ fn drift_session(
     args: &[&str],
     drift: impl FnOnce(),
 ) -> (std::process::ExitStatus, String) {
-    let mut session = Interactive::start(sandbox, args);
-    session.wait_for("Type the number to continue:");
+    let mut session = Interactive::at_confirmation(sandbox, args);
     drift();
     session.send("0");
     session.finish()
@@ -1406,7 +1405,7 @@ fn eval_simulators_apply_refuses_a_device_that_changed_after_preview() {
         assert_eq!(
             calls(&sandbox),
             vec![argv(&["xcrun", "--version"]), list.clone(), list],
-            "PV eval/simulators-recheck: a device that {name} must never reach `simctl delete`"
+            "PV eval/simulators-recheck: a device that {name} must never reach `simctl delete`: {document}"
         );
         pristine.assert_only(
             &Tree::snapshot(sandbox.path()),
@@ -1476,6 +1475,7 @@ fn eval_simulators_respect_configured_protect() {
 /// One `devtrim mcp --allow-apply` session answering a single tool call.
 fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
     use std::io::Write as _;
+    let _parent = sandbox.stable_parent();
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(["mcp", "--allow-apply"])
         .env_clear()
@@ -1671,6 +1671,20 @@ fn docker_vm_images(sandbox: &Sandbox) -> Vec<PathBuf> {
     images.to_vec()
 }
 
+fn docker_apply_with_external_settings(sandbox: &Sandbox) -> std::process::Output {
+    let _parent = sandbox.stable_parent();
+    std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+        .args(["clean", "docker", "--apply", "--yolo", "--json"])
+        .env_clear()
+        .env("HOME", sandbox.path())
+        .env("PATH", sandbox.bin())
+        .env("DOCKER_CONTEXT", "prod-ctx")
+        .env("BUILDX_CONFIG", "/nonexistent/hostile-buildx")
+        .env("BUILDX_BUILDER", "prod-builder")
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn eval_clean_docker_prunes_images_and_build_cache_never_volumes() {
     let sandbox = Sandbox::in_target("eval-docker");
@@ -1760,16 +1774,7 @@ fn eval_clean_docker_prunes_images_and_build_cache_never_volumes() {
     assert!(preview.status.success(), "{document}");
     let before = calls(&sandbox).len();
 
-    let apply = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
-        .args(["clean", "docker", "--apply", "--yolo", "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
-        .env("DOCKER_CONTEXT", "prod-ctx")
-        .env("BUILDX_CONFIG", "/nonexistent/hostile-buildx")
-        .env("BUILDX_BUILDER", "prod-builder")
-        .output()
-        .unwrap();
+    let apply = docker_apply_with_external_settings(&sandbox);
     let document = json(&apply);
     pristine.assert_only(
         &Tree::snapshot(sandbox.path()),
@@ -1876,16 +1881,7 @@ esac"#,
         "devtrim must never pass remote or alias builders to buildx du or prune"
     );
 
-    let apply = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
-        .args(["clean", "docker", "--apply", "--yolo", "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
-        .env("DOCKER_CONTEXT", "prod-ctx")
-        .env("BUILDX_CONFIG", "/nonexistent/hostile-buildx")
-        .env("BUILDX_BUILDER", "prod-builder")
-        .output()
-        .unwrap();
+    let apply = docker_apply_with_external_settings(&sandbox);
     let document = json(&apply);
     assert!(apply.status.success(), "{document}");
     assert_eq!(document["summary"]["items_touched"], 1, "{document}");
@@ -1918,6 +1914,7 @@ fn eval_docker_fifo_config_fails_closed_without_hanging_or_journaling() {
 esac"#,
     );
 
+    let parent = sandbox.stable_parent();
     let started = std::time::Instant::now();
     let apply = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(["clean", "docker", "--apply", "--yolo", "--json"])
@@ -1928,6 +1925,7 @@ esac"#,
         .output()
         .unwrap();
     let elapsed = started.elapsed();
+    drop(parent);
     let document = json(&apply);
     assert!(
         elapsed < std::time::Duration::from_secs(10),
@@ -2037,16 +2035,7 @@ esac"#,
         "-f",
     ]);
 
-    let apply = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
-        .args(["clean", "docker", "--apply", "--yolo", "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
-        .env("DOCKER_CONTEXT", "prod-ctx")
-        .env("BUILDX_CONFIG", "/nonexistent/hostile-buildx")
-        .env("BUILDX_BUILDER", "prod-builder")
-        .output()
-        .unwrap();
+    let apply = docker_apply_with_external_settings(&sandbox);
     assert!(
         !apply.status.success(),
         "a failed prune must make the run nonzero: {}",
@@ -2280,7 +2269,7 @@ fn eval_trash_empty_purges_exactly_the_previewed_direct_children() {
     assert_eq!(
         actionable_targets(&document),
         targets,
-        "PV eval/trash-empty-plan: the preview must offer exactly the direct Trash children but the Git-named one"
+        "PV eval/trash-empty-plan: the preview must offer exactly the direct Trash children but the Git-named one: {document}"
     );
     pristine.assert_only(
         &Tree::snapshot(sandbox.path()),

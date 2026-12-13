@@ -2,6 +2,23 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [0.23.0] - 2026-12-13
+
+### Performance
+
+- Index journal results once by the exact path or command arguments. Keep the preview order and first failure for each item. Drop nested scan roots in one pass after sorting.
+- Write compact, newline-terminated CLI JSON. MCP keeps text and structured results by default. Hosts that read `structuredContent` can opt into `devtrim mcp --structured-only` to omit duplicate success text. Errors still include text.
+- Scope MCP `list_findings` work and errors to the selected category. An unknown category now returns an error. Only serialize rows within the requested limit.
+- Defer Desktop Explorer until it opens. Coalesce navigation while busy and clear stale results when the path changes.
+- Load homepage posters near the viewport. Keep the manual controls in place during search and feedback. Render dashboard notices before the inventory loads and append rows in batches while preserving focus.
+
+### Build and verification
+
+- Refresh the CLI, fuzz, Desktop, video and audio dependencies. Keep Rust 1.88 support. Use line tables for development builds by default (`CARGO_PROFILE_DEV_DEBUG=2` restores full debugging information).
+- Run independent terminal and model checks on up to four workers. Reuse the incident index and keep the companion Git query out of a simulated hang.
+- Add Explorer and growth snapshot TLA+ models, generated regression cases, and a slow-network Chrome interaction check. See [measurements and limits](docs/performance.md).
+- Local checks used Rust 1.100.0 and 1.88.0, ast-grep 0.51.4, Python 3.15.3, actionlint 1.7.12, ShellCheck 0.12.0, Node 24.19.0 with npm 11.17.0 and Node 26.15.0 with npm 11.21.3. Hosted release gates remain pending.
+
 ## [0.22.0] - 2026-12-08
 
 ### Added

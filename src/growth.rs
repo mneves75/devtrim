@@ -488,10 +488,8 @@ pub(crate) fn build_report(ctx: &Ctx, since_days: u32, record: bool) -> GrowthRe
 pub(crate) fn run(ctx: &Ctx, since_days: u32, record: bool) -> Result<ExitCode> {
     let document = build_report(ctx, since_days, record);
     if ctx.json {
-        let mut output =
-            serde_json::to_vec_pretty(&document).context("cannot serialize growth report")?;
-        output.push(b'\n');
-        report::write_stdout(&output)?;
+        let output = serde_json::to_vec(&document).context("cannot serialize growth report")?;
+        report::write_json_line(output)?;
     } else {
         let free_label = if document.current.total_bytes > 0 {
             format!(

@@ -37,38 +37,18 @@ disk output on macOS. Start with `overview` or `disk`. Use `list_findings`, `exp
 to the Trash, in plans of danger <= 8: a plan holding permanent deletion or a typed command \
 (Docker prune, simulator delete) is refused, and the refusal names the command the user can run.";
 
-pub(crate) fn run(cli: &Cli, allow_apply: bool) -> Result<ExitCode> {
+pub(crate) fn run(cli: &Cli, allow_apply: bool, structured_only: bool) -> Result<ExitCode> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
-    serve_io(
-        || safety::Ctx::from_cli(cli),
-        allow_apply,
-        &mut reader,
-        &mut writer,
-    )?;
-    Ok(ExitCode::SUCCESS)
-}
-
-pub(crate) fn serve_io<F, R, W>(
-    mut load_ctx: F,
-    allow_apply: bool,
-    reader: &mut R,
-    writer: &mut W,
-) -> Result<()>
-where
-    F: FnMut() -> Result<safety::Ctx>,
-    R: BufRead,
-    W: Write,
-{
-    while let Some(raw) = read_message(reader)? {
+    while let Some(raw) = read_message(&mut reader)? {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
         let response = match serde_json::from_str::<Value>(trimmed) {
-            Ok(request) => handle_request(&mut load_ctx, allow_apply, &request),
+            Ok(request) => handle_request(cli, allow_apply, structured_only, &request),
             Err(error) => Some(jsonrpc_error(
                 Value::Null,
                 -32700,
@@ -81,7 +61,7 @@ where
             writer.flush().context("cannot flush MCP reply")?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Reads at most `limit` bytes up to and including `\n` without ever allocating
@@ -156,14 +136,12 @@ fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>> {
     }
 }
 
-pub(crate) fn handle_request<F>(
-    load_ctx: &mut F,
+fn handle_request(
+    cli: &Cli,
     allow_apply: bool,
+    structured_only: bool,
     request: &Value,
-) -> Option<Value>
-where
-    F: FnMut() -> Result<safety::Ctx>,
-{
+) -> Option<Value> {
     let id = request.get("id").cloned();
     if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Some(jsonrpc_error(
@@ -242,7 +220,7 @@ where
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let ctx = match load_ctx() {
+            let ctx = match safety::Ctx::from_cli(cli) {
                 Ok(ctx) => ctx,
                 Err(error) => {
                     return Some(jsonrpc_ok(
@@ -256,16 +234,15 @@ where
             };
             match call_tool(&ctx, allow_apply, name, &arguments) {
                 Ok(outcome) => {
-                    let text = serde_json::to_string_pretty(&outcome.payload)
-                        .unwrap_or_else(|_| outcome.payload.to_string());
-                    Some(jsonrpc_ok(
-                        reply_id,
-                        json!({
-                            "content": [{ "type": "text", "text": text }],
-                            "structuredContent": outcome.payload,
-                            "isError": outcome.is_error,
-                        }),
-                    ))
+                    let content = if structured_only && !outcome.is_error {
+                        json!([])
+                    } else {
+                        json!([{ "type": "text", "text": outcome.payload.to_string() }])
+                    };
+                    let mut result = json!({ "isError": outcome.is_error });
+                    result["content"] = content;
+                    result["structuredContent"] = outcome.payload;
+                    Some(jsonrpc_ok(reply_id, result))
                 }
                 Err(error) => Some(jsonrpc_ok(
                     reply_id,
@@ -299,11 +276,9 @@ impl ToolOutcome {
 }
 
 fn jsonrpc_ok(id: Value, result: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result,
-    })
+    let mut reply = json!({ "jsonrpc": "2.0", "id": id });
+    reply["result"] = result;
+    reply
 }
 
 fn jsonrpc_error(id: Value, code: i32, message: &str) -> Value {
@@ -654,12 +629,16 @@ fn tool_list_findings(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
         .unwrap_or(100)
         .clamp(1, 200);
 
-    let scan = ops::scan_all(ctx);
+    let scan = match category_filter {
+        Some(category) => {
+            let target = target_from_name(category)
+                .with_context(|| format!("unknown category `{category}`"))?;
+            ops::scan_category(ctx, target)
+        }
+        None => ops::scan_all(ctx),
+    };
     let mut rows = Vec::new();
     for section in &scan.sections {
-        if category_filter.is_some_and(|want| want != section.category) {
-            continue;
-        }
         for finding in &scan.findings[section.range.clone()] {
             if finding.size_bytes < min_bytes || finding.danger > max_danger {
                 continue;
@@ -679,8 +658,17 @@ fn tool_list_findings(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
                     continue;
                 }
             }
-            rows.push(json!({
-                "category": section.category,
+            rows.push((section.category, finding));
+        }
+    }
+    let total_matched = rows.len();
+    rows.sort_by_key(|(_, finding)| std::cmp::Reverse(finding.size_bytes));
+    let findings: Vec<_> = rows
+        .into_iter()
+        .take(limit)
+        .map(|(category, finding)| {
+            json!({
+                "category": category,
                 "label": finding.label,
                 "path": finding.path,
                 "size_bytes": finding.size_bytes,
@@ -689,20 +677,13 @@ fn tool_list_findings(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
                 "rebuild_hint": finding.rebuild_hint,
                 "action": finding.action,
                 "note": finding.note,
-            }));
-        }
-    }
-    rows.sort_by(|left, right| {
-        right["size_bytes"]
-            .as_u64()
-            .cmp(&left["size_bytes"].as_u64())
-    });
-    let total_matched = rows.len();
-    rows.truncate(limit);
+            })
+        })
+        .collect();
     Ok(json!({
         "operation": "list_findings",
         "total_matched": total_matched,
-        "findings": rows,
+        "findings": findings,
         "errors": scan.errors,
     }))
 }

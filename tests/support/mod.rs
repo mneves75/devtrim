@@ -11,10 +11,15 @@ use std::hash::{DefaultHasher, Hasher};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+// Adding or removing a sibling changes the shared parent ctime. The CLI
+// checks it while reading config, even for a home with no config file.
+// Let commands run together, but keep fixture churn out of that interval.
+static SANDBOX_PARENT: RwLock<()> = RwLock::new(());
 
 pub struct Sandbox(PathBuf);
 
@@ -26,8 +31,11 @@ impl Sandbox {
     pub fn new_in(base: PathBuf, name: &str) -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = base.join(format!("devtrim-cli-{name}-{}-{id}", std::process::id()));
-        std::fs::remove_dir_all(&path).ok();
-        std::fs::create_dir_all(&path).unwrap();
+        {
+            let _parent = SANDBOX_PARENT.write().unwrap();
+            std::fs::remove_dir_all(&path).ok();
+            std::fs::create_dir_all(&path).unwrap();
+        }
         let sandbox = Self(path);
         sandbox.script("pgrep", "exit 1");
         sandbox
@@ -39,6 +47,10 @@ impl Sandbox {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
             name,
         )
+    }
+
+    pub fn stable_parent(&self) -> std::sync::RwLockReadGuard<'static, ()> {
+        SANDBOX_PARENT.read().unwrap()
     }
 
     pub fn path(&self) -> &Path {
@@ -68,6 +80,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        let _parent = SANDBOX_PARENT.write().unwrap_or_else(|e| e.into_inner());
         std::fs::remove_dir_all(&self.0).ok();
     }
 }
@@ -88,6 +101,7 @@ pub fn on_disk(files: &[&Path]) -> u64 {
 }
 
 pub fn run(sandbox: &Sandbox, args: &[&str]) -> Output {
+    let _parent = sandbox.stable_parent();
     Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(args)
         .env_clear()
@@ -98,6 +112,14 @@ pub fn run(sandbox: &Sandbox, args: &[&str]) -> Output {
 }
 
 pub fn json(output: &Output) -> Value {
+    assert!(
+        output
+            .stdout
+            .strip_suffix(b"\n")
+            .is_some_and(|line| !line.contains(&b'\n')),
+        "expected one newline-terminated JSON document, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!(
             "invalid JSON: {error}; stdout={}; stderr={}",
@@ -457,8 +479,10 @@ pub struct Interactive {
 }
 
 impl Interactive {
-    pub fn start(sandbox: &Sandbox, args: &[&str]) -> Self {
+    pub fn at_confirmation(sandbox: &Sandbox, args: &[&str]) -> Self {
         use std::io::Read;
+        // Release the guard before the caller deliberately changes the fixture.
+        let _parent = sandbox.stable_parent();
         let mut child = Command::new("/usr/bin/script")
             .args(["-q", "/dev/null", env!("CARGO_BIN_EXE_devtrim")])
             .args(args)
@@ -484,12 +508,14 @@ impl Interactive {
             }
         });
         let stdin = child.stdin.take();
-        Self {
+        let mut session = Self {
             reader: Some(reader),
             child,
             stdin,
             output,
-        }
+        };
+        session.wait_for("Type the number to continue:");
+        session
     }
 
     fn text(&self) -> String {
@@ -497,7 +523,7 @@ impl Interactive {
     }
 
     /// Block until devtrim has printed `needle`, or fail after 30 seconds.
-    pub fn wait_for(&mut self, needle: &str) {
+    fn wait_for(&mut self, needle: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !self.text().contains(needle) {
             if std::time::Instant::now() > deadline || self.child.try_wait().unwrap().is_some() {

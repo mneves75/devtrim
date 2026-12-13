@@ -511,8 +511,8 @@ fn eval_apply_ignores_new_targets_and_refuses_swapped_ones_after_preview() {
     ] {
         write(&home.join(relative).join("payload.bin"), "previewed");
     }
-    let mut session = Interactive::start(&sandbox, &["clean", "caches", "--apply", "--shred"]);
-    session.wait_for("Type the number to continue:");
+    let mut session =
+        Interactive::at_confirmation(&sandbox, &["clean", "caches", "--apply", "--shred"]);
 
     // After consent was asked for, before it is given.
     write(

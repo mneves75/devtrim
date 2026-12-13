@@ -23,6 +23,7 @@ fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
 
 fn mcp_call_on(server: &[&str], sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
     use std::io::Write as _;
+    let _parent = sandbox.stable_parent();
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(server)
         .env_clear()
@@ -39,8 +40,59 @@ fn mcp_call_on(server: &[&str], sandbox: &Sandbox, tool: &str, arguments: Value)
     });
     writeln!(server.stdin.take().unwrap(), "{call}").unwrap();
     let output = server.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8(output.stdout).unwrap();
     serde_json::from_str::<Value>(stdout.trim()).unwrap()["result"].take()
+}
+
+#[test]
+fn structured_only_suppresses_only_the_duplicate_success_payload() {
+    let sandbox = Sandbox::in_target("mcp-content");
+    let plan = serde_json::json!({"operation": "agents"});
+    let regular = mcp_call_on(&["mcp"], &sandbox, "plan", plan.clone());
+    let payload = &regular["structuredContent"];
+    assert_eq!(regular["content"][0]["text"], payload.to_string());
+    let flags = &["mcp", "--structured-only"];
+    let lean = mcp_call_on(flags, &sandbox, "plan", plan);
+    assert_eq!(lean["isError"], false);
+    assert_eq!(lean["structuredContent"], *payload);
+    assert_eq!(lean["content"], serde_json::json!([]));
+    let error = mcp_call_on(flags, &sandbox, "unknown", serde_json::json!({}));
+    assert_eq!(error["isError"], true);
+    assert!(
+        error["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown tool")
+    );
+}
+
+#[test]
+fn list_findings_scans_only_the_selected_category() {
+    let sandbox = Sandbox::in_target("mcp-category");
+    sandbox.script(
+        "npm",
+        "echo invoked >> \"$HOME/npm.log\"\nprintf '%s\\n' \"$HOME/.npm\"",
+    );
+    write(&sandbox.path().join(".claude/cache/changelog.md"), "data");
+    let list = |args| mcp_call_on(&["mcp"], &sandbox, "list_findings", args);
+    let agents = list(serde_json::json!({"category": "agents", "limit": 1}));
+    assert_eq!(
+        agents["structuredContent"]["findings"][0]["category"],
+        "agents"
+    );
+    assert!(!sandbox.path().join("npm.log").exists());
+    assert_eq!(
+        list(serde_json::json!({"category": "unknown"}))["isError"],
+        true
+    );
+    let all = list(serde_json::json!({}));
+    assert_eq!(all["isError"], false);
+    assert!(sandbox.path().join("npm.log").exists());
 }
 
 /// A home whose only reclaimable item is one unavailable simulator, deleted by

@@ -1,6 +1,6 @@
 # State machines
 
-This page maps the ten state machines devtrim's safety rests on. For each it
+This page maps twelve devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -9,8 +9,8 @@ statements).
 
 The models in `formal/` check the consequential ones. You run them with
 `python3 -B scripts/formal/check.py <everystate-package>`; "Running the
-models" at the end of this page explains how. `docs/invariants.md` lists every
-invariant and how each is proven.
+models" at the end of this page explains how. `docs/invariants.md` lists the
+tracked invariants, evidence, and limits.
 
 Line numbers refer to the tree on branch `main`.
 
@@ -26,6 +26,8 @@ Line numbers refer to the tree on branch `main`.
 | 8. `uv` cache lock and stop admission | implicit (`Admission` + `UvCacheLock`) | `formal/UvLockStop.tla` |
 | 9. Cryptographic plan-digest & approval binding | explicit (`ConfirmPhase` + `plan_digest` + `--expect-digest`) | `formal/PlanApplyBinding.tla` |
 | 10. Multi-category routed cleanup | explicit (`CleanAllPlan` + `ops::apply_routed` + `PlannedRoute`) | `formal/CompositeClean.tla` |
+| 11. Desktop Disk Explorer | explicit (`ExplorerPhase`) | `formal/Explorer.tla` |
+| 12. Growth snapshot publication | implicit (exclusive lock and staged file) | `formal/GrowthSnapshot.tla` |
 
 ---
 
@@ -410,6 +412,60 @@ categories are refused at both preview and routing time.
 
 ---
 
+## 11. Desktop Disk Explorer (`desktop/src/model.rs`, `main.rs`, `views.rs`)
+
+The selected directory belongs to `Explorer`. Only `ExplorerPhase::Ready`
+owns a listing, including its unread count. The worker carries the original
+directory with its reply. At launch the Explorer is dormant, so it no
+longer queues an unrequested walk of the user's home directory.
+
+| Event | Guard | Transition |
+|---|---|---|
+| Poll | Explorer visible, worker available, Dormant | `take_request` enters Loading and queues one listing. A failed send enters Failed. |
+| Enter folder | Ready, selected row is a directory | `navigate` drops the listing and enters Dormant at the child path. |
+| Up | Selected directory has a parent | `navigate` selects the parent. While Loading, keep the one outstanding request. Otherwise enter Dormant. |
+| Retry | Failed | Enter Dormant at the same path. |
+| Reply | Loading, reply path differs from selected path | `finish` discards the result and enters Dormant. Only the latest selection is eligible for another request. |
+| Reply | Loading, same path | Enter Ready on success or Failed on error. |
+| Switch tabs | Any phase | Keep the selection and pending work. A hidden tab cannot start a request. |
+
+For example, navigate from a populated folder to an unreadable one. The old
+view kept the previous rows under the new path on failure. The new view drops
+the rows when navigation begins and shows an error with Retry on failure.
+
+`formal/Explorer.tla` uses a root, a home directory, and a child. Its controls
+reach the child and recover after a stale reply. The model assumes one
+reply per accepted request. It checks path selection. Filesystem identity
+changes at the same path, task cancellation and worker liveness are outside it.
+
+## 12. Growth snapshot publication (`src/growth.rs`)
+
+`build_report` records only on request and after successful probes.
+`append_snapshot` represents publication through file ownership and the
+lifetime of the exclusive `snapshots.lock` guard.
+
+| Transition | Operation |
+|---|---|
+| Idle → Written | Lock, reread the latest history, append a sample, keep the newest `MAX_SAMPLES`, and write a private temporary file. |
+| Written → Synced | `sync_all` succeeds on that file. |
+| Synced → Published | `renameat` replaces the visible file, then the lock guard drops. |
+| Written or Synced → Failed | An error before publication leaves the previous visible file in place. |
+
+`formal/GrowthSnapshot.tla` starts empty with three single-append writers
+and a retention limit of two so the third successful append exercises
+eviction. The production limit is 720. Without writer exclusion, two writers
+can both read an empty file and the second rename loses the first sample.
+The model assumes atomic rename and unique staging files. It omits temporary
+file cleanup, directory durability after power loss, and corrupt input.
+
+## Coverage boundaries
+
+The finding, Trash matching, Buildx, uv and snapshot protocols still depend
+on operation order or external resources. The models omit the MCP framing
+loop (line or length header → body → dispatch → reply), the other Desktop
+data panels (request → result or error), and actual kernel timing. Review
+the Rust mapping whenever a protocol changes.
+
 ## Running the models
 
 Run the check with:
@@ -418,12 +474,13 @@ Run the check with:
 python3 -B scripts/formal/check.py <path-to-everystate-npm-package>
 ```
 
-The package can also come from `EVERYSTATE_PKG`.
+Use the extracted `everystate@0.4.11` npm package. The package directory can
+also come from `EVERYSTATE_PKG`.
 
-**What the script checks.** It verifies the sha256 of
-`<pkg>/wasm/everystate.wasm` and runs every
-`formal/<Model>[_<Variant>].cfg` through `node <pkg>/wasm/cli.mjs`. It
-requires the result each cfg's first line declares:
+**What the script checks.** It verifies the SHA-256 hashes of the WASM engine and
+both JavaScript loaders under `<pkg>/wasm/`. It runs up to four isolated
+`node <pkg>/wasm/cli.mjs` processes at once, reports in file order, and
+requires the result each configuration's first line declares.
 
 - `\* expect: ok` needs exit 0 and status ok;
 - `\* expect: <Invariant>` needs exit 12, naming that invariant.
@@ -436,6 +493,11 @@ requires the result each cfg's first line declares:
   happens, so it must fail. This shows that the action is reachable and the
   pass is not vacuous.
 
-The script fails when any model lacks an ok cfg, a mutant or a reach control.
+The script starts from the `.tla` files and rejects an empty suite, missing
+base configurations, orphan configurations, missing mutants or missing reach
+controls. Only a base configuration can expect success.
 
-**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-08 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 52 configurations of the 9 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.
+**Local verification.** On 2026-12-13, all 64 configurations across 11 models
+gave the declared outcomes. The 11 base configurations explored 7,329 distinct
+states in total. The checker is optional and runs separately from CI and
+release gates. Handwritten models can drift from the implementation.

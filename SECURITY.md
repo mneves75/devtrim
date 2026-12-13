@@ -678,6 +678,10 @@ Non-negotiable boundaries:
 started it. It opens no socket and has no caller identity: whoever holds the
 pipe is the caller.
 
+- **Response format.** `--structured-only` removes duplicate success text for
+  hosts that read `structuredContent`. The payload still contains the same local
+  paths, findings and plan digests. Treat it as private. This flag grants no
+  apply permission and leaves error text available.
 - **Read-only unless started with `--allow-apply`.** Without the flag every
   live `apply` is refused, whatever the call's arguments say (planted case
   `mcp/read-only-default`). The flag is the one consent input the caller

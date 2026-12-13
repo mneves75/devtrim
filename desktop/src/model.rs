@@ -9,9 +9,9 @@
 //!   `devtrim` subprocess via `--expect-digest`.
 
 use devtrim::engine::{
-    Action, CategoryOverview, ConfigSummary, DirEntryItem, ExplainSnapshot, FindingItem,
-    FreePlanSnapshot, GrowthReport, HistorySnapshot, OverviewSnapshot, RebuildCost, StatusReport,
-    VolumeSpace, reads_left_to_right,
+    Action, CategoryOverview, ConfigSummary, DirEntryItem, DirListing, ExplainSnapshot,
+    FindingItem, FreePlanSnapshot, GrowthReport, HistorySnapshot, OverviewSnapshot, RebuildCost,
+    StatusReport, VolumeSpace, reads_left_to_right,
 };
 use rune::TextEdit;
 use std::path::PathBuf;
@@ -142,12 +142,55 @@ impl ConfirmPhase {
     }
 }
 
+pub enum ExplorerPhase {
+    Dormant,
+    Loading,
+    Ready(DirListing),
+    Failed(String),
+}
+
+pub struct Explorer {
+    pub dir: PathBuf,
+    pub phase: ExplorerPhase,
+}
+
+impl Explorer {
+    pub fn navigate(&mut self, dir: PathBuf) {
+        self.dir = dir;
+        // Keep one request in flight. Up clicks only change the next destination.
+        if !matches!(self.phase, ExplorerPhase::Loading) {
+            self.phase = ExplorerPhase::Dormant;
+        }
+    }
+
+    pub fn take_request(&mut self, visible: bool) -> Option<PathBuf> {
+        if !visible || !matches!(self.phase, ExplorerPhase::Dormant) {
+            return None;
+        }
+        self.phase = ExplorerPhase::Loading;
+        Some(self.dir.clone())
+    }
+
+    pub fn finish(&mut self, dir: PathBuf, result: Result<DirListing, String>) {
+        if !matches!(self.phase, ExplorerPhase::Loading) {
+            return;
+        }
+        self.phase = if dir != self.dir {
+            ExplorerPhase::Dormant
+        } else {
+            match result {
+                Ok(listing) => ExplorerPhase::Ready(listing),
+                Err(error) => ExplorerPhase::Failed(error),
+            }
+        };
+    }
+}
+
 pub struct AppState {
     pub nav: NavSection,
     pub theme: ThemePref,
     pub frame_saved: bool,
     pub loading_overview: bool,
-    pub loading_explorer: bool,
     pub loading_growth: bool,
     pub loading_vitals: bool,
     pub status_banner: Option<String>,
@@ -172,9 +215,7 @@ pub struct AppState {
     pub selection_epoch: u64,
 
     // Read-only Disk Explorer state
-    pub explorer_dir: PathBuf,
-    pub explorer_entries: Vec<DirEntryItem>,
-    pub explorer_unread: usize,
+    pub explorer: Explorer,
 
     // Confirmation & Apply state machine
     pub confirm: ConfirmPhase,
@@ -195,7 +236,6 @@ impl AppState {
             theme: ThemePref::System,
             frame_saved: false,
             loading_overview: true,
-            loading_explorer: true,
             loading_growth: true,
             loading_vitals: true,
             status_banner: None,
@@ -215,9 +255,10 @@ impl AppState {
             explain: None,
             shred_preview: false,
             selection_epoch: 1,
-            explorer_dir: home,
-            explorer_entries: Vec::new(),
-            explorer_unread: 0,
+            explorer: Explorer {
+                dir: home,
+                phase: ExplorerPhase::Dormant,
+            },
             confirm: ConfirmPhase::Closed,
             is_live: true,
             worker: None,
@@ -235,7 +276,6 @@ impl AppState {
         worker.request_vitals();
         worker.request_history(50);
         worker.request_config(self.roots.clone());
-        worker.request_explorer(self.explorer_dir.clone());
         self.worker = Some(worker);
     }
 
@@ -749,7 +789,6 @@ impl AppState {
             theme: ThemePref::Dark,
             frame_saved: true,
             loading_overview: false,
-            loading_explorer: false,
             loading_growth: false,
             loading_vitals: false,
             status_banner: None,
@@ -769,9 +808,13 @@ impl AppState {
             explain: None,
             shred_preview: false,
             selection_epoch: 1,
-            explorer_dir: PathBuf::from("/Users/dev"),
-            explorer_entries,
-            explorer_unread: 0,
+            explorer: Explorer {
+                dir: PathBuf::from("/Users/dev"),
+                phase: ExplorerPhase::Ready(DirListing {
+                    entries: explorer_entries,
+                    unread_entries: 0,
+                }),
+            },
             confirm: ConfirmPhase::Closed,
             is_live: false,
             worker: None,
@@ -805,5 +848,58 @@ fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
             size_bytes: finding.size_bytes,
             is_permanent_command: false,
         },
+    }
+}
+
+#[cfg(test)]
+mod explorer_tests {
+    use super::*;
+
+    fn listing() -> DirListing {
+        DirListing {
+            entries: Vec::new(),
+            unread_entries: 3,
+        }
+    }
+
+    #[test]
+    fn explorer_defers_until_visible_and_coalesces_navigation() {
+        for stale in [Ok(listing()), Err("old failure".into())] {
+            let mut explorer = Explorer {
+                dir: "/a/b".into(),
+                phase: ExplorerPhase::Dormant,
+            };
+            assert_eq!(explorer.take_request(false), None);
+            let old = explorer.take_request(true).unwrap();
+            assert_eq!(old, PathBuf::from("/a/b"));
+            explorer.navigate("/a".into());
+            assert_eq!(explorer.take_request(true), None);
+            explorer.navigate("/".into());
+            explorer.finish(old, stale);
+            assert!(matches!(explorer.phase, ExplorerPhase::Dormant));
+            assert_eq!(explorer.take_request(false), None);
+            let latest = explorer.take_request(true).unwrap();
+            assert_eq!(latest, PathBuf::from("/"));
+            explorer.finish(latest, Ok(listing()));
+            assert!(matches!(explorer.phase, ExplorerPhase::Ready(_)));
+            assert_eq!(explorer.take_request(true), None);
+        }
+    }
+
+    #[test]
+    fn explorer_discards_rows_before_a_failed_navigation_and_waits_for_retry() {
+        let mut explorer = Explorer {
+            dir: "/old".into(),
+            phase: ExplorerPhase::Ready(listing()),
+        };
+        explorer.navigate("/new".into());
+        assert!(matches!(explorer.phase, ExplorerPhase::Dormant));
+        let next = explorer.take_request(true).unwrap();
+        assert!(matches!(explorer.phase, ExplorerPhase::Loading));
+        explorer.finish(next, Err("unreadable".into()));
+        assert!(matches!(&explorer.phase, ExplorerPhase::Failed(error) if error == "unreadable"));
+        assert_eq!(explorer.take_request(true), None);
+        explorer.navigate("/new".into());
+        assert_eq!(explorer.take_request(true), Some("/new".into()));
     }
 }

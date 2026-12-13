@@ -8,6 +8,7 @@ to docs/incidents.md, and the controls pass a planted copy.
 """
 
 import concurrent.futures
+from collections import Counter
 import json
 import re
 import subprocess
@@ -111,15 +112,16 @@ def runnable_tests() -> list[str]:
     return [path for path in tests if path not in ignored_all]
 
 
-def read_source_texts() -> list[str]:
-    return [
-        path.read_text(encoding="utf-8")
-        for root in (Path("src"), Path("tests"))
-        for path in root.rglob("*.rs")
-    ]
+def function_counts() -> Counter[str]:
+    names = re.compile(r"\bfn\s+([^\s<(]+)\s*[<(]")
+    counts: Counter[str] = Counter()
+    for root in (Path("src"), Path("tests")):
+        for path in root.rglob("*.rs"):
+            counts.update(names.findall(path.read_text(encoding="utf-8")))
+    return counts
 
 
-def test_problem(catcher: str, tests: list[str], source_texts: list[str] | None = None) -> str | None:
+def test_problem(catcher: str, tests: list[str], definitions: Counter[str]) -> str | None:
     """A catcher names exactly one test that runs. A bare name defined twice
     must be qualified, or a namesake still running would hide a copy that no
     longer does."""
@@ -128,12 +130,8 @@ def test_problem(catcher: str, tests: list[str], source_texts: list[str] | None 
         return "is neither a planted case nor a test `cargo test` runs"
     if len(matches) > 1:
         return f"matches {len(matches)} tests `cargo test` runs; name it by its full path"
-    if "::" not in catcher:
-        pattern = re.compile(rf"\bfn\s+{re.escape(catcher)}\s*[<(]")
-        texts = read_source_texts() if source_texts is None else source_texts
-        defined = sum(len(pattern.findall(text)) for text in texts)
-        if defined > 1:
-            return f"is defined {defined} times but `cargo test` runs one; name it by its full path"
+    if "::" not in catcher and definitions[catcher] > 1:
+        return f"is defined {definitions[catcher]} times but `cargo test` runs one; name it by its full path"
     return None
 
 
@@ -187,7 +185,7 @@ def audit(ledger: str) -> list[str]:
     except ValueError as error:
         return [str(error)]
     commits = head_commits()
-    source_texts: list[str] | None = None
+    definitions = function_counts()
     seen = set()
     for number, cells in enumerate(table, start=1):
         if len(cells) != len(HEADER):
@@ -212,9 +210,7 @@ def audit(ledger: str) -> list[str]:
         if catcher in planted:
             problem = None
         else:
-            if "::" not in catcher and source_texts is None:
-                source_texts = read_source_texts()
-            problem = test_problem(catcher, tests, source_texts)
+            problem = test_problem(catcher, tests, definitions)
         if problem:
             failures.append(f"{label}: Catcher `{catcher}` {problem}")
     return failures

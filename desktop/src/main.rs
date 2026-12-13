@@ -87,20 +87,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
             WorkerMsg::Explain(Err(error)) => {
                 state.status_banner = Some(format!("Explain failed: {error}"));
             }
-            WorkerMsg::Explorer { dir, result } => {
-                state.loading_explorer = false;
-                state.explorer_dir = dir;
-                match result {
-                    Ok(listing) => {
-                        state.explorer_entries = listing.entries;
-                        state.explorer_unread = listing.unread_entries;
-                    }
-                    Err(error) => {
-                        state.explorer_unread = 0;
-                        state.status_banner = Some(format!("Explorer error: {error}"));
-                    }
-                }
-            }
+            WorkerMsg::Explorer { dir, result } => state.explorer.finish(dir, result),
             WorkerMsg::Growth {
                 growth,
                 snapshots,
@@ -189,6 +176,15 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
         }
     }
 
+    if let Some(worker) = &state.worker
+        && let Some(dir) = state
+            .explorer
+            .take_request(state.nav == NavSection::Explorer)
+        && !worker.request_explorer(dir)
+    {
+        state.explorer.phase = model::ExplorerPhase::Failed("Worker unavailable.".into());
+        dirty = true;
+    }
     dirty
 }
 
@@ -551,8 +547,11 @@ mod tests {
         taint(&mut config.journal_path);
         config.roots.iter_mut().for_each(taint);
         config.protect.iter_mut().for_each(taint);
-        state.explorer_dir.push(HOSTILE);
-        for entry in &mut state.explorer_entries {
+        state.explorer.dir.push(HOSTILE);
+        let model::ExplorerPhase::Ready(listing) = &mut state.explorer.phase else {
+            panic!("expected a populated Explorer fixture");
+        };
+        for entry in &mut listing.entries {
             taint(&mut entry.name);
             taint(&mut entry.path);
         }
