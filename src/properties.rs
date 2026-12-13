@@ -1,10 +1,7 @@
 //! Properties distilled from devtrim's fixed bugs (`docs/bug-properties.md`).
 //!
-//! Each property states, over generated inputs, the invariant one `fix` commit
-//! restored, and each was run red against that commit's pre-fix logic before
-//! it was kept. Only fixes whose logic is a pure function are here; the
-//! filesystem, process and race fixes are covered by their own tests, evals
-//! and planted cases.
+//! Generated inputs exercise pure logic. See the inventory for historical
+//! counterexamples and the separate filesystem, process and race checks.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -851,6 +848,54 @@ proptest! {
         prop_assert_eq!(read, expected);
     }
 
+    /// 0c761f8: compare the join to a linear scan over independent target IDs.
+    #[test]
+    fn apply_results_keep_plan_order_and_first_error(
+        plan in proptest::collection::vec(0usize..5, 0..16),
+        events in proptest::collection::vec((0usize..4, any::<bool>()), 0..24),
+    ) {
+        use crate::journal::JournalRecord;
+        use crate::report::CommandAuthority;
+        let mut targets = Vec::new();
+        let mut attempts = Vec::new();
+        for suffix in [0xfe, 0xff] {
+            let path = Path::new("/nonexistent-devtrim-properties").join(OsStr::from_bytes(&[suffix]));
+            attempts.push(JournalRecord::filesystem_attempt("caches", "trash", &path, 1));
+            targets.push(Finding::new("cache", Some(path), 1, "note", 1, Action::Trash));
+        }
+        for host in ["unix:///a.sock", "unix:///b.sock"] {
+            let command = CommandAuthority::DockerImagePrune { host: host.into() };
+            let (program, args) = command.parts();
+            attempts.push(JournalRecord::command_attempt("docker", program, &args, 1));
+            targets.push(Finding::command("images", 1, "note", 5, command));
+        }
+        targets.push(Finding::new("report", None, 0, "note", 0, Action::Info));
+        let findings: Vec<_> = plan.iter().map(|&id| targets[id].clone()).collect();
+        let records: Vec<_> = events.iter().enumerate().map(|(index, &(id, failed))| {
+            let outcome = if failed { Err(anyhow::anyhow!("failure {index}")) } else { Ok(()) };
+            JournalRecord::result(&attempts[id], &outcome)
+        }).collect();
+        let mut actual = crate::report::item_results(&findings, &records).into_iter();
+        for (index, id) in plan.into_iter().enumerate() {
+            if id == attempts.len() {
+                continue;
+            }
+            let result = actual.next().ok_or_else(|| TestCaseError::fail("missing item"))?;
+            let error = events.iter().position(|&event| event == (id, true))
+                .map(|position| format!("failure {position}"));
+            let status = if error.is_some() {
+                "error"
+            } else if events.contains(&(id, false)) {
+                "ok"
+            } else {
+                "not_attempted"
+            };
+            prop_assert_eq!((result.finding, result.status, result.error), (index, status, error));
+            prop_assert_eq!(result.path, findings[index].path.clone());
+        }
+        prop_assert!(actual.next().is_none());
+    }
+
     /// 15bf6af: a Docker size with no unit, an unknown unit or a negative
     /// number read as some number of bytes (`5XB` as 5, `-1GB` as 0). A known
     /// unit gives the exact byte count; anything else refuses.
@@ -1483,6 +1528,59 @@ proptest! {
         }
     }
 
+    /// 9d07549: dropping one mapping's name used to silently shorten the list.
+    #[test]
+    fn every_executable_mapping_needs_its_own_name_and_device(
+        entries in proptest::collection::vec((1u64..5, 0u8..5, any::<bool>()), 2..10),
+        target in any::<usize>(),
+    ) {
+        use crate::safety::{MappedExecutable, parse_lsof_mappings};
+        let mut expected = Vec::new();
+        let mut fields = vec![String::from("p1\n")];
+        let mut chosen = 0;
+        for (index, &(dev, name, new_process)) in entries.iter().enumerate() {
+            if new_process {
+                fields.push(format!("p{}\n", index + 2));
+            }
+            fields.push(String::from("ftxt\n"));
+            if index == target % entries.len() {
+                chosen = fields.len();
+            }
+            fields.push(format!("D0x{dev:x}\n"));
+            fields.push(format!("n/bin/{name}\n"));
+            expected.push(MappedExecutable { dev, path: format!("/bin/{name}").into() });
+        }
+        expected.sort();
+        expected.dedup();
+        let parsed = parse_lsof_mappings(fields.concat().as_bytes(), Some(0))
+            .map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_eq!(parsed, expected);
+        for index in [chosen, chosen + 1] {
+            let field = std::mem::take(&mut fields[index]);
+            prop_assert!(parse_lsof_mappings(fields.concat().as_bytes(), Some(0)).is_err());
+            fields[index] = field;
+        }
+    }
+
+    /// ecbd9c7: match entire components across letter cases, at any depth.
+    #[test]
+    fn repository_and_dependency_names_ignore_case_but_not_suffixes(
+        mask in any::<u64>(),
+        depth in 0usize..8,
+    ) {
+        let git = toggle_protect_case(".git", mask);
+        let modules = toggle_protect_case("node_modules", mask);
+        prop_assert!(crate::safety::is_git_metadata_name(OsStr::new(&git)));
+        let other_git = format!("{git}ignore");
+        prop_assert!(!crate::safety::is_git_metadata_name(OsStr::new(&other_git)));
+        let path = Path::new("/repo").join(&modules);
+        prop_assert!(!crate::ops::has_node_modules_ancestor(&path));
+        let child = format!("{}target", "sub/".repeat(depth));
+        prop_assert!(crate::ops::has_node_modules_ancestor(&path.join(&child)));
+        let other = Path::new("/repo").join(format!("{modules}.old")).join(child);
+        prop_assert!(!crate::ops::has_node_modules_ancestor(&other));
+    }
+
     /// 99eb991 (D-16): `ends_with_non_normal_component` refuses `.`, `..`,
     /// trailing `/`, `/.`, and `/..` on `gitdir:` pointers while accepting any
     /// normal leaf component.
@@ -1615,12 +1713,11 @@ proptest! {
         );
     }
 
-    /// 0.21: `free::select_least_regret` always picks items in non-decreasing
-    /// `(RebuildCost, danger)` order and never reports `selected_bytes > total_available_bytes`.
+    /// 0.21: the first sufficient prefix of the full ranking is the whole plan.
     #[test]
     fn free_least_regret_is_monotone_in_rebuild_cost_and_bounded(
-        target in 0u64..50_000,
-        entries in proptest::collection::vec((1u64..10_000, 1u8..=10, 0u8..4), 0..20),
+        target in prop_oneof![Just(0u64), Just(u64::MAX), 0u64..50_000],
+        entries in proptest::collection::vec((prop_oneof![8 => 1u64..10_000, 1 => Just(u64::MAX)], 1u8..=10, 0u8..4), 0..20),
     ) {
         use crate::report::RebuildCost;
         let items: Vec<(&'static str, Finding)> = entries
@@ -1645,13 +1742,24 @@ proptest! {
                 ("caches", finding)
             })
             .collect();
+        let mut ranked = items.clone();
+        ranked.sort_by_key(|(_, item)| (
+            item.effective_rebuild_cost(), item.danger, std::cmp::Reverse(item.size_bytes), item.label.clone()
+        ));
         let plan = crate::free::select_least_regret(target, items, Vec::new());
-        prop_assert!(plan.selected_bytes <= plan.total_available_bytes);
-        for pair in plan.items.windows(2) {
-            let left = (pair[0].1.effective_rebuild_cost(), pair[0].1.danger);
-            let right = (pair[1].1.effective_rebuild_cost(), pair[1].1.danger);
-            prop_assert!(left <= right, "non-monotone selection: {left:?} > {right:?}");
+        let mut total = 0u128;
+        let mut count = 0;
+        for (_, item) in &ranked {
+            if total < u128::from(target) {
+                count += 1;
+            }
+            total += u128::from(item.size_bytes);
         }
+        prop_assert_eq!(&plan.items[..], &ranked[..count]);
+        let selected: u128 = plan.items.iter().map(|(_, item)| u128::from(item.size_bytes)).sum();
+        prop_assert_eq!(plan.selected_bytes, u64::try_from(selected).unwrap_or(u64::MAX));
+        prop_assert_eq!(plan.total_available_bytes, u64::try_from(total).unwrap_or(u64::MAX));
+        prop_assert_eq!(plan.shortfall_bytes(), target.saturating_sub(plan.selected_bytes));
     }
 
     /// 0.21: `growth::compute` never predicts a finite runway when free space
@@ -1659,24 +1767,33 @@ proptest! {
     #[test]
     fn growth_runway_is_none_unless_free_space_shrank(
         base_free in 0u64..1_000_000_000_000,
-        now_free in 0u64..1_000_000_000_000,
-        elapsed_secs in 0u64..(30 * 86_400),
+        now_free in prop_oneof![Just(0u64), 0u64..1_000_000_000_000],
+        elapsed_secs in prop_oneof![Just(0u64), Just(3599u64), Just(3600u64), 0u64..(30 * 86_400)],
+        old_size in 0u64..5_000_000_000,
+        offset in -1i64..=1,
     ) {
         use std::collections::BTreeMap;
         let base_ts = 1_700_000_000u64;
+        let threshold = (500 * 1024 * 1024).max(old_size.div_ceil(4));
+        let new_size = old_size + threshold.saturating_add_signed(offset);
         let base = crate::growth::Snapshot {
             ts: base_ts,
             free_bytes: base_free,
             total_bytes: 2_000_000_000_000,
-            categories: BTreeMap::new(),
+            categories: BTreeMap::from([("caches".into(), old_size)]),
         };
         let current = crate::growth::Snapshot {
             ts: base_ts.saturating_add(elapsed_secs),
             free_bytes: now_free,
             total_bytes: 2_000_000_000_000,
-            categories: BTreeMap::new(),
+            categories: BTreeMap::from([("caches".into(), new_size)]),
         };
         let report = crate::growth::compute(&[base], current, 7, false, Vec::new());
+        let should_predict = elapsed_secs >= 3600 && now_free > 0
+            && base_free.saturating_sub(now_free) * 86_400 > elapsed_secs;
+        prop_assert_eq!(report.days_until_full.is_some(), should_predict);
+        prop_assert_eq!(report.categories.len(), 1);
+        prop_assert_eq!(report.categories[0].anomaly, elapsed_secs > 0 && offset >= 0);
         if let Some(days) = report.days_until_full {
             prop_assert!(days.is_finite() && days >= 0.0);
             prop_assert!(now_free < base_free);

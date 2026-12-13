@@ -1,14 +1,14 @@
 # Fixed bugs as properties
 
-Every `fix` commit reachable from `main` (69 at `9de1dbe`,
-`git log --oneline main | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
+Every commit with a subject starting with `fix` through `1e2299e` (71,
+`git log --oneline 1e2299e | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
 and safety invariants (`docs/invariants.md` `F7`, `9cfb9f7` D-13/`lsof`,
 `src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, `src/growth.rs`, `src/engine.rs`, and `src/mcp.rs`), classified by what would catch the bug
-again. The 28 properties live in `src/properties.rs`
+again. The 31 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
-- **property**: a property in `src/properties.rs` guards it, and was run red
-  against the commit's pre-fix logic (evidence below).
+- **property**: a generated case guards a pure part of the change. The red
+  evidence below identifies the properties replayed against older logic.
 - **covered**: the logic is deterministic and an existing test, planted case
   (`scripts/tests/planted-violations.py`) or eval already pins it; a property
   would add nothing the named catcher lacks.
@@ -27,16 +27,18 @@ exists at HEAD.
 
 | Class | Commits |
 |---|---|
-| property | 18 |
-| covered | 7 |
+| property | 20 |
+| covered | 5 |
 | not-pure | 34 |
-| docs/ci-only | 10 |
-| **total** | **69** |
+| docs/ci-only | 12 |
+| **total** | **71** |
 
 ## Commits
 
 | sha | subject | class | catcher | reason |
 |---|---|---|---|---|
+| 4950841 | fix(security): patch historical video build dependencies (#138) | docs/ci-only | `npm audit --package-lock-only` in `media/brag/source/remotion` | historical video tooling |
+| 15f11a2 | fix(release): patch video dependencies for v0.20.1 (#136) | docs/ci-only | scripts/video-audit.py, every_lockfile_pins_the_version_cargo_toml_declares | video tooling and release metadata |
 | 99eb991 | fix(worktrees): refuse a final `..` gitdir and align the security docs | property | worktree_gitdir_rejects_non_normal_endings (also worktrees/gitdir-trailing-slash, worktrees/commondir-symlink) | the trailing-segment predicate is pure; symlinked `commondir` is filesystem identity (incident D-16) |
 | ce9f107 | fix(security): devtrim v0.19.1 hardening and full-audit fixes (#133) | property | source_packages_matches_apfs_full_casefold, non_normal_raw_paths_are_always_refused (also xcode/apfs-source-packages-fold, xcode/non-normal-target, artifacts/non-normal-target, git/config-no-fallback, git/local-env-vars, process/second-signal-kill) | `is_source_packages` and `reject_non_normal_raw_path` are pure; Git env/signals/canonical containment are process and filesystem state (incidents D-15, D-17, D-18) |
 | 7186f00 | fix(release): give the planted table a budget that fits the release runner (#131) | docs/ci-only | the_planted_table_fits_its_budget_and_the_budget_fits_the_release_job | release workflow budget and budget test only (incident D-14) |
@@ -45,7 +47,7 @@ exists at HEAD.
 | 8452aca | fix: devtrim 0.17.1, the 0.17.0 gate's findings (#108) | not-pure | trash/apply-entry, trash/entry-time-record, trash/held-single-link, process/output-limit, git/probe-ownership | Trash entry times, link counts, pipe limits and probe-folder ownership are filesystem and process state |
 | cf7962b | fix(journal): decide the uv stop once, before its lock (#98) | not-pure | journal-stop/model, journal-stop/uv-lock, the_stop_protocol_holds_in_every_bounded_interleaving | an interleaving race; the bounded model checks it exhaustively |
 | 13ccd96 | fix: synchronize fuzz lock with release version (#81) | docs/ci-only | every_lockfile_pins_the_version_cargo_toml_declares | lockfile metadata only (incident D-06) |
-| 0c761f8 | fix(apply): join each item's result by its exact path (#78) | property | apply_results_join_each_item_by_its_exact_path | pure join of findings to journal records |
+| 0c761f8 | fix(apply): join each item's result by its exact path (#78) | property | apply_results_join_each_item_by_its_exact_path, apply_results_keep_plan_order_and_first_error | exact path and argv joins, repeated results, skipped items and plan order |
 | e6792f3 | fix: sizes on disk, history truncation notice, per-item apply results (#77) | not-pure | sizes_are_allocated_bytes_like_du, eval_apply_json_reports_each_items_result | sizes are allocated blocks of real files; the per-item join it introduced is the property row 0c761f8 |
 | 4d99624 | fix(video): the film's checks catch what they let through (#69) | docs/ci-only | scripts/tests/film-controls.py | film build scripts, not devtrim |
 | b2bf8a2 | fix: bound subprocesses, count agents as builders, Trash via NSFileManager, skip unreadable caches (#31) | not-pure | process/command-timeout, process/descendants, liveness/agent-processes, sink/trash-no-finder, caches/unreadable-cache | timeouts, process groups, `pgrep` and the Trash API |
@@ -73,7 +75,7 @@ exists at HEAD.
 | 093d67e | fix(tui): show the highlighted finding whole in the detail pane | covered | the_detail_pane_grows_to_show_the_highlighted_finding_whole, a_terminal_too_short_for_the_details_says_how_many_lines_it_hides | layout of one rendered screen; the wrapping it introduced is guarded by the three wrap properties |
 | 55ac10f | fix: address review findings and release 0.10.0 | not-pure | caches/uv-lock-ancestor, purge/misroute-corroboration, sink/uv-marker-regular-file | symlinked ancestors, files beside targets and marker files |
 | d1b2748 | fix(agents): request lsof descriptors in 0.9.8 | not-pure | a_release_a_real_process_executes_is_refused_through_lsof | which fields the installed `lsof` prints unless asked |
-| 9d07549 | fix(agents): name every mapping and recheck liveness per release | covered | liveness/lsof-mapping-names, executable_mappings_refuse_any_mapping_they_cannot_name, apply_rechecks_liveness_at_each_release_not_once_per_plan | the mapping parser is planted-case proven; the per-release recheck is process timing |
+| 9d07549 | fix(agents): name every mapping and recheck liveness per release | property | every_executable_mapping_needs_its_own_name_and_device, liveness/lsof-mapping-names, apply_rechecks_liveness_at_each_release_not_once_per_plan | the parser can be tested separately from the process timing |
 | eb8efdf | fix(agents): never offer a Codex release a process still runs | property | codex_versions_parse_only_canonical_spellings (leading zero); agents/codex-running-release | the canonical-number rule is pure; the running-release check is `lsof` and covered by its planted case |
 | cfd066c | fix: reject malformed Codex release versions | property | codex_versions_parse_only_canonical_spellings | pure version grammar |
 | 038defe | fix: require Codex release integrity manifest | not-pure | evidence/agents-codex-releases, a_tampered_main_executable_is_not_a_vendor_package | SHA-256 digests of real vendor files |
@@ -96,7 +98,7 @@ exists at HEAD.
 | d03e320 | fix: close the review findings across docker, status, analyze and theme | property | netstat_totals_are_exact_or_refused; the_monochrome_danger_ladder_is_strictly_ordered | the netstat sum is pure; the theme part is covered by its ordering test |
 | 33fe4e2 | fix(docker,tui): unbreak clean docker apply and make installers reachable | covered | eval_clean_docker_prunes_images_and_build_cache_never_volumes, every_home_row_names_its_effect_in_words_and_every_operation_fits | incidents D-01, D-02 |
 | 28336a0 | fix(docker): disclose the host-side VM disk image that guest pruning never reclaims | not-pure | allocated_bytes_measures_allocation_not_logical_length | allocated blocks of a sparse file |
-| ecbd9c7 | fix(safety,ci): close case-insensitive namespace gaps and gate secret scans | covered | deletion_validation_refuses_git_metadata_case_variants, apply_rejects_artifact_under_case_variant_node_modules_ancestor | the ASCII-case name predicates are pinned case by case; the secret scans are CI |
+| ecbd9c7 | fix(safety,ci): close case-insensitive namespace gaps and gate secret scans | property | repository_and_dependency_names_ignore_case_but_not_suffixes, deletion_validation_refuses_git_metadata_case_variants, apply_rejects_artifact_under_case_variant_node_modules_ancestor | generated casing and ancestor depth, with near-miss suffixes. Secret scans run in CI |
 | 09b10a9 | fix: harden cleanup authority and release checks | property | terminal_sanitization_strips_all_controls_and_bidi (also apply_rejects_forged_nested_toolchain_target, human_command_action_escapes_controls_without_changing_json) | terminal escaping is pure; target-shape checks are pinned by unit tests |
 | 5f8e505 | fix: harden cleanup authority boundaries | property | docker_builder_name_and_local_host_grammar (also docker_context_must_resolve_to_an_absolute_local_socket) | endpoint and builder-name predicates are pure |
 | 2dcca48 | fix: retry concurrent journal creation | not-pure | concurrent_writers_preserve_every_record | two processes creating the journal at once |
@@ -120,14 +122,14 @@ and security fixes shipped outside `fix:`-prefixed commits:
 | `src/volume.rs` | CLI byte-size grammar | `volume_size_parsing_roundtrips_and_rejects_malformed` | binary/decimal units round-trip without overflow; negative/blank/malformed/overflowing inputs refuse |
 | `src/safety.rs` | path normalization & `protect` matching | `clean_path_eliminates_parent_and_current_components` | `clean` removes `.`/`..` and preserves root; `is_config_protected` is invariant to ASCII case and NFC/NFD normalization |
 | `src/report.rs` (`A2`) | cryptographic `plan_digest` binding | `plan_digest_detects_any_target_size_danger_or_action_mutation` | deterministic 64-hex SHA-256 that changes on any target path, `(dev, ino, gen)` identity, action, danger, size, or operation mutation |
-| `src/free.rs` | least-regret goal selection | `free_least_regret_is_monotone_in_rebuild_cost_and_bounded` | non-decreasing `(RebuildCost, danger)` prefix selection; stops once goal is met; never selects non-actionable items |
-| `src/growth.rs` | disk runway & anomaly computation | `growth_runway_is_none_unless_free_space_shrank` | `days_until_full` is `Some(d > 0)` iff available bytes strictly fell across the window; spike alerts fire iff category delta crosses both absolute and relative thresholds |
+| `src/free.rs` | least-regret goal selection | `free_least_regret_is_monotone_in_rebuild_cost_and_bounded` | shortest ranked prefix reaching the target, or all candidates on shortfall. A `u128` oracle checks selected and available bytes at saturation. Filtering happens upstream of this property |
+| `src/growth.rs` | disk runway & anomaly computation | `growth_runway_is_none_unless_free_space_shrank` | runway requires at least an hour, free space remaining and a loss above one byte per day. Alerts require a baseline and growth of at least 500 MiB and 25%, tested one byte below, at and above the larger threshold |
 
-## Red evidence
+## Historical red evidence
 
 Each property runs 256 cases from the fixed seed `0xB06_F1C5` with no
-persistence file, so a run is reproducible. Green: all 22 pass on the fixed
-code (`test result: ok. 22 passed`). Red: the pre-fix logic of each commit
+persistence file. The initial 22 properties passed on the fixed code.
+For the corresponding negative controls, the pre-fix logic of each commit
 or invariant mutant was put back temporarily in the working tree in isolated
 disjoint-function batches (3 initial batches for the original 12 properties;
 2 additional disjoint batches for the 10 new properties). In every batch each
@@ -174,17 +176,21 @@ f1ae56b, 43c0438; 12 of 12 red), `red2.txt` (batch 2: acc53f9, d8d54ba,
 In batch 2 the edge-space property also fails, because acc53f9^ predates that
 rule; batch 3 is the isolating run.
 
-No property was dropped: every one went red against the fix it guards.
+## Additional generated checks
 
-## Candidates not made properties
+- For `0c761f8`, the reference join scans generated events by an independent
+  ID. Two paths render identically, two commands share a program, and a
+  report-only row can appear anywhere. An earlier success or a later failure
+  must never hide the first error for a target.
+- For `9d07549`, the parser must reproduce the sorted, deduplicated set of
+  device/path pairs. Removing a single device or name must reject the listing,
+  even when another mapping is present. The per-release timing check stays
+  in the process test.
+- For `ecbd9c7`, `.GiT` and `Node_Modules` must match while `.GiTignore`
+  and `Node_Modules.old` must not. The leaf itself is never its own ancestor.
 
-- `parse_lsof_mappings` (9d07549): pure, but the planted case
-  `liveness/lsof-mapping-names` already mutation-proves it.
-- The ASCII-case Git and `node_modules` name predicates (ecbd9c7): pure, but
-  closed table tests already enumerate the whole input space that matters.
-- Every not-pure row: the bug's input is filesystem, process, Git or timing
-  state. A property over generated strings would test a model of that state,
-  not the state.
+These additions have no historical red run recorded here. Real filesystem,
+process and race checks remain necessary for the 34 `not-pure` rows.
 
 ## Limits
 
