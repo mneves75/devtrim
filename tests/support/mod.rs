@@ -11,10 +11,15 @@ use std::hash::{DefaultHasher, Hasher};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+// Adding or removing a sibling changes the shared parent ctime. The CLI
+// checks it while reading config, even for a home with no config file.
+// Let commands run together, but keep fixture churn out of that interval.
+static SANDBOX_PARENT: RwLock<()> = RwLock::new(());
 
 pub struct Sandbox(PathBuf);
 
@@ -26,8 +31,11 @@ impl Sandbox {
     pub fn new_in(base: PathBuf, name: &str) -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = base.join(format!("devtrim-cli-{name}-{}-{id}", std::process::id()));
-        std::fs::remove_dir_all(&path).ok();
-        std::fs::create_dir_all(&path).unwrap();
+        {
+            let _parent = SANDBOX_PARENT.write().unwrap();
+            std::fs::remove_dir_all(&path).ok();
+            std::fs::create_dir_all(&path).unwrap();
+        }
         let sandbox = Self(path);
         sandbox.script("pgrep", "exit 1");
         sandbox
@@ -68,6 +76,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        let _parent = SANDBOX_PARENT.write().unwrap_or_else(|e| e.into_inner());
         std::fs::remove_dir_all(&self.0).ok();
     }
 }
@@ -88,6 +97,7 @@ pub fn on_disk(files: &[&Path]) -> u64 {
 }
 
 pub fn run(sandbox: &Sandbox, args: &[&str]) -> Output {
+    let _parent = SANDBOX_PARENT.read().unwrap();
     Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(args)
         .env_clear()

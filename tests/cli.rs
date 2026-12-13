@@ -12,6 +12,30 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use support::{ModeGuard, Sandbox, git, git_activity, json, real_git, run};
 
+#[test]
+fn a_preview_is_unchanged_while_other_sandboxes_come_and_go() {
+    let home = Sandbox::in_target("stable-preview");
+    let trash = home.path().join(".Trash");
+    std::fs::create_dir(&trash).unwrap();
+    std::fs::write(trash.join("old.txt"), "fixture").unwrap();
+    let preview = || {
+        let output = run(&home, &["trash-empty", "--json"]);
+        let document = json(&output);
+        assert!(output.status.success(), "{document}");
+        support::actionable_targets(&document)
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..32 {
+                drop(Sandbox::in_target("neighbor"));
+            }
+        });
+        for _ in 0..16 {
+            assert_eq!(preview(), [trash.join("old.txt")]);
+        }
+    });
+}
+
 fn docker_script(sandbox: &Sandbox, image_prune_exit: i32) {
     // The `system df` format argument contains a real tab, so it is matched on
     // a prefix: an exact pattern would fall through to the catch-all and turn

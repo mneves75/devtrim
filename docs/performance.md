@@ -27,19 +27,30 @@ The terminal and model numbers are medians of three runs. The build used
 the mean of two fresh targets per profile in ABBA order. The Git fixture
 comparison is one run per version. Production timeouts are unchanged.
 
+One reliability change adds time. Creating a sibling fixture can change
+the common directory's ctime while the CLI checks its configuration. A
+concurrent stress run produced five refusals in 240 previews. The shared
+test harness now allows concurrent commands but holds off sandbox setup
+and removal during `run`. The replay had zero refusals in 240 previews.
+Eight runs of the 40 system tests passed in 2.83–3.04 s each, up from
+about 2.1 s. This lock covers one test process. Run separate builds'
+integration suites sequentially when they share a checkout.
+
 ## Data transferred
 
 | Workload | Before | After | Reduction |
 |---|---:|---:|---:|
-| Home and manual cold loads, gzip HTTP/1.1 | 128,230 B | 52,268 B | 59.2% |
+| Home and manual cold loads, desktop | 128,228 B | 52,355 B | 59.2% |
+| Home and manual cold loads, mobile | 128,220 B | 52,349 B | 59.2% |
 | CLI scan stdout | 57,765 B | 47,415 B | 17.9% |
 | MCP scan, default | 110,407 B | 98,686 B | 10.6% |
 | MCP scan, structured only | 110,407 B | 47,680 B | 56.8% |
 
-The HTTP trial counted requests and responses at the poster change, before
-the final manual copy edit. The home page went from 95,445 to 19,064 B and
-the manual from 32,785 to 33,204 B. Scrolling to both posters transfers
-another 76,592 B. With scripting disabled, native video controls and text
+The final HTTP/1.1 trial used gzip, one fresh Chrome context per page
+and width, and counted headers. Desktop requests fell from 5,412 to
+4,071 B and responses from 122,816 to 48,284 B. The manual response grew
+by 510 B. Scrolling to both posters transfers another 76,592 B on desktop.
+With scripting disabled, native video controls and text
 links remain available without posters. These savings apply to initial
 loads. The offline dashboard added 93–121 B to render stable notices.
 
@@ -61,4 +72,6 @@ and copy feedback produced eight shifts in the manual before the layout
 changes. Dashboard fixtures produced 76 shifts across four runs. Reserving
 the result area and rendering warnings up front removed the jumps. The
 final two pages and a generated 240-child dashboard returned zero shifts
-at both widths. The separate dashboard batch timings used 1,250 nodes.
+at both widths. Copy checks simulate both success and denial without
+writing to the system clipboard. The separate dashboard batch timings
+used 1,250 nodes.

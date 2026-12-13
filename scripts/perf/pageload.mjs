@@ -268,6 +268,34 @@ async function exerciseSite() {
       if (!loaded()) throw new Error("Missing poster request for " + video.src);
     }
   }
+  if (!list) {
+    // Exercise both outcomes without touching the system clipboard.
+    const copy = [...document.querySelectorAll("button[data-copy], .copy-btn")]
+      .find(button => button.offsetWidth);
+    if (!copy) throw new Error("Missing Copy button");
+    copy.scrollIntoView({ behavior: "instant", block: "center" });
+    await settle();
+    const bounds = () => JSON.stringify(copy.getBoundingClientRect());
+    const resting = bounds();
+    for (const blocked of [false, true]) {
+      let text;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { async writeText(value) {
+          text = value;
+          if (blocked) throw new Error("Clipboard blocked");
+        } },
+      });
+      copy.click();
+      await settle();
+      const expected = blocked ? (filter ? "Blocked" : "Select it") : "Copied";
+      if (!text || copy.textContent !== expected || bounds() !== resting) {
+        throw new Error("Copy feedback moved or failed: " + expected);
+      }
+      await new Promise(resolve => setTimeout(resolve, 1700));
+      if (copy.textContent !== "Copy" || bounds() !== resting) throw new Error("Copy did not reset");
+    }
+  }
   await settle();
   return { shifts: window.__shifts, csp: window.__csp };
 }
@@ -300,7 +328,10 @@ async function sample(cdp, url, viewport) {
       const flow = await cdp.send("Runtime.evaluate", {
         expression: `(${exerciseSite})()`, returnByValue: true, awaitPromise: true,
       }, sessionId);
-      if (flow.exceptionDetails) throw new Error(flow.result.description);
+      if (flow.exceptionDetails) {
+        const { exception, text } = flow.exceptionDetails;
+        throw new Error(`${url} (${viewport.name}): ${exception?.description ?? text}`);
+      }
       Object.assign(sample, flow.result.value);
     }
     return sample;

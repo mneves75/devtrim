@@ -1406,7 +1406,7 @@ fn eval_simulators_apply_refuses_a_device_that_changed_after_preview() {
         assert_eq!(
             calls(&sandbox),
             vec![argv(&["xcrun", "--version"]), list.clone(), list],
-            "PV eval/simulators-recheck: a device that {name} must never reach `simctl delete`"
+            "PV eval/simulators-recheck: a device that {name} must never reach `simctl delete`: {document}"
         );
         pristine.assert_only(
             &Tree::snapshot(sandbox.path()),
