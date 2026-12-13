@@ -2855,8 +2855,7 @@ fn measure_lenient_walkdir(path: &Path, skip: &BTreeSet<PathBuf>) -> Measured {
             continue;
         }
         if entry.file_type().is_file() {
-            match entry
-                .metadata()
+            match std::fs::symlink_metadata(entry.path())
                 .map_err(anyhow::Error::from)
                 .and_then(|metadata| usage.add(&metadata, entry.path()))
             {
@@ -3136,8 +3135,7 @@ fn walk_stats_walkdir<S>(
             return Ok((Some(stopped), Size::default(), None));
         }
         if entry.file_type().is_file() {
-            let metadata = entry
-                .metadata()
+            let metadata = std::fs::symlink_metadata(entry.path())
                 .with_context(|| format!("cannot measure {}", entry.path().display()))?;
             // An unreadable timestamp must not abstain: a file that did not
             // vote would let the subtree read older than it is, and an active

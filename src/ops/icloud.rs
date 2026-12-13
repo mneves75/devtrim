@@ -53,8 +53,7 @@ pub(crate) fn icloud_status(ctx: &Ctx) -> Result<Vec<Finding>> {
         let path = entry.path();
         // A file that cannot be inspected hides only itself, like a folder
         // the walk cannot read: it is named, and the inventory goes on.
-        let metadata = match entry
-            .metadata()
+        let metadata = match std::fs::symlink_metadata(path)
             .with_context(|| format!("cannot inspect iCloud file {}", path.display()))
         {
             Ok(metadata) => metadata,

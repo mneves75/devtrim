@@ -427,8 +427,7 @@ fn scan_root_walkdir(
         if !entry.file_type().is_file() || entry.depth() < 2 {
             continue;
         }
-        let bytes = match entry
-            .metadata()
+        let bytes = match std::fs::symlink_metadata(entry.path())
             .map_err(anyhow::Error::from)
             .and_then(|metadata| usage.add(&metadata, entry.path()))
         {

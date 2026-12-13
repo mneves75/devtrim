@@ -452,7 +452,7 @@ fn measure_tree_walkdir(
         if !entry.file_type().is_file() {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
+        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
             partial = true;
             continue;
         };
