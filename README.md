@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.22.0.
+This source tree and its packaged documentation describe devtrim v0.23.0.
 
 ## Install
 
@@ -105,6 +105,7 @@ devtrim growth --since 7                  # read-only: category deltas, spikes, 
 devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution
 devtrim suggest --top 20                  # read-only: unexplained large directories under scan roots
 devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (read-only by default; apply is digest-bound and Trash-only)
+devtrim mcp --structured-only             # for clients that consume structuredContent directly
 devtrim skill                             # print embedded SKILL.md agent instructions
 devtrim worktrees                         # report-only: linked worktrees with size, dirty/in-use/clean state, and activity
 devtrim app-storage                       # report-only: WhatsApp storage, metadata only
@@ -750,7 +751,15 @@ devtrim never silently falls back to another root.
 
 ## JSON contract
 
-Cleanup JSON mode returns one envelope, including empty and failed results:
+The CLI writes one compact JSON document followed by a newline. The example below
+shows the cleanup envelope with indentation for readability.
+
+MCP returns both `structuredContent` and equivalent compact JSON text by default.
+Use `devtrim mcp --structured-only` only with a host that reads the structured
+field. It sends `content: []` on success and keeps error text. The flag grants
+no permission to apply a plan. A `list_findings` request with a `category` now
+scans just that category and reports errors from that scope. Unknown categories
+return an error. Omit the filter for all ten categories.
 
 ```json
 {
@@ -845,6 +854,9 @@ actually moved.
 devtrim refuses to invent an estimate when traversal or metadata is incomplete.
 
 ## Build and verify
+
+See [performance measurements](docs/performance.md) for workload sizes,
+before and after timings, browser checks and limits on the results.
 
 Use the pinned Rust 1.100.0 toolchain for builds; a standalone Cargo installed
 before rustup on PATH can otherwise bypass `rust-toolchain.toml`. MSRV remains
