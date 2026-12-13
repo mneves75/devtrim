@@ -884,6 +884,8 @@ rm -f "$shellcheck_log"
 set +e
 outside_output=$(
   cd "$shellcheck_outside"
+  # TMPDIR can be inside the checkout. Keep this fixture outside Git discovery.
+  GIT_CEILING_DIRECTORIES="$test_root" \
   DEVTRIM_SHELLCHECK_LOG="$shellcheck_log" PATH="$shellcheck_bin:$PATH" \
     ./shellcheck-tracked.sh 2>&1
 )

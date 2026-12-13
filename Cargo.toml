@@ -30,6 +30,10 @@ clap_mangen = "0.3.3"
 unicode-normalization = "0.1.25"
 apfs-size = { path = "crates/apfs-size" }
 
+# Keep file and line numbers in backtraces without full variable debug data.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1

@@ -1,4 +1,5 @@
 version: 2
+# Batch weekly version bumps per manifest. Keep major and security updates separate.
 updates:
   - package-ecosystem: cargo
     directory: /
@@ -7,6 +8,10 @@ updates:
     cooldown:
       default-days: 7
     labels: [dependencies]
+    groups:
+      routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
 
   - package-ecosystem: cargo
     directory: /fuzz
@@ -15,6 +20,10 @@ updates:
     cooldown:
       default-days: 7
     labels: [dependencies]
+    groups:
+      routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
 
   - package-ecosystem: npm
     directory: /video
@@ -23,6 +32,10 @@ updates:
     cooldown:
       default-days: 7
     labels: [dependencies]
+    groups:
+      routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
 
   - package-ecosystem: github-actions
     directory: /
@@ -31,3 +44,7 @@ updates:
     cooldown:
       default-days: 7
     labels: [dependencies]
+    groups:
+      routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
