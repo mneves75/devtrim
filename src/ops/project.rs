@@ -213,6 +213,38 @@ fn filter_owning_repo(nearest: Option<PathBuf>, home: &Path) -> Option<PathBuf> 
     nearest.filter(|repo| !crate::safety::holds_home(repo, home))
 }
 
+/// Only the entry's presence matters. Even a dangling link means keep.
+pub(crate) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
+    let marker = owner.join("DISK_SPACE_KEEP");
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => Ok(Some(marker)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("cannot check {}", marker.display())),
+    }
+}
+
+pub(super) fn check_project_removal(owner: &Path) -> Result<()> {
+    if let Some(marker) = keep_marker(owner)? {
+        anyhow::bail!(
+            "project protected by {}; refusing cleanup",
+            marker.display()
+        );
+    }
+    Ok(())
+}
+
+/// Explain a checkout itself as well as its output, without following a leaf link.
+pub(crate) fn explaining_keep_marker(path: &Path, home: &Path) -> Result<Option<String>> {
+    let start = match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() => path,
+        _ => path.parent().unwrap_or(path),
+    };
+    let Some(owner) = filter_owning_repo(nearest_repo_including(start)?, home) else {
+        return Ok(None);
+    };
+    Ok(keep_marker(&owner)?.map(|marker| marker.display().to_string()))
+}
+
 /// The nearest repository above `path` that can speak for it. A repository
 /// at or above the home folder — dotfiles kept as a repository at `~` — is
 /// never an owner: its last commit says nothing about a project below it
