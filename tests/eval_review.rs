@@ -68,8 +68,7 @@ fn drift_session(
     args: &[&str],
     drift: impl FnOnce(),
 ) -> (std::process::ExitStatus, String) {
-    let mut session = Interactive::start(sandbox, args);
-    session.wait_for("Type the number to continue:");
+    let mut session = Interactive::at_confirmation(sandbox, args);
     drift();
     session.send("0");
     session.finish()

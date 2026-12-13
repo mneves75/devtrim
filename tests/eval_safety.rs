@@ -738,8 +738,7 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
     sandbox.script("pgrep", "exit 1");
     let pristine = Tree::snapshot(sandbox.path());
     let mut session =
-        support::Interactive::start(&sandbox, &["clean", "caches", "--apply", "--shred"]);
-    session.wait_for("Type the number to continue:");
+        support::Interactive::at_confirmation(&sandbox, &["clean", "caches", "--apply", "--shred"]);
     // Gradle starts after the preview, before consent.
     sandbox.script("pgrep", GRADLE_RUNNING);
     session.send("0");

@@ -49,6 +49,10 @@ impl Sandbox {
         )
     }
 
+    pub fn stable_parent(&self) -> std::sync::RwLockReadGuard<'static, ()> {
+        SANDBOX_PARENT.read().unwrap()
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -97,7 +101,7 @@ pub fn on_disk(files: &[&Path]) -> u64 {
 }
 
 pub fn run(sandbox: &Sandbox, args: &[&str]) -> Output {
-    let _parent = SANDBOX_PARENT.read().unwrap();
+    let _parent = sandbox.stable_parent();
     Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(args)
         .env_clear()
@@ -475,8 +479,10 @@ pub struct Interactive {
 }
 
 impl Interactive {
-    pub fn start(sandbox: &Sandbox, args: &[&str]) -> Self {
+    pub fn at_confirmation(sandbox: &Sandbox, args: &[&str]) -> Self {
         use std::io::Read;
+        // Release the guard before the caller deliberately changes the fixture.
+        let _parent = sandbox.stable_parent();
         let mut child = Command::new("/usr/bin/script")
             .args(["-q", "/dev/null", env!("CARGO_BIN_EXE_devtrim")])
             .args(args)
@@ -502,12 +508,14 @@ impl Interactive {
             }
         });
         let stdin = child.stdin.take();
-        Self {
+        let mut session = Self {
             reader: Some(reader),
             child,
             stdin,
             output,
-        }
+        };
+        session.wait_for("Type the number to continue:");
+        session
     }
 
     fn text(&self) -> String {
@@ -515,7 +523,7 @@ impl Interactive {
     }
 
     /// Block until devtrim has printed `needle`, or fail after 30 seconds.
-    pub fn wait_for(&mut self, needle: &str) {
+    fn wait_for(&mut self, needle: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !self.text().contains(needle) {
             if std::time::Instant::now() > deadline || self.child.try_wait().unwrap().is_some() {
