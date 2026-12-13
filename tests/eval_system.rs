@@ -2280,7 +2280,7 @@ fn eval_trash_empty_purges_exactly_the_previewed_direct_children() {
     assert_eq!(
         actionable_targets(&document),
         targets,
-        "PV eval/trash-empty-plan: the preview must offer exactly the direct Trash children but the Git-named one"
+        "PV eval/trash-empty-plan: the preview must offer exactly the direct Trash children but the Git-named one: {document}"
     );
     pristine.assert_only(
         &Tree::snapshot(sandbox.path()),

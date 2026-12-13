@@ -98,6 +98,14 @@ pub fn run(sandbox: &Sandbox, args: &[&str]) -> Output {
 }
 
 pub fn json(output: &Output) -> Value {
+    assert!(
+        output
+            .stdout
+            .strip_suffix(b"\n")
+            .is_some_and(|line| !line.contains(&b'\n')),
+        "expected one newline-terminated JSON document, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!(
             "invalid JSON: {error}; stdout={}; stderr={}",

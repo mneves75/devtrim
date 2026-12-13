@@ -1368,13 +1368,10 @@ pub(crate) fn print_json(history: &History) -> std::io::Result<()> {
         truncated: history.truncated,
         errors: &history.errors,
     };
-    let mut output = serde_json::to_string_pretty(&response)
-        .unwrap_or_else(|_| {
-            r#"{"operation":"history","entries":[],"errors":["serialization failed"]}"#.into()
-        })
-        .into_bytes();
-    output.push(b'\n');
-    crate::report::write_stdout(&output)
+    let output = serde_json::to_vec(&response).unwrap_or_else(|_| {
+        br#"{"operation":"history","entries":[],"errors":["serialization failed"]}"#.to_vec()
+    });
+    crate::report::write_json_line(output)
 }
 
 fn next_record_id() -> String {

@@ -434,14 +434,10 @@ pub(super) fn repositories_under_walkdir(
 pub(crate) fn normalized_roots(roots: &[PathBuf]) -> Vec<&Path> {
     let mut roots = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
     roots.sort_unstable();
-    roots.dedup();
-    let mut normalized = Vec::new();
-    for root in roots {
-        if !normalized.iter().any(|parent| root.starts_with(*parent)) {
-            normalized.push(root);
-        }
-    }
-    normalized
+    // Path orders by component. A root and all its descendants are contiguous,
+    // so only the last retained root can cover the next entry.
+    roots.dedup_by(|next, parent| next.starts_with(*parent));
+    roots
 }
 
 fn take_next_item<'a, T>(
@@ -2252,7 +2248,13 @@ mod tests {
         let base = temp("git-hang");
         std::fs::create_dir_all(base.join(".git")).unwrap();
         let hung = base.join("hung-git");
-        std::fs::write(&hung, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        // Only the commit query runs on the thread with LimitCap. Return an
+        // empty reflog so joining its worker doesn't wait out the full sleep.
+        std::fs::write(
+            &hung,
+            "#!/bin/sh\nfor arg do [ \"$arg\" = -g ] && exit 0; done\nexec sleep 30\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let _cap = crate::process::LimitCap::new(std::time::Duration::from_millis(400));

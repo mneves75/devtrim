@@ -178,10 +178,8 @@ pub(crate) fn run_disk(ctx: &Ctx, warn_below: Option<&ByteSize>) -> Result<ExitC
             below,
             errors: &[],
         };
-        let mut output =
-            serde_json::to_vec_pretty(&document).context("cannot serialize the disk report")?;
-        output.push(b'\n');
-        report::write_stdout(&output)?;
+        let output = serde_json::to_vec(&document).context("cannot serialize the disk report")?;
+        report::write_json_line(output)?;
     } else if let Some(limit) = warn_below {
         if below {
             report::print_line(&report::terminal_safe(&format!(

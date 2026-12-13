@@ -92,10 +92,8 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
             findings: offers.iter().map(|(_, finding, _)| *finding).collect(),
             errors: &scan.errors,
         };
-        let mut output =
-            serde_json::to_vec_pretty(&document).context("cannot serialize the explanation")?;
-        output.push(b'\n');
-        report::write_stdout(&output)?;
+        let output = serde_json::to_vec(&document).context("cannot serialize the explanation")?;
+        report::write_json_line(output)?;
     } else {
         let shown = report::terminal_safe(&path.display().to_string());
         report::print_line(&format!("{} {shown}", "explain".bold()))?;

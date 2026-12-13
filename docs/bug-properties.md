@@ -4,7 +4,7 @@ Every commit with a subject starting with `fix` through `1e2299e` (71,
 `git log --oneline 1e2299e | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
 and safety invariants (`docs/invariants.md` `F7`, `9cfb9f7` D-13/`lsof`,
 `src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, `src/growth.rs`, `src/engine.rs`, and `src/mcp.rs`), classified by what would catch the bug
-again. The 31 properties live in `src/properties.rs`
+again. The 32 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
 - **property**: a generated case guards a pure part of the change. The red
@@ -177,6 +177,10 @@ In batch 2 the edge-space property also fails, because acc53f9^ predates that
 rule; batch 3 is the isolating run.
 
 ## Additional generated checks
+
+- `normalized_roots_match_all_ancestor_checks` compares adjacent path
+  deduplication with checking every possible ancestor, including relative
+  paths, repeated separators, and sibling names that share a prefix.
 
 - For `0c761f8`, the reference join scans generated events by an independent
   ID. Two paths render identically, two commands share a program, and a

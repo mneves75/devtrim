@@ -1201,9 +1201,12 @@ pub fn print_apply_json(
 }
 
 fn write_response(response: &Response) -> std::io::Result<()> {
-    let mut output = serde_json::to_string_pretty(&response)
-        .unwrap_or_else(|_| r#"{"operation":"unknown","applied":false,"findings":[],"errors":["serialization failed"]}"#.into())
-        .into_bytes();
+    let output = serde_json::to_vec(response)
+        .unwrap_or_else(|_| br#"{"operation":"unknown","applied":false,"findings":[],"errors":["serialization failed"]}"#.to_vec());
+    write_json_line(output)
+}
+
+pub(crate) fn write_json_line(mut output: Vec<u8>) -> std::io::Result<()> {
     output.push(b'\n');
     write_stdout(&output)
 }

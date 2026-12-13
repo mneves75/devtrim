@@ -352,6 +352,10 @@ pub(crate) fn scan_all(ctx: &Ctx) -> ScanResult {
     scan_all_observed(ctx, None)
 }
 
+pub(crate) fn scan_category(ctx: &Ctx, target: crate::cli::Target) -> ScanResult {
+    scan_operations(ctx, &[for_target(target)], None)
+}
+
 /// Previewed multi-category cleanup plan for unified `devtrim clean` / `devtrim clean all`.
 ///
 /// Creates zero deletion authority of its own: it collects only already-authorized
@@ -496,13 +500,14 @@ fn scan_operations(
                     let mut report = DoneReport {
                         observer,
                         category: name,
-                        sent: false,
                     };
                     let result = operation.scan(ctx, observations);
-                    report.send(match &result {
-                        Ok(findings) => Ok(category_tally(findings, ctx)),
-                        Err(error) => Err(format!("{error:#}")),
-                    });
+                    if observer.is_some() {
+                        report.send(match &result {
+                            Ok(findings) => Ok(category_tally(findings, ctx)),
+                            Err(error) => Err(format!("{error:#}")),
+                        });
+                    }
                     result
                 }),
             ));
@@ -541,13 +546,11 @@ fn scan_operations(
 struct DoneReport<'a> {
     observer: Option<ScanObserver<'a>>,
     category: &'static str,
-    sent: bool,
 }
 
 impl DoneReport<'_> {
     fn send(&mut self, tally: std::result::Result<CategoryTally, String>) {
-        self.sent = true;
-        if let Some(observer) = self.observer {
+        if let Some(observer) = self.observer.take() {
             observer(CategoryDone {
                 category: self.category,
                 tally,
@@ -558,7 +561,7 @@ impl DoneReport<'_> {
 
 impl Drop for DoneReport<'_> {
     fn drop(&mut self) {
-        if !self.sent {
+        if self.observer.is_some() {
             self.send(Err("scan thread terminated abnormally".into()));
         }
     }

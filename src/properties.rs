@@ -1352,6 +1352,18 @@ proptest! {
         );
     }
 
+    #[test]
+    fn normalized_roots_match_all_ancestor_checks(
+        paths in proptest::collection::vec("/?(a|a-b|a/b|aa|\\.|\\.\\.|/){0,6}", 0..45),
+    ) {
+        let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
+        let mut expected: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        expected.sort_unstable();
+        expected.dedup();
+        expected.retain(|path| !paths.iter().any(|other| other != path && path.starts_with(other)));
+        prop_assert_eq!(crate::ops::project::normalized_roots(&paths), expected);
+    }
+
     /// `src/safety.rs` (`clean`, `is_config_protected`): `clean` eliminates all
     /// `.` and `..` components, keeps rooted paths rooted, and `protect`
     /// matching is invariant across ASCII case and Unicode NFC vs NFD forms.

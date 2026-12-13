@@ -421,7 +421,10 @@ fn run(mut cli: cli::Cli) -> Result<ExitCode> {
             let result = suggest::scan(&ctx, top);
             report_tail("suggest", &result.findings, &result.errors, &ctx)
         }
-        cli::Command::Mcp { allow_apply } => mcp::run(&cli, allow_apply),
+        cli::Command::Mcp {
+            allow_apply,
+            structured_only,
+        } => mcp::run(&cli, allow_apply, structured_only),
         #[allow(
             clippy::unreachable,
             reason = "context-free commands return earlier in run(), so no configuration failure can reach this arm"
