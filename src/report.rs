@@ -693,6 +693,8 @@ pub fn summary_counts(summary: &Summary) -> String {
 struct Response<'a> {
     operation: &'a str,
     applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_digest: Option<String>,
     findings: &'a [Finding],
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<&'a Summary>,
@@ -1162,8 +1164,27 @@ pub fn print_json(
     write_response(&Response {
         operation,
         applied,
+        plan_digest: None,
         findings,
         summary,
+        results: None,
+        errors,
+    })
+}
+
+/// Only a complete, actionable preview can supply an --expect-digest value.
+pub(crate) fn print_plan_json(
+    operation: &str,
+    findings: &[Finding],
+    errors: &[String],
+) -> std::io::Result<()> {
+    let complete = errors.is_empty() && findings.iter().any(|item| item.action.is_actionable());
+    write_response(&Response {
+        operation,
+        applied: false,
+        plan_digest: complete.then(|| plan_digest(operation, findings)),
+        findings,
+        summary: None,
         results: None,
         errors,
     })
@@ -1181,6 +1202,7 @@ pub fn print_apply_json(
     write_response(&Response {
         operation,
         applied: true,
+        plan_digest: None,
         findings,
         summary,
         results: Some(results),

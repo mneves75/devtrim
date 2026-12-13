@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.22.0.
+This source tree and its packaged documentation describe devtrim v0.22.1.
 
 ## Install
 
@@ -197,6 +197,25 @@ Core contract for automated callers:
 - Non-TTY applies with actionable findings require `-y` (danger ≤ 8) or `--yolo` (danger ≥ 9); empty plans skip confirmation. Each CLI `--apply` invocation scans fresh and applies that invocation's plan (an earlier `--json` preview does not pin a later process); when actions run, apply JSON includes per-action `results` and, unless aborted by a fatal error, `summary` (with `home_volume` when measured).
 - Prefer Trash-first filesystem commands over `--shred`, `trash-empty --apply`, or permanent command-based cleanups (`clean docker`, `clean simulators`) unless permanent removal is explicitly requested.
 
+**Review a plan across CLI invocations.** A successful `clean`, `purge` or
+`free` JSON preview with actionable findings includes `plan_digest`. For
+example, review `devtrim purge --json`, then supply the reviewed value to
+`devtrim purge --apply --expect-digest <SHA256>` with the same roots and
+options. A changed action list, file identity, danger score or byte estimate
+stops the apply before confirmation. The digest has no expiry and grants no
+permission. Do not replace it with a newly fetched digest on a mismatch.
+
+**Pause cleanup in one checkout.** Create an empty file named
+`DISK_SPACE_KEEP` at the Git repository or linked worktree root. This convention
+comes from [hostctl](https://github.com/Git-on-my-level/hostctl). While the
+entry exists, devtrim skips that checkout’s `node_modules` and build artifacts,
+even when an agent is paused with no running process. Each category checks
+again during apply. Nested repositories and other worktrees have their own
+roots. The marker does not cover unrelated categories or other cleanup tools.
+Remove your marker when you are ready to resume project cleanup.
+
+`devtrim explain <PATH>` and MCP `explain_path` report the checkout marker
+under `protected.project_keep` (its path or `null`).
 `devtrim explain <PATH>` answers why a path is or is not offered: whether
 built-in protection or a `protect` entry refuses it (and which rule), and every
 finding from one fresh, read-only scan whose target is the path, holds it or

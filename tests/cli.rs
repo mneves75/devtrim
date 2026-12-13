@@ -176,6 +176,100 @@ fn purge_fixture(sandbox: &Sandbox) -> (PathBuf, PathBuf, PathBuf) {
     (dev.clone(), dev.join("alpha"), dev.join("beta"))
 }
 
+#[test]
+fn project_keep_marker_spares_both_kinds_of_output_without_hiding_other_projects() {
+    let sandbox = Sandbox::in_target("project-keep");
+    let (dev, small, large) = purge_fixture(&sandbox);
+    let marker = large.join("DISK_SPACE_KEEP");
+    let preview = || {
+        let output = run(
+            &sandbox,
+            &["purge", "--root", dev.to_str().unwrap(), "--json"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        finding_paths(&json(&output))
+    };
+    assert_eq!(preview().len(), 3);
+    std::fs::write(&marker, "").unwrap();
+    assert_eq!(
+        preview(),
+        [small.join("node_modules").display().to_string()]
+    );
+    let output = run(
+        &sandbox,
+        &[
+            "explain",
+            large.join("target").to_str().unwrap(),
+            "--root",
+            dev.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(
+        json(&output)["protected"]["project_keep"],
+        marker.to_str().unwrap()
+    );
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(preview().len(), 3);
+    std::os::unix::fs::symlink("missing", &marker).unwrap();
+    assert_eq!(
+        preview(),
+        [small.join("node_modules").display().to_string()]
+    );
+}
+
+#[test]
+fn preview_digest_binds_the_reviewed_projects_and_actions() {
+    let sandbox = Sandbox::in_target("review-projects");
+    let (dev, small, large) = purge_fixture(&sandbox);
+    let preview = [
+        "purge",
+        "--root",
+        dev.to_str().unwrap(),
+        "--json",
+        "--shred",
+    ];
+    let plan = json(&run(&sandbox, &preview));
+    let digest = plan["plan_digest"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    let mut apply = preview.to_vec();
+    apply.extend(["--apply", "-y", "--expect-digest", digest]);
+    let marker = large.join("DISK_SPACE_KEEP");
+    std::fs::write(&marker, "").unwrap();
+    let refused = run(&sandbox, &apply);
+    assert!(!refused.status.success());
+    assert!(
+        json(&refused)["errors"]
+            .to_string()
+            .contains("plan drifted")
+    );
+    assert!(!sandbox.journal().exists());
+    assert!(small.join("node_modules").is_dir());
+    assert!(large.join("target").is_dir());
+    let revised = json(&run(&sandbox, &preview));
+    let revised_digest = revised["plan_digest"].as_str().unwrap();
+    assert_ne!(digest, revised_digest);
+    let trash = json(&run(&sandbox, &preview[..4]));
+    assert_ne!(trash["plan_digest"].as_str().unwrap(), revised_digest);
+    apply.pop();
+    apply.push(revised_digest);
+    let confirmation = run(&sandbox, &apply);
+    assert!(!confirmation.status.success());
+    assert!(
+        json(&confirmation)["errors"]
+            .to_string()
+            .contains("typed confirmation")
+    );
+    assert!(small.join("node_modules").is_dir());
+    apply[preview.len() + 1] = "--yolo";
+    let accepted = run(&sandbox, &apply);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(!small.join("node_modules").exists());
+    assert!(large.join("target/debug/out").is_file());
+    assert!(large.join("node_modules/pkg/index.js").is_file());
+    assert!(marker.is_file());
+}
+
 /// One cache the scan cannot measure must not take the rest of the category
 /// with it. The unreadable cache is named in one error finding, so the run
 /// still exits nonzero, and is never offered; the readable cache listed before
@@ -254,6 +348,7 @@ fn a_failing_tracked_file_check_refuses_rather_than_trusts() {
         "{value}"
     );
     let errors = value["errors"].to_string();
+    assert!(value.get("plan_digest").is_none());
     assert!(
         errors.contains("Git tracked-file check failed") && errors.contains("index file corrupt"),
         "{value}"
