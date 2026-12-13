@@ -8,7 +8,7 @@ Each formal/<Model>*.cfg starts with a line `\\* expect: <result>`:
 `ok` for the configuration of the code as written, or the name of the invariant a
 mutated control (`_Mutant*`), a documented limit (`_Limit*`) or a positive
 control (`_Reach*`: the code's configuration reaches the action the safety
-invariants restrict) must violate. The run fails when the pinned WebAssembly
+invariants restrict) must violate. The run fails when a pinned engine or loader
 hash differs, when a model fails, when a control passes or fails for another
 reason, or when a model lacks a mutated or a positive control. Only `node <package>/wasm/cli.mjs` is run: never the native
 binary, never npx. This is a local tool, not a CI or release gate.
@@ -21,9 +21,15 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-WASM_SHA256 = "5a284162f2581c4838a38ffd40826ae2a7a15acb0b4422be5887f9ad40c7304d"
+# everystate@0.4.11
+SHA256 = {
+    "cli.mjs": "6e8983156ec4d711004c13edaf4a6ffe5d9196d294b5b1e9aa0991e28423d40e",
+    "everystate.mjs": "53b108e317472bb41b92085420ce725075b367921331713122ca2529c0c40361",
+    "everystate.wasm": "706a6b85da98c4929f287e36ddd2d1342fe45d70ef3d98365b1d23da2b9bf856",
+}
 LIMIT_SECONDS = 120
 FORMAL = Path(__file__).resolve().parents[2] / "formal"
 EXPECT = re.compile(r"^\\\* expect: (\S+)\s*$")
@@ -37,18 +43,21 @@ def fail(message: str) -> None:
 
 
 def main() -> int:
-    package = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("EVERYSTATE_PKG", ""))
-    if not str(package) or not package.is_dir():
+    package = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("EVERYSTATE_PKG")
+    if not package or len(sys.argv) > 2:
         fail("usage: check.py <everystate package directory> (or EVERYSTATE_PKG)")
-    wasm = package / "wasm" / "everystate.wasm"
-    cli = package / "wasm" / "cli.mjs"
-    digest = hashlib.sha256(wasm.read_bytes()).hexdigest()
-    if digest != WASM_SHA256:
-        fail(f"{wasm} has sha256 {digest}, expected {WASM_SHA256}")
-    print(f"everystate wasm sha256 {digest} (pinned)")
+    wasm = Path(package).resolve() / "wasm"
+    for filename, expected_hash in SHA256.items():
+        path = wasm / filename
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected_hash:
+            fail(f"{path} must match everystate@0.4.11, expected sha256 {expected_hash}")
+    cli = wasm / "cli.mjs"
+    print("everystate@0.4.11 (pinned engine and loaders)")
 
     configs = sorted(FORMAL.glob("*.cfg"))
-    models = sorted({config.stem.split("_")[0] for config in configs})
+    models = sorted(path.stem for path in FORMAL.glob("*.tla"))
+    if not models:
+        fail(f"no models in {FORMAL}")
     problems = []
     for model in models:
         if not (FORMAL / f"{model}.cfg").exists():
@@ -59,14 +68,25 @@ def main() -> int:
             problems.append(f"{model}: no positive control (_Reach) against a vacuous pass")
 
     print(f"{'configuration':58} {'expect':24} {'result':24} {'distinct':>9} {'generated':>10} {'depth':>5} {'secs':>6}")
+    jobs = []
     for config in configs:
         model = config.stem.split("_")[0]
-        first = config.read_text(encoding="utf-8").splitlines()[0]
+        if model not in models:
+            problems.append(f"{config.name}: missing {model}.tla")
+            continue
+        first = config.read_text(encoding="utf-8").partition("\n")[0]
         match = EXPECT.match(first)
         if not match:
             problems.append(f"{config.name}: first line must be `\\* expect: <result>`")
             continue
         expected = match.group(1)
+        if (config.stem == model) != (expected == "ok"):
+            problems.append(f"{config.name}: only the base configuration must expect ok")
+            continue
+        jobs.append((config, model, expected))
+
+    def check(job):
+        config, model, expected = job
         started = time.monotonic()
         try:
             run = subprocess.run(
@@ -78,26 +98,37 @@ def main() -> int:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            problems.append(f"{config.name}: no verdict within {LIMIT_SECONDS} s")
-            continue
+            return None, f"{config.name}: no verdict within {LIMIT_SECONDS} s"
         seconds = time.monotonic() - started
-        lines = run.stdout.strip().splitlines()
         try:
-            result = json.loads(lines[-1]) if lines else {}
+            result = json.loads(run.stdout)
         except json.JSONDecodeError:
+            result = {}
+        if not isinstance(result, dict):
             result = {}
         status = result.get("status", "?")
         name = result.get("name")
         shown = f"{status}:{name}" if name else status
-        print(
+        row = (
             f"{config.name:58} {expected:24} {shown:24} {result.get('distinct', '-'):>9} "
             f"{result.get('generated', '-'):>10} {result.get('depth', '-'):>5} {seconds:6.1f}"
         )
         if expected == "ok":
-            if run.returncode != 0 or status != "ok":
-                problems.append(f"{config.name}: expected ok, got {shown} (exit {run.returncode}) {run.stderr.strip()} {result.get('message') or ''}")
-        elif run.returncode != INVARIANT_EXIT or status not in ("invariant", "invariant-init") or name != expected:
-            problems.append(f"{config.name}: expected {expected} to be violated, got {shown} (exit {run.returncode}) {result.get('message') or ''}")
+            passed = run.returncode == 0 and status == "ok"
+        else:
+            passed = run.returncode == INVARIANT_EXIT and status in ("invariant", "invariant-init") and name == expected
+        if passed:
+            return row, None
+        detail = result.get("message") or run.stderr.strip()
+        return row, f"{config.name}: expected {expected}, got {shown} (exit {run.returncode}) {detail}"
+
+    # Each Node process owns a WebAssembly instance. Bound concurrency and print in file order.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for row, problem in pool.map(check, jobs):
+            if row:
+                print(row)
+            if problem:
+                problems.append(problem)
     if problems:
         for problem in problems:
             print(f"FAIL {problem}", file=sys.stderr)

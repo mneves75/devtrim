@@ -1,11 +1,11 @@
 # Invariants
 
-This page lists the safety invariants behind the state machines in
+This page lists the invariants tracked for the state machines in
 `docs/state-machines.md`. For each invariant it gives:
 
 - what it says;
 - where the code enforces it (file:line on `main`);
-- how it is proven.
+- which checks cover it.
 
 ## Status legend
 
@@ -144,17 +144,31 @@ exist, both are listed.
 | C2 | Routed multi-category apply refuses drift when `--expect-digest` is supplied and enforces owning category liveness before mutation. | `app::run_routed_plan`, owning `Op::apply` | model-checked (formal/CompositeClean `NoDriftedApply`, `NoUnownedOrLiveApply`; `_MutantDigest`, `_MutantLiveness` fail) | mutation-proven `cli/expect-digest-drift` |
 | C3 | Unattended MCP `clean` / `free` apply never runs permanent commands (`Docker`, `Simulators`) or `Shred`. | `mcp::unattended_eligible`, `mcp::tool_apply` | model-checked (formal/CompositeClean `NoPermanentViaMcp`; `_MutantMcpCommand` fails) | property-tested `mcp_unattended_eligibility_forbids_non_trash_and_high_danger`; mutation-proven `mcp/trash-only` |
 
+## Desktop Disk Explorer (`desktop/src/model.rs`, `desktop/src/main.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| E1 | A listing starts only when Explorer is visible and has no request in flight. | `Explorer::take_request`, `poll` | model-checked (formal/Explorer `DemandOnly`, mutants Eager and Duplicate) | `explorer_defers_until_visible_and_coalesces_navigation` |
+| E2 | Only a reply for the selected path can supply rows or an error. Navigation clears the previous result. | `Explorer::navigate`, `Explorer::finish`, `build_explorer` | model-checked (formal/Explorer `ResultMatchesSelection`, mutants KeepRows and Stale) | `explorer_discards_rows_before_a_failed_navigation_and_waits_for_retry` |
+
+## Growth snapshot publication (`src/growth.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| G1 | The visible history holds the latest committed samples in order up to the retention limit. | `append_snapshot` holds an exclusive lock across read, trim, write and rename. | model-checked (formal/GrowthSnapshot `LatestCommits`, mutants NoLock and Unbounded) | Three writers and two retained samples exercise eviction. |
+| G2 | Each published file has completed a successful file sync. | `append_snapshot` calls `sync_all` before `renameat`. | model-checked (formal/GrowthSnapshot `SyncedBeforePublish`, mutant NoSync) | Directory durability is outside this model. |
+
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 25 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 |
+| model-checked | 29 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 G1 G2 |
 | mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 5 | P4 F3 Q6 O10 B4 |
-| **total** | **65** | |
+| **total** | **69** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

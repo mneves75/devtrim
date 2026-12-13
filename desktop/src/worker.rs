@@ -132,8 +132,8 @@ impl WorkerBridge {
         let _ = self.tx.send(WorkerCmd::Explain { roots, path });
     }
 
-    pub fn request_explorer(&self, dir: PathBuf) {
-        let _ = self.tx.send(WorkerCmd::Explorer(dir));
+    pub fn request_explorer(&self, dir: PathBuf) -> bool {
+        self.tx.send(WorkerCmd::Explorer(dir)).is_ok()
     }
 
     pub fn request_growth(&self, roots: Vec<String>, since_days: u32) {

@@ -14,7 +14,7 @@ use rune_kit::{
     Divider, Kit, LineChart, Switch, TextInput, root,
 };
 
-use crate::model::{AppState, ConfirmPhase, NavSection, ThemePref};
+use crate::model::{AppState, ConfirmPhase, ExplorerPhase, NavSection, ThemePref};
 
 /// OpenType tabular figures, so sizes in a column line up digit for digit.
 const TNUM: &str = "'tnum' 1";
@@ -972,7 +972,8 @@ fn rebuild_badge(cost: RebuildCost, kit: &Kit) -> El {
 
 fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
     let parent_dir = state
-        .explorer_dir
+        .explorer
+        .dir
         .parent()
         .map(std::path::Path::to_path_buf);
     let nav_bar = row()
@@ -985,11 +986,7 @@ fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
                 .disabled(parent_dir.is_none())
                 .on_press(move |s: &mut AppState| {
                     if let Some(parent) = parent_dir.clone() {
-                        s.explorer_dir = parent.clone();
-                        if let Some(worker) = &s.worker {
-                            s.loading_explorer = true;
-                            worker.request_explorer(parent);
-                        }
+                        s.explorer.navigate(parent);
                     }
                 })
                 .build(kit),
@@ -1000,7 +997,7 @@ fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
                 .min_w(0.0)
                 .gap(2.0)
                 .child(
-                    text(state.explorer_dir.display().to_string())
+                    text(state.explorer.dir.display().to_string())
                         .font(kit.ty.body_medium)
                         .color(kit.c.text_strong)
                         .truncate_middle(),
@@ -1014,27 +1011,47 @@ fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
         );
     page = page.child(nav_bar);
 
-    if state.explorer_unread > 0 {
+    let listing = match &state.explorer.phase {
+        ExplorerPhase::Dormant | ExplorerPhase::Loading => {
+            return page.child(text("Measuring folder sizes…").color(kit.c.text_muted));
+        }
+        ExplorerPhase::Failed(error) => {
+            return page
+                .child(
+                    Callout::warning()
+                        .title("Could not read this folder")
+                        .description(shown(error))
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Retry")
+                        .on_press(|s: &mut AppState| s.explorer.navigate(s.explorer.dir.clone()))
+                        .build(kit),
+                );
+        }
+        ExplorerPhase::Ready(listing) => listing,
+    };
+    if listing.unread_entries > 0 {
         page = page.child(
             Callout::warning()
                 .title(format!(
                     "{} unreadable or partial entry(ies) skipped",
-                    state.explorer_unread
+                    listing.unread_entries
                 ))
                 .description("Sizes shown reflect only readable entries on this volume.")
                 .build(kit),
         );
     }
 
-    let max_bytes = state
-        .explorer_entries
-        .iter()
+    let visible = listing.entries.iter().take(40);
+    let max_bytes = visible
+        .clone()
         .map(|entry| entry.size_bytes)
         .max()
         .unwrap_or(1)
         .max(1);
     let mut rows = col().w_full().gap(2.0);
-    for (idx, entry) in state.explorer_entries.iter().take(40).enumerate() {
+    for (idx, entry) in visible.enumerate() {
         let share = (entry.size_bytes as f32 / max_bytes as f32).clamp(0.02, 1.0);
         let target_dir = entry.raw_path.clone();
         let is_dir = entry.is_dir;
@@ -1060,11 +1077,7 @@ fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
                 )))
                 .on_press(move |s: &mut AppState| {
                     if is_dir {
-                        s.explorer_dir = target_dir.clone();
-                        if let Some(worker) = &s.worker {
-                            s.loading_explorer = true;
-                            worker.request_explorer(target_dir.clone());
-                        }
+                        s.explorer.navigate(target_dir.clone());
                     }
                 })
                 .child(
