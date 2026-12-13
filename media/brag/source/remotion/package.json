@@ -6,21 +6,21 @@
     "build": "remotion bundle"
   },
   "dependencies": {
-    "@remotion/cli": "4.0.532",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "remotion": "4.0.532"
+    "@remotion/cli": "4.0.549",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.549"
   },
   "devDependencies": {
-    "@types/react": "19.3.0",
-    "@types/web": "0.0.166",
+    "@types/react": "19.3.3",
+    "@types/web": "0.0.369",
     "typescript": "5.9.3"
   },
   "overrides": {
     "cross-spawn": "7.1.2",
     "fast-uri": "3.1.9",
-    "terser": "5.51.3",
-    "ws": "8.23.0",
+    "terser": "5.51.4",
+    "ws": "8.23.2",
     "zod": "4.6.7"
   }
 }
