@@ -1,6 +1,18 @@
 # Project Memory
 
-## Current production state (0.21.1)
+## Current production state (0.23.0)
+
+The CLI indexes journal outcomes once. A filtered MCP query scans only the requested category. Desktop loads Explorer on demand. The site defers poster downloads until the corresponding videos approach the viewport. See [measurements and limits](docs/performance.md).
+
+PR [#156](https://github.com/mneves75/devtrim/pull/156) shipped commit `ee6ff1547b851f0136648c1be498eaa9769dd5b7` (tree `dedd65696098c3a2284c865b09e1df97ad1abf2f`). [Main CI](https://github.com/mneves75/devtrim/actions/runs/49169093941) passed all six jobs. [Beta](https://github.com/mneves75/devtrim/actions/runs/49170266893) and [production](https://github.com/mneves75/devtrim/actions/runs/49177694417) published identical immutable Apple silicon ZIPs for `v0.23.0-beta1` and `v0.23.0`. SHA-256 was `8803d3f5fcb74491eac485c826ad3e25bca13f73a1269e54b7f17d3925c1d755`. Both release tags record `WAIVED gate:audit`.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/0bd369b71a806d3602e804de8c0b4f93a2f9765f) passed style, audit, upgrade and test. The release host resolved only `/opt/homebrew/bin/devtrim` and reported `devtrim 0.23.0`.
+
+## Previous production state (0.22.0)
+
+[Version 0.22.0](https://github.com/mneves75/devtrim/releases/tag/v0.22.0) shipped `c75b5d258141eaf3770000b8e899b8649e8d5922`. See the [changelog](CHANGELOG.md) for the unified clean command and Desktop changes.
+
+## Previous production state (0.21.1)
 
 `0.21.1` is a security patch on 0.21.0 plus a rebuilt Desktop companion interface (incidents D-20 to D-23 in `docs/incidents.md`):
 - **Config:** `~/.config/devtrim.toml` is refused when another account can write it (mode or ACL) or it sits on a volume mounted to ignore ownership. The folders above the file are not checked (follow-up A-1).
