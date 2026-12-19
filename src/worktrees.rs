@@ -259,6 +259,16 @@ fn list_repository(
                     },
                     None => None,
                 };
+                if record.detached {
+                    match project::commits_on_no_branch(&record.path) {
+                        Ok(0) => {}
+                        Ok(1) => note.push_str("; 1 commit on no branch or tag"),
+                        Ok(count) => {
+                            note.push_str(&format!("; {count} commits on no branch or tag"));
+                        }
+                        Err(error) => errors.push(format!("{error:#}")),
+                    }
+                }
                 let dirty = match project::worktree_dirty_count(&record.path) {
                     Ok(count) => Some(count),
                     Err(error) => {

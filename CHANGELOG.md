@@ -4,7 +4,18 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+### Security
+
+- **Committed folders stay protected when the Git index is missing or empty:** `git ls-files` exits 0 with no output in that state, and `clean artifacts`, `clean node-modules`, `purge` and the other routes into them read it as "nothing is tracked". A `node_modules` or `Pods` committed to such a repository was offered for removal. An index that lists nothing is now judged by the last commit's file list, at preview and again at apply, and a last commit Git cannot read refuses the repository. A repository without an index by design (a bare `.git` beside its worktrees) keeps its findings. Catchers: planted cases `project/empty-index` and `project/unreadable-last-commit` (incident D-24).
+
+### Added
+
+- **`clean leftovers` lists temporary pack files:** an interrupted fetch or repack leaves `tmp_*` files in `.git/objects/pack`, each up to the size of the whole pack (18.6 GiB in two files on the development machine). Each file is a report-only row with its size and last write. devtrim never modifies `.git`.
+- **`worktrees` counts commits only a detached worktree holds:** a detached HEAD whose commits are on no branch, tag or remote-tracking branch reads `N commits on no branch or tag`, because `git worktree remove` drops them without a warning.
+
 ### Changed
+
+- `worktrees` calls a worktree `clean` only when the `git status` answer starts with its branch header, so an empty answer is a failed probe.
 
 - Link the homepage and manual to v0.23.0 and refresh the terminal examples from the released source.
 

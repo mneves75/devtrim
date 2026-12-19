@@ -1571,6 +1571,58 @@ mod tests {
         crate::ops::remove_test_path(root);
     }
 
+    /// The same silence from a missing index, for a committed `Pods`.
+    #[test]
+    fn a_committed_tree_is_protected_when_the_index_lists_nothing() {
+        let (_fixture, root, home) = deletable_root("empty-index");
+        let repo = home.join("app");
+        init_old_git_repo(&repo).unwrap();
+        let pods = repo.join("Pods");
+        std::fs::create_dir_all(pods.join("Alamofire")).unwrap();
+        std::fs::write(repo.join("Podfile"), "platform :ios, '17.0'\n").unwrap();
+        let vendored = pods.join("Alamofire/Session.swift");
+        std::fs::write(&vendored, "// vendored\n").unwrap();
+        commit_old_git_fixture(&repo, &["Podfile", "Pods"]).unwrap();
+        std::fs::rename(repo.join(".git/index"), repo.join(".git/index.away")).unwrap();
+        std::fs::write(repo.join("Cargo.toml"), "[package]").unwrap();
+        std::fs::create_dir_all(repo.join("target")).unwrap();
+        std::fs::write(repo.join("target/out"), "x").unwrap();
+        let ctx = context(home.clone());
+
+        let findings = Artifacts.scan_with_process_cwds(&ctx, &[]).unwrap();
+        let paths = offered(&findings);
+        assert!(
+            !paths.contains(&pods.as_path()),
+            "PV project/empty-index: a committed Pods was offered: {paths:?}"
+        );
+        assert!(
+            paths.contains(&repo.join("target").as_path()),
+            "positive control: the untracked target was not offered: {paths:?}"
+        );
+
+        let forged = Finding::new(
+            "stale Pods artifacts",
+            Some(pods.clone()),
+            12,
+            "test",
+            9,
+            Action::Shred,
+        );
+        let outcome = Artifacts
+            .apply_with_process_cwds(&[forged], &ctx, Ok(Vec::new()))
+            .unwrap();
+        assert!(
+            outcome.summary.items_touched == 0
+                && vendored.exists()
+                && outcome
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("tracks files under it")),
+            "PV project/empty-index: {outcome:?}"
+        );
+        crate::ops::remove_test_path(root);
+    }
+
     /// On a case-insensitive volume a directory renamed only in case goes
     /// unnoticed by Git, which keeps the old spelling in its index. The files
     /// under it are still tracked, so the tree is still never offered.

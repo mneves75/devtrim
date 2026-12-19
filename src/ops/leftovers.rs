@@ -92,8 +92,8 @@ impl Op for Leftovers {
                     continue;
                 }
                 let canonical_repo = std::fs::canonicalize(repository).ok();
-                // Refuse to run Git (`.scratch` check-ignore) or inspect
-                // `tmp_objdir` on a `.git` file pointing outside the repository
+                // Refuse to run Git (`.scratch` check-ignore) or inspect the
+                // object store on a `.git` file pointing outside the repository
                 // or normalized scan roots, or through a symlinked ancestor.
                 if has_out_of_scope_gitfile_with_canonical(
                     repository,
@@ -105,7 +105,7 @@ impl Op for Leftovers {
                 if let Err(error) = scratch_findings(repository, &mut findings) {
                     findings.push(project::unjudged_finding(".scratch", repository, &error));
                 }
-                if let Err(error) = tmp_objdir_findings(
+                if let Err(error) = git_temporary_findings(
                     repository,
                     canonical_repo.as_deref(),
                     &scoped_roots,
@@ -113,7 +113,7 @@ impl Op for Leftovers {
                     &mut findings,
                 ) {
                     findings.push(project::unjudged_finding(
-                        "Git tmp_objdir",
+                        "Git temporary objects",
                         repository,
                         &error,
                     ));
@@ -293,10 +293,6 @@ fn scratch_findings(repository: &Path, findings: &mut Vec<Finding>) -> Result<()
     Ok(())
 }
 
-/// Direct `tmp_objdir-*` directories under a repository's `<gitdir>/objects`
-/// (and its common objects directory when a linked worktree has `commondir`).
-/// Deduplicated by `(dev, ino)` so linked worktrees sharing one object store
-/// report each debris directory once. Never follows symlinks or modifies `.git`.
 /// Returns `true` iff `path` resolves without traversing symlinks below
 /// `repository` or any normalized scan root and stays inside `canonical_repo`
 /// or `scoped_roots`.
@@ -437,7 +433,12 @@ fn has_out_of_scope_gitfile_with_canonical(
     false
 }
 
-fn tmp_objdir_findings(
+/// What a Git command leaves in a repository's object store until it finishes:
+/// direct `tmp_objdir-*` directories under `<gitdir>/objects`, and temporary
+/// files in its `pack` folder ([`temporary_pack_findings`]). A linked worktree's
+/// `commondir` names the shared store, deduplicated by `(dev, ino)` so each
+/// entry is reported once. Never follows symlinks or modifies `.git`.
+fn git_temporary_findings(
     repository: &Path,
     canonical_repo: Option<&Path>,
     scoped_roots: &[(PathBuf, PathBuf)],
@@ -533,6 +534,60 @@ fn tmp_objdir_findings(
                 "review manually; interrupted Git operations can leave tmp_objdir-* — devtrim never modifies .git",
             );
         }
+        let pack_dir = objects_dir.join("pack");
+        if in_scope_without_symlinks(&pack_dir, repository, canonical_repo, scoped_roots) {
+            temporary_pack_findings(&pack_dir, findings)?;
+        }
+    }
+    Ok(())
+}
+
+/// Direct `tmp_*` regular files in an object store's `pack` folder, the names
+/// Git gives a pack, index or reverse index until it is complete and the ones
+/// its own cleanup removes (git v2.51.0 `builtin/prune.c`
+/// `remove_temporary_files`). An interrupted fetch or repack leaves them, at up
+/// to the size of the whole pack, and a running one writes the same names, so
+/// each row names one file and its last write and never calls it abandoned. A
+/// file that Git finishes during the scan is gone, not an error.
+fn temporary_pack_findings(pack_dir: &Path, findings: &mut Vec<Finding>) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let unread = || format!("cannot read {}", pack_dir.display());
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(pack_dir).with_context(unread)? {
+        let name = entry.with_context(unread)?.file_name();
+        if name.as_bytes().starts_with(b"tmp_") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    for name in names {
+        let path = pack_dir.join(&name);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", path.display()));
+            }
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let written = u64::try_from(metadata.mtime()).unwrap_or(0) / 86_400;
+        let note = format!(
+            "last written {} UTC; review manually: a running Git command may still be writing it. \
+             In a repository you trust, `git gc` deletes ones older than two weeks by default — \
+             devtrim never modifies .git",
+            project::iso_from_epoch_days(written)
+        );
+        findings.push(Finding::new(
+            format!("Git temporary pack `{}`", name.to_string_lossy()),
+            Some(path.clone()),
+            crate::safety::allocated_bytes(&metadata, &path)?,
+            &note,
+            1,
+            Action::Info,
+        ));
     }
     Ok(())
 }
@@ -666,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn tmp_objdir_findings_deduplicate_shared_objects_and_skip_symlinks() {
+    fn git_temporary_findings_deduplicate_shared_objects_and_skip_symlinks() {
         let fixture = crate::ops::TestFixture::new("devtrim-leftovers-tmp-objdir");
         std::fs::create_dir_all(fixture.path()).unwrap();
         let home = fixture.path().canonicalize().unwrap();

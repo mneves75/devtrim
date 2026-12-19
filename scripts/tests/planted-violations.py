@@ -2962,6 +2962,52 @@ CASES = (
         tests=("safety::tests::load_config_refuses_writable_ancestor_directories",),
         marker="PV safety/config-ancestor",
     ),
+    # An exit-0 answer with nothing in it is no proof (agentrinse #229): Git
+    # lists nothing for a missing index, so the last commit decides, an
+    # unreadable last commit refuses, and a status without its header refuses.
+    Case(
+        name="project/empty-index",
+        relative_path="src/ops/project.rs",
+        before="        if listed.is_empty() {\n",
+        after="        if false && listed.is_empty() {\n",
+        tests=(
+            "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_nothing",
+            "ops::node_modules::tests::a_committed_node_modules_is_protected_when_the_index_lists_nothing",
+        ),
+        marker="PV project/empty-index",
+    ),
+    Case(
+        name="project/unreadable-last-commit",
+        relative_path="src/ops/project.rs",
+        before="                Err(_) if unborn_branch(root) => listed,\n",
+        after="                Err(_) => listed,\n",
+        tests=("ops::project::tests::an_index_that_lists_nothing_is_judged_by_the_last_commit",),
+        marker="PV project/unreadable-last-commit",
+    ),
+    Case(
+        name="git/status-header",
+        relative_path="src/ops/project.rs",
+        before='        .is_some_and(|header| header.starts_with(b"## "))\n',
+        after="        .is_some()\n",
+        tests=("ops::project::tests::porcelain_status_counts_renames_and_copies_once_and_refuses_truncation",),
+        marker="PV git/status-header",
+    ),
+    Case(
+        name="worktrees/detached-commits",
+        relative_path="src/worktrees.rs",
+        before="                if record.detached {\n",
+        after="                if false && record.detached {\n",
+        tests=("eval_worktrees_reports_dirty_clean_activity_and_in_use_state",),
+        marker="PV worktrees/detached-commits", target="evals",
+    ),
+    Case(
+        name="leftovers/temporary-packs",
+        relative_path="src/ops/leftovers.rs",
+        before="        if in_scope_without_symlinks(&pack_dir, repository, canonical_repo, scoped_roots) {\n",
+        after="        if true {\n",
+        tests=("eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only",),
+        marker="PV leftovers/temporary-packs", target="evals",
+    ),
 )
 
 
