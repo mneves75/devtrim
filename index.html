@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="description" content="devtrim is a local-first disk cleaner for macOS developer machines. It measures, classifies and trims caches and build output, previews every action, scores its danger and moves files to the Trash first.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=' 'sha256-pbkXfgKY85yy4gU2XgGhH3z+KLVn0WrOOBD0+YnHBoM='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=' 'sha256-KpS+sjFyc+JFG0HyV/0TdDVjj83Xz+cznXALmMpESFM='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>devtrim — measure · classify · trim</title><link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles.css">
@@ -13,9 +13,9 @@
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="bar"><div class="wrap bar-row">
 <a class="wordmark" href="index.html">devtrim</a>
-<nav aria-label="Site"><ul class="bar-links">
+<div class="bar-tools"><nav aria-label="Site"><ul class="bar-links">
 <li><a href="#commands">Commands</a></li><li><a href="#safety">Safety</a></li><li><a href="MANUAL.html">Manual</a></li><li><a href="https://github.com/mneves75/devtrim">GitHub</a></li></ul>
-</nav></div>
+</nav><button id="lang-toggle" class="lang-toggle" type="button" aria-label="Switch language to Portuguese">EN</button></div></div>
 </header><main id="content"><section class="hero" aria-labelledby="hero-h">
 <div class="wrap">
 <h1 id="hero-h">Clean your Mac like you deploy code.</h1><div class="hero-row">
@@ -302,5 +302,42 @@ open desktop/dist/Devtrim.app</code></pre><p>An optional menu bar companion, bui
   }, {rootMargin: "320px 0px"});
   for (const video of document.querySelectorAll("video[data-poster]")) posters.observe(video);
 }
-{const walk=document.querySelector("[data-walk]"),tablist=walk.querySelector("[role=tablist]"),panels=[...walk.querySelectorAll(".walk-steps > li")].filter(li=>li.querySelector(".term-frame")),tabs=panels.map(panel=>{const caption=panel.querySelector("figcaption"),lead=caption.querySelector("strong").textContent,id="tab-"+panel.id.replace(/^step-/,""),tab=document.createElement("button");tab.type="button";tab.id=id;tab.setAttribute("role","tab");const name=document.createElement("span");name.className="tab-name";name.id=id+"-name";name.textContent=lead.replace(/\.$/,"");const note=document.createElement("span");note.className="tab-note";note.id=id+"-note";note.textContent=caption.textContent.slice(lead.length).trim();tab.append(name,note);tab.setAttribute("aria-labelledby",name.id);tab.setAttribute("aria-describedby",note.id);tablist.append(tab);panel.setAttribute("role","tabpanel");panel.setAttribute("aria-labelledby",id);return tab});if(tabs.length>1){walk.querySelector(".walk-steps").setAttribute("role","none");const wide=matchMedia("(width >= 72rem)"),orient=()=>tablist.setAttribute("aria-orientation",wide.matches?"vertical":"horizontal"),show=(index,focus,scroll)=>{tabs.forEach((tab,i)=>{const on=i===index;tab.setAttribute("aria-selected",String(on));tab.tabIndex=on?0:-1;panels[i].hidden=on?false:"until-found";panels[i].classList.toggle("is-off",!on)});if(scroll&&!wide.matches)tabs[index].scrollIntoView({block:"nearest",inline:"nearest"});if(focus)tabs[index].focus()};tabs.forEach((tab,i)=>tab.addEventListener("click",()=>show(i,false,true)));panels.forEach((panel,i)=>panel.addEventListener("beforematch",()=>show(i,false,true)));tablist.addEventListener("keydown",event=>{const at=tabs.indexOf(document.activeElement),last=tabs.length-1,keys=wide.matches?{ArrowDown:at+1,ArrowUp:at-1}:{ArrowRight:at+1,ArrowLeft:at-1},next={...keys,Home:0,End:last}[event.key];if(next===undefined||at<0)return;event.preventDefault();show(next<0?last:next>last?0:next,true,true)});if(!CSS.supports("animation-timeline","scroll(self inline)")){const first=tabs[0],last=tabs[tabs.length-1],observer=new IntersectionObserver(entries=>{for(const entry of entries)tablist.classList.toggle(entry.target===first?"more-start":"more-end",entry.intersectionRatio<1)},{root:tablist,threshold:1,rootMargin:"1px"});observer.observe(first);observer.observe(last)}wide.addEventListener("change",orient);orient();tablist.hidden=false;walk.classList.add("is-tabs");show(0,false,false)}const status=document.getElementById("copy-status");for(const button of document.querySelectorAll("button[data-copy]")){const source=document.getElementById(button.dataset.copy);button.setAttribute("aria-label","Copy the install command");button.hidden=false;button.addEventListener("click",async()=>{let done=true;try{await navigator.clipboard.writeText(source.textContent)}catch{done=false}button.dataset.state=done?"done":"failed";button.textContent=done?"Copied":"Select it";status.textContent=done?"Install command copied":"Copy is blocked; select the command instead";setTimeout(()=>{button.textContent="Copy";delete button.dataset.state;status.textContent=""},1800)})}}</script></body>
+{const walk=document.querySelector("[data-walk]"),tablist=walk.querySelector("[role=tablist]"),panels=[...walk.querySelectorAll(".walk-steps > li")].filter(li=>li.querySelector(".term-frame")),tabs=panels.map(panel=>{const caption=panel.querySelector("figcaption"),lead=caption.querySelector("strong").textContent,id="tab-"+panel.id.replace(/^step-/,""),tab=document.createElement("button");tab.type="button";tab.id=id;tab.setAttribute("role","tab");const name=document.createElement("span");name.className="tab-name";name.id=id+"-name";name.textContent=lead.replace(/\.$/,"");const note=document.createElement("span");note.className="tab-note";note.id=id+"-note";note.textContent=caption.textContent.slice(lead.length).trim();tab.append(name,note);tab.setAttribute("aria-labelledby",name.id);tab.setAttribute("aria-describedby",note.id);tab.setAttribute("aria-controls",panel.id);tablist.append(tab);panel.setAttribute("role","tabpanel");panel.setAttribute("aria-labelledby",id);return tab});if(tabs.length>1){walk.querySelector(".walk-steps").setAttribute("role","none");const wide=matchMedia("(width >= 72rem)"),orient=()=>tablist.setAttribute("aria-orientation",wide.matches?"vertical":"horizontal"),show=(index,focus,scroll)=>{tabs.forEach((tab,i)=>{const on=i===index;tab.setAttribute("aria-selected",String(on));tab.tabIndex=on?0:-1;panels[i].hidden=on?false:"until-found";panels[i].classList.toggle("is-off",!on)});if(scroll&&!wide.matches)tabs[index].scrollIntoView({block:"nearest",inline:"nearest"});if(focus)tabs[index].focus()};tabs.forEach((tab,i)=>tab.addEventListener("click",()=>show(i,false,true)));panels.forEach((panel,i)=>panel.addEventListener("beforematch",()=>show(i,false,true)));tablist.addEventListener("keydown",event=>{const at=tabs.indexOf(document.activeElement),last=tabs.length-1,keys=wide.matches?{ArrowDown:at+1,ArrowUp:at-1}:{ArrowRight:at+1,ArrowLeft:at-1},next={...keys,Home:0,End:last}[event.key];if(next===undefined||at<0)return;event.preventDefault();show(next<0?last:next>last?0:next,true,true)});if(!CSS.supports("animation-timeline","scroll(self inline)")){const first=tabs[0],last=tabs[tabs.length-1],observer=new IntersectionObserver(entries=>{for(const entry of entries)tablist.classList.toggle(entry.target===first?"more-start":"more-end",entry.intersectionRatio<1)},{root:tablist,threshold:1,rootMargin:"1px"});observer.observe(first);observer.observe(last)}wide.addEventListener("change",orient);orient();tablist.hidden=false;walk.classList.add("is-tabs");show(0,false,false)}
+const LANG_KEY="devtrim-lang",langBtn=document.getElementById("lang-toggle"),detectLang=()=>{try{const s=localStorage.getItem(LANG_KEY);if(s==="pt-BR"||s==="en-US")return s}catch{}const ls=Array.isArray(navigator.languages)&&navigator.languages.length?navigator.languages:[navigator.language||""];return ls.some(t=>/^pt(-|_|$)/i.test(String(t)))?"pt-BR":"en-US"};
+let lang=detectLang();
+const tr=(en,pt)=>lang==="pt-BR"?pt:en;
+const i18nMap=[
+[".skip-link","Pular para o conteúdo"],
+['.bar-links a[href="#commands"]',"Comandos"],
+['.bar-links a[href="#safety"]',"Segurança"],
+['.bar-links a[href="MANUAL.html"]',"Manual"],
+["#hero-h","Limpe seu Mac como você faz deploy."],
+[".pitch","devtrim é um limpador de disco local para Macs de desenvolvimento. Mostra o custo de cada cache e pasta de build antes de mover qualquer coisa, pontua o risco de 1 a 10 e move arquivos para o Lixo, recuperáveis até você esvaziá-lo."],
+[".get .text-link","Ler o manual"],
+["#demo-h","Veja antes. Aprove uma vez."],
+["#desktop-h","O mesmo plano em uma janela nativa."],
+["#analyze-h","Descubra para onde foi o espaço."],
+["#commands-h","Uma TUI interativa. Comandos explícitos para automação."],
+["#safety-h","Varreduras locais. Proteções por padrão."],
+["#install-h","Instale o devtrim v0.23.0."],
+[".as-is","Nada muda sem --apply e o Lixo protege até ser esvaziado. Fornecido no estado em que se encontra; você assume o risco dos alvos aplicados."]
+];
+const enSaved=i18nMap.map(([sel])=>document.querySelector(sel)?.textContent??null);
+const pillarTerms=["Verdade dos clones APFS","Visibilidade para agentes","Lixo primeiro e diário","Zero risco em segundo plano"];
+const pillarDefs=["Varreduras em lote com getattrlistbulk mostram blocos alocados e o limite inferior privado em clones.","Acompanha worktrees vinculados, caches locais de buildx, tmp_objdir do Git e modelos de IA locais.","Todo apply grava um diário JSONL antecipado, valida a identidade inode e move arquivos para o Lixo por padrão.","Sem daemon, sem agenda automática, sem telemetria e sem executar hooks de repositórios não confiáveis."];
+const ptPillars=[...document.querySelectorAll(".pillars dt")].map(e=>e.textContent);
+const ptPillarDefs=[...document.querySelectorAll(".pillars dd")].map(e=>e.textContent);
+const navLabels=["Comandos","Segurança","Manual","GitHub"];
+const applyLang=()=>{
+document.documentElement.lang=lang==="pt-BR"?"pt-BR":"en";
+i18nMap.forEach(([sel,pt],i)=>{const el=document.querySelector(sel);if(el&&enSaved[i]!==null)el.textContent=tr(enSaved[i],pt)});
+document.querySelectorAll(".pillars dt").forEach((el,i)=>{el.textContent=tr(ptPillars[i],pillarTerms[i])});
+document.querySelectorAll(".pillars dd").forEach((el,i)=>{el.textContent=tr(ptPillarDefs[i],pillarDefs[i])});
+document.querySelectorAll(".bar-links a").forEach((el,i)=>{if(i<navLabels.length&&lang==="pt-BR")el.textContent=navLabels[i]});
+document.querySelectorAll("button[data-copy]").forEach(btn=>{if(!btn.dataset.state)btn.textContent=tr("Copy","Copiar");btn.setAttribute("aria-label",tr("Copy the install command","Copiar comando de instalação"))});
+if(langBtn){langBtn.textContent=lang==="pt-BR"?"PT":"EN";langBtn.setAttribute("aria-label",tr("Switch language to Portuguese","Alternar idioma para inglês"))}
+};
+if(langBtn)langBtn.addEventListener("click",()=>{lang=lang==="pt-BR"?"en-US":"pt-BR";try{localStorage.setItem(LANG_KEY,lang)}catch{}applyLang()});
+applyLang();
+const status=document.getElementById("copy-status");for(const button of document.querySelectorAll("button[data-copy]")){const source=document.getElementById(button.dataset.copy);button.hidden=false;button.addEventListener("click",async()=>{let done=true;try{await navigator.clipboard.writeText(source.textContent)}catch{done=false}button.dataset.state=done?"done":"failed";button.textContent=done?tr("Copied","Copiado"):tr("Select it","Selecione");status.textContent=done?tr("Install command copied","Comando de instalação copiado"):tr("Copy is blocked; select the command instead","Cópia bloqueada; selecione o comando");setTimeout(()=>{button.textContent=tr("Copy","Copiar");delete button.dataset.state;status.textContent=""},1800)})}}</script></body>
 </html>

@@ -673,6 +673,27 @@ mod tests {
     }
 
     #[test]
+    fn portuguese_locale_renders_all_nav_sections_without_panicking() {
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut initial = AppState::sample_fixture();
+        initial.locale = devtrim::engine::Locale::PtBr;
+        let mut rt = Runtime::new(initial, views::view, (1180.0, 760.0), env);
+        for section in NavSection::ALL {
+            rt.update(|state, _| state.nav = section);
+            rt.frame(1.0 / 60.0);
+            let title = rt.elements().into_iter().any(|element| {
+                element.role == "heading"
+                    && element.text.as_deref()
+                        == Some(section.label_for(devtrim::engine::Locale::PtBr))
+            });
+            assert!(title, "{section:?} must render its pt-BR heading");
+        }
+    }
+
+    #[test]
     fn apply_subprocess_argv_always_binds_expect_digest_and_capability_flags() {
         let req = worker::ApplyRequest {
             operation: "caches".into(),

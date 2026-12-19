@@ -60,6 +60,7 @@ cp target/release/devtrim /usr/local/bin/
 - **Archives are sacred.** Xcode Archives are visible but never actionable.
 - **Capability-scoped flags.** Mutation flags are rejected when a command cannot use them; they never become silent no-ops. `scan --shred` remains meaningful because it changes the previewed action, while report-only commands reject it.
 - **Color is never the only signal.** The terminal interface styles through semantic tokens and honors `NO_COLOR`, degrading each token to a modifier that preserves the same distinction; the danger ladder stays ordered even with color stripped. Colors are named ANSI, so they resolve through your own terminal theme instead of a fixed palette that matches nowhere.
+- **English and Brazilian Portuguese UI.** Interactive surfaces (TUI, Desktop companion, offline dashboard, landing page, and manual) detect `en-US` or `pt-BR` automatically (`DEVTRIM_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`, `AppleLanguages` on Finder-launched Desktop, `navigator.languages` on web pages) and expose `EN`/`PT` toggles in Desktop and web UIs. Machine-readable `--json` schemas stay English and locale-invariant.
 - **Agent-friendly.** Every `--json` invocation emits exactly one JSON document and failures return nonzero.
 
 ## Data-loss risk, warranty, and macOS permissions

@@ -250,6 +250,83 @@ pub(crate) fn read_snapshots(path: &Path) -> Result<Vec<Snapshot>> {
     read_snapshots_at(&dir, leaf, path)
 }
 
+enum StagingPhase {
+    Writing { file: File },
+    Synced,
+    Published,
+}
+
+/// Explicit state machine for growth snapshot publication: `Writing -> Synced -> Published`.
+/// Publishing an unsynced temp file is unrepresentable in types.
+struct StagedSnapshot<'a> {
+    dir: &'a File,
+    temp_name: OsString,
+    phase: StagingPhase,
+}
+
+impl<'a> StagedSnapshot<'a> {
+    fn create(dir: &'a File, parent: &Path) -> Result<Self> {
+        let pid = std::process::id();
+        for _ in 0..32 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = OsString::from(format!(".snapshots.{pid}.{seq}.tmp"));
+            match openat(
+                dir,
+                &candidate,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::from_bits_truncate(0o600),
+            ) {
+                Ok(fd) => {
+                    return Ok(Self {
+                        dir,
+                        temp_name: candidate,
+                        phase: StagingPhase::Writing {
+                            file: File::from(fd),
+                        },
+                    });
+                }
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(error) => {
+                    return Err(io::Error::from(error)).with_context(|| {
+                        format!("cannot create temporary snapshot in {}", parent.display())
+                    });
+                }
+            }
+        }
+        bail!(
+            "exhausted unique temporary snapshot names in {}",
+            parent.display()
+        );
+    }
+
+    fn write_and_sync(&mut self, samples: &[Snapshot], parent: &Path) -> Result<()> {
+        let StagingPhase::Writing { file } = &mut self.phase else {
+            bail!("snapshot staging file is no longer writable");
+        };
+        for sample in samples {
+            let line = serde_json::to_string(sample).context("cannot serialize snapshot")?;
+            writeln!(file, "{line}").with_context(|| {
+                format!("cannot write temporary snapshot in {}", parent.display())
+            })?;
+        }
+        file.sync_all()
+            .with_context(|| format!("cannot sync temporary snapshot in {}", parent.display()))?;
+        self.phase = StagingPhase::Synced;
+        Ok(())
+    }
+
+    fn publish(mut self, leaf: &OsStr, path: &Path) -> Result<()> {
+        if !matches!(self.phase, StagingPhase::Synced) {
+            bail!("refusing to publish unsynced snapshot {}", path.display());
+        }
+        renameat(self.dir, &self.temp_name, self.dir, leaf)
+            .map_err(io::Error::from)
+            .with_context(|| format!("cannot commit snapshot file {}", path.display()))?;
+        self.phase = StagingPhase::Published;
+        Ok(())
+    }
+}
+
 pub(crate) fn append_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
     let Some(parent) = path.parent() else {
         bail!("snapshot path has no parent: {}", path.display());
@@ -282,49 +359,9 @@ pub(crate) fn append_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
         kept.drain(..drop_count);
     }
 
-    let pid = std::process::id();
-    let mut temp_name = OsString::new();
-    let mut temp_file = None;
-    for _ in 0..32 {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = OsString::from(format!(".snapshots.{pid}.{seq}.tmp"));
-        match openat(
-            &dir,
-            &candidate,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_bits_truncate(0o600),
-        ) {
-            Ok(fd) => {
-                temp_name = candidate;
-                temp_file = Some(File::from(fd));
-                break;
-            }
-            Err(rustix::io::Errno::EXIST) => continue,
-            Err(error) => {
-                return Err(io::Error::from(error)).with_context(|| {
-                    format!("cannot create temporary snapshot in {}", parent.display())
-                });
-            }
-        }
-    }
-    let Some(mut file) = temp_file else {
-        bail!(
-            "exhausted unique temporary snapshot names in {}",
-            parent.display()
-        );
-    };
-
-    for sample in &kept {
-        let line = serde_json::to_string(sample).context("cannot serialize snapshot")?;
-        writeln!(file, "{line}")
-            .with_context(|| format!("cannot write temporary snapshot in {}", parent.display()))?;
-    }
-    file.sync_all()
-        .with_context(|| format!("cannot sync temporary snapshot in {}", parent.display()))?;
-    renameat(&dir, &temp_name, &dir, leaf)
-        .map_err(io::Error::from)
-        .with_context(|| format!("cannot commit snapshot file {}", path.display()))?;
-    Ok(())
+    let mut staged = StagedSnapshot::create(&dir, parent)?;
+    staged.write_and_sync(&kept, parent)?;
+    staged.publish(leaf, path)
 }
 
 pub(crate) fn collect_current_snapshot(ctx: &Ctx) -> (Snapshot, bool, Vec<String>) {

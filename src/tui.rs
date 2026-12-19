@@ -14,6 +14,7 @@ use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap}
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::cli::Target;
+use crate::i18n::Locale;
 use crate::ops::{self, Action, ApplyOutcome, Finding, Op};
 use crate::process::{self, Interrupts};
 use crate::report::{self, Summary};
@@ -85,18 +86,20 @@ impl Operation {
         }
     }
 
-    /// The operation's menu label, which the header names as the current view.
-    fn label(self) -> &'static str {
-        MENU.iter()
-            .find(|item| item.operation == self)
-            .map_or_else(|| self.name(), |item| item.label)
+    fn label_for(self, locale: Locale) -> &'static str {
+        MENU.iter().find(|item| item.operation == self).map_or_else(
+            || self.name(),
+            |item| locale.text(item.label, item.label_pt),
+        )
     }
 }
 
 struct MenuItem {
     key: &'static str,
     label: &'static str,
+    label_pt: &'static str,
     description: &'static str,
+    description_pt: &'static str,
     operation: Operation,
 }
 
@@ -104,85 +107,113 @@ const MENU: &[MenuItem] = &[
     MenuItem {
         key: "1",
         label: "Scan everything",
+        label_pt: "Escanear tudo",
         description: "Sizes every category below; read-only, nothing changes.",
+        description_pt: "Mede todas as categorias; somente leitura, nada muda.",
         operation: Operation::ScanAll,
     },
     MenuItem {
         key: "2",
         label: "Caches",
+        label_pt: "Caches",
         description: "Regenerable package and model download caches.",
+        description_pt: "Caches regeneráveis de pacotes e modelos.",
         operation: Operation::Clean(Target::Caches),
     },
     MenuItem {
         key: "3",
         label: "node_modules",
+        label_pt: "node_modules",
         description: "Exact paths in conclusively stale Git repositories.",
+        description_pt: "Caminhos exatos em repositórios Git antigos.",
         operation: Operation::Clean(Target::NodeModules),
     },
     MenuItem {
         key: "4",
         label: "Build artifacts",
+        label_pt: "Artefatos de build",
         description: "Regenerable outputs in conclusively stale Git repositories.",
+        description_pt: "Saídas regeneráveis em repositórios Git antigos.",
         operation: Operation::Clean(Target::Artifacts),
     },
     MenuItem {
         key: "p",
         label: "Project purge",
+        label_pt: "Limpeza de projetos",
         description: "node_modules and build output together, by project.",
+        description_pt: "node_modules e builds juntos, por projeto.",
         operation: Operation::Purge,
     },
     MenuItem {
         key: "5",
         label: "Simulators",
+        label_pt: "Simuladores",
         description: "Unavailable Apple simulator devices only.",
+        description_pt: "Somente simuladores Apple indisponíveis.",
         operation: Operation::Clean(Target::Simulators),
     },
     MenuItem {
         key: "6",
         label: "Xcode",
+        label_pt: "Xcode",
         description: "DeviceSupport and DerivedData; Archives stay excluded.",
+        description_pt: "DeviceSupport e DerivedData; Archives ficam fora.",
         operation: Operation::Clean(Target::Xcode),
     },
     MenuItem {
         key: "7",
         label: "Docker",
+        label_pt: "Docker",
         description: "Unused images and build cache; volumes are never touched.",
+        description_pt: "Imagens e cache sem uso; volumes nunca são tocados.",
         operation: Operation::Clean(Target::Docker),
     },
     MenuItem {
         key: "8",
         label: "Swift toolchains",
+        label_pt: "Toolchains Swift",
         description: "Unreferenced swift.org toolchains only.",
+        description_pt: "Somente toolchains swift.org sem referência.",
         operation: Operation::Clean(Target::Toolchains),
     },
     MenuItem {
         key: "d",
         label: "Installers",
+        label_pt: "Instaladores",
         description: "Stale .dmg/.pkg archives in Downloads and Desktop.",
+        description_pt: ".dmg/.pkg antigos em Downloads e Mesa.",
         operation: Operation::Clean(Target::Installers),
     },
     MenuItem {
         key: "a",
         label: "Agent caches & history",
+        label_pt: "Caches e histórico IA",
         description: "Agent caches, plus session history past the retention window.",
+        description_pt: "Caches de agentes e sessões antigas.",
         operation: Operation::Clean(Target::Agents),
     },
     MenuItem {
         key: "9",
         label: "Agent leftovers",
+        label_pt: "Sobras de agentes",
         description: "Read-only hints; whole worktrees are never deleted.",
+        description_pt: "Avisos somente leitura; worktrees nunca são apagados.",
         operation: Operation::Clean(Target::Leftovers),
     },
     MenuItem {
         key: "i",
         label: "iCloud status",
+        label_pt: "Status do iCloud",
         description: "Read-only local-materialization status for large uploads.",
+        description_pt: "Status local somente leitura de arquivos grandes.",
         operation: Operation::Icloud,
     },
     MenuItem {
         key: "0",
         label: "Empty Trash",
+        label_pt: "Esvaziar Lixo",
         description: "Permanent purge with a typed size acknowledgment.",
+        description_pt: "Remoção permanente com tamanho digitado.",
         operation: Operation::TrashEmpty,
     },
 ];
@@ -216,11 +247,11 @@ impl Effect {
         }
     }
 
-    fn word(self) -> &'static str {
+    fn word_for(self, locale: Locale) -> &'static str {
         match self {
-            Self::Trash => "to Trash",
-            Self::Permanent => "PERMANENT",
-            Self::ReadOnly => "read-only",
+            Self::Trash => locale.text("to Trash", "ao Lixo"),
+            Self::Permanent => locale.text("PERMANENT", "PERMANENTE"),
+            Self::ReadOnly => locale.text("read-only", "leitura"),
         }
     }
 
@@ -233,8 +264,15 @@ impl Effect {
     }
 }
 
-/// Columns of the effect word, the widest of them.
+/// Columns of the effect word, the widest of them per locale.
 const EFFECT_WIDTH: usize = 9;
+
+fn effect_width(locale: Locale) -> usize {
+    match locale {
+        Locale::EnUs => EFFECT_WIDTH,
+        Locale::PtBr => 10,
+    }
+}
 /// Columns a long name leaves for the end of the path: `…` and eight more.
 const PATH_TAIL_WIDTH: usize = 9;
 
@@ -410,6 +448,7 @@ struct App {
     /// Resolved once at construction so every frame renders from the same
     /// decision rather than re-reading the environment per widget.
     theme: Theme,
+    locale: Locale,
     /// Whether the full keybinding reference is open over the current screen.
     help: bool,
     /// The furthest the detail, outcome or error view can scroll, measured
@@ -682,6 +721,7 @@ impl Default for App {
             status_token: Token::Muted,
             failed: false,
             theme: Theme::from_env(),
+            locale: Locale::EnUs,
             help: false,
             scroll_limit: std::cell::Cell::new(0),
             background: BackgroundWork::Idle,
@@ -1614,6 +1654,7 @@ fn run_loop(
 ) -> Result<ExitCode> {
     let mut app = App {
         home: Some(ctx.home.clone()),
+        locale: Locale::detect(),
         snapshots: Snapshots::Checking,
         ..App::default()
     };
@@ -1999,7 +2040,10 @@ fn render(frame: &mut Frame, app: &App) {
         frame,
         header,
         app.theme,
-        app.operation.map_or("Menu", Operation::label),
+        app.operation
+            .map_or(app.locale.text("Menu", "Menu"), |operation| {
+                operation.label_for(app.locale)
+            }),
     );
     match app.screen {
         Screen::Menu => render_menu(frame, body, app),
@@ -2011,9 +2055,27 @@ fn render(frame: &mut Frame, app: &App) {
                 render_confirmation(frame, body, app, &shown);
             }
         }
-        Screen::Detail => render_scrolled(frame, body, app, "Details", detail_entries(app)),
-        Screen::Outcome => render_scrolled(frame, body, app, "Apply outcome", outcome_entries(app)),
-        Screen::Error => render_scrolled(frame, body, app, "Error", error_entries(app)),
+        Screen::Detail => render_scrolled(
+            frame,
+            body,
+            app,
+            app.locale.text("Details", "Detalhes"),
+            detail_entries(app),
+        ),
+        Screen::Outcome => render_scrolled(
+            frame,
+            body,
+            app,
+            app.locale.text("Apply outcome", "Resultado"),
+            outcome_entries(app),
+        ),
+        Screen::Error => render_scrolled(
+            frame,
+            body,
+            app,
+            app.locale.text("Error", "Erro"),
+            error_entries(app),
+        ),
     }
     render_footer(frame, footer, app);
     if app.help {
@@ -2130,7 +2192,11 @@ pub(crate) fn key_line(theme: Theme, keys: &[(&str, &str)], width: usize) -> Lin
 /// behind the footer's few contextual keys.
 fn render_help(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines = Vec::new();
-    for (group, keys) in HELP_KEYS {
+    let help_groups = match app.locale {
+        Locale::EnUs => HELP_KEYS,
+        Locale::PtBr => HELP_KEYS_PT,
+    };
+    for (group, keys) in help_groups {
         lines.push(Line::styled(
             *group,
             app.theme.style(Token::AccentSecondary),
@@ -2143,7 +2209,10 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
     lines.push(Line::styled(
-        "Nothing is applied without an explicit, separate approval.",
+        app.locale.text(
+            "Nothing is applied without an explicit, separate approval.",
+            "Nada é aplicado sem aprovação explícita e separada.",
+        ),
         app.theme.style(Token::Warning),
     ));
     // Sized to its own content, and compact enough to fit whole at the
@@ -2155,7 +2224,12 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .wrap(Wrap { trim: false })
-            .block(Block::bordered().title(" Help · ? or Esc closes ")),
+            .block(
+                Block::bordered().title(
+                    app.locale
+                        .text(" Help · ? or Esc closes ", " Ajuda · ? ou Esc fecha "),
+                ),
+            ),
         popup,
     );
 }
@@ -2197,6 +2271,30 @@ const HELP_KEYS: &[HelpGroup] = &[
             ("s", "toggle Trash-first and permanent deletion"),
             ("r", "rescan, or retry after a failure"),
             ("x", "during an apply, stop after the current item"),
+        ],
+    ),
+];
+
+const HELP_KEYS_PT: &[HelpGroup] = &[
+    (
+        "Navegar",
+        &[
+            ("↑/↓, k/j", "navegar listas e rolar saída"),
+            ("PgUp/PgDn", "mover uma página; g/G início ou fim"),
+            ("Enter, o, v", "abrir; o categoria, v relatório"),
+            ("b, Esc, ?", "voltar; Esc sai do menu; ? ajuda"),
+            ("q, Ctrl+C", "sair, para varredura; não em apply"),
+        ],
+    ),
+    (
+        "Agir",
+        &[
+            ("Space", "tirar ou incluir o item destacado"),
+            ("A", "selecionar todos ou nenhum item"),
+            ("a", "aplicar os itens selecionados"),
+            ("s", "alternar Lixo e exclusão permanente"),
+            ("r", "reescanear ou tentar de novo"),
+            ("x", "parar o apply após o item atual"),
         ],
     ),
 ];
@@ -2432,9 +2530,10 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
     .areas(area);
     frame.render_widget(Paragraph::new(Text::from(lines)), top);
 
+    let effect_col = effect_width(app.locale);
     let label_width = MENU
         .iter()
-        .map(|item| item.label.chars().count())
+        .map(|item| app.locale.text(item.label, item.label_pt).chars().count())
         .max()
         .unwrap_or(0);
     let items = MENU.iter().map(|item| {
@@ -2444,13 +2543,14 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
             .as_ref()
             .map_or(RowSize::Blank, |overview| overview.row(item.operation));
         let key = item.key.chars().count();
+        let item_label = app.locale.text(item.label, item.label_pt);
         // The highlight mark, the key and its gap, the label, a gap, the size
         // and its gap, then the effect word.
-        let fixed = 2 + key + 2 + label_width + 1 + 2 + EFFECT_WIDTH;
+        let fixed = 2 + key + 2 + label_width + 1 + 2 + effect_col;
         let size = row.text(usize::from(area.width).saturating_sub(fixed));
-        let used = 2 + key + 2 + item.label.chars().count();
+        let used = 2 + key + 2 + item_label.chars().count();
         let size_width = size.as_ref().map_or(0, |text| text.chars().count() + 2);
-        let gap = usize::from(area.width).saturating_sub(used + size_width + EFFECT_WIDTH);
+        let gap = usize::from(area.width).saturating_sub(used + size_width + effect_col);
         let label = if row == RowSize::Nothing {
             app.theme.style(Token::Muted)
         } else {
@@ -2459,7 +2559,7 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
         let mut spans = vec![
             Span::styled(item.key, app.theme.style(Token::AccentSecondary)),
             Span::raw("  "),
-            Span::styled(item.label, label),
+            Span::styled(item_label, label),
             Span::raw(" ".repeat(gap)),
         ];
         if let Some(text) = size {
@@ -2472,7 +2572,11 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::raw("  "));
         }
         spans.push(Span::styled(
-            format!("{:>EFFECT_WIDTH$}", effect.word()),
+            format!(
+                "{:>width$}",
+                effect.word_for(app.locale),
+                width = effect_col
+            ),
             app.theme.style(effect.token()),
         ));
         ListItem::new(Line::from(spans))
@@ -2494,7 +2598,7 @@ fn menu_status(app: &App) -> (String, Token) {
     app.overview
         .as_ref()
         .map_or(RowSize::Blank, |overview| overview.row(item.operation))
-        .status(item.description)
+        .status(app.locale.text(item.description, item.description_pt))
 }
 
 const PROGRESS_BAR_WIDTH: usize = 24;
@@ -2562,7 +2666,7 @@ fn render_loading(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .alignment(Alignment::Center)
-            .block(Block::bordered().title(" Working ")),
+            .block(Block::bordered().title(app.locale.text(" Working ", " Trabalhando "))),
         area,
     );
 }
@@ -2896,7 +3000,8 @@ fn result_row_with_max(app: &App, row: usize, width: usize, largest_bytes: u64) 
     // row is cut: the label, then the path, give way to them.
     let effect = Effect::of_action(&finding.action);
     let danger = format!("{:>9}", format!("danger-{}", finding.danger));
-    let tail_width = 2 + danger.len() + 2 + EFFECT_WIDTH;
+    let effect_col = effect_width(app.locale);
+    let tail_width = 2 + danger.len() + 2 + effect_col;
     let room = width.saturating_sub(used + tail_width);
     let label = report::terminal_safe(&finding.label);
     let path = report::terminal_safe(&short_place(app, &finding));
@@ -2940,7 +3045,11 @@ fn result_row_with_max(app: &App, row: usize, width: usize, largest_bytes: u64) 
     ));
     spans.push(Span::raw("  "));
     spans.push(Span::styled(
-        format!("{:>EFFECT_WIDTH$}", effect.word()),
+        format!(
+            "{:>width$}",
+            effect.word_for(app.locale),
+            width = effect_col
+        ),
         app.theme.style(effect.token()),
     ));
     Line::from(spans)
@@ -3293,45 +3402,73 @@ fn error_entries(app: &App) -> Vec<(String, Style)> {
 
 /// The keys the current screen takes, in priority order for the footer.
 fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
+    let locale = app.locale;
     let mut keys = Vec::new();
     match app.screen {
         Screen::Menu => {
-            keys.extend([("↑↓", "move"), ("Enter", "open")]);
+            keys.extend([
+                ("↑↓", locale.text("move", "mover")),
+                ("Enter", locale.text("open", "abrir")),
+            ]);
             if app.fresh_scan().is_some() {
-                keys.push(("v", "report"));
+                keys.push(("v", locale.text("report", "relatório")));
             }
         }
         Screen::Results => {
             if app.choice_count() > 0 {
                 // `A` toggles, so its verb names what the next press does.
                 let toggle = if app.excluded.is_empty() {
-                    "none"
+                    locale.text("none", "nenhum")
                 } else {
-                    "all"
+                    locale.text("all", "todos")
                 };
-                keys.extend([("Space", "pick"), ("A", toggle), ("a", "apply")]);
+                keys.extend([
+                    ("Space", locale.text("pick", "marcar")),
+                    ("A", toggle),
+                    ("a", locale.text("apply", "aplicar")),
+                ]);
             } else if app.row_count() > 1 {
-                keys.push(("↑↓", "move"));
+                keys.push(("↑↓", locale.text("move", "mover")));
             }
             if app.scan_jump_operation().is_some() {
-                keys.push(("o", "open category"));
+                keys.push(("o", locale.text("open category", "abrir categoria")));
             }
             if app.row_count() > 0 {
-                keys.push(("Enter", "details"));
+                keys.push(("Enter", locale.text("details", "detalhes")));
             }
             if app.can_toggle_shred() {
-                keys.push(("s", if app.shred { "trash" } else { "permanent" }));
+                keys.push((
+                    "s",
+                    if app.shred {
+                        locale.text("trash", "lixo")
+                    } else {
+                        locale.text("permanent", "permanente")
+                    },
+                ));
             }
-            keys.extend([("r", "rescan"), ("b", "back")]);
+            keys.extend([
+                ("r", locale.text("rescan", "reescanear")),
+                ("b", locale.text("back", "voltar")),
+            ]);
         }
-        Screen::Detail => keys.extend([("↑↓", "move"), ("Esc/b", "back")]),
+        Screen::Detail => keys.extend([
+            ("↑↓", locale.text("move", "mover")),
+            ("Esc/b", locale.text("back", "voltar")),
+        ]),
         Screen::Outcome | Screen::Error => {
-            keys.extend([("↑↓", "move"), ("r", "rescan"), ("b", "back")]);
+            keys.extend([
+                ("↑↓", locale.text("move", "mover")),
+                ("r", locale.text("rescan", "reescanear")),
+                ("b", locale.text("back", "voltar")),
+            ]);
         }
         // Their keys depend on the plan; `render_footer` writes them.
         Screen::Confirm | Screen::Loading => return keys,
     }
-    keys.extend([("q", "quit"), ("?", "keys")]);
+    keys.extend([
+        ("q", locale.text("quit", "sair")),
+        ("?", locale.text("keys", "teclas")),
+    ]);
     keys
 }
 
@@ -3343,34 +3480,61 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let described;
     let keys: Vec<(&str, &str)> = match (app.screen, app.confirmation) {
         (Screen::Confirm, Some(ConfirmationKind::YesNo { .. })) => {
-            vec![("y", "apply"), ("n/Esc", "cancel")]
+            vec![
+                ("y", app.locale.text("apply", "aplicar")),
+                ("n/Esc", app.locale.text("cancel", "cancelar")),
+            ]
         }
         (Screen::Confirm, Some(ConfirmationKind::Critical { expected_gb, .. })) => {
-            typed = format!("Type {expected_gb}, then Enter");
-            vec![(typed.as_str(), ""), ("Esc", "cancel")]
+            typed = match app.locale {
+                Locale::EnUs => format!("Type {expected_gb}, then Enter"),
+                Locale::PtBr => format!("Digite {expected_gb} e Enter"),
+            };
+            vec![
+                (typed.as_str(), ""),
+                ("Esc", app.locale.text("cancel", "cancelar")),
+            ]
         }
         (Screen::Confirm, Some(ConfirmationKind::TrashPurge { expected_gb })) => {
-            typed = format!("Type PURGE {expected_gb}, then Enter");
-            vec![(typed.as_str(), ""), ("Esc", "cancel")]
+            typed = match app.locale {
+                Locale::EnUs => format!("Type PURGE {expected_gb}, then Enter"),
+                Locale::PtBr => format!("Digite PURGE {expected_gb} e Enter"),
+            };
+            vec![
+                (typed.as_str(), ""),
+                ("Esc", app.locale.text("cancel", "cancelar")),
+            ]
         }
         (Screen::Loading, _) if applying(app) => app
             .stop_key_label()
             .map(|label| vec![("x", label)])
             .unwrap_or_default(),
-        (Screen::Loading, _) => vec![("q", "quit")],
+        (Screen::Loading, _) => vec![("q", app.locale.text("quit", "sair"))],
         _ => footer_keys(app),
     };
     // The results status names keys that act on the plan; none of them works
     // in the detail view or while working, so the footer says what does. The
     // confirmation reports inside itself, under the answer.
     let status = match app.screen {
-        Screen::Detail => ("Reading only: nothing here changes the plan.", Token::Muted),
+        Screen::Detail => (
+            app.locale.text(
+                "Reading only: nothing here changes the plan.",
+                "Somente leitura: nada aqui altera o plano.",
+            ),
+            Token::Muted,
+        ),
         Screen::Loading if applying(app) => (
-            "Quitting is refused until this apply returns.",
+            app.locale.text(
+                "Quitting is refused until this apply returns.",
+                "Não é possível sair até a aplicação terminar.",
+            ),
             Token::Warning,
         ),
         Screen::Loading => (
-            "q stops the scan and quits; other keys wait for the results.",
+            app.locale.text(
+                "q stops the scan and quits; other keys wait for the results.",
+                "q interrompe e sai; outras teclas aguardam o resultado.",
+            ),
             Token::Muted,
         ),
         Screen::Confirm => ("", Token::Muted),
@@ -3447,12 +3611,18 @@ fn render_confirmation(frame: &mut Frame, area: Rect, app: &App, shown: &Shown) 
         .any(|finding| Effect::of_action(&finding.action) == Effect::Permanent);
     lines.push(if permanent {
         Line::styled(
-            "PERMANENT: this cannot be undone.",
+            app.locale.text(
+                "PERMANENT: this cannot be undone.",
+                "PERMANENTE: isto não pode ser desfeito.",
+            ),
             app.theme.bold(Token::Critical),
         )
     } else {
         Line::styled(
-            "Recoverable from the Trash until it is emptied.",
+            app.locale.text(
+                "Recoverable from the Trash until it is emptied.",
+                "Recuperável no Lixo até ele ser esvaziado.",
+            ),
             app.theme.style(Token::Muted),
         )
     });
@@ -3460,11 +3630,18 @@ fn render_confirmation(frame: &mut Frame, area: Rect, app: &App, shown: &Shown) 
     // says how much of the preview the approval covers.
     let choices = app.choice_count();
     if choices > 0 {
-        lines.push(Line::raw(format!(
-            "This plan: {} of {choices} selected · {} left out",
-            choices.saturating_sub(app.excluded.len()),
-            app.excluded.len()
-        )));
+        lines.push(Line::raw(match app.locale {
+            Locale::EnUs => format!(
+                "This plan: {} of {choices} selected · {} left out",
+                choices.saturating_sub(app.excluded.len()),
+                app.excluded.len()
+            ),
+            Locale::PtBr => format!(
+                "Este plano: {} de {choices} selecionados · {} fora",
+                choices.saturating_sub(app.excluded.len()),
+                app.excluded.len()
+            ),
+        }));
     }
     let notice = if permanent {
         Style::default()
@@ -3516,8 +3693,10 @@ fn render_confirmation(frame: &mut Frame, area: Rect, app: &App, shown: &Shown) 
         ),
     );
     frame.render_widget(
-        Paragraph::new(Text::from(lines))
-            .block(Block::bordered().title(format!(" Confirm exact plan · danger-{danger} "))),
+        Paragraph::new(Text::from(lines)).block(Block::bordered().title(match app.locale {
+            Locale::EnUs => format!(" Confirm exact plan · danger-{danger} "),
+            Locale::PtBr => format!(" Confirmar plano exato · danger-{danger} "),
+        })),
         popup,
     );
 }
@@ -3545,6 +3724,33 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect::<Vec<_>>()
             .join("")
+    }
+
+    #[test]
+    fn portuguese_locale_renders_menu_and_help_cleanly_at_standard_and_min_width() {
+        let mut app = App {
+            locale: Locale::PtBr,
+            ..App::default()
+        };
+        for item in MENU {
+            assert!(
+                item.description_pt.chars().count() < usize::from(MIN_WIDTH),
+                "pt-BR description too wide for minimum width: {}",
+                item.label_pt
+            );
+        }
+        let standard = rendered(&app, 100, 30);
+        assert!(standard.contains("Escanear tudo"));
+        assert!(standard.contains("PERMANENTE"));
+        assert!(standard.contains("ao Lixo"));
+        let minimum = rendered(&app, MIN_WIDTH, MIN_HEIGHT);
+        assert!(minimum.contains("Escanear tudo"));
+        assert!(minimum.contains("leitura"));
+        app.help = true;
+        let help = rendered(&app, MIN_WIDTH, MIN_HEIGHT);
+        assert!(help.contains("Ajuda"));
+        assert!(help.contains("Navegar"));
+        assert!(help.contains("Agir"));
     }
 
     #[test]

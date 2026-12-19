@@ -6,6 +6,7 @@
 - Full Manual: https://mneves75.github.io/devtrim/MANUAL.html
 - Source & Security Model: https://github.com/mneves75/devtrim
 - Install (macOS arm64): `brew install mneves75/devtrim/devtrim`
+- UI locales: `en-US` and `pt-BR` auto-detected on interactive surfaces (`DEVTRIM_LANG`, `AppleLanguages`, `navigator.languages`); `--json` schemas stay English and locale-invariant.
 
 ## Rules for AI Agents
 

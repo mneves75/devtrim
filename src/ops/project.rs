@@ -864,6 +864,12 @@ pub(crate) struct TrackedIndex {
     resolved: std::collections::HashMap<usize, std::collections::HashSet<(u64, u64)>>,
 }
 
+/// State of a repository's `HEAD` tree listing while building [`TrackedIndex`].
+enum HeadTreeState {
+    Committed(Vec<u8>),
+    Unborn,
+}
+
 impl TrackedIndex {
     pub(crate) fn list(root: &Path) -> Result<Self> {
         let query = |arguments: &[&str]| {
@@ -873,13 +879,28 @@ impl TrackedIndex {
                 format!("Git tracked-file check failed for {}", root.display())
             })
         };
+        // Run both read-only listings side by side so verifying HEAD does not
+        // double per-repository Git latency on large workspaces.
+        let (index_result, head_result) = std::thread::scope(|scope| {
+            let head_handle = scope
+                .spawn(|| query(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]));
+            let index_result = query(&["ls-files", "-z"]);
+            let head_result = head_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Git HEAD listing thread panicked")));
+            (index_result, head_result)
+        });
         // Both listings end every path with a NUL, so one can follow the other.
-        let mut listed = query(&["ls-files", "-z"])?;
-        match query(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]) {
-            Ok(committed) => listed.extend(committed),
+        let mut listed = index_result?;
+        let mut head_state = HeadTreeState::Unborn;
+        match head_result {
+            Ok(committed) => head_state = HeadTreeState::Committed(committed),
             // Before the first commit the index is all there is.
             Err(_) if unborn_branch(root) => {}
             Err(error) => return Err(error),
+        }
+        if let HeadTreeState::Committed(committed) = head_state {
+            listed.extend(committed);
         }
         Ok(Self {
             root: root.to_path_buf(),
@@ -916,16 +937,9 @@ impl TrackedIndex {
     /// The device and inode of every tracked path's ancestor `depth`
     /// components below the root, as the volume resolves its spelling.
     fn resolve(&self, depth: usize) -> Result<std::collections::HashSet<(u64, u64)>> {
-        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::MetadataExt;
 
-        let mut ancestors = std::collections::HashSet::new();
-        for entry in self.listed.split(|byte| *byte == 0) {
-            let entry = Path::new(std::ffi::OsStr::from_bytes(entry));
-            if entry.components().count() > depth {
-                ancestors.insert(entry.components().take(depth).collect::<PathBuf>());
-            }
-        }
+        let ancestors = tracked_ancestors_at_depth(&self.listed, depth);
         let mut identities = std::collections::HashSet::new();
         for ancestor in ancestors {
             let path = self.root.join(&ancestor);
@@ -942,6 +956,72 @@ impl TrackedIndex {
             }
         }
         Ok(identities)
+    }
+}
+
+/// Unique relative ancestor paths `depth` components below a repository root,
+/// drawn from NUL-delimited `ls-files -z` / `ls-tree -z` bytes. Uses a fast
+/// zero-allocation byte-prefix path for normal relative paths (deduplicating
+/// repeated prefixes in large monorepos) and falls back to `Path::components()`
+/// if an entry is absolute or contains empty, `.`, or `..` segments.
+pub(crate) fn tracked_ancestors_at_depth(
+    listed: &[u8],
+    depth: usize,
+) -> std::collections::HashSet<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut prefixes: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+    let mut ancestors = std::collections::HashSet::new();
+    for entry in listed.split(|byte| *byte == 0) {
+        if entry.is_empty() || depth == 0 {
+            continue;
+        }
+        if let Some(prefix) = normal_ancestor_prefix(entry, depth) {
+            if prefixes.insert(prefix) {
+                ancestors.insert(PathBuf::from(std::ffi::OsStr::from_bytes(prefix)));
+            }
+        } else {
+            let path = Path::new(std::ffi::OsStr::from_bytes(entry));
+            if path.components().count() > depth {
+                ancestors.insert(path.components().take(depth).collect::<PathBuf>());
+            }
+        }
+    }
+    ancestors
+}
+
+/// Returns the byte prefix of the first `depth` normal segments when `entry`
+/// is strictly relative, has more than `depth` segments, and contains no empty,
+/// `.`, or `..` segments.
+fn normal_ancestor_prefix(entry: &[u8], depth: usize) -> Option<&[u8]> {
+    if entry.starts_with(b"/") {
+        return None;
+    }
+    let mut seen = 0usize;
+    let mut start = 0usize;
+    let mut cut = None;
+    for (index, &byte) in entry.iter().enumerate() {
+        if byte == b'/' {
+            let segment = &entry[start..index];
+            if segment.is_empty() || segment == b"." || segment == b".." {
+                return None;
+            }
+            seen += 1;
+            if seen == depth {
+                cut = Some(index);
+            }
+            start = index + 1;
+        }
+    }
+    let last = &entry[start..];
+    if last.is_empty() || last == b"." || last == b".." {
+        return None;
+    }
+    seen += 1;
+    if seen > depth {
+        cut.map(|end| &entry[..end])
+    } else {
+        None
     }
 }
 
@@ -1453,7 +1533,7 @@ fn parse_porcelain_status(output: &[u8]) -> Result<Vec<StatusEntry<'_>>> {
     Ok(entries)
 }
 
-#[cfg(fuzzing)]
+#[cfg(any(fuzzing, test))]
 pub(crate) fn parse_porcelain_status_count(output: &[u8]) -> Result<usize> {
     parse_porcelain_status(output).map(|entries| entries.len())
 }

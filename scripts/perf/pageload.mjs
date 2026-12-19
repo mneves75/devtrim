@@ -46,6 +46,7 @@ const PAINT_QUIET_MS = 250;
 const profile = mkdtempSync(join(tmpdir(), "devtrim-pageload-"));
 const browser = spawn(chrome, [
   "--headless=new",
+  "--lang=en-US",
   "--remote-debugging-port=0",
   `--user-data-dir=${profile}`,
   "--no-first-run",
@@ -133,6 +134,8 @@ function connect(url) {
 // Runs before any page script; CDP-injected scripts are not subject to the
 // page's CSP, so they can observe the violations it reports.
 const OBSERVE = `
+  Object.defineProperty(navigator, "languages", { get: () => ["en-US", "en"] });
+  Object.defineProperty(navigator, "language", { get: () => "en-US" });
   window.__shifts = [];
   if (${slowFlows} && !PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
     window.__shifts.push({error: "LayoutShift API unavailable"});

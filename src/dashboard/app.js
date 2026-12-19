@@ -1,22 +1,43 @@
 "use strict";(()=>{
 const snapshot=JSON.parse(document.getElementById("snapshot").textContent);
 const byId=id=>document.getElementById(id);
-const text=(id,value)=>{byId(id).textContent=value};
+const text=(id,value)=>{const el=byId(id);if(el)el.textContent=value};
 const make=(tag,value,className)=>{const element=document.createElement(tag);if(value!==undefined)element.textContent=value;if(className)element.className=className;return element};
-const fmt0=new Intl.NumberFormat(undefined,{maximumFractionDigits:0});
-const fmt1=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
-const collator=new Intl.Collator();
+const LANG_KEY="devtrim-lang";
+const detectLang=()=>{try{const saved=localStorage.getItem(LANG_KEY);if(saved==="pt-BR"||saved==="en-US")return saved}catch{}const list=Array.isArray(navigator.languages)&&navigator.languages.length?navigator.languages:[navigator.language||""];return list.some(tag=>/^pt(-|_|$)/i.test(String(tag)))?"pt-BR":"en-US"};
+let lang=detectLang();
+const PT={"page-title":"Visão geral do disco","captured-label":"Capturado","no-upload":"Nenhum arquivo enviado.","show-diagnostics":"Ver diagnósticos","lbl-mapped":"Bytes mapeados no disco","lbl-available":"Espaço disponível no disco","lbl-previews":"Prévias por categoria","lbl-previews-sub":"Prévias novas no CLI; revise antes de limpar","explorer-title":"Explorador de disco","back":"↑ Subir um nível","search-label":"Buscar pastas e arquivos","sort-label":"Ordenar por","more":"Mostrar mais itens","detail-title":"Detalhes da pasta","rec-title":"Comece com uma prévia","rec-intro":"Estas linhas vêm das categorias existentes do devtrim. Os comandos copiados criam uma prévia nova no CLI e podem incluir caminhos fora deste mapa.","rec-note":"Nada está selecionado para exclusão. Estimativas de categorias podem se sobrepor e não são somadas.","cov-title":"Sobre esta captura","foot-note":"Medido localmente pelo devtrim. Inventário não autoriza remoção de arquivos.","diag-summary":"Diagnósticos de cobertura e categorias"};
+const EN={};
+for(const key of Object.keys(PT)){const el=byId(key);if(el)EN[key]=el.textContent}
+const tr=(en,pt)=>lang==="pt-BR"?pt:en;
+let fmt0=new Intl.NumberFormat(lang,{maximumFractionDigits:0});
+let fmt1=new Intl.NumberFormat(lang,{maximumFractionDigits:1});
+let collator=new Intl.Collator(lang);
 const yieldToMain=()=>"scheduler"in window&&"yield"in window.scheduler?scheduler.yield():new Promise(resolve=>setTimeout(resolve,0));
 const rowNodes=new WeakMap();
 const units=["B","KiB","MiB","GiB","TiB","PiB","EiB"];
-const size=value=>{if(value===null||value===undefined)return"Unavailable";let unit=0;while(value>=1024&&unit<units.length-1){value/=1024;unit++}return`${(unit?fmt1:fmt0).format(value)} ${units[unit]}`};
+const size=value=>{if(value===null||value===undefined)return tr("Unavailable","Indisponível");let unit=0;while(value>=1024&&unit<units.length-1){value/=1024;unit++}return`${(unit?fmt1:fmt0).format(value)} ${units[unit]}`};
 const kinds={d:"directory",f:"file",l:"symlink",s:"special"};
 const parents=new Map();
 const hydrate=(raw,parent,parentPath)=>{
-const path=parent?(parentPath==="/"?"/"+raw.n:parentPath+"/"+raw.n):snapshot.root;
-const node={name:raw.n,path,kind:kinds[raw.k]||"special",bytes:raw.b||0,partial:!!raw.p,summarized_bytes:raw.sb||0,summarized_entries:raw.se||0,children:[]};
+const isTuple=Array.isArray(raw);
+const name=isTuple?raw[0]:raw.n;
+const path=parent?(parentPath==="/"?"/"+name:parentPath+"/"+name):snapshot.root;
+let kind,bytes,partial,summarized_bytes,summarized_entries,kids;
+if(isTuple){
+const hasFlags=typeof raw[3]==="number";
+kind=kinds[raw[1]]||"special";
+bytes=raw[2]||0;
+partial=hasFlags&&!!raw[3];
+summarized_bytes=hasFlags?raw[4]||0:0;
+summarized_entries=hasFlags?raw[5]||0:0;
+kids=Array.isArray(raw[3])?raw[3]:Array.isArray(raw[6])?raw[6]:null;
+}else{
+kind=kinds[raw.k]||"special";bytes=raw.b||0;partial=!!raw.p;summarized_bytes=raw.sb||0;summarized_entries=raw.se||0;kids=raw.c||null;
+}
+const node={name,path,kind,bytes,partial,summarized_bytes,summarized_entries,children:[]};
 parents.set(node,parent);
-if(raw.c)node.children=raw.c.map(child=>hydrate(child,node,path));
+if(kids)node.children=kids.map(child=>hydrate(child,node,path));
 return node;
 };
 const root=hydrate(snapshot.inventory,null,"");
@@ -265,7 +286,42 @@ recFrag.append(section);
 }
 if(!snapshot.recommendations.categories.length)recFrag.append(make("p",snapshot.recommendations.errors.length?"Category probes are incomplete. No matching rows are available; this does not establish that no candidates exist.":"No category findings inside this map. Everything shown in the explorer remains inventory only."));
 recommendations.append(recFrag);
+const langBtn=byId("lang-toggle");
+const applyLang=()=>{
+document.documentElement.lang=lang==="pt-BR"?"pt-BR":"en";
+fmt0=new Intl.NumberFormat(lang,{maximumFractionDigits:0});
+fmt1=new Intl.NumberFormat(lang,{maximumFractionDigits:1});
+collator=new Intl.Collator(lang);
+const dict=lang==="pt-BR"?PT:EN;
+for(const[key,value]of Object.entries(dict))text(key,value);
+searchEl.placeholder=tr("Name or full path","Nome ou caminho completo");
+const options=sortEl.options;
+if(options[0])options[0].text=tr("Largest first","Maiores primeiro");
+if(options[1])options[1].text=tr("Name A–Z","Nome A–Z");
+text("captured",capturedAt.toLocaleString(lang));
+text("mapped",`${snapshot.coverage.partial?"≥ ":""}${size(root.bytes)}`);
+text("coverage-label",snapshot.coverage.partial?tr("Partial lower bound · some entries unavailable","Limite inferior parcial · alguns itens indisponíveis"):tr("Files and symlinks · bytes on disk","Arquivos e links · bytes no disco"));
+text("available",size(snapshot.volume.available_bytes));
+text("capacity",snapshot.volume.capacity_bytes===null?tr("Volume metrics unavailable; see diagnostics","Métricas do volume indisponíveis; veja diagnósticos"):tr(`of ${size(snapshot.volume.capacity_bytes)} volume capacity`,`de ${size(snapshot.volume.capacity_bytes)} no volume`));
+text("candidates",snapshot.recommendations.categories.length.toLocaleString(lang));
+const sub=document.querySelector(".brand-sub");
+if(sub)sub.textContent=tr("/ disk overview","/ visão geral do disco");
+const snapLabel=document.querySelector(".snapshot-label");
+if(snapLabel)snapLabel.textContent=tr("OFFLINE · READ ONLY","OFFLINE · LEITURA");
+const mapNote=document.querySelector(".map-note");
+if(mapNote)mapNote.textContent=tr("Tile area represents bytes on disk. Color describes inventory; it does not authorize removal.","A área representa bytes no disco. A cor descreve o inventário; não autoriza remoção.");
+const legendItems=document.querySelectorAll(".legend li");
+const legendPt=["Dados de agentes","Saída de build","Revisão","Prévia de categoria","Outro inventário"];
+const legendEn=["Agent data","Build output","Review","Category preview","Other inventory"];
+legendItems.forEach((li,idx)=>{li.textContent=tr(legendEn[idx]||li.textContent,legendPt[idx]||li.textContent)});
+if(langBtn){
+langBtn.textContent=lang==="pt-BR"?"PT":"EN";
+langBtn.setAttribute("aria-label",lang==="pt-BR"?"Switch language to English":"Alternar idioma para português");
+}
 render();
+};
+if(langBtn)langBtn.addEventListener("click",()=>{lang=lang==="pt-BR"?"en-US":"pt-BR";try{localStorage.setItem(LANG_KEY,lang)}catch{}applyLang()});
+applyLang();
 let lastWidth=mapEl.clientWidth,resizeFrame=0;
 new ResizeObserver(()=>{const width=mapEl.clientWidth;if(width!==lastWidth){lastWidth=width;cancelAnimationFrame(resizeFrame);resizeFrame=requestAnimationFrame(drawMap)}}).observe(mapEl);
 })();

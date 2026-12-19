@@ -21,6 +21,7 @@ pub mod engine;
 mod explain;
 mod free;
 mod growth;
+pub mod i18n;
 mod journal;
 mod largest;
 mod mcp;

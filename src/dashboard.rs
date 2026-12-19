@@ -789,14 +789,6 @@ fn escape_script_json(raw: &str) -> String {
     escaped
 }
 
-fn is_zero(value: &u64) -> bool {
-    *value == 0
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 fn kind_code(kind: &str) -> &'static str {
     match kind {
         "directory" => "d",
@@ -806,33 +798,49 @@ fn kind_code(kind: &str) -> &'static str {
     }
 }
 
-#[derive(Serialize)]
-struct CompactNode<'a> {
-    n: &'a str,
-    k: &'static str,
-    #[serde(skip_serializing_if = "is_zero")]
-    b: u64,
-    #[serde(skip_serializing_if = "is_false")]
-    p: bool,
-    #[serde(skip_serializing_if = "is_zero")]
-    sb: u64,
-    #[serde(skip_serializing_if = "is_zero")]
-    se: u64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    c: Vec<CompactNode<'a>>,
-}
+/// Compact embedded-HTML tree node serialized as a positional JSON tuple array
+/// to omit repeated `"n"/"k"/"b"/"c"` object keys across up to 10,000 nodes:
+/// - `[name, kind]` when normal leaf/empty with `bytes == 0`
+/// - `[name, kind, bytes]` when normal leaf/empty with `bytes > 0`
+/// - `[name, kind, bytes, children]` when normal node with children
+/// - `[name, kind, bytes, partial_0_or_1, summarized_bytes, summarized_entries, children?]`
+///   when `partial` or summarized metadata is non-zero.
+struct CompactNode<'a>(&'a Node);
 
-impl<'a> CompactNode<'a> {
-    fn from_node(node: &'a Node) -> Self {
-        Self {
-            n: &node.name,
-            k: kind_code(node.kind),
-            b: node.bytes,
-            p: node.partial,
-            sb: node.summarized_bytes,
-            se: node.summarized_entries,
-            c: node.children.iter().map(Self::from_node).collect(),
+impl Serialize for CompactNode<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq as _;
+
+        let node = self.0;
+        let has_flags = node.partial || node.summarized_bytes != 0 || node.summarized_entries != 0;
+        let children: Vec<CompactNode<'_>> = node.children.iter().map(CompactNode).collect();
+        let len = if has_flags {
+            if children.is_empty() { 6 } else { 7 }
+        } else if !children.is_empty() {
+            4
+        } else if node.bytes != 0 {
+            3
+        } else {
+            2
+        };
+        let mut seq = serializer.serialize_seq(Some(len))?;
+        seq.serialize_element(&node.name)?;
+        seq.serialize_element(kind_code(node.kind))?;
+        if len >= 3 {
+            seq.serialize_element(&node.bytes)?;
         }
+        if has_flags {
+            seq.serialize_element(&u8::from(node.partial))?;
+            seq.serialize_element(&node.summarized_bytes)?;
+            seq.serialize_element(&node.summarized_entries)?;
+        }
+        if !children.is_empty() {
+            seq.serialize_element(&children)?;
+        }
+        seq.end()
     }
 }
 
@@ -927,7 +935,7 @@ fn document(snapshot: &Snapshot) -> Result<String> {
         root: &snapshot.root,
         output_file: &snapshot.output_file,
         generated_unix_seconds: snapshot.generated_unix_seconds,
-        inventory: CompactNode::from_node(&snapshot.inventory),
+        inventory: CompactNode(&snapshot.inventory),
         coverage: &snapshot.coverage,
         volume: &snapshot.volume,
         recommendations: &snapshot.recommendations,

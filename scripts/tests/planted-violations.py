@@ -2976,7 +2976,7 @@ CASES = (
     Case(
         name="project/empty-index",
         relative_path="src/ops/project.rs",
-        before="            Ok(committed) => listed.extend(committed),\n",
+        before="            Ok(committed) => head_state = HeadTreeState::Committed(committed),\n",
         after="            Ok(_) => {},\n",
         tests=(
             "ops::node_modules::tests::a_committed_node_modules_is_protected_when_the_index_lists_nothing",
@@ -2987,8 +2987,8 @@ CASES = (
     Case(
         name="project/partial-index",
         relative_path="src/ops/project.rs",
-        before="            Ok(committed) => listed.extend(committed),\n",
-        after="            Ok(committed) if listed.is_empty() => listed.extend(committed),\n            Ok(_) => {},\n",
+        before="            Ok(committed) => head_state = HeadTreeState::Committed(committed),\n",
+        after="            Ok(committed) if listed.is_empty() => head_state = HeadTreeState::Committed(committed),\n            Ok(_) => {},\n",
         tests=(
             "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_only_a_new_file",
             "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
@@ -3573,7 +3573,7 @@ class MutationStage:
                 if worker.last_target in integration:
                     chosen = worker.last_target
                 elif integration:
-                    chosen = min(integration, key=lambda name: len(self.remaining[name]))
+                    chosen = max(integration, key=lambda name: len(self.remaining[name]))
                 elif self.remaining.get(worker.last_target):
                     chosen = worker.last_target
                 else:

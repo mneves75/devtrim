@@ -34,6 +34,9 @@ apfs-size = { path = "crates/apfs-size" }
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = true
 codegen-units = 1

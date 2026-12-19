@@ -170,17 +170,30 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn build_sidebar(state: &AppState, kit: &Kit) -> El {
+    let locale = state.locale;
     let free_text = state
         .overview
         .as_ref()
         .and_then(|overview| overview.disk.as_ref())
-        .map(|disk| format!("{} free", format_bytes(disk.available_bytes)))
-        .unwrap_or_else(|| "Scanning disk…".into());
+        .map(|disk| {
+            format!(
+                "{} {}",
+                format_bytes(disk.available_bytes),
+                locale.text("free", "livres")
+            )
+        })
+        .unwrap_or_else(|| locale.text("Scanning disk…", "Lendo disco…").into());
 
     let reclaimable_text = state
         .overview
         .as_ref()
-        .map(|overview| format!("{} reclaimable", format_bytes(overview.actionable_bytes)))
+        .map(|overview| {
+            format!(
+                "{} {}",
+                format_bytes(overview.actionable_bytes),
+                locale.text("reclaimable", "recuperáveis")
+            )
+        })
         .unwrap_or_else(|| "—".into());
 
     let mut nav_col = col().w_full().gap(4.0);
@@ -200,6 +213,8 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
             "nav-{}",
             section.label().to_ascii_lowercase().replace(' ', "-")
         );
+        let section_label = section.label_for(locale);
+        let section_subtitle = section.subtitle_for(locale);
         let item = col()
             .key(key)
             .w_full()
@@ -209,7 +224,7 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
             .fill(fill)
             .focusable(true)
             .role("tab")
-            .label(section.label())
+            .label(section_label)
             .on_press(move |s: &mut AppState| {
                 s.nav = section;
                 if section == NavSection::Vitals
@@ -221,12 +236,12 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
                 }
             })
             .child(
-                text(section.label())
+                text(section_label)
                     .font(kit.ty.body_medium)
                     .color(title_color),
             )
             .child(
-                text(section.subtitle())
+                text(section_subtitle)
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
@@ -275,12 +290,18 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
 }
 
 fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
-    let theme_label = if dark { "Light mode" } else { "Dark mode" };
-    let scan_label = if state.loading_overview {
-        "Scanning…"
+    let locale = state.locale;
+    let theme_label = if dark {
+        locale.text("Light mode", "Modo claro")
     } else {
-        "Rescan"
+        locale.text("Dark mode", "Modo escuro")
     };
+    let scan_label = if state.loading_overview {
+        locale.text("Scanning…", "Escaneando…")
+    } else {
+        locale.text("Rescan", "Reescanear")
+    };
+    let shred_label = locale.text("Shred preview", "Prévia permanente");
 
     row()
         .w_full()
@@ -290,7 +311,7 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
         .gap(12.0)
         .fill(kit.c.page)
         .child(
-            text(state.nav.label())
+            text(state.nav.label_for(locale))
                 .role("heading")
                 .level(1)
                 .font(kit.ty.body_medium)
@@ -305,7 +326,7 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
                 .center_y()
                 .gap(8.0)
                 .child(
-                    text("Shred preview")
+                    text(shred_label)
                         .font(kit.ty.text_small)
                         .color(if state.shred_preview {
                             kit.c.text_strong
@@ -317,11 +338,19 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
                 .child(
                     Switch::new(state.shred_preview)
                         .standard()
-                        .label("Shred preview")
+                        .label(shred_label)
                         .hide_label()
                         .on_toggle(|s: &mut AppState| s.toggle_shred_preview())
                         .build(kit),
                 ),
+        )
+        .child(
+            Button::new(locale.short_label())
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppState| {
+                    s.locale = s.locale.toggle();
+                })
+                .build(kit),
         )
         .child(
             Button::new(theme_label)
@@ -395,11 +424,27 @@ fn build_active_page(state: &AppState, kit: &Kit, wide: bool) -> El {
 }
 
 fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
+    let locale = state.locale;
     let Some(overview) = &state.overview else {
         return page.child(
-            panel(kit, Some("Scanning local developer storage…".into()), None).child(muted(
+            panel(
                 kit,
-                "Read-only category scans run off the main thread. Nothing is modified during preview.",
+                Some(
+                    locale
+                        .text(
+                            "Scanning local developer storage…",
+                            "Escaneando armazenamento local…",
+                        )
+                        .into(),
+                ),
+                None,
+            )
+            .child(muted(
+                kit,
+                locale.text(
+                    "Read-only category scans run off the main thread. Nothing is modified during preview.",
+                    "As varreduras somente leitura rodam em segundo plano. Nada é modificado na prévia.",
+                ),
             )),
         );
     };
@@ -420,14 +465,17 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
     };
 
     let runway_badge = match state.growth.as_ref().and_then(|g| g.days_until_full) {
-        Some(days) => Badge::new(format!("~{days:.1} days runway"))
-            .variant(if days < 14.0 {
-                BadgeVariant::Danger
-            } else {
-                BadgeVariant::Warning
-            })
-            .build(kit),
-        None => Badge::new("Runway stable")
+        Some(days) => Badge::new(match locale {
+            devtrim::engine::Locale::EnUs => format!("~{days:.1} days runway"),
+            devtrim::engine::Locale::PtBr => format!("~{days:.1} dias restantes"),
+        })
+        .variant(if days < 14.0 {
+            BadgeVariant::Danger
+        } else {
+            BadgeVariant::Warning
+        })
+        .build(kit),
+        None => Badge::new(locale.text("Runway stable", "Projeção estável"))
             .variant(BadgeVariant::Success)
             .build(kit),
     };
@@ -438,10 +486,14 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
         Some(disk) => {
             headline = headline
                 .child(
-                    text(format!("{} available", format_bytes(disk.available_bytes)))
-                        .font(headline_font)
-                        .color(kit.c.text_strong)
-                        .single_line(),
+                    text(format!(
+                        "{} {}",
+                        format_bytes(disk.available_bytes),
+                        locale.text("available", "disponíveis")
+                    ))
+                    .font(headline_font)
+                    .color(kit.c.text_strong)
+                    .single_line(),
                 )
                 .child(
                     text(format!("of {}", format_bytes(disk.total_bytes)))
@@ -1373,43 +1425,92 @@ fn build_history(state: &AppState, kit: &Kit, page: El) -> El {
 }
 
 fn build_settings(state: &AppState, kit: &Kit, mut page: El) -> El {
+    let locale = state.locale;
     if let Some(config) = &state.config {
         page = page.child(
-            panel(kit, Some("Scan roots and windows".into()), None)
-                .child(muted(kit, config.roots_note.clone()))
-                .child(
-                    DescriptionList::new()
-                        .label("Scan settings")
-                        .label_width(160.0)
-                        .item("Project activity", format!("{} days", config.active_days))
-                        .item(
-                            "History retention",
-                            format!("{} days (history and installers)", config.retain_days),
-                        )
-                        .item_mono("Journal", shown(&config.journal_path))
-                        .item(
-                            "Protected entries",
-                            if config.protect.is_empty() {
-                                "Built-in macOS protections only".into()
-                            } else {
-                                shown(&config.protect.join(", "))
-                            },
-                        )
+            panel(
+                kit,
+                Some(
+                    locale
+                        .text("Scan roots and windows", "Raízes e janelas de varredura")
+                        .into(),
+                ),
+                Some(
+                    Button::new(locale.code())
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppState| {
+                            s.locale = s.locale.toggle();
+                        })
                         .build(kit),
                 ),
+            )
+            .child(muted(kit, config.roots_note.clone()))
+            .child(
+                DescriptionList::new()
+                    .label(locale.text("Scan settings", "Configurações"))
+                    .label_width(160.0)
+                    .item(
+                        locale.text("Language", "Idioma"),
+                        locale.text("English (en-US)", "Português (pt-BR)"),
+                    )
+                    .item(
+                        locale.text("Project activity", "Atividade de projetos"),
+                        format!("{} {}", config.active_days, locale.text("days", "dias")),
+                    )
+                    .item(
+                        locale.text("History retention", "Retenção do histórico"),
+                        format!(
+                            "{} {}",
+                            config.retain_days,
+                            locale.text(
+                                "days (history and installers)",
+                                "dias (histórico e instaladores)"
+                            )
+                        ),
+                    )
+                    .item_mono(
+                        locale.text("Journal", "Diário"),
+                        shown(&config.journal_path),
+                    )
+                    .item(
+                        locale.text("Protected entries", "Entradas protegidas"),
+                        if config.protect.is_empty() {
+                            locale
+                                .text(
+                                    "Built-in macOS protections only",
+                                    "Somente proteções nativas do macOS",
+                                )
+                                .into()
+                        } else {
+                            shown(&config.protect.join(", "))
+                        },
+                    )
+                    .build(kit),
+            ),
         );
     }
 
     page = page.child(
-        panel(kit, Some("Coding agent MCP integration".into()), None)
-            .child(muted(
-                kit,
+        panel(
+            kit,
+            Some(
+                locale
+                    .text("Coding agent MCP integration", "Integração MCP para agentes")
+                    .into(),
+            ),
+            None,
+        )
+        .child(muted(
+            kit,
+            locale.text(
                 "Add the devtrim MCP server to Claude Code, Codex, Cursor, OpenCode, or Gemini CLI. Read-only by default. Started with --allow-apply, it only moves items to the Trash, in plans of danger 8 or less; it never deletes permanently and never runs Docker or simulator cleanup.",
-            ))
-            .child(code_block(
-                kit,
-                r#"{ "mcpServers": { "devtrim": { "command": "devtrim", "args": ["mcp"] } } }"#,
-            )),
+                "Adicione o servidor MCP do devtrim ao Claude Code, Codex, Cursor, OpenCode ou Gemini CLI. Somente leitura por padrão. Com --allow-apply, apenas move itens para o Lixo em planos de perigo até 8; nunca exclui permanentemente nem limpa Docker ou simuladores.",
+            ),
+        ))
+        .child(code_block(
+            kit,
+            r#"{ "mcpServers": { "devtrim": { "command": "devtrim", "args": ["mcp"] } } }"#,
+        )),
     );
     page
 }
@@ -1467,11 +1568,17 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                 .scroll(ScrollSpec::default());
             for (idx, item) in targets.iter().enumerate() {
                 let (mode, mode_variant) = if item.is_permanent_command {
-                    ("Command", BadgeVariant::Danger)
+                    (
+                        state.locale.text("Command", "Comando"),
+                        BadgeVariant::Danger,
+                    )
                 } else if *shred {
-                    ("Shred", BadgeVariant::Danger)
+                    (
+                        state.locale.text("Shred", "Permanente"),
+                        BadgeVariant::Danger,
+                    )
                 } else {
-                    ("Trash", BadgeVariant::Subtle)
+                    (state.locale.text("Trash", "Lixo"), BadgeVariant::Subtle)
                 };
                 target_list = target_list.child(
                     row()

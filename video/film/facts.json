@@ -30,6 +30,11 @@
   "link": "https://mneves75.github.io/devtrim/"
  },
  {
+  "id": "f69374b09",
+  "text": "EN",
+  "link": "https://mneves75.github.io/devtrim/#hero-h"
+ },
+ {
   "id": "f44663d40",
   "text": "Clean your Mac like you deploy code.",
   "link": "https://mneves75.github.io/devtrim/#hero-h"
@@ -1412,7 +1417,7 @@
  {
   "id": "f1eb4fea7",
   "text": "devtrim manual",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html"
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
   "id": "f7d2e4bc2",
