@@ -18,7 +18,7 @@ Each lesson was measured on the development machine before it was built.
 | An empty Git answer is not proof (#229) | With `.git/index` missing, emptied, or partial (or staged `git rm --cached`), `ls-files` alone offered committed `node_modules` and `Pods` | Fixed: index and last commit are both checked; `unborn_branch` requires empty `for-each-ref` without `--count=1` (D-24) |
 | A status without its header is not clean (#229) | `parse_porcelain_status(b"")` returned "no changes" | Fixed: the branch header is required |
 | Temporary Git packs (`git-inventory`) | 18.6 GiB in two `tmp_pack_*` files that no report named | `clean leftovers` lists each file |
-| A clean worktree can hold the only copy of work (#222) | `detached HEAD; clean` said nothing about commits on no branch; no such worktree existed that day | `worktrees` counts them and withholds `clean` if counting fails |
+| A clean worktree can hold commits on no branch, tag, or remote-tracking branch (#222) | `detached HEAD; clean` said nothing about commits unreachable from branches, tags, or remote-tracking branches (removing it drops its `HEAD` and reflog unless another worktree or custom ref holds them); no such worktree existed that day | `worktrees` counts them and withholds `clean` if counting fails |
 
 ## Decisions
 

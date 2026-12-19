@@ -3006,8 +3006,8 @@ CASES = (
     Case(
         name="git/status-header",
         relative_path="src/ops/project.rs",
-        before='        .is_some_and(|header| header.starts_with(b"## "))\n',
-        after="        .is_some()\n",
+        before='            .is_some_and(|branch| !branch.is_empty())\n',
+        after="            .is_some()\n",
         tests=("ops::project::tests::porcelain_status_counts_renames_and_copies_once_and_refuses_truncation",),
         marker="PV git/status-header",
     ),
@@ -3030,8 +3030,8 @@ CASES = (
     Case(
         name="leftovers/temporary-packs",
         relative_path="src/ops/leftovers.rs",
-        before="        if in_scope_without_symlinks(&pack_dir, repository, canonical_repo, scoped_roots) {\n",
-        after="        if true {\n",
+        before="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n",
+        after="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;\n",
         tests=("eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only",),
         marker="PV leftovers/temporary-packs", target="evals",
     ),

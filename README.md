@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.23.0.
+This source tree and its packaged documentation describe devtrim v0.24.0.
 
 ## Install
 
@@ -319,8 +319,8 @@ one row per file with its size and last write.
 `devtrim worktrees` shows where linked worktrees take space: one
 `git worktree list --porcelain -z` per repository under the scan roots, through
 the hardened Git invocation, with the branch or detached HEAD and any lock or
-prune reason. A detached HEAD also shows how many of its commits are on no
-branch or tag, since removing that worktree drops them. A listed path is the repository's claim, so it is measured only
+prune reason. A detached HEAD also shows how many of its commits are unreachable from any
+branch, tag, or remote-tracking branch, since removing that worktree drops its `HEAD` and reflog (leaving them unreferenced unless another worktree or custom ref holds them). A listed path is the repository's claim, so it is measured only
 when it is a real directory inside a scan root whose `.git` file leads back to
 that repository; the main worktree is listed unsized. Sizes follow no link,
 stay on one device, never count a nested worktree twice, and are lower bounds

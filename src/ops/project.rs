@@ -994,10 +994,11 @@ pub(crate) fn worktree_listing(repo: &Path) -> Result<Vec<u8>> {
 }
 
 /// How many commits `worktree`'s HEAD reaches that no branch, tag or
-/// remote-tracking branch does. For a detached worktree they are the only
-/// copy: removing it drops the HEAD and the reflog that name them, and Git
-/// does not warn. References kept per worktree (`refs/bisect`,
-/// `refs/worktree`) go with it too, so they do not count as a holder.
+/// remote-tracking branch does. Removing a detached worktree drops its HEAD
+/// and reflog, leaving those commits unreferenced unless another worktree or
+/// custom ref holds them, and Git does not warn. References kept per worktree
+/// (`refs/bisect`, `refs/worktree`) go with it too, so they do not count as a
+/// holder.
 pub(crate) fn commits_on_no_branch(worktree: &Path) -> Result<u64> {
     let failure = || {
         format!(
@@ -1424,10 +1425,11 @@ fn parse_porcelain_status(output: &[u8]) -> Result<Vec<StatusEntry<'_>>> {
     };
     let mut entries = Vec::new();
     let mut fields = records.split(|byte| *byte == 0);
-    if !fields
-        .next()
-        .is_some_and(|header| header.starts_with(b"## "))
-    {
+    if !fields.next().is_some_and(|header| {
+        header
+            .strip_prefix(b"## ")
+            .is_some_and(|branch| !branch.is_empty())
+    }) {
         anyhow::bail!("porcelain status output did not start with its branch header");
     }
     while let Some(entry) = fields.next() {
@@ -1449,6 +1451,11 @@ fn parse_porcelain_status(output: &[u8]) -> Result<Vec<StatusEntry<'_>>> {
         }
     }
     Ok(entries)
+}
+
+#[cfg(fuzzing)]
+pub(crate) fn parse_porcelain_status_count(output: &[u8]) -> Result<usize> {
+    parse_porcelain_status(output).map(|entries| entries.len())
 }
 
 /// The absolute common directory (`.git` of the main worktree) of the
@@ -2266,10 +2273,20 @@ mod tests {
         let first_resolves = base.join("first-resolves");
         init_old_git_repo(&first_resolves).unwrap();
         empty_object_store(&first_resolves);
+        let git_stdout = |repo: &Path, arguments: &[&str]| {
+            let output = Command::new("git")
+                .args(arguments)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {arguments:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
         std::fs::write(first_resolves.join("note"), "a note\n").unwrap();
-        git(&first_resolves, &["hash-object", "-w", "note"]);
-        let note = "a941c2e33656b2444712059e9c8c4dbbf3acd958";
-        git(&first_resolves, &["update-ref", "refs/aaa/note", note]);
+        let note = git_stdout(&first_resolves, &["hash-object", "-w", "note"]);
+        git(&first_resolves, &["update-ref", "refs/aaa/note", &note]);
         assert!(repo_last_activity(&first_resolves).is_err());
         assert!(
             !unborn_branch(&first_resolves),
@@ -2280,8 +2297,8 @@ mod tests {
         std::fs::create_dir_all(&blob_ref_only).unwrap();
         git(&blob_ref_only, &["init", "-q"]);
         std::fs::write(blob_ref_only.join("note"), "a note\n").unwrap();
-        git(&blob_ref_only, &["hash-object", "-w", "note"]);
-        git(&blob_ref_only, &["update-ref", "refs/aaa/note", note]);
+        let blob_note = git_stdout(&blob_ref_only, &["hash-object", "-w", "note"]);
+        git(&blob_ref_only, &["update-ref", "refs/aaa/note", &blob_note]);
         assert!(repo_last_activity(&blob_ref_only).is_err());
         assert!(
             !unborn_branch(&blob_ref_only),
@@ -2770,7 +2787,7 @@ mod tests {
         }
         // Git opens every listing with the branch, so an answer without it
         // came from something that never read the worktree.
-        for headerless in [&b""[..], &b"\0"[..], &b" M src/lib.rs\0"[..]] {
+        for headerless in [&b""[..], &b"\0"[..], &b"## \0"[..], &b" M src/lib.rs\0"[..]] {
             assert!(
                 parse_porcelain_status(headerless).is_err(),
                 "PV git/status-header: accepted {headerless:?}"

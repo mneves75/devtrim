@@ -2,22 +2,28 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.24.0] - 2026-12-19
 
 ### Security
 
 - **Committed folders stay protected when the Git index is missing, emptied, or partial:** `git ls-files` exits 0 with no output when the index is missing or empty, and lists only newly staged paths after an index is lost or after `git rm --cached`; `clean artifacts`, `clean node-modules`, `purge` and the other routes into them read that as "nothing is tracked", offering committed `node_modules` or `Pods` for removal. `TrackedIndex` now checks both the index (`git ls-files -z`) and the last commit's tree (`git ls-tree -r -z --name-only --full-tree HEAD`), at preview and again at apply, and refuses an unreadable last commit unless `unborn_branch` confirms no commits and no references (`for-each-ref` without `--count=1`, requiring empty output). Linked worktrees beside a bare `.git` (and a bare `.git` whose `HEAD` resolves) keep their findings. Catchers: planted cases `project/empty-index`, `project/partial-index`, `project/unreadable-last-commit`, and `project/unborn-every-ref` (incident D-24).
+- **Descriptor-anchored temporary pack inspection in `clean leftovers`:** `git_temporary_findings` and `temporary_pack_findings` now open `.git/objects` and `pack` via held `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` descriptors, check directory identity with `fstat`, and inspect entries via `statat(..., AT_SYMLINK_NOFOLLOW)`, eliminating the pathname reopen race while keeping fail-closed `ENOTDIR` on a regular-file `pack` and clean skipping on symlinked or missing `pack` (`leftovers/temporary-packs`).
+- **Reject malformed empty porcelain branch headers (`## \0`):** `parse_porcelain_status` now requires a non-empty branch description after `## ` and is wired into `fuzz/fuzz_targets/probe_parsers.rs` (`git/status-header`).
 
 ### Added
 
 - **`clean leftovers` lists temporary pack files:** an interrupted fetch or repack leaves `tmp_*` files in `.git/objects/pack`, each up to the size of the whole pack (18.6 GiB in two files on the development machine). Each file is a report-only row with its size and last write. devtrim never modifies `.git`.
-- **`worktrees` counts commits only a detached worktree holds:** a detached HEAD whose commits are on no branch, tag or remote-tracking branch reads `N commits on no branch or tag`, because `git worktree remove` drops them without a warning.
+- **`worktrees` counts commits on no branch, tag, or remote-tracking branch:** a detached HEAD whose commits are unreachable from any branch, tag, or remote-tracking branch reads `N commits on no branch or tag`, because `git worktree remove` drops its `HEAD` and reflog without a warning (leaving them unreferenced unless another worktree or custom ref holds them).
 
 ### Changed
 
 - `worktrees` calls a worktree `clean` only when the `git status` answer starts with its branch header and (for a detached HEAD) its commit count succeeded, so an empty status answer is a failed probe and uncounted commits are never shown as `clean` (`worktrees/uncounted-commits`).
-
+- Unborn-branch ref tests capture `git hash-object -w` output per repository instead of hardcoding a SHA-1 OID, so they pass under `GIT_DEFAULT_HASH=sha256`.
 - Link the homepage and manual to v0.23.0 and refresh the terminal examples from the released source.
+
+### Build and verification
+
+- Local release checks used Rust 1.100.0, MSRV 1.88.0, nightly 1.102.0-nightly (`2026-11-25`) with `cargo-fuzz` 0.13.2, `ast-grep` 0.51.4, Python 3.15.3, `actionlint` 1.7.12, ShellCheck 0.12.0, Gitleaks 8.30.1, TruffleHog 3.100.2, `cargo-audit` 0.22.2, and Node v26.15.0 with npm 11.21.3. Hosted release gates remain pending until tagged.
 
 ## [0.23.0] - 2026-12-13
 

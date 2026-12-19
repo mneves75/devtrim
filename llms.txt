@@ -1,6 +1,6 @@
 # devtrim
 
-> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.23.0`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
+> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.24.0`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
 
 - Website: https://mneves75.github.io/devtrim/
 - Full Manual: https://mneves75.github.io/devtrim/MANUAL.html
@@ -97,8 +97,8 @@ devtrim mcp --structured-only
 | `devtrim scan [--all] [--json]` | Read-only | All categories + largest findings (`--shred` previews permanent actions) |
 | `devtrim disk [--warn-below SIZE] [--json]` | Read-only | Home volume free and total space (APFS snapshot count is shown in the TUI menu) |
 | `devtrim explain <PATH> [--json]` | Read-only | Explains why a path is offered or protected |
-| `devtrim worktrees [--root DIR] [--json]` | Read-only | Linked worktrees with size, `in-use`/`dirty`/`clean`, and UTC activity |
-| `devtrim clean leftovers [--root DIR] [--json]` | Read-only | Ignored `.scratch`, abandoned `.git/objects/tmp_objdir-*`, `~/.ollama/models`, `~/.lmstudio/models` |
+| `devtrim worktrees [--root DIR] [--json]` | Read-only | Linked worktrees with size, `in-use`/`dirty`/`clean`, detached-HEAD unbranched commit count, and UTC activity |
+| `devtrim clean leftovers [--root DIR] [--json]` | Read-only | Ignored `.scratch`, abandoned `.git/objects/tmp_objdir-*`, direct `tmp_*` temporary packs in `.git/objects/pack`, `~/.ollama/models`, `~/.lmstudio/models` |
 | `devtrim app-storage [--root DIR] [--json]` | Read-only | Metadata-only WhatsApp & Screen Studio inventory |
 | `devtrim icloud [--json]` | Read-only | Large iCloud Drive files and local allocation |
 | `devtrim largest [--top N] [--root DIR] [--json]` | Read-only | Largest directories under scan roots |

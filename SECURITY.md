@@ -290,8 +290,10 @@ Non-negotiable boundaries:
   capped at 4 KiB across `orphaned_worktree`, `leads_back`, and `leftovers`,
   skipping `.scratch` and the object store for any out-of-scope gitfile, verifying
   `gitdir` is symlink-free and inside the repository/scan roots before opening
-  `commondir` relative to the open `gitdir` descriptor via `openat`, and
-  rejecting symlinked ancestors or out-of-scope targets)
+  `commondir` relative to the open `gitdir` descriptor via `openat`, opening
+  `objects` and `pack` via held `O_DIRECTORY | O_NOFOLLOW` descriptors and
+  inspecting entries with `statat(..., AT_SYMLINK_NOFOLLOW)`, and rejecting
+  symlinked ancestors or out-of-scope targets)
   and local AI model stores (`~/.ollama/models`, `~/.lmstudio/models`) strictly
   as `Action::Info`. A path
   a worktree listing names is repository data: it is measured and inspected by
