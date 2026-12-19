@@ -1533,10 +1533,18 @@ CASES = (
     Case(
         name="project/unborn-dangling",
         relative_path="src/ops/project.rs",
-        before="            .is_some_and(|references| references.status.success())\n",
+        before="            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
         after="            .is_some_and(|_| true)\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
         marker="PV project/unborn-dangling",
+    ),
+    Case(
+        name="project/unborn-every-ref",
+        relative_path="src/ops/project.rs",
+        before="        && git_output(&[\"for-each-ref\"])\n            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
+        after="        && git_output(&[\"for-each-ref\", \"--count=1\"]).is_some_and(|references| references.status.success())\n",
+        tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
+        marker="PV project/unborn-every-ref",
     ),
     Case(
         name="project/unborn-broken-refs",
@@ -2961,6 +2969,71 @@ CASES = (
         after="    if false && group_or_world_writable && (is_immediate_parent || !sticky) {\n",
         tests=("safety::tests::load_config_refuses_writable_ancestor_directories",),
         marker="PV safety/config-ancestor",
+    ),
+    # An exit-0 answer with nothing in it is no proof (agentrinse #229): Git
+    # lists nothing for a missing index, so the last commit decides, an
+    # unreadable last commit refuses, and a status without its header refuses.
+    Case(
+        name="project/empty-index",
+        relative_path="src/ops/project.rs",
+        before="            Ok(committed) => listed.extend(committed),\n",
+        after="            Ok(_) => {},\n",
+        tests=(
+            "ops::node_modules::tests::a_committed_node_modules_is_protected_when_the_index_lists_nothing",
+            "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
+        ),
+        marker="PV project/empty-index",
+    ),
+    Case(
+        name="project/partial-index",
+        relative_path="src/ops/project.rs",
+        before="            Ok(committed) => listed.extend(committed),\n",
+        after="            Ok(committed) if listed.is_empty() => listed.extend(committed),\n            Ok(_) => {},\n",
+        tests=(
+            "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_only_a_new_file",
+            "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
+        ),
+        marker="PV project/partial-index",
+    ),
+    Case(
+        name="project/unreadable-last-commit",
+        relative_path="src/ops/project.rs",
+        before="            Err(_) if unborn_branch(root) => {}\n",
+        after="            Err(_) => {}\n",
+        tests=("ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",),
+        marker="PV project/unreadable-last-commit",
+    ),
+    Case(
+        name="git/status-header",
+        relative_path="src/ops/project.rs",
+        before='            .is_some_and(|branch| !branch.is_empty())\n',
+        after="            .is_some()\n",
+        tests=("ops::project::tests::porcelain_status_counts_renames_and_copies_once_and_refuses_truncation",),
+        marker="PV git/status-header",
+    ),
+    Case(
+        name="worktrees/detached-commits",
+        relative_path="src/worktrees.rs",
+        before="                let own_commits = if record.detached {\n",
+        after="                let own_commits = if false && record.detached {\n",
+        tests=("eval_worktrees_reports_dirty_clean_activity_and_in_use_state",),
+        marker="PV worktrees/detached-commits", target="evals",
+    ),
+    Case(
+        name="worktrees/uncounted-commits",
+        relative_path="src/worktrees.rs",
+        before='        (Some(false), Some(0)) if commits_counted => Some("clean".to_owned()),\n',
+        after='        (Some(false), Some(0)) => Some("clean".to_owned()),\n',
+        tests=("eval_worktrees_never_calls_uncounted_commits_clean",),
+        marker="PV worktrees/uncounted-commits", target="evals",
+    ),
+    Case(
+        name="leftovers/temporary-packs",
+        relative_path="src/ops/leftovers.rs",
+        before="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n",
+        after="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;\n",
+        tests=("eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only",),
+        marker="PV leftovers/temporary-packs", target="evals",
     ),
 )
 

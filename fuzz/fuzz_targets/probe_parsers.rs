@@ -15,6 +15,7 @@ fuzz_target!(|data: &[u8]| {
         _ => None,
     });
     let _ = devtrim::fuzz_api::parse_pgrep_pids(output, exit_code);
+    let _ = devtrim::fuzz_api::parse_porcelain_status(output);
     if let Ok(paths) = devtrim::fuzz_api::parse_lsof_cwds(output, exit_code) {
         assert!(paths.iter().all(|path| path.is_absolute()));
     }

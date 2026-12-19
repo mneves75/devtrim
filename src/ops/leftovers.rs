@@ -92,8 +92,8 @@ impl Op for Leftovers {
                     continue;
                 }
                 let canonical_repo = std::fs::canonicalize(repository).ok();
-                // Refuse to run Git (`.scratch` check-ignore) or inspect
-                // `tmp_objdir` on a `.git` file pointing outside the repository
+                // Refuse to run Git (`.scratch` check-ignore) or inspect the
+                // object store on a `.git` file pointing outside the repository
                 // or normalized scan roots, or through a symlinked ancestor.
                 if has_out_of_scope_gitfile_with_canonical(
                     repository,
@@ -105,7 +105,7 @@ impl Op for Leftovers {
                 if let Err(error) = scratch_findings(repository, &mut findings) {
                     findings.push(project::unjudged_finding(".scratch", repository, &error));
                 }
-                if let Err(error) = tmp_objdir_findings(
+                if let Err(error) = git_temporary_findings(
                     repository,
                     canonical_repo.as_deref(),
                     &scoped_roots,
@@ -113,7 +113,7 @@ impl Op for Leftovers {
                     &mut findings,
                 ) {
                     findings.push(project::unjudged_finding(
-                        "Git tmp_objdir",
+                        "Git temporary objects",
                         repository,
                         &error,
                     ));
@@ -293,10 +293,6 @@ fn scratch_findings(repository: &Path, findings: &mut Vec<Finding>) -> Result<()
     Ok(())
 }
 
-/// Direct `tmp_objdir-*` directories under a repository's `<gitdir>/objects`
-/// (and its common objects directory when a linked worktree has `commondir`).
-/// Deduplicated by `(dev, ino)` so linked worktrees sharing one object store
-/// report each debris directory once. Never follows symlinks or modifies `.git`.
 /// Returns `true` iff `path` resolves without traversing symlinks below
 /// `repository` or any normalized scan root and stays inside `canonical_repo`
 /// or `scoped_roots`.
@@ -437,14 +433,20 @@ fn has_out_of_scope_gitfile_with_canonical(
     false
 }
 
-fn tmp_objdir_findings(
+/// What a Git command leaves in a repository's object store until it finishes:
+/// direct `tmp_objdir-*` directories under `<gitdir>/objects`, and temporary
+/// files in its `pack` folder ([`temporary_pack_findings`]). A linked worktree's
+/// `commondir` names the shared store, deduplicated by `(dev, ino)` so each
+/// entry is reported once. Never follows symlinks or modifies `.git`.
+fn git_temporary_findings(
     repository: &Path,
     canonical_repo: Option<&Path>,
     scoped_roots: &[(PathBuf, PathBuf)],
     seen_objects_dirs: &mut HashSet<(u64, u64)>,
     findings: &mut Vec<Finding>,
 ) -> Result<()> {
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, statat};
+    use rustix::io::Errno;
 
     let dot_git = repository.join(".git");
     let metadata = match std::fs::symlink_metadata(&dot_git) {
@@ -508,19 +510,52 @@ fn tmp_objdir_findings(
         if !in_scope_without_symlinks(&objects_dir, repository, canonical_repo, scoped_roots) {
             continue;
         }
-        if !seen_objects_dirs.insert((objects_metadata.dev(), objects_metadata.ino())) {
+        let objects_fd = match open(
+            &objects_dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => continue,
+            Err(errno) => {
+                return Err(std::io::Error::from(errno))
+                    .with_context(|| format!("cannot read {}", objects_dir.display()));
+            }
+        };
+        let objects_stat = fstat(&objects_fd)
+            .map_err(std::io::Error::from)
+            .with_context(|| format!("cannot inspect {}", objects_dir.display()))?;
+        let objects_dev = objects_stat.st_dev as u64;
+        if (objects_dev, objects_stat.st_ino) != (objects_metadata.dev(), objects_metadata.ino()) {
             continue;
         }
+        if !seen_objects_dirs.insert((objects_dev, objects_stat.st_ino)) {
+            continue;
+        }
+        let objects_handle = cap_std::fs::Dir::from_std_file(std::fs::File::from(objects_fd));
         let mut debris = Vec::new();
-        for entry in std::fs::read_dir(&objects_dir)
+        for entry in objects_handle
+            .entries()
             .with_context(|| format!("cannot read {}", objects_dir.display()))?
         {
             let entry = entry.with_context(|| format!("cannot read {}", objects_dir.display()))?;
-            let file_type = entry
-                .file_type()
-                .with_context(|| format!("cannot inspect {}", entry.path().display()))?;
-            if file_type.is_dir() && entry.file_name().as_bytes().starts_with(b"tmp_objdir-") {
-                debris.push(entry.path());
+            let name = entry.file_name();
+            if !name.as_bytes().starts_with(b"tmp_objdir-") {
+                continue;
+            }
+            let stat = match statat(&objects_handle, &name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(Errno::NOENT) => continue,
+                Err(errno) => {
+                    return Err(std::io::Error::from(errno)).with_context(|| {
+                        format!("cannot inspect {}", objects_dir.join(&name).display())
+                    });
+                }
+            };
+            if FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+                && (stat.st_dev as u64) == objects_dev
+            {
+                debris.push(objects_dir.join(name));
             }
         }
         debris.sort();
@@ -533,6 +568,85 @@ fn tmp_objdir_findings(
                 "review manually; interrupted Git operations can leave tmp_objdir-* — devtrim never modifies .git",
             );
         }
+        temporary_pack_findings(&objects_handle, &objects_dir.join("pack"), findings)?;
+    }
+    Ok(())
+}
+
+/// Direct `tmp_*` regular files in an object store's `pack` folder, the names
+/// Git gives a pack, index or reverse index until it is complete and the ones
+/// its own cleanup removes (git v2.51.0 `builtin/prune.c`
+/// `remove_temporary_files`). An interrupted fetch or repack leaves them, at up
+/// to the size of the whole pack, and a running one writes the same names, so
+/// each row names one file and its last write and never calls it abandoned. A
+/// file that Git finishes during the scan is gone, not an error.
+fn temporary_pack_findings(
+    objects_dir: &cap_std::fs::Dir,
+    pack_dir: &Path,
+    findings: &mut Vec<Finding>,
+) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+    use rustix::io::Errno;
+
+    let unread = || format!("cannot read {}", pack_dir.display());
+    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let pack_fd = match openat(objects_dir, "pack", pack_flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(errno @ (Errno::LOOP | Errno::NOTDIR)) => {
+            match statat(objects_dir, "pack", AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
+                    return Ok(());
+                }
+                Err(Errno::NOENT) => return Ok(()),
+                _ => return Err(std::io::Error::from(errno)).with_context(unread),
+            }
+        }
+        Err(errno) => return Err(std::io::Error::from(errno)).with_context(unread),
+    };
+    let pack_dev = fstat(&pack_fd)
+        .map_err(std::io::Error::from)
+        .with_context(unread)?
+        .st_dev as u64;
+    let pack_handle = cap_std::fs::Dir::from_std_file(std::fs::File::from(pack_fd));
+    let mut names = Vec::new();
+    for entry in pack_handle.entries().with_context(unread)? {
+        let name = entry.with_context(unread)?.file_name();
+        if name.as_bytes().starts_with(b"tmp_") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    for name in names {
+        let path = pack_dir.join(&name);
+        let stat = match statat(&pack_handle, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(errno) => {
+                return Err(std::io::Error::from(errno))
+                    .with_context(|| format!("cannot inspect {}", path.display()));
+            }
+        };
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || (stat.st_dev as u64) != pack_dev
+        {
+            continue;
+        }
+        let written = u64::try_from(stat.st_mtime).unwrap_or(0) / 86_400;
+        let note = format!(
+            "last written {} UTC; review manually: a running Git command may still be writing it. \
+             In a repository you trust, `git gc` deletes ones older than two weeks by default — \
+             devtrim never modifies .git",
+            project::iso_from_epoch_days(written)
+        );
+        findings.push(Finding::new(
+            format!("Git temporary pack `{}`", name.to_string_lossy()),
+            Some(path.clone()),
+            crate::safety::allocated_bytes_from_stat(&stat, &path)?,
+            &note,
+            1,
+            Action::Info,
+        ));
     }
     Ok(())
 }
@@ -666,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn tmp_objdir_findings_deduplicate_shared_objects_and_skip_symlinks() {
+    fn git_temporary_findings_deduplicate_shared_objects_and_skip_symlinks() {
         let fixture = crate::ops::TestFixture::new("devtrim-leftovers-tmp-objdir");
         std::fs::create_dir_all(fixture.path()).unwrap();
         let home = fixture.path().canonicalize().unwrap();
@@ -856,6 +970,65 @@ mod tests {
         assert!(
             has_unread_git,
             "unreadable direct .git must be named as an unread leftovers folder: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn temporary_pack_handle_fails_on_regular_file_and_skips_symlink_or_missing() {
+        let fixture = crate::ops::TestFixture::new("devtrim-leftovers-pack-fd");
+        let home = fixture.path().to_path_buf();
+        let dev = home.join("dev");
+        let outside = home.join("outside-pack");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("tmp_pack_escape"), "escape").unwrap();
+
+        let regular = dev.join("regular-pack");
+        std::fs::create_dir_all(regular.join(".git/objects")).unwrap();
+        std::fs::write(regular.join(".git/objects/pack"), "not-a-dir").unwrap();
+
+        let linked = dev.join("symlink-pack");
+        std::fs::create_dir_all(linked.join(".git/objects")).unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join(".git/objects/pack")).unwrap();
+
+        let missing = dev.join("missing-pack");
+        std::fs::create_dir_all(missing.join(".git/objects")).unwrap();
+
+        let scoped_roots = vec![(dev.clone(), dev.canonicalize().unwrap())];
+        let mut seen = HashSet::new();
+        let mut findings = Vec::new();
+
+        let error = git_temporary_findings(
+            &regular,
+            regular.canonicalize().ok().as_deref(),
+            &scoped_roots,
+            &mut seen,
+            &mut findings,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Not a directory"),
+            "regular file at .git/objects/pack must fail closed with ENOTDIR: {error:#}"
+        );
+
+        git_temporary_findings(
+            &linked,
+            linked.canonicalize().ok().as_deref(),
+            &scoped_roots,
+            &mut seen,
+            &mut findings,
+        )
+        .unwrap();
+        git_temporary_findings(
+            &missing,
+            missing.canonicalize().ok().as_deref(),
+            &scoped_roots,
+            &mut seen,
+            &mut findings,
+        )
+        .unwrap();
+        assert!(
+            findings.is_empty(),
+            "symlinked or missing pack dir must produce no findings: {findings:?}"
         );
     }
 }

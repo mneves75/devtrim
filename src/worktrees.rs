@@ -259,6 +259,24 @@ fn list_repository(
                     },
                     None => None,
                 };
+                let own_commits = if record.detached {
+                    match project::commits_on_no_branch(&record.path) {
+                        Ok(count) => Some(count),
+                        Err(error) => {
+                            errors.push(format!("{error:#}"));
+                            None
+                        }
+                    }
+                } else {
+                    Some(0)
+                };
+                match own_commits {
+                    None | Some(0) => {}
+                    Some(1) => note.push_str("; 1 commit on no branch or tag"),
+                    Some(count) => {
+                        note.push_str(&format!("; {count} commits on no branch or tag"));
+                    }
+                }
                 let dirty = match project::worktree_dirty_count(&record.path) {
                     Ok(count) => Some(count),
                     Err(error) => {
@@ -277,7 +295,7 @@ fn list_repository(
                         }
                     }
                 };
-                if let Some(state) = format_worktree_state(active, dirty) {
+                if let Some(state) = format_worktree_state(active, dirty, own_commits.is_some()) {
                     note.push_str(&format!("; {state}"));
                 }
                 if let Some(activity) = activity {
@@ -314,8 +332,13 @@ fn list_repository(
 
 /// Factual worktree state from active-process and `git status` probes.
 /// Never emits `clean` unless both probes succeeded, so a failed process check
-/// cannot read as an idle worktree.
-fn format_worktree_state(active: Option<bool>, dirty: Option<usize>) -> Option<String> {
+/// cannot read as an idle worktree, nor when a detached HEAD's own commits could
+/// not be counted.
+fn format_worktree_state(
+    active: Option<bool>,
+    dirty: Option<usize>,
+    commits_counted: bool,
+) -> Option<String> {
     if active == Some(true) {
         return Some("in-use".to_owned());
     }
@@ -325,7 +348,7 @@ fn format_worktree_state(active: Option<bool>, dirty: Option<usize>) -> Option<S
         } else {
             format!("dirty ({count} changes)")
         }),
-        (Some(false), Some(0)) => Some("clean".to_owned()),
+        (Some(false), Some(0)) if commits_counted => Some("clean".to_owned()),
         _ => None,
     }
 }

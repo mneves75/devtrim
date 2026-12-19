@@ -2213,6 +2213,13 @@ pub(crate) fn allocated_bytes(metadata: &std::fs::Metadata, path: &Path) -> Resu
         .ok_or_else(|| anyhow::anyhow!("allocated size overflow for {}", path.display()))
 }
 
+pub(crate) fn allocated_bytes_from_stat(stat: &rustix::fs::Stat, path: &Path) -> Result<u64> {
+    u64::try_from(stat.st_blocks)
+        .ok()
+        .and_then(|blocks| blocks.checked_mul(512))
+        .ok_or_else(|| anyhow::anyhow!("allocated size overflow for {}", path.display()))
+}
+
 /// How long a device's private-size verdict stands before it is asked again,
 /// so a long session notices a snapshot taken after its first scan while one
 /// scan asks once per device rather than once per finding.

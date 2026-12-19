@@ -1415,8 +1415,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html"
  },
  {
-  "id": "f094d9314",
-  "text": "v0.23.0 Filter sections Theme: Dark",
+  "id": "f7d2e4bc2",
+  "text": "v0.24.0 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1795,8 +1795,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
  },
  {
-  "id": "f03f180cb",
-  "text": "Read-only list of every repository's linked worktrees under your scan roots (including ~/.codex/worktrees and ~/.t3/worktrees by default), from one git worktree list --porcelain -z per repository through the same hardened Git invocation the scans use: branch or detached HEAD, and the lock and prune reasons Git reports. A listed path is the repository's own claim, so it is measured only when it is a real directory inside a scan root whose .git file leads back to that repository; anything else is listed unsized with the reason. For each verified linked worktree, devtrim also reports running-process liveness (in-use when a current-user build or agent process works inside it), working-tree cleanliness (dirty (N changes) vs clean via hardened git status --porcelain=v1 -z), and last Git activity date (or no commits yet); a failed probe records an error rather than claiming idle or clean. The main worktree is listed but not measured. Sizes follow no link, stay on one device, never count a nested worktree twice, and are lower bounds when entries cannot be read; such a row stays listed and the run exits 1. The report never says safe, stale or removable and adds no deletion authority. A bare repository has no .git marker and is found only through one of its worktrees. git worktree remove <path> runs the repository's configured programs, so use it only in a repository you trust, after your own review.",
+  "id": "fc3bad202",
+  "text": "Read-only list of every repository's linked worktrees under your scan roots (including ~/.codex/worktrees and ~/.t3/worktrees by default), from one git worktree list --porcelain -z per repository through the same hardened Git invocation the scans use: branch or detached HEAD, and the lock and prune reasons Git reports. A listed path is the repository's own claim, so it is measured only when it is a real directory inside a scan root whose .git file leads back to that repository; anything else is listed unsized with the reason. For each verified linked worktree, devtrim also reports running-process liveness (in-use when a current-user build or agent process works inside it), working-tree cleanliness (dirty (N changes) vs clean via hardened git status --porcelain=v1 --branch -z, requiring its branch header), detached-HEAD commits unreachable from any branch, tag, or remote-tracking branch (N commits on no branch or tag), and last Git activity date (or no commits yet); a failed probe records an error rather than claiming idle or clean. The main worktree is listed but not measured. Sizes follow no link, stay on one device, never count a nested worktree twice, and are lower bounds when entries cannot be read; such a row stays listed and the run exits 1. The report never says safe, stale or removable and adds no deletion authority. A bare repository has no .git marker and is found only through one of its worktrees. git worktree remove <path> runs the repository's configured programs, so use it only in a repository you trust, after your own review.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
  },
  {
@@ -1880,13 +1880,13 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-status"
  },
  {
-  "id": "f8c6bda5f",
-  "text": "leftoversreport-only review hints, Git tmp_objdir debris and local AI modelsREAD-ONLY",
+  "id": "fb23aa091",
+  "text": "leftoversreport-only review hints, Git tmp_objdir debris, temporary packs and local AI modelsREAD-ONLY",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-leftovers"
  },
  {
-  "id": "faca4ecb6",
-  "text": "Lists possible agent scratch and .supergoal paths for manual review, folders inside a repository's top-level .scratch when Git ignores that folder (git check-ignore) and tracks nothing in it (labelling linked worktrees there as such), abandoned .git/objects/tmp_objdir-* directories left by interrupted Git operations (deduplicated per objects directory), and non-empty local AI model stores under ~/.ollama/models and ~/.lmstudio/models. It never deletes any of them: worktree or mission staleness cannot be proven from a name, devtrim never modifies .git, and local models are managed by their own runtimes.",
+  "id": "f55fd09af",
+  "text": "Lists possible agent scratch and .supergoal paths for manual review, folders inside a repository's top-level .scratch when Git ignores that folder (git check-ignore) and tracks nothing in it (labelling linked worktrees there as such), abandoned .git/objects/tmp_objdir-* directories left by interrupted Git operations (deduplicated per objects directory), direct tmp_* regular files in .git/objects/pack (one row per file with size and last-write UTC date, never the whole folder), and non-empty local AI model stores under ~/.ollama/models and ~/.lmstudio/models. It never deletes any of them: worktree or mission staleness cannot be proven from a name, devtrim never modifies .git, and local models are managed by their own runtimes.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-leftovers"
  },
  {
@@ -2867,6 +2867,11 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
+ },
+ {
+  "id": "fd729bfde",
+  "text": "devtrim v0.24.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
