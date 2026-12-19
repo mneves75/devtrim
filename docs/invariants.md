@@ -158,17 +158,25 @@ exist, both are listed.
 | G1 | The visible history holds the latest committed samples in order up to the retention limit. | `append_snapshot` holds an exclusive lock across read, trim, write and rename. | model-checked (formal/GrowthSnapshot `LatestCommits`, mutants NoLock and Unbounded) | Three writers and two retained samples exercise eviction. |
 | G2 | Each published file has completed a successful file sync. | `append_snapshot` calls `sync_all` before `renameat`. | model-checked (formal/GrowthSnapshot `SyncedBeforePublish`, mutant NoSync) | Directory durability is outside this model. |
 
+## Tracked-file index & HEAD gate (`src/ops/project.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| TI1 | A folder committed in `HEAD` is never offered for deletion, whether the index is intact, missing/empty, partially repopulated, or stages a removal. | `TrackedIndex::list` 874-905 (`HeadTreeState::Committed` always unioned with `ls-files -z`) | model-checked (formal/TrackedIndexGate `NoCommittedFolderOffered`; `_MutantIndexOnly`, `_MutantEmptyIndexFallbackOnly` fail) | mutation-proven `project/empty-index`, `project/partial-index`; property-tested `tracked_ancestors_union_matches_reference_for_index_and_head` |
+| TI2 | A failed `ls-tree` is treated as an unborn branch only when no commit exists and full `for-each-ref` output is empty (never `--count=1`). | `TrackedIndex::list` 899-900; `unborn_branch` 1796 | model-checked (formal/TrackedIndexGate `NoRefusedTreeTreatedAsUnborn`; `_MutantUnbornCountOne` fails) | mutation-proven `project/unreadable-last-commit`, `project/unborn-every-ref` |
+| TI3 | A folder tracked in the Git index is never offered for deletion. | `TrackedIndex::list` 887, 894 | model-checked (formal/TrackedIndexGate `NoIndexTrackedFolderOffered`; `_ReachOffer` confirms `Offer` is reachable) | property-tested `tracked_ancestors_union_matches_reference_for_index_and_head` |
+
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 29 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 G1 G2 |
+| model-checked | 32 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 G1 G2 TI1 TI2 TI3 |
 | mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 5 | P4 F3 Q6 O10 B4 |
-| **total** | **69** | |
+| **total** | **72** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

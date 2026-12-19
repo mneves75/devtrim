@@ -15,6 +15,7 @@ use crate::{
 };
 
 pub use crate::growth::{CategoryDelta, GrowthReport, Snapshot as GrowthSnapshot};
+pub use crate::i18n::Locale;
 pub use crate::report::{Action, RebuildCost};
 pub use crate::status::StatusReport;
 

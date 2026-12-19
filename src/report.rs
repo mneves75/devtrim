@@ -312,11 +312,15 @@ impl Finding {
         action: Action,
     ) -> Self {
         let display_path = path.as_ref().map(|value| value.display().to_string());
-        let identity = path.as_ref().and_then(|target| {
-            std::fs::symlink_metadata(target)
-                .ok()
-                .map(|metadata| FileIdentity::from_std_metadata(&metadata))
-        });
+        let identity = if matches!(action, Action::Info | Action::None) {
+            None
+        } else {
+            path.as_ref().and_then(|target| {
+                std::fs::symlink_metadata(target)
+                    .ok()
+                    .map(|metadata| FileIdentity::from_std_metadata(&metadata))
+            })
+        };
         Self {
             label: label.into(),
             path: display_path,

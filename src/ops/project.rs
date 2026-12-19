@@ -833,13 +833,13 @@ fn hardened_git_pinned(root: &Path, git: &str) -> Result<Command> {
 }
 
 /// Whether the repository at `root` tracks any file under `target`, which lies
-/// inside it: one directory, checked against a fresh listing of the index.
+/// inside it: one directory, checked against a fresh listing.
 pub(crate) fn tracks_files_under(root: &Path, target: &Path) -> Result<bool> {
     TrackedIndex::list(root)?.holds_tracked_files(target)
 }
 
-/// What one repository's index tracks, listed once and resolved through the
-/// volume to the directories that hold it.
+/// What one repository tracks, in its index or its last commit, listed once and
+/// resolved through the volume to the directories that hold it.
 ///
 /// A directory holding tracked files is part of the repository, not build
 /// output — CocoaPods recommends committing `Pods`, and Mole V1.56.0 protects
@@ -852,6 +852,11 @@ pub(crate) fn tracks_files_under(root: &Path, target: &Path) -> Result<bool> {
 /// directory's depth is looked up on the volume and compared with the
 /// directory by device and inode; a case-sensitive volume keeps different
 /// spellings apart. A listing that fails refuses rather than trusts.
+///
+/// The index alone does not prove what is untracked: Git exits 0 without a word
+/// when the index file is missing, and lists only the new file once one is
+/// staged after that, so a committed folder read as build output. What the last
+/// commit holds is therefore tracked too, also while its removal is only staged.
 pub(crate) struct TrackedIndex {
     root: PathBuf,
     listed: Vec<u8>,
@@ -859,13 +864,44 @@ pub(crate) struct TrackedIndex {
     resolved: std::collections::HashMap<usize, std::collections::HashSet<(u64, u64)>>,
 }
 
+/// State of a repository's `HEAD` tree listing while building [`TrackedIndex`].
+enum HeadTreeState {
+    Committed(Vec<u8>),
+    Unborn,
+}
+
 impl TrackedIndex {
     pub(crate) fn list(root: &Path) -> Result<Self> {
-        let mut command = hardened_git_pinned(root, "git")?;
-        command.args(["ls-files", "-z"]);
-        let listed = hardened_output(command, || {
-            format!("Git tracked-file check failed for {}", root.display())
-        })?;
+        let query = |arguments: &[&str]| {
+            let mut command = hardened_git_pinned(root, "git")?;
+            command.args(arguments);
+            hardened_output(command, || {
+                format!("Git tracked-file check failed for {}", root.display())
+            })
+        };
+        // Run both read-only listings side by side so verifying HEAD does not
+        // double per-repository Git latency on large workspaces.
+        let (index_result, head_result) = std::thread::scope(|scope| {
+            let head_handle = scope
+                .spawn(|| query(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]));
+            let index_result = query(&["ls-files", "-z"]);
+            let head_result = head_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Git HEAD listing thread panicked")));
+            (index_result, head_result)
+        });
+        // Both listings end every path with a NUL, so one can follow the other.
+        let mut listed = index_result?;
+        let mut head_state = HeadTreeState::Unborn;
+        match head_result {
+            Ok(committed) => head_state = HeadTreeState::Committed(committed),
+            // Before the first commit the index is all there is.
+            Err(_) if unborn_branch(root) => {}
+            Err(error) => return Err(error),
+        }
+        if let HeadTreeState::Committed(committed) = head_state {
+            listed.extend(committed);
+        }
         Ok(Self {
             root: root.to_path_buf(),
             listed,
@@ -901,16 +937,9 @@ impl TrackedIndex {
     /// The device and inode of every tracked path's ancestor `depth`
     /// components below the root, as the volume resolves its spelling.
     fn resolve(&self, depth: usize) -> Result<std::collections::HashSet<(u64, u64)>> {
-        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::MetadataExt;
 
-        let mut ancestors = std::collections::HashSet::new();
-        for entry in self.listed.split(|byte| *byte == 0) {
-            let entry = Path::new(std::ffi::OsStr::from_bytes(entry));
-            if entry.components().count() > depth {
-                ancestors.insert(entry.components().take(depth).collect::<PathBuf>());
-            }
-        }
+        let ancestors = tracked_ancestors_at_depth(&self.listed, depth);
         let mut identities = std::collections::HashSet::new();
         for ancestor in ancestors {
             let path = self.root.join(&ancestor);
@@ -927,6 +956,72 @@ impl TrackedIndex {
             }
         }
         Ok(identities)
+    }
+}
+
+/// Unique relative ancestor paths `depth` components below a repository root,
+/// drawn from NUL-delimited `ls-files -z` / `ls-tree -z` bytes. Uses a fast
+/// zero-allocation byte-prefix path for normal relative paths (deduplicating
+/// repeated prefixes in large monorepos) and falls back to `Path::components()`
+/// if an entry is absolute or contains empty, `.`, or `..` segments.
+pub(crate) fn tracked_ancestors_at_depth(
+    listed: &[u8],
+    depth: usize,
+) -> std::collections::HashSet<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut prefixes: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+    let mut ancestors = std::collections::HashSet::new();
+    for entry in listed.split(|byte| *byte == 0) {
+        if entry.is_empty() || depth == 0 {
+            continue;
+        }
+        if let Some(prefix) = normal_ancestor_prefix(entry, depth) {
+            if prefixes.insert(prefix) {
+                ancestors.insert(PathBuf::from(std::ffi::OsStr::from_bytes(prefix)));
+            }
+        } else {
+            let path = Path::new(std::ffi::OsStr::from_bytes(entry));
+            if path.components().count() > depth {
+                ancestors.insert(path.components().take(depth).collect::<PathBuf>());
+            }
+        }
+    }
+    ancestors
+}
+
+/// Returns the byte prefix of the first `depth` normal segments when `entry`
+/// is strictly relative, has more than `depth` segments, and contains no empty,
+/// `.`, or `..` segments.
+fn normal_ancestor_prefix(entry: &[u8], depth: usize) -> Option<&[u8]> {
+    if entry.starts_with(b"/") {
+        return None;
+    }
+    let mut seen = 0usize;
+    let mut start = 0usize;
+    let mut cut = None;
+    for (index, &byte) in entry.iter().enumerate() {
+        if byte == b'/' {
+            let segment = &entry[start..index];
+            if segment.is_empty() || segment == b"." || segment == b".." {
+                return None;
+            }
+            seen += 1;
+            if seen == depth {
+                cut = Some(index);
+            }
+            start = index + 1;
+        }
+    }
+    let last = &entry[start..];
+    if last.is_empty() || last == b"." || last == b".." {
+        return None;
+    }
+    seen += 1;
+    if seen > depth {
+        cut.map(|end| &entry[..end])
+    } else {
+        None
     }
 }
 
@@ -976,6 +1071,38 @@ pub(crate) fn worktree_listing(repo: &Path) -> Result<Vec<u8>> {
     hardened_output(command, || {
         format!("cannot list the worktrees of {}", repo.display())
     })
+}
+
+/// How many commits `worktree`'s HEAD reaches that no branch, tag or
+/// remote-tracking branch does. Removing a detached worktree drops its HEAD
+/// and reflog, leaving those commits unreferenced unless another worktree or
+/// custom ref holds them, and Git does not warn. References kept per worktree
+/// (`refs/bisect`, `refs/worktree`) go with it too, so they do not count as a
+/// holder.
+pub(crate) fn commits_on_no_branch(worktree: &Path) -> Result<u64> {
+    let failure = || {
+        format!(
+            "cannot tell whether a branch holds the commits of {}",
+            worktree.display()
+        )
+    };
+    let mut command = hardened_git_pinned(worktree, "git")?;
+    // The final `--` keeps a file named `HEAD` from reading as the revision.
+    command.args([
+        "rev-list",
+        "--count",
+        "HEAD",
+        "--not",
+        "--branches",
+        "--tags",
+        "--remotes",
+        "--",
+    ]);
+    let counted = hardened_output(command, failure)?;
+    std::str::from_utf8(&counted)
+        .ok()
+        .and_then(|count| count.trim_end().parse().ok())
+        .with_context(failure)
 }
 
 /// Number of dirty paths (staged, unstaged, or untracked) in `worktree`.
@@ -1075,6 +1202,7 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
         .args([
             "status",
             "--porcelain=v1",
+            "--branch",
             "-z",
             "--untracked-files=normal",
             "--ignore-submodules=all",
@@ -1367,17 +1495,23 @@ struct StatusEntry<'a> {
     path: &'a [u8],
 }
 
-/// Parses NUL-delimited `git status --porcelain=v1 -z` records; a rename or
-/// copy carries its original path as a second field, which is consumed.
+/// Parses NUL-delimited `git status --porcelain=v1 --branch -z` records; a
+/// rename or copy carries its original path as a second field, which is
+/// consumed. Git opens the listing with `## <branch>` whatever the worktree
+/// holds, so an answer without it is a failed probe, never a clean worktree.
 fn parse_porcelain_status(output: &[u8]) -> Result<Vec<StatusEntry<'_>>> {
-    if output.is_empty() {
-        return Ok(Vec::new());
-    }
     let Some(records) = output.strip_suffix(b"\0") else {
         anyhow::bail!("porcelain status output did not end with a NUL");
     };
     let mut entries = Vec::new();
     let mut fields = records.split(|byte| *byte == 0);
+    if !fields.next().is_some_and(|header| {
+        header
+            .strip_prefix(b"## ")
+            .is_some_and(|branch| !branch.is_empty())
+    }) {
+        anyhow::bail!("porcelain status output did not start with its branch header");
+    }
     while let Some(entry) = fields.next() {
         if entry.len() < 4 || entry[2] != b' ' {
             anyhow::bail!("malformed porcelain status entry");
@@ -1397,6 +1531,11 @@ fn parse_porcelain_status(output: &[u8]) -> Result<Vec<StatusEntry<'_>>> {
         }
     }
     Ok(entries)
+}
+
+#[cfg(any(fuzzing, test))]
+pub(crate) fn parse_porcelain_status_count(output: &[u8]) -> Result<usize> {
+    parse_porcelain_status(output).map(|entries| entries.len())
 }
 
 /// The absolute common directory (`.git` of the main worktree) of the
@@ -1649,10 +1788,11 @@ pub(crate) fn gitfile_target(bytes: &[u8]) -> Option<&std::ffi::OsStr> {
 /// detached HEAD naming a missing commit is not new. Git finds the reference
 /// storage sound (`refs verify`, Git 2.47 and later): a loose-ref folder that
 /// became a junk file is damage, although Git's own `log` calls it "no
-/// commits yet". And every reference resolves (`for-each-ref --count=1`
-/// succeeds), so a branch whose commit was deleted is not new either. Any
-/// other answer, or a Git that cannot run or lacks `refs verify`, is not new:
-/// the original failure then stands.
+/// commits yet". And no references exist (`for-each-ref` succeeds with empty
+/// output; with `--count` it looks up only the ones it prints, and any
+/// existing reference means the repository is not new). Any other answer, or a
+/// Git that cannot run or lacks `refs verify`, is not new: the original failure
+/// then stands.
 pub(crate) fn unborn_branch(repo: &Path) -> bool {
     let git_output = |arguments: &[&str]| {
         let mut command = hardened_git_pinned(repo, "git").ok()?;
@@ -1661,8 +1801,8 @@ pub(crate) fn unborn_branch(repo: &Path) -> bool {
     };
     git_output(&["symbolic-ref", "-q", "HEAD"]).is_some_and(|symbolic| symbolic.status.success())
         && git_output(&["refs", "verify"]).is_some_and(|verified| verified.status.success())
-        && git_output(&["for-each-ref", "--count=1"])
-            .is_some_and(|references| references.status.success())
+        && git_output(&["for-each-ref"])
+            .is_some_and(|references| references.status.success() && references.stdout.is_empty())
         && git_output(&[
             "cat-file",
             "--batch-all-objects",
@@ -2112,18 +2252,18 @@ mod tests {
             "PV project/unborn-no-commit: an orphan checkout beside other branches read as new"
         );
 
-        // The same orphan checkout with its commit's loose-object folder
-        // searchable but not listable: Git still reads the commit by name, but
-        // the object listing silently leaves it out and complains on stderr.
+        // The same orphan checkout with no references left and its commit's
+        // loose-object folder searchable but not listable: `for-each-ref` finds
+        // nothing, and only `cat-file`'s stderr catches the unreadable folder.
         let unlisted = base.join("unlisted");
         init_old_git_repo(&unlisted).unwrap();
         git(&unlisted, &["checkout", "-q", "--orphan", "fresh-root"]);
-        let commit = String::from_utf8(
+        let ref_entry = String::from_utf8(
             Command::new("git")
                 .args([
                     "for-each-ref",
                     "--count=1",
-                    "--format=%(objectname)",
+                    "--format=%(objectname) %(refname)",
                     "refs/heads",
                 ])
                 .current_dir(&unlisted)
@@ -2132,12 +2272,14 @@ mod tests {
                 .stdout,
         )
         .unwrap();
-        let fanout = unlisted.join(".git/objects").join(&commit.trim()[..2]);
+        let (commit, branch_ref) = ref_entry.trim().split_once(' ').unwrap();
+        let fanout = unlisted.join(".git/objects").join(&commit[..2]);
         assert!(
             fanout.is_dir(),
             "the commit must be a loose object: {}",
             fanout.display()
         );
+        git(&unlisted, &["update-ref", "-d", branch_ref]);
         let _fanout = crate::ops::Unreadable::new(&fanout, 0o100);
         assert!(repo_last_activity(&unlisted).is_err());
         assert!(
@@ -2204,6 +2346,43 @@ mod tests {
         assert!(
             !unborn_branch(&dangling_symbolic),
             "PV project/unborn-no-commit: a repository holding commits read as new"
+        );
+
+        // The branch's commit is gone, but a reference sorted before it names
+        // a blob that is still there. Every reference has to resolve.
+        let first_resolves = base.join("first-resolves");
+        init_old_git_repo(&first_resolves).unwrap();
+        empty_object_store(&first_resolves);
+        let git_stdout = |repo: &Path, arguments: &[&str]| {
+            let output = Command::new("git")
+                .args(arguments)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {arguments:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        std::fs::write(first_resolves.join("note"), "a note\n").unwrap();
+        let note = git_stdout(&first_resolves, &["hash-object", "-w", "note"]);
+        git(&first_resolves, &["update-ref", "refs/aaa/note", &note]);
+        assert!(repo_last_activity(&first_resolves).is_err());
+        assert!(
+            !unborn_branch(&first_resolves),
+            "PV project/unborn-every-ref: one sound reference hid a branch whose commit is gone"
+        );
+
+        let blob_ref_only = base.join("blob-ref-only");
+        std::fs::create_dir_all(&blob_ref_only).unwrap();
+        git(&blob_ref_only, &["init", "-q"]);
+        std::fs::write(blob_ref_only.join("note"), "a note\n").unwrap();
+        let blob_note = git_stdout(&blob_ref_only, &["hash-object", "-w", "note"]);
+        git(&blob_ref_only, &["update-ref", "refs/aaa/note", &blob_note]);
+        assert!(repo_last_activity(&blob_ref_only).is_err());
+        assert!(
+            !unborn_branch(&blob_ref_only),
+            "a repository holding a non-commit reference is not unborn"
         );
 
         let born = base.join("born");
@@ -2572,11 +2751,93 @@ mod tests {
         crate::ops::remove_test_path(base);
     }
 
+    /// What the last commit tracks stays tracked whatever the index lists:
+    /// nothing, or only a file staged after it was lost. Without a commit the
+    /// index decides alone, and a last commit Git cannot read refuses.
+    #[test]
+    fn the_last_commit_tracks_what_the_index_no_longer_lists() {
+        let fixture = crate::ops::TestFixture::new("index-and-last-commit");
+        let base = fixture.path().to_path_buf();
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let run = |repo: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        let vendor = |repo: &Path| {
+            std::fs::create_dir_all(repo.join("vendor")).unwrap();
+            std::fs::write(repo.join("vendor/a"), "a").unwrap();
+        };
+
+        let emptied = base.join("emptied");
+        init_old_git_repo(&emptied).unwrap();
+        vendor(&emptied);
+        std::fs::create_dir_all(emptied.join("built")).unwrap();
+        commit_old_git_fixture(&emptied, &["vendor"]).unwrap();
+        run(&emptied, &["rm", "-r", "-q", "--cached", "."]);
+        assert!(
+            tracks_files_under(&emptied, &emptied.join("vendor")).unwrap(),
+            "PV project/empty-index: an emptied index hid what the last commit tracks"
+        );
+        assert!(!tracks_files_under(&emptied, &emptied.join("built")).unwrap());
+
+        let staged = emptied.join("staged");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("new"), "new").unwrap();
+        run(&emptied, &["add", "staged/new"]);
+        assert!(
+            tracks_files_under(&emptied, &emptied.join("vendor")).unwrap(),
+            "PV project/partial-index: one staged file hid what the last commit tracks"
+        );
+        assert!(
+            tracks_files_under(&emptied, &staged).unwrap(),
+            "a file staged since the last commit is tracked"
+        );
+        assert!(!tracks_files_under(&emptied, &emptied.join("built")).unwrap());
+
+        let unborn = base.join("unborn");
+        vendor(&unborn);
+        run(&unborn, &["init", "-q"]);
+        assert!(
+            !tracks_files_under(&unborn, &unborn.join("vendor")).unwrap(),
+            "a repository with no commit and no index tracks nothing"
+        );
+        run(&unborn, &["add", "vendor"]);
+        assert!(
+            tracks_files_under(&unborn, &unborn.join("vendor")).unwrap(),
+            "a file staged before the first commit is tracked"
+        );
+
+        let nothing = base.join("nothing");
+        init_old_git_repo(&nothing).unwrap();
+        vendor(&nothing);
+        assert!(!tracks_files_under(&nothing, &nothing.join("vendor")).unwrap());
+
+        let missing = "0123456789abcdef0123456789abcdef01234567\n";
+        std::fs::write(emptied.join(".git/HEAD"), missing).unwrap();
+        assert!(
+            tracks_files_under(&emptied, &emptied.join("vendor")).is_err(),
+            "PV project/unreadable-last-commit: an unreadable last commit read as tracking nothing"
+        );
+        crate::ops::remove_test_path(base);
+    }
+
     #[test]
     fn porcelain_status_counts_renames_and_copies_once_and_refuses_truncation() {
-        assert!(parse_porcelain_status(b"").unwrap().is_empty());
+        assert!(
+            parse_porcelain_status(b"## No commits yet on main\0")
+                .unwrap()
+                .is_empty()
+        );
         let entries = parse_porcelain_status(
-            b" M src/lib.rs\0?? notes.txt\0R  new name.rs\0old name.rs\0CM copy\nfile.rs\0orig\nfile.rs\0",
+            b"## main\0 M src/lib.rs\0?? notes.txt\0R  new name.rs\0old name.rs\0CM copy\nfile.rs\0orig\nfile.rs\0",
         )
         .unwrap();
         let read: Vec<_> = entries
@@ -2593,15 +2854,23 @@ mod tests {
             ]
         );
         for malformed in [
-            &b" M missing-nul.rs"[..],
-            &b"M\0"[..],
-            &b"MMno-space.rs\0"[..],
-            &b"R  only-destination.rs\0"[..],
-            &b"C  copy.rs\0\0"[..],
+            &b"## main\0 M missing-nul.rs"[..],
+            &b"## main\0M\0"[..],
+            &b"## main\0MMno-space.rs\0"[..],
+            &b"## main\0R  only-destination.rs\0"[..],
+            &b"## main\0C  copy.rs\0\0"[..],
         ] {
             assert!(
                 parse_porcelain_status(malformed).is_err(),
                 "accepted malformed status: {malformed:?}"
+            );
+        }
+        // Git opens every listing with the branch, so an answer without it
+        // came from something that never read the worktree.
+        for headerless in [&b""[..], &b"\0"[..], &b"## \0"[..], &b" M src/lib.rs\0"[..]] {
+            assert!(
+                parse_porcelain_status(headerless).is_err(),
+                "PV git/status-header: accepted {headerless:?}"
             );
         }
     }

@@ -21,7 +21,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.11 WASM, 11 bounded models
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.11 WASM, 12 bounded models
 node scripts/perf/pageload.mjs <chrome> <site-url> 1 5000 --slow-flows index.html MANUAL.html
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew

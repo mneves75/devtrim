@@ -1,6 +1,6 @@
 [package]
 name = "devtrim"
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 rust-version = "1.88"
 authors = ["Marcus Neves"]
@@ -33,6 +33,9 @@ apfs-size = { path = "crates/apfs-size" }
 # Keep file and line numbers in backtraces without full variable debug data.
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 lto = true

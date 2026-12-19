@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.23.0.
+This source tree and its packaged documentation describe devtrim v0.24.0.
 
 ## Install
 
@@ -60,6 +60,7 @@ cp target/release/devtrim /usr/local/bin/
 - **Archives are sacred.** Xcode Archives are visible but never actionable.
 - **Capability-scoped flags.** Mutation flags are rejected when a command cannot use them; they never become silent no-ops. `scan --shred` remains meaningful because it changes the previewed action, while report-only commands reject it.
 - **Color is never the only signal.** The terminal interface styles through semantic tokens and honors `NO_COLOR`, degrading each token to a modifier that preserves the same distinction; the danger ladder stays ordered even with color stripped. Colors are named ANSI, so they resolve through your own terminal theme instead of a fixed palette that matches nowhere.
+- **English and Brazilian Portuguese UI.** Interactive surfaces (TUI, Desktop companion, offline dashboard, landing page, and manual) detect `en-US` or `pt-BR` automatically (`DEVTRIM_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`, `AppleLanguages` on Finder-launched Desktop, `navigator.languages` on web pages) and expose `EN`/`PT` toggles in Desktop and web UIs. Machine-readable `--json` schemas stay English and locale-invariant.
 - **Agent-friendly.** Every `--json` invocation emits exactly one JSON document and failures return nonzero.
 
 ## Data-loss risk, warranty, and macOS permissions
@@ -100,7 +101,7 @@ devtrim clean docker --apply -y           # local daemon images, build cache, an
 devtrim clean toolchains --apply -y       # only swift.org toolchains no symlink or swiftly references
 devtrim clean installers --apply -y       # stale installer archives in Downloads/Desktop
 devtrim clean agents --apply -y           # agent caches + older Codex/Claude releases + stale session history
-devtrim clean leftovers                   # report-only hints, ignored .scratch, abandoned tmp_objdir, local AI models
+devtrim clean leftovers                   # report-only hints, ignored .scratch, temporary Git packs and tmp_objdir, local AI models
 devtrim growth --since 7                  # read-only: category deltas, spikes, and days-until-full runway (--record appends a sample)
 devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution
 devtrim suggest --top 20                  # read-only: unexplained large directories under scan roots
@@ -312,12 +313,15 @@ Agent *scratch worktrees* are a different question and stay where they were:
 `clean leftovers` lists them for review and never deletes them, because a
 worktree's staleness cannot be proven from its name. It also lists the folders
 inside a repository's top-level `.scratch` when Git ignores that folder and
-tracks nothing in it, labelling a linked worktree there as one.
+tracks nothing in it, labelling a linked worktree there as one, and the
+temporary files an interrupted fetch or repack leaves in `.git/objects/pack`,
+one row per file with its size and last write.
 
 `devtrim worktrees` shows where linked worktrees take space: one
 `git worktree list --porcelain -z` per repository under the scan roots, through
 the hardened Git invocation, with the branch or detached HEAD and any lock or
-prune reason. A listed path is the repository's claim, so it is measured only
+prune reason. A detached HEAD also shows how many of its commits are unreachable from any
+branch, tag, or remote-tracking branch, since removing that worktree drops its `HEAD` and reflog (leaving them unreferenced unless another worktree or custom ref holds them). A listed path is the repository's claim, so it is measured only
 when it is a real directory inside a scan root whose `.git` file leads back to
 that repository; the main worktree is listed unsized. Sizes follow no link,
 stay on one device, never count a nested worktree twice, and are lower bounds

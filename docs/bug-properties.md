@@ -4,7 +4,7 @@ Every commit with a subject starting with `fix` through `1e2299e` (71,
 `git log --oneline 1e2299e | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
 and safety invariants (`docs/invariants.md` `F7`, `9cfb9f7` D-13/`lsof`,
 `src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, `src/growth.rs`, `src/engine.rs`, and `src/mcp.rs`), classified by what would catch the bug
-again. The 32 properties live in `src/properties.rs`
+again. The 36 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
 - **property**: a generated case guards a pure part of the change. The red
@@ -124,6 +124,18 @@ and security fixes shipped outside `fix:`-prefixed commits:
 | `src/report.rs` (`A2`) | cryptographic `plan_digest` binding | `plan_digest_detects_any_target_size_danger_or_action_mutation` | deterministic 64-hex SHA-256 that changes on any target path, `(dev, ino, gen)` identity, action, danger, size, or operation mutation |
 | `src/free.rs` | least-regret goal selection | `free_least_regret_is_monotone_in_rebuild_cost_and_bounded` | shortest ranked prefix reaching the target, or all candidates on shortfall. A `u128` oracle checks selected and available bytes at saturation. Filtering happens upstream of this property |
 | `src/growth.rs` | disk runway & anomaly computation | `growth_runway_is_none_unless_free_space_shrank` | runway requires at least an hour, free space remaining and a loss above one byte per day. Alerts require a baseline and growth of at least 500 MiB and 25%, tested one byte below, at and above the larger threshold |
+| `src/ops/project.rs` (`248307d`) | porcelain status header validation | `porcelain_status_requires_nonempty_branch_header_and_valid_entries` | requires non-empty branch description after `## ` and valid NUL-terminated entries; rejects `## \0` and malformed rows |
+| `src/ops/leftovers.rs` (`7305e20`) | temporary pack stat byte accounting | `allocated_bytes_from_stat_matches_exact_blocks_or_refuses_overflow` | computes exact allocated bytes from `st_blocks * 512` using checked math; refuses negative counts and `u64` overflow |
+| `src/ops/project.rs` (`6ad7bda`, `248307d`) | zero-alloc `TrackedIndex` ancestor union | `tracked_ancestors_union_matches_reference_for_index_and_head` | byte-prefix fast path plus `Path::components()` fallback matches the reference union over index and `HEAD` entries |
+| `src/i18n.rs` (`0.24.0`) | locale precedence & BCP-47/POSIX parsing | `locale_detection_precedence_and_normalization` | enforces `DEVTRIM_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`, ignores unknown tags, defaults to `en-US` |
+
+### `fix` commits since `1e2299e`
+
+| sha | subject | class | catcher | reason |
+|---|---|---|---|---|
+| 6ad7bda | fix(git): judge an empty index by the last commit | not-pure + property | `project/empty-index`, `tracked_ancestors_union_matches_reference_for_index_and_head` | Git index/`HEAD` querying is process/repo state; ancestor extraction and union are pure |
+| 248307d | fix(git): consult HEAD tree alongside index and harden review findings | not-pure + property | `project/partial-index`, `project/unreadable-last-commit`, `project/unborn-every-ref`, `worktrees/uncounted-commits`, `porcelain_status_requires_nonempty_branch_header_and_valid_entries` | Git queries and worktree state are external; porcelain header parsing is pure |
+| 650729c | fix(video): override semver 7.5.3 to 7.8.6 for GHSA-rfgr-cjwv-66j6 | docs/ci-only | `scripts/video-audit.py` | npm lockfile override for video tooling |
 
 ## Historical red evidence
 
@@ -167,6 +179,10 @@ counterexamples below are proptest's shrunk minimal inputs.
 | byte_exact_confirm_renderers_are_injective_and_ascii_safe | pre-0.22 `terminal_safe` / space-joined argv (D-22) | `args_a = ["a b"]`, `args_b = ["a", "b"]` / raw RTL `\u{5d0}` | ambiguous space-joined argv collides and raw RTL violates `reads_left_to_right` |
 | mcp_unattended_eligibility_forbids_non_trash_and_high_danger | pre-0.21.1 `unattended_eligible` allowing `Action::Command` (D-21) | `danger = 4`, `Action::Command` | command action admitted unattended |
 | config_owner_trust_accepts_only_euid_or_root | mutant: trust any non-root UID (D-20 / A-1) | `owner = 502, euid = 501` | foreign account UID trusted |
+| porcelain_status_requires_nonempty_branch_header_and_valid_entries | mutant: accept empty `## \0` branch header | `branch = "", records = [], trailing_nul = true` (`[35, 35, 32, 0]`) | `accepted malformed porcelain status` |
+| allocated_bytes_from_stat_matches_exact_blocks_or_refuses_overflow | mutant: saturating `blocks * 512` | `blocks = 9223372036854775807` | `Some(u64::MAX) != None` |
+| tracked_ancestors_union_matches_reference_for_index_and_head | mutant: `cut.map(\|end\| &entry[..end])` replaced with `Some(entry)` | `{"a/a/a"}` | `{"a/a/a"} != {"a"}` |
+| locale_detection_precedence_and_normalization | mutant: drop `DEVTRIM_LANG` from precedence list | `DEVTRIM_LANG = Some("pt-BR")`, rest `None` | `EnUs != PtBr` |
 
 The raw runs are kept outside the tree: `.scratch/props/red1.txt` (batch 1:
 036a760, 0a1a9c2, 0e4e8aa, d03e320, cfd066c, 728ec4f lsof, 0c761f8, 15bf6af,

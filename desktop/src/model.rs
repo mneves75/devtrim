@@ -10,8 +10,8 @@
 
 use devtrim::engine::{
     Action, CategoryOverview, ConfigSummary, DirEntryItem, DirListing, ExplainSnapshot,
-    FindingItem, FreePlanSnapshot, GrowthReport, HistorySnapshot, OverviewSnapshot, RebuildCost,
-    StatusReport, VolumeSpace, reads_left_to_right,
+    FindingItem, FreePlanSnapshot, GrowthReport, HistorySnapshot, Locale, OverviewSnapshot,
+    RebuildCost, StatusReport, VolumeSpace, reads_left_to_right,
 };
 use rune::TextEdit;
 use std::path::PathBuf;
@@ -39,26 +39,30 @@ impl NavSection {
     ];
 
     pub fn label(self) -> &'static str {
+        self.label_for(Locale::EnUs)
+    }
+
+    pub fn label_for(self, locale: Locale) -> &'static str {
         match self {
-            Self::Overview => "Overview",
-            Self::Categories => "Categories",
-            Self::Explorer => "Disk Explorer",
-            Self::Growth => "Growth & Runway",
-            Self::Vitals => "Machine Vitals",
-            Self::History => "History",
-            Self::Settings => "Settings & MCP",
+            Self::Overview => locale.text("Overview", "Visão geral"),
+            Self::Categories => locale.text("Categories", "Categorias"),
+            Self::Explorer => locale.text("Disk Explorer", "Explorador de disco"),
+            Self::Growth => locale.text("Growth & Runway", "Crescimento e projeção"),
+            Self::Vitals => locale.text("Machine Vitals", "Saúde do Mac"),
+            Self::History => locale.text("History", "Histórico"),
+            Self::Settings => locale.text("Settings & MCP", "Ajustes e MCP"),
         }
     }
 
-    pub fn subtitle(self) -> &'static str {
+    pub fn subtitle_for(self, locale: Locale) -> &'static str {
         match self {
-            Self::Overview => "Disk health & quick plans",
-            Self::Categories => "Findings & explain",
-            Self::Explorer => "Read-only folder sizes",
-            Self::Growth => "Deltas, snapshots & suggest",
-            Self::Vitals => "CPU, memory & thermals",
-            Self::History => "Write-ahead apply journal",
-            Self::Settings => "Roots, protect & agents",
+            Self::Overview => locale.text("Disk health & quick plans", "Espaço e planos rápidos"),
+            Self::Categories => locale.text("Findings & explain", "Itens e explicações"),
+            Self::Explorer => locale.text("Read-only folder sizes", "Pastas somente leitura"),
+            Self::Growth => locale.text("Deltas, snapshots & suggest", "Variações e sugestões"),
+            Self::Vitals => locale.text("CPU, memory & thermals", "CPU, memória e térmica"),
+            Self::History => locale.text("Write-ahead apply journal", "Diário de aplicações"),
+            Self::Settings => locale.text("Roots, protect & agents", "Raízes, proteção e agentes"),
         }
     }
 }
@@ -189,6 +193,7 @@ impl Explorer {
 pub struct AppState {
     pub nav: NavSection,
     pub theme: ThemePref,
+    pub locale: Locale,
     pub frame_saved: bool,
     pub loading_overview: bool,
     pub loading_growth: bool,
@@ -234,6 +239,7 @@ impl AppState {
         Self {
             nav: NavSection::Overview,
             theme: ThemePref::System,
+            locale: Locale::detect_macos_gui(),
             frame_saved: false,
             loading_overview: true,
             loading_growth: true,
@@ -787,6 +793,7 @@ impl AppState {
         Self {
             nav: NavSection::Overview,
             theme: ThemePref::Dark,
+            locale: Locale::EnUs,
             frame_saved: true,
             loading_overview: false,
             loading_growth: false,

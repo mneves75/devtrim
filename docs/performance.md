@@ -1,4 +1,58 @@
-# devtrim 0.23.0 performance measurements
+# devtrim performance measurements
+
+## 0.24.0 measurements (2026-12-19)
+
+Local Apple silicon measurements comparing `0.24.0` working tree (`devtrim-after`)
+against `650729c` and Homebrew `0.23.0`. Note that the `hyperfine` after-run
+occurred under elevated host load (so compare `650729c` and `devtrim-after`
+within the same noisy batch rather than across quiet vs loaded runs).
+
+| Workload | Before | After | Delta / Reason |
+|---|---:|---:|---|
+| Full scan `hyperfine` (15 runs, quiet baseline) | `0.23.0`: 120.86 ms median (121.88 ms mean) | `650729c`: 152.21 ms median (152.29 ms mean) | +25.9% from sequential `ls-files` + `ls-tree` |
+| Full scan `hyperfine` (15 runs, same loaded host batch) | `650729c`: 247.03 ms median (245.71 ms mean) | `0.24.0`: 236.14 ms median (231.40 ms mean) | −10.9 ms median (−5.8% mean) via concurrent `TrackedIndex` + skipping `symlink_metadata` on `Info`/`None`; `0.23.0` in same batch: 219.80 ms median (237.55 ms mean) |
+| 3,021-node dashboard HTML (`dash-10k`, raw) | 148,288 B | 118,810 B | −29,478 B (−19.9%) via positional `CompactNode` tuples |
+| 3,021-node dashboard HTML (`dash-10k`, gzip-6) | 13,333 B | 14,880 B | +1,547 B (embedded `pt-BR` copy & CLS styles) |
+| 240-child dashboard HTML (`dash-src`, raw) | 50,717 B | 51,069 B | +352 B (embedded `pt-BR` copy & CLS styles) |
+| 240-child dashboard HTML (`dash-src`, gzip-6) | 11,766 B | 14,043 B | +2,277 B (embedded `pt-BR` copy & CLS styles) |
+| `media/desktop-poster.webp` (1770×1140) | 65,494 B | 51,900 B | −13,594 B (−20.8%) re-encoded WebP |
+| `media/demo-poster.webp` (960×540) | 9,434 B | 8,970 B | −464 B (−4.9%) re-encoded WebP |
+
+### Slow-network browser loads & layout stability (`0.24.0`)
+
+Measured with cache disabled over HTTP/1.1 gzip (400 ms RTT, 500/250 kbit/s)
+using `scripts/perf/pageload.mjs --slow-flows` (3 runs each, `en-US`) and a
+separate `pt-BR` load + EN↔PT toggle script (`cls-pt.mjs`).
+
+| Page & viewport | Before (`650729c` EN load / LCP / wire B) | After (`0.24.0` EN load / LCP / wire B) | EN shifts / CSP | `pt-BR` load+toggle shifts / CSP |
+|---|---:|---:|---:|---:|
+| `index.html` desktop (1280×800) | 987.5 ms / 996 ms / 15,848 B | 1001.2 ms / 1012 ms / 17,447 B | 0 / 0 | 0 / 0 |
+| `index.html` mobile (390×844) | 983.4 ms / 988 ms / 15,848 B | 985.1 ms / 996 ms / 17,447 B | 0 / 0 | 0 / 0 |
+| `MANUAL.html` desktop (1280×800) | 899.1 ms / 516 ms / 31,558 B | 943.4 ms / 548 ms / 32,831 B | 0 / 0 | 0 / 0 |
+| `MANUAL.html` mobile (390×844) | 915.2 ms / 528 ms / 31,558 B | 939.8 ms / 540 ms / 32,831 B | 0 / 0 | 0 / 0 |
+| `dashboard.html` desktop (1280×800) | 618.9 ms / 552 ms / 12,048 B | 665.8 ms / 536 ms / 14,343 B | 0 / 0 | 0 / 0 |
+| `dashboard.html` mobile (390×844) | 616.1 ms / 528 ms / 12,048 B | 635.2 ms / 500 ms / 14,343 B | 0 / 0 | 0 / 0 |
+
+Initial `pt-BR` checks caught and fixed layout shifts on `index.html` desktop
+(`0.00048`), `MANUAL.html` desktop (`0.00128`) and mobile (`0.23867`), and
+`dashboard.html` desktop (`0.0042`) and mobile (`0.1644`). Root-cause fixes:
+fixed inline widths on `.bar-links a`, `.manual-title h1`/`.chip`,
+`#theme-toggle` (`text-align: start; white-space: nowrap`), `.snapshot-label`,
+`.capture`, `.capture strong` (flex gap instead of bare space text node),
+`.panel-heading button`, and mobile `.preview-count`, plus `min-block-size`
+reservations on `#rec-intro` (`5lh`) and `#rec-note` (`3lh`).
+
+`pageload.mjs` now pins `navigator.languages = ["en-US", "en"]` (macOS headless
+Chrome ignores `--lang=en-US` when reporting `navigator.languages`).
+
+`[profile.dev.package."*"] debug = false` trims dependency debuginfo in dev/test
+builds, and `scripts/tests/planted-violations.py` schedules worker 0 on the
+heaviest integration target first (LPT). Baseline cold `cargo test --locked
+--all-targets --all-features` took 73.03 s (`lib` 23.90 s, `evals` 13.55 s,
+`app_storage` 12.36 s, `eval_system` 4.35 s, `eval_safety` 3.12 s); warm
+re-runs were not directly comparable to that cold baseline.
+
+## 0.23.0 measurements
 
 Local Apple silicon measurements against `1e2299e`, taken on 2026-12-13.
 Individual changes were measured separately. These figures do not predict

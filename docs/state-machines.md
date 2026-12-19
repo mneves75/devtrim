@@ -1,6 +1,6 @@
 # State machines
 
-This page maps twelve devtrim protocols. For each it
+This page maps thirteen devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -27,7 +27,8 @@ Line numbers refer to the tree on branch `main`.
 | 9. Cryptographic plan-digest & approval binding | explicit (`ConfirmPhase` + `plan_digest` + `--expect-digest`) | `formal/PlanApplyBinding.tla` |
 | 10. Multi-category routed cleanup | explicit (`CleanAllPlan` + `ops::apply_routed` + `PlannedRoute`) | `formal/CompositeClean.tla` |
 | 11. Desktop Disk Explorer | explicit (`ExplorerPhase`) | `formal/Explorer.tla` |
-| 12. Growth snapshot publication | implicit (exclusive lock and staged file) | `formal/GrowthSnapshot.tla` |
+| 12. Growth snapshot publication | explicit (`StagingPhase` + `StagedSnapshot`) | `formal/GrowthSnapshot.tla` |
+| 13. Tracked-file index & HEAD gate | explicit (`HeadTreeState` + `TrackedIndex::list`) | `formal/TrackedIndexGate.tla` |
 
 ---
 
@@ -440,16 +441,18 @@ changes at the same path, task cancellation and worker liveness are outside it.
 
 ## 12. Growth snapshot publication (`src/growth.rs`)
 
-`build_report` records only on request and after successful probes.
-`append_snapshot` represents publication through file ownership and the
-lifetime of the exclusive `snapshots.lock` guard.
+**Kind: explicit.** `build_report` records only on request and after successful
+probes. `append_snapshot` (330) holds the exclusive `snapshots.lock` guard and
+drives `StagedSnapshot` (261) through `StagingPhase` (253):
+`Writing { file } → Synced → Published`. Publishing an unsynced temp file is
+rejected by `publish` (318) before `renameat`.
 
 | Transition | Operation |
 |---|---|
-| Idle → Written | Lock, reread the latest history, append a sample, keep the newest `MAX_SAMPLES`, and write a private temporary file. |
-| Written → Synced | `sync_all` succeeds on that file. |
-| Synced → Published | `renameat` replaces the visible file, then the lock guard drops. |
-| Written or Synced → Failed | An error before publication leaves the previous visible file in place. |
+| Idle → `Writing` | `StagedSnapshot::create` (268) locks, rereads the latest history, appends a sample, keeps the newest `MAX_SAMPLES`, and creates a private `0600` `O_EXCL` temporary file. |
+| `Writing` → `Synced` | `write_and_sync` (302) writes JSONL records and requires `sync_all` to succeed. |
+| `Synced` → `Published` | `publish` (318) calls `renameat` to replace the visible file, then the lock guard drops. |
+| `Writing` or `Synced` → Failed | An error before publication leaves the previous visible file in place. |
 
 `formal/GrowthSnapshot.tla` starts empty with three single-append writers
 and a retention limit of two so the third successful append exercises
@@ -457,6 +460,31 @@ eviction. The production limit is 720. Without writer exclusion, two writers
 can both read an empty file and the second rename loses the first sample.
 The model assumes atomic rename and unique staging files. It omits temporary
 file cleanup, directory durability after power loss, and corrupt input.
+
+## 13. Tracked-file index & HEAD gate (`src/ops/project.rs`)
+
+**Kind: explicit.** `TrackedIndex::list` (874) runs `git ls-files -z` and
+`git ls-tree -r -z --name-only --full-tree HEAD` concurrently via
+`std::thread::scope` and records the commit-tree result in `HeadTreeState`
+(868): `Committed(Vec<u8>)` or `Unborn`. Both listings are always combined on
+success, so an empty, missing, or partially repopulated index never hides a
+folder committed in `HEAD`. A failed `ls-tree` is accepted as `Unborn` only
+when `unborn_branch` (1796) confirms no commits and no references via a full
+`for-each-ref` listing (never `--count=1`, requiring empty stdout).
+
+| Transition | Guard | Where |
+|---|---|---|
+| Query → `Committed(bytes)` | `ls-tree -r -z --name-only --full-tree HEAD` succeeds | `TrackedIndex::list` 874-905 |
+| Query → `Unborn` | `ls-tree` fails and `unborn_branch(root)` confirms zero commits and zero refs | `TrackedIndex::list` 899; `unborn_branch` 1796 |
+| Query → Refused | `ls-tree` fails and `unborn_branch(root)` is false | `TrackedIndex::list` 900 |
+| Combine → `Keep` / `Offer` | Union of index and `Committed` bytes checked through `tracked_ancestors_at_depth` (967) | `TrackedIndex::list` 902-904; `resolve` 939 |
+
+`formal/TrackedIndexGate.tla` models intact, empty, partially repopulated,
+staged-removal, and target-tracking index states alongside unreadable trees and
+non-commit refs (`BlobRefFirst`). Three mutants (`_MutantIndexOnly`,
+`_MutantEmptyIndexFallbackOnly`, `_MutantUnbornCountOne`) fail their guarded
+invariants (`NoCommittedFolderOffered` / `NoRefusedTreeTreatedAsUnborn`), and
+`_ReachOffer` proves `Offer` remains reachable.
 
 ## Coverage boundaries
 
@@ -497,7 +525,9 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-13, all 64 configurations across 11 models
-gave the declared outcomes. The 11 base configurations explored 7,329 distinct
-states in total. The checker is optional and runs separately from CI and
-release gates. Handwritten models can drift from the implementation.
+**Local verification.** On 2026-12-19, all 69 configurations across 12 models
+(including `formal/TrackedIndexGate.tla` and its 5 configurations) gave the
+declared outcomes under pinned `everystate@0.4.11`. The 12 base configurations
+explored 7,529 distinct states in total (`TrackedIndexGate.cfg`: 200). The
+checker is optional and runs separately from CI and release gates. Handwritten
+models can drift from the implementation.

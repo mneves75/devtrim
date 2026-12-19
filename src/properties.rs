@@ -1873,4 +1873,157 @@ proptest! {
         let expected = owner == euid || owner == 0;
         prop_assert_eq!(crate::safety::config_owner_trusted(owner, euid), expected);
     }
+
+    /// 0.24 / `248307d` / `7305e20`: porcelain v1 `-z --branch` requires a
+    /// trailing NUL, a non-empty branch name after `## `, well-formed entries,
+    /// and a non-empty original path for every rename/copy record.
+    #[test]
+    fn porcelain_status_requires_nonempty_branch_header_and_valid_entries(
+        branch in "[a-zA-Z0-9._/-]{0,20}",
+        records in proptest::collection::vec(
+            (
+                prop_oneof![
+                    Just((b'M', b' ')),
+                    Just((b' ', b'M')),
+                    Just((b'?', b'?')),
+                    Just((b'R', b' ')),
+                    Just((b'C', b' ')),
+                ],
+                "[a-zA-Z0-9._/-]{1,16}",
+                "[a-zA-Z0-9._/-]{0,16}",
+            ),
+            0..6,
+        ),
+        trailing_nul in any::<bool>(),
+    ) {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"## ");
+        raw.extend_from_slice(branch.as_bytes());
+        raw.push(0);
+        let mut expected_valid = !branch.is_empty() && trailing_nul;
+        for ((index_col, worktree_col), path, original) in &records {
+            raw.push(*index_col);
+            raw.push(*worktree_col);
+            raw.push(b' ');
+            raw.extend_from_slice(path.as_bytes());
+            raw.push(0);
+            if matches!(*index_col, b'R' | b'C') || matches!(*worktree_col, b'R' | b'C') {
+                raw.extend_from_slice(original.as_bytes());
+                raw.push(0);
+                if original.is_empty() {
+                    expected_valid = false;
+                }
+            }
+        }
+        if !trailing_nul {
+            raw.pop();
+        }
+        let parsed = crate::ops::project::parse_porcelain_status_count(&raw);
+        if expected_valid {
+            prop_assert_eq!(parsed.ok(), Some(records.len()));
+        } else {
+            prop_assert!(parsed.is_err(), "accepted malformed porcelain status: {raw:?}");
+        }
+    }
+
+    /// 0.24 / `7305e20`: `allocated_bytes_from_stat` returns exact `blocks * 512`
+    /// or refuses negative/overflowing `st_blocks`.
+    #[test]
+    fn allocated_bytes_from_stat_matches_exact_blocks_or_refuses_overflow(
+        blocks in prop_oneof![
+            Just(i64::MIN),
+            Just(-1i64),
+            Just(0i64),
+            Just(1i64),
+            Just(i64::MAX / 512),
+            Just((i64::MAX / 512) + 1),
+            Just(i64::MAX),
+            -1024i64..=1024 * 1024,
+        ],
+    ) {
+        let mut stat: rustix::fs::Stat = sample_stat();
+        stat.st_blocks = blocks;
+        let result = crate::safety::allocated_bytes_from_stat(&stat, Path::new("/tmp/prop"));
+        let expected = u64::try_from(blocks)
+            .ok()
+            .and_then(|unsigned| unsigned.checked_mul(512));
+        prop_assert_eq!(result.ok(), expected);
+    }
+
+    /// 0.24 / `6ad7bda` / `248307d`: fast byte-prefix `tracked_ancestors_at_depth`
+    /// matches the reference `Path::components()` implementation, and unioning
+    /// index + HEAD preserves every committed ancestor even when index is empty
+    /// or partial.
+    #[test]
+    fn tracked_ancestors_union_matches_reference_for_index_and_head(
+        index_paths in proptest::collection::vec(
+            prop_oneof![
+                "[a-z]{1,4}/[a-z]{1,4}/[a-z]{1,4}",
+                "[a-z]{1,4}/./[a-z]{1,4}",
+                "[a-z]{1,4}//[a-z]{1,4}",
+                "[a-z]{1,4}",
+                "/abs/[a-z]{1,4}",
+            ],
+            0..12,
+        ),
+        head_paths in proptest::collection::vec("[a-z]{1,4}/[a-z]{1,4}/[a-z]{1,4}", 0..12),
+        depth in 0usize..=4,
+    ) {
+        let mut listed = Vec::new();
+        for path in index_paths.iter().chain(head_paths.iter()) {
+            listed.extend_from_slice(path.as_bytes());
+            listed.push(0);
+        }
+        let actual = crate::ops::project::tracked_ancestors_at_depth(&listed, depth);
+        let mut expected = std::collections::HashSet::new();
+        if depth > 0 {
+            for entry in listed.split(|byte| *byte == 0) {
+                let path = Path::new(OsStr::from_bytes(entry));
+                if path.components().count() > depth {
+                    expected.insert(path.components().take(depth).collect::<PathBuf>());
+                }
+            }
+        }
+        prop_assert_eq!(&actual, &expected);
+
+        let head_only_bytes: Vec<u8> = head_paths
+            .iter()
+            .flat_map(|path| path.as_bytes().iter().copied().chain(std::iter::once(0)))
+            .collect();
+        let head_expected = crate::ops::project::tracked_ancestors_at_depth(&head_only_bytes, depth);
+        prop_assert!(head_expected.is_subset(&actual));
+    }
+
+    /// 0.24: locale detection honors `DEVTRIM_LANG > LC_ALL > LC_MESSAGES > LANG`
+    /// and normalizes BCP-47/POSIX spellings into `EnUs` / `PtBr`.
+    #[test]
+    fn locale_detection_precedence_and_normalization(
+        devtrim_lang in prop_oneof![Just(None), Just(Some("")), Just(Some("fr_FR.UTF-8")), Just(Some("pt-BR")), Just(Some("pt_BR.UTF-8")), Just(Some("en_US.UTF-8")), Just(Some("C"))],
+        lc_all in prop_oneof![Just(None), Just(Some("pt_PT@euro")), Just(Some("en-GB")), Just(Some("POSIX")), Just(Some("de_DE"))],
+        lc_messages in prop_oneof![Just(None), Just(Some("pt")), Just(Some("en")), Just(Some("es_ES"))],
+        lang in prop_oneof![Just(None), Just(Some("pt_BR.UTF-8")), Just(Some("en_US.UTF-8")), Just(Some("ja_JP"))],
+    ) {
+        use crate::i18n::Locale;
+        use std::ffi::OsString;
+        let lookup = |key: &str| match key {
+            "DEVTRIM_LANG" => devtrim_lang.map(OsString::from),
+            "LC_ALL" => lc_all.map(OsString::from),
+            "LC_MESSAGES" => lc_messages.map(OsString::from),
+            "LANG" => lang.map(OsString::from),
+            _ => None,
+        };
+        let expected = [devtrim_lang, lc_all, lc_messages, lang]
+            .into_iter()
+            .flatten()
+            .find_map(Locale::parse)
+            .unwrap_or(Locale::EnUs);
+        prop_assert_eq!(Locale::from_env_lookup(lookup), expected);
+    }
+}
+
+fn sample_stat() -> rustix::fs::Stat {
+    // Obtain a real kernel-initialized `Stat` without any `unsafe` block
+    // (`unsafe_code = "forbid"` at crate root).
+    let file = std::fs::File::open("/dev/null").expect("open /dev/null");
+    rustix::fs::fstat(file).expect("fstat /dev/null")
 }
