@@ -1533,10 +1533,18 @@ CASES = (
     Case(
         name="project/unborn-dangling",
         relative_path="src/ops/project.rs",
-        before="            .is_some_and(|references| references.status.success())\n",
+        before="            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
         after="            .is_some_and(|_| true)\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
         marker="PV project/unborn-dangling",
+    ),
+    Case(
+        name="project/unborn-every-ref",
+        relative_path="src/ops/project.rs",
+        before="        && git_output(&[\"for-each-ref\"])\n            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
+        after="        && git_output(&[\"for-each-ref\", \"--count=1\"]).is_some_and(|references| references.status.success())\n",
+        tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
+        marker="PV project/unborn-every-ref",
     ),
     Case(
         name="project/unborn-broken-refs",
@@ -2968,20 +2976,31 @@ CASES = (
     Case(
         name="project/empty-index",
         relative_path="src/ops/project.rs",
-        before="        if listed.is_empty() {\n",
-        after="        if false && listed.is_empty() {\n",
+        before="            Ok(committed) => listed.extend(committed),\n",
+        after="            Ok(_) => {},\n",
         tests=(
-            "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_nothing",
             "ops::node_modules::tests::a_committed_node_modules_is_protected_when_the_index_lists_nothing",
+            "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
         ),
         marker="PV project/empty-index",
     ),
     Case(
+        name="project/partial-index",
+        relative_path="src/ops/project.rs",
+        before="            Ok(committed) => listed.extend(committed),\n",
+        after="            Ok(committed) if listed.is_empty() => listed.extend(committed),\n            Ok(_) => {},\n",
+        tests=(
+            "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_only_a_new_file",
+            "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
+        ),
+        marker="PV project/partial-index",
+    ),
+    Case(
         name="project/unreadable-last-commit",
         relative_path="src/ops/project.rs",
-        before="                Err(_) if unborn_branch(root) => listed,\n",
-        after="                Err(_) => listed,\n",
-        tests=("ops::project::tests::an_index_that_lists_nothing_is_judged_by_the_last_commit",),
+        before="            Err(_) if unborn_branch(root) => {}\n",
+        after="            Err(_) => {}\n",
+        tests=("ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",),
         marker="PV project/unreadable-last-commit",
     ),
     Case(
@@ -2995,10 +3014,18 @@ CASES = (
     Case(
         name="worktrees/detached-commits",
         relative_path="src/worktrees.rs",
-        before="                if record.detached {\n",
-        after="                if false && record.detached {\n",
+        before="                let own_commits = if record.detached {\n",
+        after="                let own_commits = if false && record.detached {\n",
         tests=("eval_worktrees_reports_dirty_clean_activity_and_in_use_state",),
         marker="PV worktrees/detached-commits", target="evals",
+    ),
+    Case(
+        name="worktrees/uncounted-commits",
+        relative_path="src/worktrees.rs",
+        before='        (Some(false), Some(0)) if commits_counted => Some("clean".to_owned()),\n',
+        after='        (Some(false), Some(0)) => Some("clean".to_owned()),\n',
+        tests=("eval_worktrees_never_calls_uncounted_commits_clean",),
+        marker="PV worktrees/uncounted-commits", target="evals",
     ),
     Case(
         name="leftovers/temporary-packs",

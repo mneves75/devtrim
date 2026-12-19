@@ -15,22 +15,16 @@ Each lesson was measured on the development machine before it was built.
 
 | Lesson | Evidence in devtrim | Result |
 |---|---|---|
-| An empty Git answer is not proof (#229) | With `.git/index` missing, 0.23.0 offered a committed `node_modules` and `Pods` | Fixed: the last commit decides (D-24) |
+| An empty Git answer is not proof (#229) | With `.git/index` missing, emptied, or partial (or staged `git rm --cached`), `ls-files` alone offered committed `node_modules` and `Pods` | Fixed: index and last commit are both checked; `unborn_branch` requires empty `for-each-ref` without `--count=1` (D-24) |
 | A status without its header is not clean (#229) | `parse_porcelain_status(b"")` returned "no changes" | Fixed: the branch header is required |
 | Temporary Git packs (`git-inventory`) | 18.6 GiB in two `tmp_pack_*` files that no report named | `clean leftovers` lists each file |
-| A clean worktree can hold the only copy of work (#222) | `detached HEAD; clean` said nothing about commits on no branch; no such worktree existed that day | `worktrees` counts them |
+| A clean worktree can hold the only copy of work (#222) | `detached HEAD; clean` said nothing about commits on no branch; no such worktree existed that day | `worktrees` counts them and withholds `clean` if counting fails |
 
 ## Decisions
 
-- **The last commit, not a refusal, when the index lists nothing.** A bare `.git` beside its
-  worktrees has no index by design, so refusing would fail every run over that layout. Checked with
-  the real binary: that layout offers the same two findings as 0.23.0.
-- **One row per temporary pack, never one for `objects/pack`.** A row naming the folder with a size
-  beside it would read as a target, and the rest of that folder is the repository.
-- **The note names `git gc` with a condition.** Git removes `tmp_*` files there once they are older
-  than `gc.pruneExpire`, two weeks by default (git v2.51.0 `builtin/prune.c`; confirmed in a
-  throwaway repository). Its configuration can name a program (`gc.recentObjectsHook`), hence "in a
-  repository you trust".
+- **Always combine the index and the last commit's tree, not only when the index is empty.** A lost index with one newly staged file, or a staged `git rm --cached`, leaves `ls-files` non-empty while `HEAD` still tracks the committed folder. Combining both keeps linked worktrees (and a bare `.git` whose `HEAD` resolves) judged as before without dropping `HEAD` protection; before the first commit (`unborn_branch` confirming symbolic `HEAD`, `refs verify`, empty `for-each-ref`, and a complete commit-free object listing) the index decides alone, and any other unreadable `HEAD` refuses.
+- **One row per temporary pack, never one for `objects/pack`.** A row naming the folder with a size beside it would read as a target, and the rest of that folder is the repository.
+- **The note names `git gc` with a condition.** Git removes `tmp_*` files there once they are older than `gc.pruneExpire`, two weeks by default (git v2.51.0 `builtin/prune.c`; confirmed in a throwaway repository). Its configuration can name a program (`gc.recentObjectsHook`), hence "in a repository you trust".
 
 ## Considered and not built
 
@@ -42,12 +36,10 @@ Each lesson was measured on the development machine before it was built.
 | Quarantine with undo | The Trash already does this |
 | Database compaction | Outside a disk-hygiene tool's authority; the owner runs it |
 
-## Known limit
+## Known limits
 
-`project::records_submodule` still reads a missing superproject index as "no submodule recorded".
-It affects only whether a build running in the outer repository also holds the submodule's output.
-Reading the last commit there would refuse every worktree beside a bare `.git` whose HEAD names a
-branch that does not exist: `ls-tree HEAD` fails, while both builds judge those worktrees today.
+- `project::records_submodule` still reads a missing superproject index as "no submodule recorded". It affects only whether a build running in the outer repository also holds the submodule's output. Reading the last commit there would refuse every worktree beside a bare `.git` whose HEAD names a branch that does not exist: `ls-tree HEAD` fails, while both builds judge those worktrees today.
+- `TrackedIndex::resolve` filters tracked entries with `entry.components().count() > depth`, so an uninitialized gitlink submodule (`160000`) recorded directly at `node_modules` or a corroborated artifact name (with no `.git` marker inside) is not matched by `TrackedIndex`. Pre-existing before this branch; left out of this change so `resolve` does not `lstat` every sibling regular file without mode filtering.
 
 ## At release
 

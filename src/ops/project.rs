@@ -833,13 +833,13 @@ fn hardened_git_pinned(root: &Path, git: &str) -> Result<Command> {
 }
 
 /// Whether the repository at `root` tracks any file under `target`, which lies
-/// inside it: one directory, checked against a fresh listing of the index.
+/// inside it: one directory, checked against a fresh listing.
 pub(crate) fn tracks_files_under(root: &Path, target: &Path) -> Result<bool> {
     TrackedIndex::list(root)?.holds_tracked_files(target)
 }
 
-/// What one repository's index tracks, listed once and resolved through the
-/// volume to the directories that hold it.
+/// What one repository tracks, in its index or its last commit, listed once and
+/// resolved through the volume to the directories that hold it.
 ///
 /// A directory holding tracked files is part of the repository, not build
 /// output — CocoaPods recommends committing `Pods`, and Mole V1.56.0 protects
@@ -853,11 +853,10 @@ pub(crate) fn tracks_files_under(root: &Path, target: &Path) -> Result<bool> {
 /// directory by device and inode; a case-sensitive volume keeps different
 /// spellings apart. A listing that fails refuses rather than trusts.
 ///
-/// An index that lists nothing is no proof either: Git exits 0 without a word
-/// when the index file is missing, so a committed folder read as build output.
-/// The last commit then says what is tracked. That keeps a repository which
-/// has no index by design (a bare `.git` beside its worktrees) judged as
-/// before, where refusing would fail every run over it.
+/// The index alone does not prove what is untracked: Git exits 0 without a word
+/// when the index file is missing, and lists only the new file once one is
+/// staged after that, so a committed folder read as build output. What the last
+/// commit holds is therefore tracked too, also while its removal is only staged.
 pub(crate) struct TrackedIndex {
     root: PathBuf,
     listed: Vec<u8>,
@@ -874,14 +873,13 @@ impl TrackedIndex {
                 format!("Git tracked-file check failed for {}", root.display())
             })
         };
+        // Both listings end every path with a NUL, so one can follow the other.
         let mut listed = query(&["ls-files", "-z"])?;
-        if listed.is_empty() {
-            listed = match query(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]) {
-                Ok(committed) => committed,
-                // No commit yet and nothing staged: nothing is tracked.
-                Err(_) if unborn_branch(root) => listed,
-                Err(error) => return Err(error),
-            };
+        match query(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]) {
+            Ok(committed) => listed.extend(committed),
+            // Before the first commit the index is all there is.
+            Err(_) if unborn_branch(root) => {}
+            Err(error) => return Err(error),
         }
         Ok(Self {
             root: root.to_path_buf(),
@@ -1703,10 +1701,11 @@ pub(crate) fn gitfile_target(bytes: &[u8]) -> Option<&std::ffi::OsStr> {
 /// detached HEAD naming a missing commit is not new. Git finds the reference
 /// storage sound (`refs verify`, Git 2.47 and later): a loose-ref folder that
 /// became a junk file is damage, although Git's own `log` calls it "no
-/// commits yet". And every reference resolves (`for-each-ref --count=1`
-/// succeeds), so a branch whose commit was deleted is not new either. Any
-/// other answer, or a Git that cannot run or lacks `refs verify`, is not new:
-/// the original failure then stands.
+/// commits yet". And no references exist (`for-each-ref` succeeds with empty
+/// output; with `--count` it looks up only the ones it prints, and any
+/// existing reference means the repository is not new). Any other answer, or a
+/// Git that cannot run or lacks `refs verify`, is not new: the original failure
+/// then stands.
 pub(crate) fn unborn_branch(repo: &Path) -> bool {
     let git_output = |arguments: &[&str]| {
         let mut command = hardened_git_pinned(repo, "git").ok()?;
@@ -1715,8 +1714,8 @@ pub(crate) fn unborn_branch(repo: &Path) -> bool {
     };
     git_output(&["symbolic-ref", "-q", "HEAD"]).is_some_and(|symbolic| symbolic.status.success())
         && git_output(&["refs", "verify"]).is_some_and(|verified| verified.status.success())
-        && git_output(&["for-each-ref", "--count=1"])
-            .is_some_and(|references| references.status.success())
+        && git_output(&["for-each-ref"])
+            .is_some_and(|references| references.status.success() && references.stdout.is_empty())
         && git_output(&[
             "cat-file",
             "--batch-all-objects",
@@ -2166,18 +2165,18 @@ mod tests {
             "PV project/unborn-no-commit: an orphan checkout beside other branches read as new"
         );
 
-        // The same orphan checkout with its commit's loose-object folder
-        // searchable but not listable: Git still reads the commit by name, but
-        // the object listing silently leaves it out and complains on stderr.
+        // The same orphan checkout with no references left and its commit's
+        // loose-object folder searchable but not listable: `for-each-ref` finds
+        // nothing, and only `cat-file`'s stderr catches the unreadable folder.
         let unlisted = base.join("unlisted");
         init_old_git_repo(&unlisted).unwrap();
         git(&unlisted, &["checkout", "-q", "--orphan", "fresh-root"]);
-        let commit = String::from_utf8(
+        let ref_entry = String::from_utf8(
             Command::new("git")
                 .args([
                     "for-each-ref",
                     "--count=1",
-                    "--format=%(objectname)",
+                    "--format=%(objectname) %(refname)",
                     "refs/heads",
                 ])
                 .current_dir(&unlisted)
@@ -2186,12 +2185,14 @@ mod tests {
                 .stdout,
         )
         .unwrap();
-        let fanout = unlisted.join(".git/objects").join(&commit.trim()[..2]);
+        let (commit, branch_ref) = ref_entry.trim().split_once(' ').unwrap();
+        let fanout = unlisted.join(".git/objects").join(&commit[..2]);
         assert!(
             fanout.is_dir(),
             "the commit must be a loose object: {}",
             fanout.display()
         );
+        git(&unlisted, &["update-ref", "-d", branch_ref]);
         let _fanout = crate::ops::Unreadable::new(&fanout, 0o100);
         assert!(repo_last_activity(&unlisted).is_err());
         assert!(
@@ -2258,6 +2259,33 @@ mod tests {
         assert!(
             !unborn_branch(&dangling_symbolic),
             "PV project/unborn-no-commit: a repository holding commits read as new"
+        );
+
+        // The branch's commit is gone, but a reference sorted before it names
+        // a blob that is still there. Every reference has to resolve.
+        let first_resolves = base.join("first-resolves");
+        init_old_git_repo(&first_resolves).unwrap();
+        empty_object_store(&first_resolves);
+        std::fs::write(first_resolves.join("note"), "a note\n").unwrap();
+        git(&first_resolves, &["hash-object", "-w", "note"]);
+        let note = "a941c2e33656b2444712059e9c8c4dbbf3acd958";
+        git(&first_resolves, &["update-ref", "refs/aaa/note", note]);
+        assert!(repo_last_activity(&first_resolves).is_err());
+        assert!(
+            !unborn_branch(&first_resolves),
+            "PV project/unborn-every-ref: one sound reference hid a branch whose commit is gone"
+        );
+
+        let blob_ref_only = base.join("blob-ref-only");
+        std::fs::create_dir_all(&blob_ref_only).unwrap();
+        git(&blob_ref_only, &["init", "-q"]);
+        std::fs::write(blob_ref_only.join("note"), "a note\n").unwrap();
+        git(&blob_ref_only, &["hash-object", "-w", "note"]);
+        git(&blob_ref_only, &["update-ref", "refs/aaa/note", note]);
+        assert!(repo_last_activity(&blob_ref_only).is_err());
+        assert!(
+            !unborn_branch(&blob_ref_only),
+            "a repository holding a non-commit reference is not unborn"
         );
 
         let born = base.join("born");
@@ -2626,12 +2654,12 @@ mod tests {
         crate::ops::remove_test_path(base);
     }
 
-    /// An index that lists nothing is judged by the last commit: emptied on
-    /// purpose, absent before the first commit, or beside a commit that really
-    /// tracks nothing. A last commit Git cannot read refuses.
+    /// What the last commit tracks stays tracked whatever the index lists:
+    /// nothing, or only a file staged after it was lost. Without a commit the
+    /// index decides alone, and a last commit Git cannot read refuses.
     #[test]
-    fn an_index_that_lists_nothing_is_judged_by_the_last_commit() {
-        let fixture = crate::ops::TestFixture::new("empty-index-listing");
+    fn the_last_commit_tracks_what_the_index_no_longer_lists() {
+        let fixture = crate::ops::TestFixture::new("index-and-last-commit");
         let base = fixture.path().to_path_buf();
         std::fs::create_dir_all(&base).unwrap();
         let base = base.canonicalize().unwrap();
@@ -2663,12 +2691,31 @@ mod tests {
         );
         assert!(!tracks_files_under(&emptied, &emptied.join("built")).unwrap());
 
+        let staged = emptied.join("staged");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("new"), "new").unwrap();
+        run(&emptied, &["add", "staged/new"]);
+        assert!(
+            tracks_files_under(&emptied, &emptied.join("vendor")).unwrap(),
+            "PV project/partial-index: one staged file hid what the last commit tracks"
+        );
+        assert!(
+            tracks_files_under(&emptied, &staged).unwrap(),
+            "a file staged since the last commit is tracked"
+        );
+        assert!(!tracks_files_under(&emptied, &emptied.join("built")).unwrap());
+
         let unborn = base.join("unborn");
         vendor(&unborn);
         run(&unborn, &["init", "-q"]);
         assert!(
             !tracks_files_under(&unborn, &unborn.join("vendor")).unwrap(),
             "a repository with no commit and no index tracks nothing"
+        );
+        run(&unborn, &["add", "vendor"]);
+        assert!(
+            tracks_files_under(&unborn, &unborn.join("vendor")).unwrap(),
+            "a file staged before the first commit is tracked"
         );
 
         let nothing = base.join("nothing");

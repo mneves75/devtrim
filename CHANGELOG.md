@@ -6,7 +6,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Security
 
-- **Committed folders stay protected when the Git index is missing or empty:** `git ls-files` exits 0 with no output in that state, and `clean artifacts`, `clean node-modules`, `purge` and the other routes into them read it as "nothing is tracked". A `node_modules` or `Pods` committed to such a repository was offered for removal. An index that lists nothing is now judged by the last commit's file list, at preview and again at apply, and a last commit Git cannot read refuses the repository. A repository without an index by design (a bare `.git` beside its worktrees) keeps its findings. Catchers: planted cases `project/empty-index` and `project/unreadable-last-commit` (incident D-24).
+- **Committed folders stay protected when the Git index is missing, emptied, or partial:** `git ls-files` exits 0 with no output when the index is missing or empty, and lists only newly staged paths after an index is lost or after `git rm --cached`; `clean artifacts`, `clean node-modules`, `purge` and the other routes into them read that as "nothing is tracked", offering committed `node_modules` or `Pods` for removal. `TrackedIndex` now checks both the index (`git ls-files -z`) and the last commit's tree (`git ls-tree -r -z --name-only --full-tree HEAD`), at preview and again at apply, and refuses an unreadable last commit unless `unborn_branch` confirms no commits and no references (`for-each-ref` without `--count=1`, requiring empty output). Linked worktrees beside a bare `.git` (and a bare `.git` whose `HEAD` resolves) keep their findings. Catchers: planted cases `project/empty-index`, `project/partial-index`, `project/unreadable-last-commit`, and `project/unborn-every-ref` (incident D-24).
 
 ### Added
 
@@ -15,7 +15,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Changed
 
-- `worktrees` calls a worktree `clean` only when the `git status` answer starts with its branch header, so an empty answer is a failed probe.
+- `worktrees` calls a worktree `clean` only when the `git status` answer starts with its branch header and (for a detached HEAD) its commit count succeeded, so an empty status answer is a failed probe and uncounted commits are never shown as `clean` (`worktrees/uncounted-commits`).
 
 - Link the homepage and manual to v0.23.0 and refresh the terminal examples from the released source.
 

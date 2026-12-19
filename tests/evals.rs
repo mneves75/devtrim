@@ -2051,6 +2051,61 @@ fn eval_worktrees_lists_and_sizes_only_worktrees_that_lead_back_to_their_reposit
     );
 }
 
+/// A detached worktree whose commits Git cannot count may hold work nothing
+/// else does, so its row never says `clean`.
+#[test]
+fn eval_worktrees_never_calls_uncounted_commits_clean() {
+    let sandbox = Sandbox::in_target("eval-worktrees-uncounted");
+    sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
+    sandbox.script("pgrep", "exit 1");
+    let dev = sandbox.path().join("dev");
+    let app = dev.join("app");
+    write(&app.join("README"), "readme");
+    repo(&sandbox, &app, STALE, &["README"]);
+    git(
+        &sandbox,
+        &app,
+        STALE,
+        &["worktree", "add", "-q", "--detach", "../app-solo"],
+    );
+    let solo = dev.join("app-solo");
+    let commit = |message: &str| {
+        let arguments = ["commit", "-q", "--allow-empty", "-m", message];
+        git(&sandbox, &solo, STALE, &arguments);
+        let head = std::fs::read_to_string(app.join(".git/worktrees/app-solo/HEAD")).unwrap();
+        let (folder, name) = head.trim().split_at(2);
+        app.join(".git/objects").join(folder).join(name)
+    };
+    let first = commit("one");
+    commit("two");
+    let report = || {
+        run(
+            &sandbox,
+            &["worktrees", "--root", dev.to_str().unwrap(), "--json"],
+        )
+    };
+
+    let counted = report();
+    let document = json(&counted);
+    assert!(counted.status.success(), "{document}");
+    let note = finding_at(&document, &solo)["note"].as_str().unwrap();
+    assert!(
+        note.contains("2 commits on no branch or tag; clean"),
+        "positive control: {document}"
+    );
+
+    std::fs::remove_file(&first).unwrap();
+    let uncounted = report();
+    let document = json(&uncounted);
+    let note = finding_at(&document, &solo)["note"].as_str().unwrap();
+    assert!(
+        !uncounted.status.success()
+            && !note.contains("clean")
+            && document["errors"].to_string().contains("app-solo"),
+        "PV worktrees/uncounted-commits: {document}"
+    );
+}
+
 #[test]
 fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
     let sandbox = Sandbox::in_target("eval-worktrees-state");
