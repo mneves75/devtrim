@@ -213,7 +213,14 @@ async function exerciseSite() {
   const settle = () => new Promise(resolve => setTimeout(resolve, 300));
   const filter = document.querySelector("#filter");
   const list = document.querySelector("#folders");
-  const portuguese = document.documentElement.lang === "pt-BR";
+  const language = document.querySelector("#lang-toggle");
+  const portuguese = language?.textContent === "PT";
+  const translated = () => {
+    if (document.documentElement.lang !== "en") throw new Error("Only translated parts may say they are Portuguese");
+    const guarantees = document.querySelector(".pillars");
+    if (guarantees && guarantees.querySelectorAll("code").length !== 4) throw new Error("Translating dropped code markup");
+  };
+  translated();
   let find;
   const rows = new Set([...document.querySelectorAll(".bar-links a")].filter(a => a.offsetHeight).map(a => a.offsetTop));
   if (rows.size > 1) throw new Error("The header links take more than one row");
@@ -316,14 +323,14 @@ async function exerciseSite() {
   }
   await settle();
   const observed = { shifts: [...window.__shifts], csp: window.__csp };
-  const language = document.querySelector("#lang-toggle");
   if (language) {
     // A reader who changes the language asks for different text, so the lines may
     // move. Only the result counts here: every word on the page must be searchable.
-    const before = document.documentElement.lang;
+    const before = language.textContent;
     language.click();
     await settle();
-    if (document.documentElement.lang === before) throw new Error("The language did not change");
+    if (language.textContent === before) throw new Error("The language did not change");
+    translated();
     if (find) {
       const heading = document.querySelector("#h-quickstart").textContent.toLowerCase();
       await find([heading, ""]);
