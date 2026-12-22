@@ -1,0 +1,179 @@
+name: Gates
+
+# Every check that decides whether a commit may merge or ship, defined once. ci.yml and
+# release.yml both call this file from their own commit, so a release cannot run weaker
+# gates than the pull request did. release-policy.sh pins its shape.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # Checks that never run devtrim: they need no Mac, so they take no slot from the
+  # account's few macOS runners and run beside the macOS jobs.
+  portable:
+    name: portable checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+
+      - name: Install pinned Node.js and its bundled npm
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          cache: npm
+          cache-dependency-path: video/package-lock.json
+
+      - name: Install checksum-verified tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/install-tools.sh "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+
+      - name: Release policy, shell and workflow gates
+        run: |
+          bash scripts/tests/release-policy.sh
+          scripts/tests/shell-syntax.sh
+          scripts/tests/shellcheck-tracked.sh
+          actionlint
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Structural lint
+        run: |
+          ast-grep test --skip-snapshot-tests
+          ast-grep scan --config sgconfig.yml
+
+      - name: Dependency audit
+        run: |
+          cargo audit
+          cargo audit --file fuzz/Cargo.lock
+
+      - name: Site and video-audit controls
+        run: |
+          python3 -B scripts/tests/pageload-controls-validation.py
+          python3 -B scripts/tests/verify-live-controls.py
+          python3 -B scripts/site/csp.py --check index.html MANUAL.html
+          python3 -B scripts/tests/csp-controls.py
+          python3 -B scripts/tests/video-audit-controls.py
+
+      - name: Video install, audit, lint, format, and build
+        working-directory: video
+        run: |
+          npm_version="$(npm --version)"
+          grep -Fqx '11.21.3' <<<"$npm_version"
+          strict_allow_scripts="$(npm config get strict-allow-scripts)"
+          grep -Fqx 'true' <<<"$strict_allow_scripts"
+          npm ci --strict-allow-scripts
+          python3 -B ../scripts/video-audit.py
+          npm run lint
+          npm run format:check
+          npm run build
+
+      - name: Full-history secret scans
+        run: |
+          gitleaks git --redact --no-banner .
+          # TruffleHog's printer writes each match's raw value on stdout.
+          # Discard it so no candidate credential reaches the Actions log;
+          # --fail still fails the step. Rerun the scan locally to see it.
+          trufflehog git "file://$(pwd)" --results=verified,unknown --fail \
+            --fail-on-scan-errors --no-update --no-color > /dev/null
+          python3 -B scripts/tests/secret-scan-controls.py
+
+      - name: Portable checks leave the checkout clean
+        run: scripts/ci/clean-checkout.sh
+
+  verify:
+    name: macOS checks
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scope the slow Rust gates
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: scripts/ci/scope.sh >> "$GITHUB_OUTPUT"
+
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --all-targets --all-features
+
+      - name: Incident ledger
+        run: |
+          python3 -B scripts/tests/audit-incidents.py
+          python3 -B scripts/tests/audit-incidents-controls.py
+
+      - name: Real PTY TUI cancel flow
+        run: |
+          cargo build --locked
+          python3 scripts/tests/tui.py target/debug/devtrim
+          python3 scripts/tests/read-only-views.py target/debug/devtrim
+
+      - name: MSRV tests
+        if: steps.scope.outputs.rust == 'true'
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup run 1.88.0 cargo test --locked --all-targets --all-features
+
+      - name: Locked arm64 release build
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          binary_type="$(file target/aarch64-apple-darwin/release/devtrim)"
+          grep -q 'arm64' <<<"$binary_type"
+          target/aarch64-apple-darwin/release/devtrim --version
+
+      - name: macOS checks leave the checkout clean
+        run: scripts/ci/clean-checkout.sh
+
+  # The planted-violation table, split so its mutant builds run side by side. Four shards
+  # and `verify` are five macOS jobs, the most GitHub runs at once outside Enterprise plans,
+  # so a fifth shard would queue. release-policy.sh requires shards 1/N to N/N, each once.
+  planted:
+    name: planted violations ${{ matrix.shard }}/4
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scope the slow Rust gates
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: scripts/ci/scope.sh >> "$GITHUB_OUTPUT"
+
+      - name: Planted violations
+        if: steps.scope.outputs.rust == 'true'
+        run: |
+          rustup toolchain install
+          cargo fetch --locked
+          python3 scripts/tests/planted-violations.py --shard ${{ matrix.shard }}/4

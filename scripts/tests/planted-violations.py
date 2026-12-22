@@ -44,16 +44,18 @@ import time
 from collections import deque
 from pathlib import Path
 
-TOOLCHAIN = "1.100.0"
+REPOSITORY = Path(__file__).resolve().parents[2]
+TOOLCHAIN = re.search(
+    r'^channel = "([^"]+)"$', (REPOSITORY / "rust-toolchain.toml").read_text(), re.MULTILINE
+).group(1)
 # Every mutant recompiles the devtrim crate; a feature-eval mutant also relinks
-# the binary and runs it against real fixtures. The release job runs the whole
-# table on one macos-15-intel runner: 276 cases took 3314 s there (v0.18.0-beta2)
-# and 287 ran out of 3600 s with 200 of 290 runs done (v0.19.0-beta1), 18 s a
-# run, on a runner that built each mutant twice as slowly as v0.18.0's. The
-# runs it never reached are mostly feature evals, which also relink, so the
-# budget assumes 25 s a case. tests/release_budget.rs fails when the table
-# outgrows it, or it outgrows the release gate job's limit.
-TOTAL_DEADLINE_SECONDS = 7800
+# the binary and runs it against real fixtures. A case takes about 5 s of a
+# hosted arm64 runner and took 18 s of a slow Intel one, so each selected case
+# is allowed 25 s. workflow-policy.rb holds the CI job's limit to these two
+# numbers, so the table cannot outgrow the job unnoticed.
+SECONDS_PER_CASE = 25
+# The unmutated build and the baseline tests, paid once however few cases run.
+BASELINE_SECONDS = 600
 # Unit fixtures can also build and query many real Git repositories. Give
 # them the same bounded budget as feature evals; a timeout is never proof.
 TEST_TIMEOUT_SECONDS = 120
@@ -61,7 +63,6 @@ TEST_TIMEOUT_SECONDS = 120
 # cargo target directory, so memory and disk, not cores, set the ceiling.
 JOBS_CAP = 6
 
-REPOSITORY = Path(__file__).resolve().parents[2]
 # `crates` holds the workspace member devtrim depends on (`apfs-size`).
 # `desktop/src` is here for `tests/desktop_text.rs`, which reads the companion's
 # views as text; the companion itself is never built in the copy.
@@ -3766,7 +3767,7 @@ def run_cases(
     summary["jobs"], summary["test_jobs"] = jobs, test_jobs
     # Amortize incremental cache creation/cloning only when workers compile multiple lib cases.
     SUPERVISOR.lib_incremental = sum(1 for case in cases if case.target == "lib") >= max(6, jobs * 3)
-    deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
+    deadline = time.monotonic() + BASELINE_SECONDS + SECONDS_PER_CASE * len(cases)
     workspace = scratch / "src-copy"
     target_dir = scratch / "cargo-target"
     workspace.mkdir()

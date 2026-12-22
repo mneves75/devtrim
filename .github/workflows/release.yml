@@ -113,180 +113,13 @@ jobs:
             echo "out=devtrim-$base-macos-arm64"
           } >> "$GITHUB_OUTPUT"
 
-  gate:
-    name: Read-only deterministic release gates
+  # The same gates a pull request passes, run again on the tagged commit.
+  gates:
+    name: Gates
     needs: validate
-    runs-on: macos-15-intel
-    timeout-minutes: 150
     permissions:
       contents: read
-    steps:
-      - name: Checkout tagged source without credentials
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Install pinned Rust toolchains
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.0
-          rustup toolchain install 1.88.0 --profile minimal
-
-      - name: Install pinned Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.19.0
-          cache: npm
-          cache-dependency-path: video/package-lock.json
-
-      - name: Install pinned npm
-        run: |
-          npm install --global npm@11.17.0 --ignore-scripts
-          npm_version="$(npm --version)"
-          grep -Fqx '11.17.0' <<<"$npm_version"
-
-      - name: Install checksum-verified release tools
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$(uname -m)" == "x86_64" ]] || {
-            echo "ERROR: pinned release-tool assets require the macos-15-intel x86_64 runner"
-            exit 1
-          }
-          tool_root="${RUNNER_TEMP}/release-tools"
-          tool_bin="$tool_root/bin"
-          mkdir -p "$tool_bin"
-
-          gh release download v1.7.12 -R rhysd/actionlint \
-            --pattern actionlint_1.7.12_darwin_amd64.tar.gz --dir "$tool_root"
-          gh release download v8.30.1 -R gitleaks/gitleaks \
-            --pattern gitleaks_8.30.1_darwin_x64.tar.gz --dir "$tool_root"
-          gh release download v3.97.1 -R trufflesecurity/trufflehog \
-            --pattern trufflehog_3.97.1_darwin_amd64.tar.gz --dir "$tool_root"
-          gh release download v0.11.0 -R koalaman/shellcheck \
-            --pattern shellcheck-v0.11.0.darwin.x86_64.tar.gz --dir "$tool_root"
-          gh release download 0.45.0 -R ast-grep/ast-grep \
-            --pattern app-x86_64-apple-darwin.zip --dir "$tool_root"
-          gh release download cargo-audit/v0.22.2 -R rustsec/rustsec \
-            --pattern cargo-audit-x86_64-apple-darwin-v0.22.2.tgz --dir "$tool_root"
-
-          (
-            cd "$tool_root"
-            printf '%s  %s\n' 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644 \
-              actionlint_1.7.12_darwin_amd64.tar.gz | shasum -a 256 -c -
-            printf '%s  %s\n' dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709 \
-              gitleaks_8.30.1_darwin_x64.tar.gz | shasum -a 256 -c -
-            printf '%s  %s\n' 1515710bb16be5653ca9986c27ecd1a0e7536fc6e53ad46f7100992692f6a05f \
-              trufflehog_3.97.1_darwin_amd64.tar.gz | shasum -a 256 -c -
-            printf '%s  %s\n' c2c15e08df0e8fbc374c335b230a7ee958c313fa5714817a59aa59f1aa594f51 \
-              shellcheck-v0.11.0.darwin.x86_64.tar.gz | shasum -a 256 -c -
-            printf '%s  %s\n' 78d0d9db2f4dfd964fd313e70e92571c6d4204243ad8f3d0abbb2ffc56e45fc6 \
-              app-x86_64-apple-darwin.zip | shasum -a 256 -c -
-            printf '%s  %s\n' 847831323de932155b226ab60ee4a180e13e5d007a019f0d4b7b4d89a6de2ab2 \
-              cargo-audit-x86_64-apple-darwin-v0.22.2.tgz | shasum -a 256 -c -
-          )
-
-          tar -xzf "$tool_root/actionlint_1.7.12_darwin_amd64.tar.gz" -C "$tool_bin" actionlint
-          tar -xzf "$tool_root/gitleaks_8.30.1_darwin_x64.tar.gz" -C "$tool_bin" gitleaks
-          tar -xzf "$tool_root/trufflehog_3.97.1_darwin_amd64.tar.gz" -C "$tool_bin" trufflehog
-          tar -xzf "$tool_root/shellcheck-v0.11.0.darwin.x86_64.tar.gz" -C "$tool_root"
-          cp "$tool_root/shellcheck-v0.11.0/shellcheck" "$tool_bin/shellcheck"
-          unzip -q "$tool_root/app-x86_64-apple-darwin.zip" ast-grep -d "$tool_bin"
-          tar -xzf "$tool_root/cargo-audit-x86_64-apple-darwin-v0.22.2.tgz" -C "$tool_root"
-          cp "$tool_root/cargo-audit-x86_64-apple-darwin-v0.22.2/cargo-audit" "$tool_bin/cargo-audit"
-          chmod +x "$tool_bin/actionlint" "$tool_bin/gitleaks" "$tool_bin/trufflehog" "$tool_bin/shellcheck" \
-            "$tool_bin/ast-grep" "$tool_bin/cargo-audit"
-          "$tool_bin/actionlint" -version
-          "$tool_bin/gitleaks" version
-          "$tool_bin/trufflehog" --version
-          "$tool_bin/shellcheck" --version
-          ast_grep_version="$("$tool_bin/ast-grep" --version)"
-          grep -Fqx 'ast-grep 0.45.0' <<<"$ast_grep_version"
-          cargo_audit_version="$("$tool_bin/cargo-audit" --version)"
-          grep -Fqx 'cargo-audit 0.22.2' <<<"$cargo_audit_version"
-          scripts/tests/gitleaks-positive-control.sh "$tool_bin/gitleaks"
-          echo "$tool_bin" >> "$GITHUB_PATH"
-
-      - name: Release policy, shell, and workflow gates
-        run: |
-          bash scripts/tests/release-policy.sh
-          for script in scripts/verify.sh scripts/release.sh scripts/update-homebrew.sh scripts/tests/release-policy.sh scripts/tests/update-homebrew-formula.sh scripts/perf/ab.sh scripts/perf/corpus.sh; do
-            bash -n "$script"
-          done
-          for script in .githooks/pre-commit scripts/tests/shellcheck-tracked.sh scripts/tests/gitleaks-positive-control.sh; do
-            sh -n "$script"
-          done
-          scripts/tests/shellcheck-tracked.sh
-          actionlint
-          printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md || {
-            echo "ERROR: CLAUDE.md must be @AGENTS.md"
-            exit 1
-          }
-
-      - name: Rust format and deletion-boundary gates
-        run: |
-          cargo fmt --all -- --check
-          ast-grep test --skip-snapshot-tests
-          ast-grep scan --config sgconfig.yml
-
-      - name: Rust Clippy and tests
-        run: |
-          cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all-targets --all-features
-
-      - name: MSRV tests
-        run: rustup run 1.88.0 cargo test --locked --all-targets --all-features
-
-      - name: Root and fuzz dependency audits
-        run: |
-          cargo audit
-          cargo audit --file fuzz/Cargo.lock
-
-      - name: Real PTY TUI cancel flow
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --locked
-          python3 scripts/tests/tui.py target/debug/devtrim
-          python3 scripts/tests/read-only-views.py target/debug/devtrim
-          python3 -B scripts/tests/pageload-controls-validation.py
-          python3 -B scripts/tests/verify-live-controls.py
-          python3 -B scripts/site/csp.py --check index.html MANUAL.html
-          python3 -B scripts/tests/csp-controls.py
-          python3 -B scripts/tests/video-audit-controls.py
-          python3 scripts/tests/planted-violations.py
-
-      - name: Video install, audit, lint, format, and build
-        working-directory: video
-        run: |
-          strict_allow_scripts="$(npm config get strict-allow-scripts)"
-          grep -Fqx 'true' <<<"$strict_allow_scripts"
-          npm ci --strict-allow-scripts
-          python3 -B ../scripts/video-audit.py
-          npm run lint
-          npm run format:check
-          npm run build
-
-      - name: Full-history secret scans
-        run: |
-          gitleaks git --redact --no-banner .
-          # TruffleHog's printer writes each match's raw value on stdout.
-          # Discard it so no candidate credential reaches the Actions log;
-          # --fail still fails the step. Rerun the scan locally to see it.
-          trufflehog git "file://$(pwd)" --results=verified,unknown --fail \
-            --fail-on-scan-errors --no-update --no-color > /dev/null
-          python3 -B scripts/tests/secret-scan-controls.py
-
-      - name: Release gates leave the checkout clean
-        run: |
-          [[ -z "$(git -c core.fsmonitor=false status --porcelain=v1 --untracked-files=all --ignore-submodules=all)" ]] || {
-            echo "ERROR: release gates changed the checkout"
-            git status --short
-            exit 1
-          }
+    uses: ./.github/workflows/gates.yml
 
   fuzz:
     name: Read-only bounded fuzz gates
@@ -295,41 +128,35 @@ jobs:
     timeout-minutes: 35
     permissions:
       contents: read
+    env:
+      RUSTUP_TOOLCHAIN: nightly
     steps:
       - name: Checkout tagged source without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install fuzz toolchains
+      - name: Install the current nightly and cargo-fuzz
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          rustup default 1.100.0
           rustup toolchain install nightly --profile minimal --component rust-src
           cargo install cargo-fuzz --locked --version 0.13.2
 
-      - name: Fuzz all five release targets for 60 seconds each
+      # libFuzzer is single-threaded, so three targets at a time each keep a core of the
+      # three-core runner for their whole minute.
+      - name: Fuzz every target for 60 seconds
         shell: bash
         run: |
           set -euo pipefail
-          nightly_bin=$(dirname "$(rustup which cargo --toolchain nightly)")
-          fuzz_path="${nightly_bin}:${HOME}/.cargo/bin:${PATH}"
-          for target in validate_path clean_path docker_size probe_parsers config_parse; do
-            echo "==> fuzzing $target for 60 seconds"
-            PATH="$fuzz_path" cargo fuzz run "$target" -- -max_total_time=60
-          done
+          targets='validate_path clean_path docker_size probe_parsers config_parse'
+          cargo fuzz build
+          tr ' ' '\n' <<<"$targets" | xargs -P 3 -I '{}' cargo fuzz run '{}' -- -max_total_time=60
 
       - name: Fuzz gates leave the checkout clean
-        run: |
-          [[ -z "$(git -c core.fsmonitor=false status --porcelain=v1 --untracked-files=all --ignore-submodules=all)" ]] || {
-            echo "ERROR: fuzz gates changed the checkout"
-            git status --short
-            exit 1
-          }
+        run: scripts/ci/clean-checkout.sh
 
   prepare:
     name: Prepare reviewed release inputs
-    needs: [validate, gate, fuzz]
+    needs: [validate, gates, fuzz]
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -368,8 +195,7 @@ jobs:
       - name: Install pinned Rust
         if: needs.validate.outputs.is_beta == 'true' && needs.validate.outputs.release_exists == 'false'
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          rustup default 1.100.0
+          rustup toolchain install
           rustup target add aarch64-apple-darwin
 
       - name: Build beta artifact
@@ -419,7 +245,7 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Transfer reviewed release inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-input-${{ github.run_id }}
           path: handoff/
@@ -472,7 +298,7 @@ jobs:
           echo "release_exists=$release_exists" >> "$GITHUB_OUTPUT"
 
       - name: Download reviewed release inputs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-input-${{ github.run_id }}
           path: handoff
