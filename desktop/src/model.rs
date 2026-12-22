@@ -8,13 +8,17 @@
 //! - Mutations carry an immutable SHA-256 `plan_digest` forwarded to the
 //!   `devtrim` subprocess via `--expect-digest`.
 
+use crate::worker::Probe;
 use devtrim::engine::{
     Action, CategoryOverview, ConfigSummary, DirEntryItem, DirListing, ExplainSnapshot,
     FindingItem, FreePlanSnapshot, GrowthReport, HistorySnapshot, Locale, OverviewSnapshot,
     RebuildCost, StatusReport, VolumeSpace, reads_left_to_right,
 };
 use rune::TextEdit;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Shown until the preview for the chosen mode arrives.
+const AWAITING_PREVIEW: &str = "Waiting for fresh preview matching the selected Trash/Shred mode…";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavSection {
@@ -202,10 +206,12 @@ pub struct AppState {
 
     pub roots: Vec<String>,
     pub overview: Option<OverviewSnapshot>,
+    /// The latest overview request; a reply to an older one is dropped.
+    pub overview_request: u64,
     pub free_plan: Option<FreePlanSnapshot>,
     pub growth: Option<GrowthReport>,
-    pub snapshots: Vec<FindingItem>,
-    pub suggest: Vec<FindingItem>,
+    pub snapshots: Probe,
+    pub suggest: Probe,
     pub vitals: Option<StatusReport>,
     pub history: Option<HistorySnapshot>,
     pub config: Option<ConfigSummary>,
@@ -247,10 +253,11 @@ impl AppState {
             status_banner: None,
             roots: Vec::new(),
             overview: None,
+            overview_request: 0,
             free_plan: None,
             growth: None,
-            snapshots: Vec::new(),
-            suggest: Vec::new(),
+            snapshots: Probe::default(),
+            suggest: Probe::default(),
             vitals: None,
             history: None,
             config: None,
@@ -276,13 +283,82 @@ impl AppState {
         if !self.is_live || self.worker.is_some() {
             return;
         }
-        let worker = crate::worker::WorkerBridge::spawn();
-        worker.request_overview(self.roots.clone(), self.shred_preview);
-        worker.request_growth(self.roots.clone(), 7);
-        worker.request_vitals();
-        worker.request_history(50);
-        worker.request_config(self.roots.clone());
-        self.worker = Some(worker);
+        self.worker = Some(crate::worker::WorkerBridge::spawn());
+        self.rescan();
+        if let Some(worker) = &self.worker {
+            worker.request_growth(self.roots.clone(), 7);
+            worker.request_vitals();
+            worker.request_history(50);
+            worker.request_config(self.roots.clone());
+        }
+    }
+
+    /// Asks for a fresh overview in the chosen mode.
+    pub fn rescan(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        self.overview_request += 1;
+        self.loading_overview = true;
+        self.status_banner = None;
+        worker.request_overview(
+            self.roots.clone(),
+            self.shred_preview,
+            self.overview_request,
+        );
+    }
+
+    /// Shows the reply to the latest request. Its rows are new, so none is selected.
+    pub fn show_overview(&mut self, request: u64, result: Result<OverviewSnapshot, String>) {
+        if request != self.overview_request {
+            return;
+        }
+        self.loading_overview = false;
+        match result {
+            Ok(overview) => {
+                self.overview = Some(overview);
+                self.select_finding(None);
+                if self.status_banner.as_deref() == Some(AWAITING_PREVIEW) {
+                    self.status_banner = None;
+                }
+            }
+            Err(error) => self.status_banner = Some(format!("Scan failed: {error}")),
+        }
+    }
+
+    pub fn select_finding(&mut self, index: Option<usize>) {
+        self.selected_finding = index;
+        self.explain = None;
+    }
+
+    pub fn finding(&self) -> Option<&FindingItem> {
+        self.overview.as_ref()?.findings.get(self.selected_finding?)
+    }
+
+    /// Shows an explanation only beside the finding it was asked for.
+    pub fn show_explain(&mut self, path: &Path, result: Result<ExplainSnapshot, String>) {
+        let selected = self.finding().and_then(|finding| finding.path.as_deref());
+        if selected.map(Path::new) != Some(path) {
+            return;
+        }
+        match result {
+            Ok(explain) => self.explain = Some(explain),
+            Err(error) => self.status_banner = Some(format!("Explain failed: {error}")),
+        }
+    }
+
+    /// Shows how an apply ended and reads the disk again, however the dialog is closed.
+    pub fn finish_apply(&mut self, operation: String, ok: bool, summary: String, detail: String) {
+        self.confirm = ConfirmPhase::Finished {
+            operation,
+            ok,
+            summary,
+            detail,
+        };
+        self.rescan();
+        if let Some(worker) = &self.worker {
+            worker.request_history(50);
+        }
     }
 
     pub fn invalidate_confirmation(&mut self) {
@@ -295,14 +371,7 @@ impl AppState {
     pub fn toggle_shred_preview(&mut self) {
         self.shred_preview = !self.shred_preview;
         self.invalidate_confirmation();
-        if self.worker.is_some() {
-            self.loading_overview = true;
-            let roots = self.roots.clone();
-            let shred = self.shred_preview;
-            if let Some(worker) = &self.worker {
-                worker.request_overview(roots, shred);
-            }
-        }
+        self.rescan();
     }
 
     pub fn open_confirm_category(&mut self, category: &str) {
@@ -320,7 +389,7 @@ impl AppState {
             // The overview follows the Shred preview switch, so for a category with no
             // permanent mode no matching preview will ever arrive while the switch is on.
             self.status_banner = Some(if supports_shred || !self.shred_preview {
-                "Waiting for fresh preview matching the selected Trash/Shred mode…".into()
+                AWAITING_PREVIEW.into()
             } else {
                 format!(
                     "'{category}' has no permanent-delete mode. Turn off Shred preview to review it."
@@ -801,10 +870,11 @@ impl AppState {
             status_banner: None,
             roots: Vec::new(),
             overview: Some(overview),
+            overview_request: 0,
             free_plan: None,
             growth: Some(growth),
-            snapshots: Vec::new(),
-            suggest: Vec::new(),
+            snapshots: Probe::default(),
+            suggest: Probe::default(),
             vitals: None,
             history: Some(history),
             config: Some(config),

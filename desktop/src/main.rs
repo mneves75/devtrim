@@ -45,9 +45,10 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
     for msg in pending {
         dirty = true;
         match msg {
-            WorkerMsg::Overview(Ok(overview)) => {
-                state.loading_overview = false;
+            WorkerMsg::Overview { request, result } => {
+                state.show_overview(request, result);
                 if let Some(tray) = &state.tray
+                    && let Some(overview) = &state.overview
                     && let Some(disk) = &overview.disk
                 {
                     tray.update_status(
@@ -55,11 +56,6 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
                         &format_bytes(overview.actionable_bytes),
                     );
                 }
-                state.overview = Some(overview);
-            }
-            WorkerMsg::Overview(Err(error)) => {
-                state.loading_overview = false;
-                state.status_banner = Some(format!("Scan failed: {error}"));
             }
             WorkerMsg::FreePlan {
                 size_label,
@@ -83,10 +79,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
                         Some(format!("Cannot build Free {size_label} plan: {error}"));
                 }
             }
-            WorkerMsg::Explain(Ok(explain)) => state.explain = Some(explain),
-            WorkerMsg::Explain(Err(error)) => {
-                state.status_banner = Some(format!("Explain failed: {error}"));
-            }
+            WorkerMsg::Explain { path, result } => state.show_explain(&path, result),
             WorkerMsg::Explorer { dir, result } => state.explorer.finish(dir, result),
             WorkerMsg::Growth {
                 growth,
@@ -118,14 +111,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
                 ok,
                 summary,
                 detail,
-            } => {
-                state.confirm = ConfirmPhase::Finished {
-                    operation,
-                    ok,
-                    summary,
-                    detail,
-                };
-            }
+            } => state.finish_apply(operation, ok, summary, detail),
         }
     }
 
@@ -141,15 +127,8 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
         match action {
             TrayAction::Activate => state.nav = NavSection::Overview,
             TrayAction::Rescan => {
-                if state.worker.is_some() {
-                    state.loading_overview = true;
-                    state.invalidate_confirmation();
-                    let roots = state.roots.clone();
-                    let shred = state.shred_preview;
-                    if let Some(worker) = &state.worker {
-                        worker.request_overview(roots, shred);
-                    }
-                }
+                state.invalidate_confirmation();
+                state.rescan();
             }
             TrayAction::Free20G => {
                 if let Some(worker) = &state.worker {
@@ -531,8 +510,8 @@ mod tests {
         let overview = state.overview.as_mut().unwrap();
         overview.findings.iter_mut().for_each(taint_finding);
         overview.errors.push(HOSTILE.into());
-        state.snapshots.iter_mut().for_each(taint_finding);
-        state.suggest = overview.findings.clone();
+        state.snapshots.items.iter_mut().for_each(taint_finding);
+        state.suggest.items = overview.findings.clone();
         let history = state.history.as_mut().unwrap();
         for entry in &mut history.entries {
             taint(&mut entry.op);
@@ -670,6 +649,103 @@ mod tests {
                 .any(|text| text.contains("\\u{202e}gpj.exe\\nsecond row\\u{1b}[2J")),
             "positive control: the hostile name must reach a target row of the review dialog, escaped: {reviewed:?}"
         );
+    }
+
+    /// The CLI prints the reason after the whole plan. The dialog cut that output
+    /// at 480 characters, so a refused apply showed the plan and no reason.
+    #[test]
+    fn a_refused_apply_says_why() {
+        let findings = "{\"label\":\"cache\"},".repeat(100);
+        let stdout = format!(
+            "{{\"operation\":\"caches\",\"applied\":true,\"findings\":[{}],\"results\":[\
+             {{\"finding\":0,\"path\":\"/a\",\"status\":\"ok\"}},\
+             {{\"finding\":1,\"path\":\"/b\",\"status\":\"error\",\"error\":\"in use\"}},\
+             {{\"finding\":2,\"status\":\"not_attempted\"}}],\"errors\":[\"plan drifted\"]}}",
+            findings.trim_end_matches(',')
+        );
+        assert_eq!(
+            worker::apply_detail(&stdout, "unused"),
+            "plan drifted\nerror: /b: in use\nnot attempted: (command)"
+        );
+        assert_eq!(worker::apply_detail("not JSON", ""), "not JSON");
+        assert_eq!(worker::apply_detail("not JSON", "killed"), "killed");
+    }
+
+    /// A reply that is late, or about something no longer selected, must not
+    /// change what the window says about the disk.
+    #[test]
+    fn a_stale_reply_changes_nothing() {
+        let mut state = AppState::sample_fixture();
+        let overview = state.overview.clone().unwrap();
+        state.overview_request = 2;
+        state.loading_overview = true;
+        state.show_overview(1, Ok(overview.clone()));
+        assert!(state.loading_overview, "an older scan ended the newer one");
+
+        let explained = |path: &str| {
+            Ok(devtrim::engine::ExplainSnapshot {
+                path: path.into(),
+                builtin_protected: false,
+                builtin_reason: None,
+                config_protected: None,
+                offers: Vec::new(),
+                errors: Vec::new(),
+            })
+        };
+        let path = |index: usize| overview.findings[index].path.clone().unwrap();
+        state.select_finding(Some(1));
+        state.show_explain(path(0).as_ref(), explained(&path(0)));
+        assert!(state.explain.is_none(), "an answer about another finding");
+        state.show_explain(path(1).as_ref(), explained(&path(1)));
+        assert!(state.explain.is_some(), "positive control: its own answer");
+        state.select_finding(Some(2));
+        assert!(state.explain.is_none(), "the previous finding's answer");
+
+        state.show_overview(2, Ok(overview.clone()));
+        assert!(!state.loading_overview);
+        assert!(state.finding().is_none(), "a row of the previous list");
+    }
+
+    /// No earlier sample, or a probe that failed, is not good news.
+    #[test]
+    fn missing_data_never_reads_as_good_news() {
+        let text_on = |state: AppState, nav: NavSection| {
+            let env = Env {
+                system_dark: true,
+                scale: 2.0,
+            };
+            let mut rt = Runtime::new(state, views::view, (1180.0, 760.0), env);
+            rt.update(|state, _| state.nav = nav);
+            rt.frame(1.0 / 60.0);
+            let texts = rt.elements().into_iter().filter_map(|element| element.text);
+            texts.collect::<Vec<_>>().join("\n")
+        };
+        let measured = |burn: Option<i64>| {
+            let mut state = AppState::sample_fixture();
+            let growth = state.growth.as_mut().unwrap();
+            growth.days_until_full = None;
+            growth.daily_burn_bytes = burn;
+            growth.free_delta_bytes = burn;
+            state
+        };
+        assert!(text_on(measured(None), NavSection::Overview).contains("Runway not measured"));
+        assert!(text_on(measured(Some(-5)), NavSection::Overview).contains("Runway stable"));
+        assert!(text_on(measured(None), NavSection::Growth).contains("No earlier sample"));
+
+        let mut failed = AppState::sample_fixture();
+        failed.snapshots.errors.push("tmutil failed".into());
+        let history = failed.history.as_mut().unwrap();
+        history.entries.clear();
+        history.errors.push("unreadable journal".into());
+        let growth = text_on(failed, NavSection::Growth);
+        assert!(growth.contains("tmutil failed") && !growth.contains("snapshots reported"));
+
+        let mut failed = AppState::sample_fixture();
+        let history = failed.history.as_mut().unwrap();
+        history.entries.clear();
+        history.errors.push("unreadable journal".into());
+        let history = text_on(failed, NavSection::History);
+        assert!(history.contains("unreadable journal") && !history.contains("No recorded"));
     }
 
     #[test]
