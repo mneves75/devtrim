@@ -132,11 +132,13 @@ class Session:
         return self
 
     def __exit__(self, *_):
+        # The terminal closes first: macOS keeps a killed process exiting until
+        # its unread output is taken, and nothing reads it any more.
+        os.close(self.master)
+        os.close(self.slave)
         if self.process is not None and self.process.poll() is None:
             self.process.kill()
             self.process.wait()
-        os.close(self.master)
-        os.close(self.slave)
 
     def read_output(self):
         remaining = self.deadline - time.monotonic()
@@ -299,6 +301,17 @@ def verify_scan_error_exit(binary):
                 session.quit(expected_status=1 if failed else 0)
                 if termios.tcgetattr(session.master) != session.original:
                     raise AssertionError("PV tui/scan-error: terminal was not restored")
+
+
+def verify_a_session_ends_with_unread_output():
+    """Leaving a session must not wait for output nobody will read."""
+    with tempfile.TemporaryDirectory(prefix="devtrim-tui-") as directory:
+        script = ["-c", "while :; do echo unread; done"]
+        with Session("/bin/sh", Path(directory), arguments=script) as session:
+            while b"unread" not in session.output:
+                session.read_output()
+            signal.alarm(10)
+    signal.alarm(0)
 
 
 def verify_menu(binary):
@@ -1006,6 +1019,7 @@ def main():
     arguments = parser.parse_args()
     binary = arguments.binary.resolve(strict=True)
     try:
+        verify_a_session_ends_with_unread_output()
         verify_menu(binary)
         checks = (
             verify_blocked_apply_refuses_quit,
