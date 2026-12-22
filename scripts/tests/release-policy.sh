@@ -249,6 +249,7 @@ expect_scope true pull_request 0000000000000000000000000000000000000000 "$scope_
 # Git reads a missing side of the range as HEAD, which would compare a commit with itself.
 expect_scope true pull_request '' "$scope_new" 'an empty base'
 expect_scope true pull_request "$scope_new" '' 'an empty head'
+expect_scope true pull_request "${scope_base:0:12}" "$scope_docs" 'an abbreviated base'
 expect_scope true push '' "$scope_docs" 'a push'
 
 gitleaks_mock="$test_root/gitleaks-positive"

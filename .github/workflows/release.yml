@@ -147,7 +147,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          targets='validate_path clean_path docker_size probe_parsers config_parse'
+          targets='clean_path config_parse docker_size probe_parsers validate_path'
           cargo fuzz build
           tr ' ' '\n' <<<"$targets" | xargs -P 3 -I '{}' cargo fuzz run '{}' -- -max_total_time=60
 
