@@ -12,7 +12,10 @@ skip=(':(exclude,glob)*.md' ':(exclude)LICENSE' ':(exclude)index.html'
   ':(exclude)plans/' ':(exclude)memory/' ':(exclude)agent_planning/'
   ':(exclude)rules/' ':(exclude)rule-tests/' ':(exclude)sgconfig.yml' ':(exclude).githooks/')
 rust=true
-if [[ "$EVENT" == pull_request ]]; then
+# Both sides must be full commit IDs: Git reads a missing one as HEAD, and a commit compared
+# with itself changes nothing.
+id='^[0-9a-f]{40}$'
+if [[ "$EVENT" == pull_request && "$BASE" =~ $id && "$GITHUB_SHA" =~ $id ]]; then
   # Exit 0: nothing outside the list changed. 1: something did. Any other exit, an unknown
   # base among them, leaves both gates on. The head is the event's own commit, which no step
   # can override, never whatever a checkout input selected.

@@ -246,6 +246,9 @@ expect_scope false pull_request "$scope_base" "$scope_docs" 'a documentation-onl
 expect_scope true pull_request "$scope_docs" "$scope_moved" 'a source file moved into docs/'
 expect_scope true pull_request "$scope_moved" "$scope_new" 'a path outside the list'
 expect_scope true pull_request 0000000000000000000000000000000000000000 "$scope_docs" 'an unknown base'
+# Git reads a missing side of the range as HEAD, which would compare a commit with itself.
+expect_scope true pull_request '' "$scope_new" 'an empty base'
+expect_scope true pull_request "$scope_new" '' 'an empty head'
 expect_scope true push '' "$scope_docs" 'a push'
 
 gitleaks_mock="$test_root/gitleaks-positive"

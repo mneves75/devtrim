@@ -66,6 +66,10 @@ TOOLS_STEP = {
   "run" => "scripts/ci/install-tools.sh \"$RUNNER_TEMP/tools\" >> \"$GITHUB_PATH\"",
 }.freeze
 
+FUZZ = [
+  "cargo fuzz build", "tr ' ' '\\n' <<<\"$targets\" | xargs -P 3 -I '{}' cargo fuzz run '{}' -- -max_total_time=60",
+].freeze
+
 # The command lines a step runs: comments dropped, a trailing backslash joined.
 def lines(step)
   step["run"].to_s.gsub(/\\\n\s*/, "").lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
@@ -181,10 +185,13 @@ def release_errors(release)
     errors << "release job #{name} must need exactly #{Array(needs).join(", ")}" unless jobs[name]["needs"] == needs
   end
   targets = Dir.glob(File.join(ROOT, "fuzz/fuzz_targets/*.rs")).map { |path| File.basename(path, ".rs") }.sort
-  fuzz = jobs["fuzz"]["steps"].flat_map { |step| lines(step) }
-  named = fuzz.join("\n")[/^targets='([a-z_ ]+)'$/, 1].to_s.split.sort
-  errors << "release must fuzz every target; found #{named.join(", ")}" unless named == targets
-  errors << "release fuzz job must leave the checkout clean" unless fuzz.include?("scripts/ci/clean-checkout.sh")
+  # A step with a condition or an odd shell is not counted as run.
+  fuzz = jobs["fuzz"]["steps"].select { |step| (step.keys - %w[name shell run]).empty? && [nil, "bash"].include?(step["shell"]) }
+  strict, list, *campaign = fuzz.map { |step| lines(step) }.find { |run| run.any? { |line| line.start_with?("targets=") } }
+  named = list.to_s[/\Atargets='([a-z_ ]+)'\z/, 1].to_s.split.sort
+  errors << "release must fuzz every target for a minute, unconditionally; found #{named.join(", ")}" unless
+    strict == "set -euo pipefail" && named == targets && campaign == FUZZ
+  errors << "release fuzz job must leave the checkout clean" unless fuzz.any? { |step| lines(step) == ["scripts/ci/clean-checkout.sh"] }
 
   publish = jobs["publish"]
   errors << "the publisher lacks contents: write and id-token: write" unless publish["permissions"].values_at("contents", "id-token") == %w[write write]
@@ -249,7 +256,12 @@ if ARGV == ["--plant"]
     ["release", "    uses: #{GATES}\n", "    uses: ./.github/workflows/ci.yml\n", "call the shared gates"],
     ["release", "    needs: [validate, gates, fuzz]\n", "    needs: [validate, fuzz]\n", "prepare must need exactly"],
     ["release", "    needs: [validate, prepare]\n", "    needs: [validate, prepare]\n    if: always()\n", "job publish carries a condition"],
-    ["release", " config_parse'", "'", "must fuzz every target"],
+    ["release", " config_parse'", "'", "for a minute, unconditionally"],
+    ["release", "          cargo fuzz build\n", "", "for a minute, unconditionally"],
+    ["release", "-max_total_time=60\n", "-runs=0\n", "for a minute, unconditionally"],
+    ["release", "-max_total_time=60\n", "-max_total_time=60 || true\n", "for a minute, unconditionally"],
+    ["release", "      - name: Fuzz every target for 60 seconds\n", "      - name: Fuzz every target for 60 seconds\n        if: false\n", "for a minute, unconditionally"],
+    ["release", "      - name: Fuzz gates leave the checkout clean\n", "      - name: Fuzz gates leave the checkout clean\n        if: false\n", "must leave the checkout clean"],
     ["release", "    name: Prepare reviewed release inputs\n    needs: [validate, gates, fuzz]\n    runs-on: macos-15\n    timeout-minutes: 30\n    permissions:\n      contents: read\n",
      "    name: Prepare reviewed release inputs\n    needs: [validate, gates, fuzz]\n    runs-on: macos-15\n    timeout-minutes: 30\n    permissions:\n      contents: \"write\"\n", "job prepare grants contents: write"],
     ["release", "      - name: Verify reviewed release inputs by digest\n", "      - name: Verify reviewed release inputs by digest\n        if: false\n", "before it attests"],
