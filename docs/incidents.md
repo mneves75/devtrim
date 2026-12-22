@@ -10,7 +10,8 @@ committed. `scripts/tests/audit-incidents.py` checks every row in CI:
   commit.
 - **Catcher**: names the check that now fails on the defect. It is either a
   `Case` in `scripts/tests/planted-violations.py`, which mutation-proves it,
-  or exactly one test `cargo test --list` names and does not list again
+  or `workflow-policy/<refusal>` for a refusal that
+  `scripts/tests/workflow-policy.rb --plant` proves, or exactly one test `cargo test --list` names and does not list again
   under `--ignored`, so a test compiled out or ignored does not count. A
   bare name defined more than once must be written as its full path.
 
@@ -35,7 +36,7 @@ nothing noticed until this ledger.
 | D-11 | 0.17.2 | Documented `git config core.hooksPath .githooks` let any checked-out branch supply and run Git hooks before review | 2d2989d | eval_local_hooks_installer_keeps_hooks_outside_working_tree |
 | D-12 | 0.19.0 | A busy disk-image helper (`hdiutil create` → `Resource busy`) failed the device-boundary test on hosted runners, blocking two release gates | 7186f00 | a_busy_disk_image_create_is_retried |
 | D-13 | 0.19.0 | On Git 2.44–2.45, which lack the `refs` builtin, the new-repository check's `git refs verify` ran a scanned repository's `alias.refs` shell alias during a preview | 7186f00 | git/alias-refs-override |
-| D-14 | 0.19.0 | The planted-violation table outgrew the harness's fixed 3600-second budget, so the hosted release gate for `v0.19.0-beta1` stopped with 200 of 290 test runs done | 7186f00 | the_planted_table_fits_its_budget_and_the_budget_fits_the_release_job |
+| D-14 | 0.19.0 | The planted-violation table outgrew the harness's fixed 3600-second budget, so the hosted release gate for `v0.19.0-beta1` stopped with 200 of 290 test runs done | 7186f00 | workflow-policy/needs a limit of |
 | D-15 | 0.19.1 | The `simulators/protect-apply` mutant reached the runner's real `xcrun simctl` and timed out past 120 s in CI (`PR #132` shard 4/4) | cb43c57 | simulators/protect-apply |
 | D-16 | 0.19.1 | `worktrees` `leads_back` accepted a trailing-slash symlink `gitdir:` (POSIX `O_NOFOLLOW` traversal), a final `/..` that opened the entry's parent, and resolved `commondir` through `metadata` instead of `symlink_metadata` | cb43c57 | worktrees/gitdir-trailing-slash |
 | D-17 | 0.19.1 | `authorize_xcode_target` accepted a non-normal `DerivedData/<pkg>/..` path that normalized to `DerivedData` itself, and `is_source_packages` missed APFS Unicode casefold (`ſourcePackages`) | cb43c57 | xcode/non-normal-target |
@@ -45,4 +46,4 @@ nothing noticed until this ledger.
 | D-21 | 0.21.1 | MCP `apply` capped unattended plans by danger and the Shred action only, so with `--allow-apply` a typed permanent command (simulator delete at danger 4, Docker prune at danger 6) ran on the caller's `approved_by_user` alone, and `free_plan` called such a plan eligible | 6b223cc | mcp/trash-only |
 | D-22 | 0.21.1 | The Desktop companion drew scanned names, journal records and CLI output raw, and its toolkit reorders after a bidirectional override and breaks at a newline, so a confirm row could read as another target | 6b223cc | desktop/escape-text |
 | D-23 | 0.21.1 | The Trash move checked only the target's own folder for APFS or HFS+, so an Apple volume mounted below a normalization-sensitive filesystem passed although Foundation resolves the path again in a decomposed spelling | 6b223cc | a_trash_ancestor_on_a_foreign_filesystem_is_refused |
-| D-24 | 0.24.0 | The tracked-file check consulted only `git ls-files` and read an exit-0 empty (or partial) listing as untracked, so a repository whose index file was missing, emptied, or partial (including staged `git rm --cached`) had its committed `node_modules` or `Pods` offered by `clean`, `purge` and `free`, and apply's recheck agreed | — | project/empty-index |
+| D-24 | 0.24.0 | The tracked-file check consulted only `git ls-files` and read an exit-0 empty (or partial) listing as untracked, so a repository whose index file was missing, emptied, or partial (including staged `git rm --cached`) had its committed `node_modules` or `Pods` offered by `clean`, `purge` and `free`, and apply's recheck agreed | ce84a62 | project/empty-index |

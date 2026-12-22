@@ -49,7 +49,11 @@ def declared_version() -> str:
 
 def planted_cases() -> set[str]:
     text = Path("scripts/tests/planted-violations.py").read_text(encoding="utf-8")
-    return set(re.findall(r'^\s*name="([^"]+)",$', text, re.MULTILINE))
+    policy = Path("scripts/tests/workflow-policy.rb").read_text(encoding="utf-8")
+    refusals = re.findall(r'"([^"]+)"\],$', policy.partition("--plant")[2], re.MULTILINE)
+    return set(re.findall(r'^\s*name="([^"]+)",$', text, re.MULTILINE)) | {
+        f"workflow-policy/{refusal}" for refusal in refusals
+    }
 
 
 def runnable_tests() -> list[str]:
