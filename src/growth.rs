@@ -4,20 +4,19 @@
 //! `$XDG_STATE_HOME` just like `journal.jsonl`), bounded to `MAX_SAMPLES`
 //! entries. Reading is strictly read-only; recording requires `--record` on the
 //! CLI, opens every ancestor without following symlinks, holds an exclusive
-//! `flock` across read-modify-rename, writes a unique `0600` `O_EXCL` temp
-//! file, and withholds persistence whenever volume or scan measurements fail.
+//! `flock` across read-modify-rename, writes one private `0600` staging file, and
+//! withholds persistence whenever volume or scan measurements fail.
 
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use rustix::fs::{Mode, OFlags, mkdirat, open, openat, renameat};
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ops;
 use crate::ops::project::unix_secs;
@@ -30,7 +29,7 @@ const MAX_SNAPSHOT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SAMPLES: usize = 720;
 const ANOMALY_MIN_BYTES: i64 = 500 * 1024 * 1024;
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const STAGING_FILE: &str = ".snapshots.tmp";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
@@ -250,80 +249,46 @@ pub(crate) fn read_snapshots(path: &Path) -> Result<Vec<Snapshot>> {
     read_snapshots_at(&dir, leaf, path)
 }
 
-enum StagingPhase {
-    Writing { file: File },
-    Synced,
-    Published,
-}
-
-/// Explicit state machine for growth snapshot publication: `Writing -> Synced -> Published`.
-/// Publishing an unsynced temp file is unrepresentable in types.
-struct StagedSnapshot<'a> {
+/// A staging file whose records are on disk. Only [`stage_snapshots`] makes one,
+/// so publishing a file that was not synced does not compile.
+struct SyncedSnapshots<'a> {
     dir: &'a File,
-    temp_name: OsString,
-    phase: StagingPhase,
 }
 
-impl<'a> StagedSnapshot<'a> {
-    fn create(dir: &'a File, parent: &Path) -> Result<Self> {
-        let pid = std::process::id();
-        for _ in 0..32 {
-            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let candidate = OsString::from(format!(".snapshots.{pid}.{seq}.tmp"));
-            match openat(
-                dir,
-                &candidate,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_bits_truncate(0o600),
-            ) {
-                Ok(fd) => {
-                    return Ok(Self {
-                        dir,
-                        temp_name: candidate,
-                        phase: StagingPhase::Writing {
-                            file: File::from(fd),
-                        },
-                    });
-                }
-                Err(rustix::io::Errno::EXIST) => continue,
-                Err(error) => {
-                    return Err(io::Error::from(error)).with_context(|| {
-                        format!("cannot create temporary snapshot in {}", parent.display())
-                    });
-                }
-            }
-        }
-        bail!(
-            "exhausted unique temporary snapshot names in {}",
-            parent.display()
-        );
-    }
-
-    fn write_and_sync(&mut self, samples: &[Snapshot], parent: &Path) -> Result<()> {
-        let StagingPhase::Writing { file } = &mut self.phase else {
-            bail!("snapshot staging file is no longer writable");
-        };
-        for sample in samples {
-            let line = serde_json::to_string(sample).context("cannot serialize snapshot")?;
-            writeln!(file, "{line}").with_context(|| {
-                format!("cannot write temporary snapshot in {}", parent.display())
-            })?;
-        }
-        file.sync_all()
-            .with_context(|| format!("cannot sync temporary snapshot in {}", parent.display()))?;
-        self.phase = StagingPhase::Synced;
-        Ok(())
-    }
-
-    fn publish(mut self, leaf: &OsStr, path: &Path) -> Result<()> {
-        if !matches!(self.phase, StagingPhase::Synced) {
-            bail!("refusing to publish unsynced snapshot {}", path.display());
-        }
-        renameat(self.dir, &self.temp_name, self.dir, leaf)
+/// Writes and syncs the staging file. One name is enough under the caller's
+/// exclusive lock, and a write that failed (a full disk, say) leaves at most this
+/// one file, which the next attempt empties and uses again.
+fn stage_snapshots<'a>(
+    dir: &'a File,
+    parent: &Path,
+    samples: &[Snapshot],
+) -> Result<SyncedSnapshots<'a>> {
+    let path = parent.join(STAGING_FILE);
+    let flags =
+        OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut file = File::from(
+        openat(dir, STAGING_FILE, flags, Mode::from_bits_truncate(0o600))
             .map_err(io::Error::from)
-            .with_context(|| format!("cannot commit snapshot file {}", path.display()))?;
-        self.phase = StagingPhase::Published;
-        Ok(())
+            .with_context(|| format!("cannot create {}", path.display()))?,
+    );
+    verify_owned_regular_single_link(&file, &path)?;
+    let mut records = String::new();
+    for sample in samples {
+        records.push_str(&serde_json::to_string(sample).context("cannot serialize snapshot")?);
+        records.push('\n');
+    }
+    file.set_len(0)
+        .and_then(|()| file.write_all(records.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(SyncedSnapshots { dir })
+}
+
+impl SyncedSnapshots<'_> {
+    fn publish(self, leaf: &OsStr, path: &Path) -> Result<()> {
+        renameat(self.dir, STAGING_FILE, self.dir, leaf)
+            .map_err(io::Error::from)
+            .with_context(|| format!("cannot commit snapshot file {}", path.display()))
     }
 }
 
@@ -359,9 +324,7 @@ pub(crate) fn append_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
         kept.drain(..drop_count);
     }
 
-    let mut staged = StagedSnapshot::create(&dir, parent)?;
-    staged.write_and_sync(&kept, parent)?;
-    staged.publish(leaf, path)
+    stage_snapshots(&dir, parent, &kept)?.publish(leaf, path)
 }
 
 pub(crate) fn collect_current_snapshot(ctx: &Ctx) -> (Snapshot, bool, Vec<String>) {

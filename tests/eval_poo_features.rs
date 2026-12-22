@@ -121,6 +121,22 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     assert_eq!(growth_doc["operation"], "growth");
     assert_eq!(growth_doc["recorded"], false);
 
+    // Recording reuses the staging file a failed attempt left, so failures
+    // never pile up in the state folder.
+    let state = sandbox.path().join(".local/state/devtrim");
+    write(&state.join(".snapshots.tmp"), &"cut short".repeat(1024));
+    let recorded = json(&run(&sandbox, &["growth", "--record", "--json"]));
+    assert_eq!(recorded["recorded"], true, "{recorded}");
+    let mut kept: Vec<_> = std::fs::read_dir(&state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("snapshots"))
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["snapshots.jsonl", "snapshots.lock"]);
+    let samples = std::fs::read_to_string(state.join("snapshots.jsonl")).unwrap();
+    assert_eq!(samples.lines().count(), 1, "{samples}");
+
     // `devtrim suggest --json` surfaces the unexplained large directory as Info only.
     let suggest_out = run(&sandbox, &["suggest", "--root", "dev", "--json"]);
     let suggest_doc = json(&suggest_out);
