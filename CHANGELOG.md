@@ -4,6 +4,8 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-22
+
 ### Fixed
 
 - **A busy home folder no longer makes devtrim refuse to start:** loading the settings reads the permissions of every parent folder of `~/.config/devtrim` together with its access list, and refused when the folder changed between the two reads. Any program that adds or removes a file in that folder is such a change: with 0.24.0, 6 of 150 previews failed in a home folder another process was writing to. The check now starts over, at most 100 times, and still refuses a folder that never holds still or whose permissions let another account write to it (incident D-25, `safety/config-one-state`).
@@ -29,6 +31,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - **Dependencies:** Remotion 4.0.550, Prettier 3.10.3, `@types/react` 19.3.4 and everystate 0.4.12, plus `semver` 7.8.6 in the short film's source for `GHSA-rfgr-cjwv-66j6`. No version younger than seven days is taken.
 - **CI:** pull requests and `main` run the same `gates.yml`, and the portable checks moved to Linux, where they finish in about a minute.
 - **Tests:** the end-to-end suites no longer queue for one shared lock, which worked around the settings refusal fixed above, and finish three to seven times sooner. Three tests that a stronger property contains are gone. Two that could not fail now can: the protected folders are spelled out in their test, and the settings-owner property draws owners that must be accepted. A killed terminal session no longer hangs the harness.
+
+### Build and verification
+
+- Rust 1.100.1, MSRV 1.88.0, Python 3.15.3, Node v26.15.0. Every gate runs on GitHub's runners through `gates.yml`; the desktop window is built and tested only on the maintainer's Mac.
 
 ## [0.24.0] - 2026-12-19
 
