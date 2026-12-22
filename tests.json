@@ -21,7 +21,7 @@
     {
       "id": "desktop-crate",
       "what": "cd desktop && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt -- --check",
-      "commit": "2f01222",
+      "commit": "684388d",
       "result": "pass",
       "note": "14 tests; local only, no hosted job builds the window"
     },
@@ -75,15 +75,15 @@
     },
     {
       "id": "review-fixes",
-      "what": "a check for each of the six findings of the independent review, before and after its fix",
-      "commit": "85a2528, 38a54da and 2f01222",
+      "what": "a check for each finding of the two independent review rounds, six and three, before and after its fix",
+      "commit": "85a2528, f704859 and 684388d",
       "result": "pass",
       "note": "every new check failed on the code the review read"
     },
     {
       "id": "result-dialog-size",
       "what": "the desktop result dialog with a 2 MB result, the most it accepts",
-      "commit": "2f01222",
+      "commit": "684388d",
       "result": "pass",
       "note": "0.41 s for the first frame, under 1 ms for each scroll step"
     },
