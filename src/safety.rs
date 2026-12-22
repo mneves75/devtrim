@@ -581,82 +581,132 @@ pub(crate) fn config_owner_trusted(owner: u32, euid: u32) -> bool {
     owner == euid || owner == 0
 }
 
-/// Verifies one ancestor directory descriptor in a config path: ownership-enforcing
-/// volume, trusted owner (`euid` or root), no group/world write permission (sticky
-/// allowed only above the immediate parent), no macOS ACL `allow` grant, and
-/// unchanged `(mode, uid, ctime)` across the mode and ACL reads.
-fn verify_config_dir_fd(
-    fd: &std::fs::File,
-    is_immediate_parent: bool,
-    euid: u32,
-    label: &Path,
+/// How often a permission check starts over when its object changed under it.
+const PERMISSION_READS: usize = 100;
+
+/// Runs `check` on an open config file or folder until nothing changed meanwhile.
+///
+/// The mode and the ACL are read by separate calls, and an account the ACL lets
+/// change permissions could swap one grant for the other between them, so both
+/// must describe one state: any such change moves ctime. So does creating or
+/// removing an entry in a folder, which a home folder in use sees all the time,
+/// so a moved ctime starts the whole check over instead of refusing.
+fn check_settled(
+    fd: &impl rustix::fd::AsFd,
+    what: &str,
+    path: &Path,
+    check: impl Fn(&rustix::fs::Stat) -> Result<()>,
 ) -> Result<()> {
-    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
-    let stat = rustix::fs::fstat(fd)
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot inspect config ancestor: {}", label.display()))?;
-    if !config_owner_trusted(stat.st_uid, euid) {
-        bail!(
-            "refusing config ancestor owned by UID {} (expected {euid} or root): {}",
-            stat.st_uid,
-            label.display()
-        );
+    let read = || {
+        rustix::fs::fstat(fd)
+            .map_err(std::io::Error::from)
+            .with_context(|| format!("cannot inspect {what}: {}", path.display()))
+    };
+    let mut before = read()?;
+    for _ in 0..PERMISSION_READS {
+        check(&before)?;
+        let after = read()?;
+        if (
+            after.st_mode,
+            after.st_uid,
+            after.st_ctime,
+            after.st_ctime_nsec,
+        ) == (
+            before.st_mode,
+            before.st_uid,
+            before.st_ctime,
+            before.st_ctime_nsec,
+        ) {
+            return Ok(());
+        }
+        before = after;
     }
+    bail!(
+        "refusing {what} whose permissions kept changing while they were checked: {}",
+        path.display()
+    );
+}
+
+/// Refuses an open config file, or a folder on the way to one, that an account
+/// other than `euid` or root could change. The config steers cleanup
+/// (`codex_homes`, the windows, `protect`): `staff` is every local account's
+/// group, and an ACL can grant what the mode bits withhold. `sticky_allowed`
+/// admits a shared folder such as `/private/tmp`, never the immediate parent.
+fn verify_config_permissions(
+    fd: &impl rustix::fd::AsFd,
+    what: &str,
+    sticky_allowed: bool,
+    euid: u32,
+    path: &Path,
+) -> Result<()> {
+    // On a volume mounted to ignore ownership every account is each file's
+    // owner, so the owner and mode read below would prove nothing.
+    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
     let volume = rustix::fs::fstatfs(fd)
         .map_err(std::io::Error::from)
-        .with_context(|| {
-            format!(
-                "cannot read the volume of config ancestor: {}",
-                label.display()
-            )
-        })?;
+        .with_context(|| format!("cannot read the volume of {what}: {}", path.display()))?;
     if volume.f_flags & MNT_IGNORE_OWNERSHIP != 0 {
         bail!(
-            "refusing config ancestor on a volume that ignores ownership: {}",
-            label.display()
+            "refusing {what} on a volume that ignores ownership: {}",
+            path.display()
         );
     }
-    let mode = u32::from(stat.st_mode) & 0o7777;
-    let group_or_world_writable = (mode & 0o022) != 0;
-    let sticky = (mode & 0o1000) != 0;
-    if group_or_world_writable && (is_immediate_parent || !sticky) {
-        bail!(
-            "refusing config ancestor that its group or others can write (mode {mode:o}; check contents, then chmod go-w): {}",
-            label.display()
-        );
-    }
-    if apfs_size::fd_has_acl_allow(fd).with_context(|| {
-        format!(
-            "cannot inspect ACLs of config ancestor: {}",
-            label.display()
-        )
-    })? {
-        bail!(
-            "refusing config ancestor: an extended ACL grants access to another account: {}",
-            label.display()
-        );
-    }
-    let recheck = rustix::fs::fstat(fd)
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot inspect config ancestor: {}", label.display()))?;
-    if (
-        recheck.st_mode,
-        recheck.st_uid,
-        recheck.st_ctime,
-        recheck.st_ctime_nsec,
-    ) != (stat.st_mode, stat.st_uid, stat.st_ctime, stat.st_ctime_nsec)
-    {
-        bail!(
-            "refusing config ancestor whose permissions changed while they were checked: {}",
-            label.display()
-        );
-    }
-    Ok(())
+    check_settled(fd, what, path, |stat| {
+        if !config_owner_trusted(stat.st_uid, euid) {
+            bail!(
+                "refusing {what} owned by UID {} (expected {euid} or root): {}",
+                stat.st_uid,
+                path.display()
+            );
+        }
+        let mode = u32::from(stat.st_mode) & 0o7777;
+        let sticky = mode & 0o1000 != 0;
+        if mode & 0o022 != 0 && !(sticky_allowed && sticky) {
+            bail!(
+                "refusing {what} that its group or others can write (mode {mode:o}; check its contents, then chmod go-w): {}",
+                path.display()
+            );
+        }
+        if apfs_size::fd_has_acl_allow(fd)
+            .with_context(|| format!("cannot inspect ACLs of {what}: {}", path.display()))?
+        {
+            bail!(
+                "refusing {what}: an extended ACL grants access to another account (check its contents, list entries with ls -le, remove the granting one with chmod -a# <index>): {}",
+                path.display()
+            );
+        }
+        Ok(())
+    })
 }
 
 /// Maximum symlink hops followed while resolving `~/.config/devtrim.toml`
 /// (matches macOS `MAXSYMLINKS` / POSIX `_POSIX_SYMLINK_MAX`).
 const MAX_CONFIG_SYMLINK_HOPS: usize = 32;
+
+fn requires_directory_target(bytes: &[u8]) -> bool {
+    bytes.ends_with(b"/")
+        || bytes == b"."
+        || bytes.ends_with(b"/.")
+        || bytes == b".."
+        || bytes.ends_with(b"/..")
+}
+
+/// The segments a link's target adds to the walk.
+fn link_segments(target: &Path) -> Result<Vec<std::ffi::OsString>> {
+    let mut segments = Vec::new();
+    for component in target.components() {
+        match component {
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => segments.push("..".into()),
+            std::path::Component::Normal(part) => segments.push(part.to_os_string()),
+            std::path::Component::Prefix(_) => bail!(
+                "refusing non-normal config symlink target: {}",
+                target.display()
+            ),
+        }
+    }
+    Ok(segments)
+}
 
 /// Walks and verifies every ancestor directory and every intermediate symlink
 /// hop from `/` down to the final regular config file, returning `Ok(None)`
@@ -666,7 +716,7 @@ const MAX_CONFIG_SYMLINK_HOPS: usize = 32;
 /// - Every directory opened along the walk (including every intermediate
 ///   directory reached across any symlink target, such as `/var -> private/var`
 ///   or Nix home-manager `~/.config/devtrim.toml -> /nix/store/...`) is opened
-///   with `O_NOFOLLOW | O_DIRECTORY` and verified by [`verify_config_dir_fd`].
+///   with `O_NOFOLLOW | O_DIRECTORY` and verified by [`verify_config_permissions`].
 /// - Every symlink encountered is verified via `statat(SYMLINK_NOFOLLOW)` to be
 ///   owned by `euid` or root before `readlinkat` expands its target into the
 ///   remaining path queue, so no untrusted intermediate directory can ever be
@@ -676,14 +726,6 @@ const MAX_CONFIG_SYMLINK_HOPS: usize = 32;
 /// - Once the config leaf itself has been observed (e.g., as a symlink), any
 ///   subsequent `ENOENT` refuses fail-closed instead of silently falling back
 ///   to default config and dropping `protect`.
-fn requires_directory_target(bytes: &[u8]) -> bool {
-    bytes.ends_with(b"/")
-        || bytes == b"."
-        || bytes.ends_with(b"/.")
-        || bytes == b".."
-        || bytes.ends_with(b"/..")
-}
-
 fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd::OwnedFd>> {
     use rustix::fs::{AtFlags, Mode, OFlags, open, openat, readlinkat, statat};
     use std::collections::VecDeque;
@@ -722,7 +764,7 @@ fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd
                 .map_err(std::io::Error::from)
                 .context("cannot open root directory while verifying config")?,
         );
-        verify_config_dir_fd(&root_fd, false, euid, Path::new("/"))?;
+        verify_config_permissions(&root_fd, "config ancestor", true, euid, Path::new("/"))?;
         Ok(root_fd)
     };
 
@@ -739,7 +781,7 @@ fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd
         if is_leaf {
             match openat(&current, segment.as_os_str(), file_flags, Mode::empty()) {
                 Ok(fd) => {
-                    verify_config_dir_fd(&current, true, euid, &walked)?;
+                    verify_config_permissions(&current, "config ancestor", false, euid, &walked)?;
                     return Ok(Some(fd));
                 }
                 Err(rustix::io::Errno::NOENT) if !observed_config => return Ok(None),
@@ -750,7 +792,7 @@ fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd
                     );
                 }
                 Err(rustix::io::Errno::LOOP) => {
-                    verify_config_dir_fd(&current, true, euid, &walked)?;
+                    verify_config_permissions(&current, "config ancestor", false, euid, &walked)?;
                     observed_config = true;
                     hops += 1;
                     if hops > MAX_CONFIG_SYMLINK_HOPS {
@@ -785,25 +827,8 @@ fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd
                         );
                     }
                     let target_path = PathBuf::from(OsString::from_vec(target_bytes));
-                    let mut expanded = Vec::new();
                     let is_abs = target_path.is_absolute();
-                    for comp in target_path.components() {
-                        match comp {
-                            std::path::Component::RootDir | std::path::Component::CurDir => {}
-                            std::path::Component::ParentDir => {
-                                expanded.push(OsString::from(".."));
-                            }
-                            std::path::Component::Normal(part) => {
-                                expanded.push(part.to_os_string());
-                            }
-                            std::path::Component::Prefix(_) => {
-                                bail!(
-                                    "refusing non-normal config symlink target: {}",
-                                    target_path.display()
-                                );
-                            }
-                        }
-                    }
+                    let expanded = link_segments(&target_path)?;
                     if expanded.is_empty() {
                         bail!(
                             "refusing empty config symlink target at {}",
@@ -838,7 +863,13 @@ fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd
         match openat(&current, segment.as_os_str(), dir_flags, Mode::empty()) {
             Ok(fd) => {
                 let next_fd = std::fs::File::from(fd);
-                verify_config_dir_fd(&next_fd, is_immediate_parent, euid, &next_walked)?;
+                verify_config_permissions(
+                    &next_fd,
+                    "config ancestor",
+                    !is_immediate_parent,
+                    euid,
+                    &next_walked,
+                )?;
                 stack.push((current, walked));
                 current = next_fd;
                 walked = next_walked;
@@ -892,21 +923,8 @@ fn open_verified_config_file(path: &Path, euid: u32) -> Result<Option<rustix::fd
                         )
                     })?;
                 let target_path = PathBuf::from(OsString::from_vec(target_raw.into_bytes()));
-                let mut expanded = Vec::new();
                 let is_abs = target_path.is_absolute();
-                for comp in target_path.components() {
-                    match comp {
-                        std::path::Component::RootDir | std::path::Component::CurDir => {}
-                        std::path::Component::ParentDir => expanded.push(OsString::from("..")),
-                        std::path::Component::Normal(part) => expanded.push(part.to_os_string()),
-                        std::path::Component::Prefix(_) => {
-                            bail!(
-                                "refusing non-normal config symlink target: {}",
-                                target_path.display()
-                            );
-                        }
-                    }
-                }
+                let expanded = link_segments(&target_path)?;
                 for part in expanded.into_iter().rev() {
                     pending.push_front(part);
                 }
@@ -939,61 +957,7 @@ fn load_config(path: &Path) -> Result<FileCfg> {
     if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
         bail!("refusing non-regular config: {}", path.display());
     }
-    if !config_owner_trusted(stat.st_uid, euid) {
-        bail!(
-            "refusing config owned by UID {} (expected {euid} or root): {}",
-            stat.st_uid,
-            path.display()
-        );
-    }
-    // The config steers cleanup (`codex_homes`, the windows, `protect`), so only
-    // its owner may be able to change it, whoever that owner is: `staff` is every
-    // local account's group, and an ACL can grant what the mode bits withhold.
-    // On a volume mounted to ignore ownership every account is each file's
-    // owner, so the owner and mode read below would grant nothing.
-    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
-    let volume = rustix::fs::fstatfs(&descriptor)
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot read the volume of config: {}", path.display()))?;
-    if volume.f_flags & MNT_IGNORE_OWNERSHIP != 0 {
-        bail!(
-            "refusing config on a volume that ignores ownership: {}",
-            path.display()
-        );
-    }
-    let mode = u32::from(stat.st_mode) & 0o7777;
-    if mode & 0o022 != 0 {
-        bail!(
-            "refusing config that its group or others can write (mode {mode:o}; check its contents, then chmod go-w): {}",
-            path.display()
-        );
-    }
-    if apfs_size::fd_has_acl_allow(&descriptor)
-        .with_context(|| format!("cannot inspect ACLs of config: {}", path.display()))?
-    {
-        bail!(
-            "refusing config: an extended ACL grants access to another account (check its contents, list entries with ls -le, remove the granting one with chmod -a# <index>): {}",
-            path.display()
-        );
-    }
-    // The mode and the ACL were read by two calls. An account the ACL lets
-    // change permissions could swap one grant for the other between them, so
-    // both must describe one permission state: any such change moves ctime.
-    let recheck = rustix::fs::fstat(&descriptor)
-        .map_err(std::io::Error::from)
-        .with_context(|| format!("cannot inspect config: {}", path.display()))?;
-    if (
-        recheck.st_mode,
-        recheck.st_uid,
-        recheck.st_ctime,
-        recheck.st_ctime_nsec,
-    ) != (stat.st_mode, stat.st_uid, stat.st_ctime, stat.st_ctime_nsec)
-    {
-        bail!(
-            "refusing config whose permissions changed while they were checked: {}",
-            path.display()
-        );
-    }
+    verify_config_permissions(&descriptor, "config", false, euid, path)?;
     let mut file = std::fs::File::from(descriptor);
     let mut bytes = Vec::new();
     file.by_ref()
@@ -4265,6 +4229,50 @@ mod tests {
         path
     }
 
+    /// The roots are spelled out: read from `PROTECTED`, the expectation would
+    /// shrink with the table and a dropped root would go unnoticed.
+    #[test]
+    fn protected_system_roots_and_descendants() {
+        let home = Path::new("/Users/example");
+        assert!(is_protected(Path::new("/"), home));
+        for root in [
+            "/System",
+            "/bin",
+            "/sbin",
+            "/usr",
+            "/etc",
+            "/var",
+            "/private/etc",
+            "/private/var",
+            "/Applications",
+            "/Library",
+            "/boot",
+            "/dev",
+            "/Volumes",
+        ] {
+            let root = Path::new(root);
+            assert!(is_protected(root, home), "{}", root.display());
+            assert!(
+                is_protected(&root.join("child"), home),
+                "{}/child",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn protected_user_roots_and_descendants() {
+        let home = Path::new("/Users/example");
+        for (name, descendants) in [("Library", false), (".ssh", true), (".gnupg", true)] {
+            let root = home.join(name);
+            assert!(is_protected(&root, home), "{name}");
+            assert!(
+                !descendants || is_protected(&root.join("child"), home),
+                "{name}/child"
+            );
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig {
             cases: 64,
@@ -4272,32 +4280,6 @@ mod tests {
             rng_seed: RngSeed::Fixed(0xD37_71A),
             ..ProptestConfig::default()
         })]
-
-        #[test]
-        fn protected_system_roots_and_descendants(
-            index in 0usize..PROTECTED.len(),
-            leaf in "[a-z]{1,12}",
-        ) {
-            let home = Path::new("/Users/example");
-            let root = Path::new(PROTECTED[index]);
-            prop_assert!(is_protected(root, home));
-            if root != Path::new("/") {
-                prop_assert!(is_protected(&root.join(leaf), home));
-            }
-        }
-
-        #[test]
-        fn protected_user_roots_and_descendants(
-            index in 0usize..PROTECTED_USER.len(),
-            leaf in "[a-z]{1,12}",
-        ) {
-            let home = Path::new("/Users/example");
-            let root = home.join(PROTECTED_USER[index]);
-            prop_assert!(is_protected(&root, home));
-            if PROTECTED_USER[index] != "Library" {
-                prop_assert!(is_protected(&root.join(leaf), home));
-            }
-        }
 
         #[test]
         fn library_managed_namespaces_are_exact_exceptions(
@@ -5958,6 +5940,48 @@ mod tests {
             dangling_error.to_string().contains("disappeared"),
             "unexpected dangling error: {dangling_error:#}"
         );
+    }
+
+    #[test]
+    fn a_permission_check_starts_over_when_its_folder_changes_and_refuses_one_that_never_settles() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = crate::ops::TestFixture::new("devtrim-config-settled");
+        let folder = fixture.path();
+        std::fs::create_dir_all(folder).unwrap();
+        let open = std::fs::File::open(folder).unwrap();
+        let reads = std::cell::Cell::new(0usize);
+
+        // Another program writes a file beside the config during the first read.
+        check_settled(&open, "config ancestor", folder, |_| {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                std::fs::write(folder.join("history.lock"), "")?;
+            }
+            Ok(())
+        })
+        .expect("a folder in use is not a permission change");
+        assert_eq!(
+            reads.get(),
+            2,
+            "PV safety/config-one-state: a state that changed during the check was accepted"
+        );
+
+        // Permissions that move during every read never describe one state.
+        reads.set(0);
+        let error = check_settled(&open, "config ancestor", folder, |_| {
+            reads.set(reads.get() + 1);
+            let mode = if reads.get().is_multiple_of(2) {
+                0o700
+            } else {
+                0o750
+            };
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode))?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("kept changing"), "{error:#}");
+        assert_eq!(reads.get(), PERMISSION_READS);
     }
 
     #[test]

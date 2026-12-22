@@ -1,6 +1,10 @@
 # Project Memory
 
-## Current production state (0.23.0)
+## Current production state (0.24.0)
+
+[Version 0.24.0](https://github.com/mneves75/devtrim/releases/tag/v0.24.0) shipped `ce84a62` on 2026-12-22 ([hosted run](https://github.com/mneves75/devtrim/actions/runs/50985605726)). ZIP SHA-256 `2bbc629c7404d3b6e0eea24ea59d241de37cbb9c010aab0c7c5c5ec3eff5158e`. Homebrew was updated and `scripts/verify-live.sh 0.24.0` passed. The security waivers for SEC-16 (no HSTS on github.io) and SEC-21 (FileVault off on the build host) covered that version only.
+
+## Previous production state (0.23.0)
 
 The CLI indexes journal outcomes once. A filtered MCP query scans only the requested category. Desktop loads Explorer on demand. The site defers poster downloads until the corresponding videos approach the viewport. See [measurements and limits](docs/performance.md).
 

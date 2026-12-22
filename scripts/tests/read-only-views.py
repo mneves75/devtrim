@@ -129,11 +129,13 @@ class View:
         assert b"\x1b[?25h" in self.output, "cursor was not restored after a signal"
 
     def close(self):
+        # The terminal closes first: macOS keeps a killed process exiting until
+        # its unread output is taken, and nothing reads it any more.
+        os.close(self.master)
+        os.close(self.slave)
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()
-        os.close(self.master)
-        os.close(self.slave)
 
 
 def cpu_seconds(process):

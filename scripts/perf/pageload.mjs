@@ -4,7 +4,8 @@
 //
 // usage: node scripts/perf/pageload.mjs <chrome> <base-url> <runs> <budget-ms> [--slow-flows] <page>...
 // --slow-flows exercises the shipped site on 400 ms RTT, 500/250 kbit/s.
-// It fails on any observed layout shift, including shifts after input.
+// It loads each page as an English and as a Portuguese reader and fails on any
+// observed layout shift, including shifts after input.
 //
 // Every sample opens a fresh tab with the HTTP cache disabled, so it is a cold
 // load of the page and every subresource it requests; one unmeasured load per
@@ -39,6 +40,7 @@ const VIEWPORTS = [
   { name: "desktop", width: 1280, height: 800, mobile: false, deviceScaleFactor: 1 },
   { name: "mobile", width: 390, height: 844, mobile: true, deviceScaleFactor: 3 },
 ];
+const LOCALES = slowFlows ? ["en-US", "pt-BR"] : ["en-US"];
 const STEP_DEADLINE_MS = 15_000;
 const PAINT_DEADLINE_MS = 5_000;
 const PAINT_QUIET_MS = 250;
@@ -133,9 +135,11 @@ function connect(url) {
 
 // Runs before any page script; CDP-injected scripts are not subject to the
 // page's CSP, so they can observe the violations it reports.
-const OBSERVE = `
-  Object.defineProperty(navigator, "languages", { get: () => ["en-US", "en"] });
-  Object.defineProperty(navigator, "language", { get: () => "en-US" });
+const observe = (locale) => `
+  // Every sample is a first visit, with no language or theme saved by the last one.
+  try { localStorage.clear(); } catch {}
+  Object.defineProperty(navigator, "languages", { get: () => ["${locale}", "en"] });
+  Object.defineProperty(navigator, "language", { get: () => "${locale}" });
   window.__shifts = [];
   if (${slowFlows} && !PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
     window.__shifts.push({error: "LayoutShift API unavailable"});
@@ -209,6 +213,17 @@ async function exerciseSite() {
   const settle = () => new Promise(resolve => setTimeout(resolve, 300));
   const filter = document.querySelector("#filter");
   const list = document.querySelector("#folders");
+  const language = document.querySelector("#lang-toggle");
+  const portuguese = language?.textContent === "PT";
+  const translated = () => {
+    if (document.documentElement.lang !== "en") throw new Error("Only translated parts may say they are Portuguese");
+    const guarantees = document.querySelector(".pillars");
+    if (guarantees && guarantees.querySelectorAll("code").length !== 4) throw new Error("Translating dropped code markup");
+  };
+  translated();
+  let find;
+  const rows = new Set([...document.querySelectorAll(".bar-links a")].filter(a => a.offsetHeight).map(a => a.offsetTop));
+  if (rows.size > 1) throw new Error("The header links take more than one row");
   if (list) {
     // Use a synthetic devtrim dashboard with at least 201 direct children.
     const more = document.querySelector("#more");
@@ -237,14 +252,17 @@ async function exerciseSite() {
     }
     document.querySelector("#theme-toggle").click();
     await settle();
-    for (const query of ["docker", "no-such-section-xyz", ""]) {
-      filter.value = query;
-      filter.dispatchEvent(new Event("input"));
-      await settle();
-      const visible = sections.filter(s => !s.hidden).length;
-      const matches = sections.filter(s => s.textContent.toLowerCase().includes(query));
-      if (visible !== matches.length || matches.some(s => s.hidden)) throw new Error("Filtering failed: " + query);
-    }
+    find = async queries => {
+      for (const query of queries) {
+        filter.value = query;
+        filter.dispatchEvent(new Event("input"));
+        await settle();
+        const visible = sections.filter(s => !s.hidden).length;
+        const matches = sections.filter(s => s.textContent.toLowerCase().includes(query));
+        if (visible !== matches.length || matches.some(s => s.hidden)) throw new Error("Filtering failed: " + query);
+      }
+    };
+    await find(["docker", "no-such-section-xyz", ""]);
     const summary = document.querySelector("#toc-contents summary");
     if (summary.offsetHeight) {
       summary.click();
@@ -291,19 +309,37 @@ async function exerciseSite() {
       });
       copy.click();
       await settle();
-      const expected = blocked ? (filter ? "Blocked" : "Select it") : "Copied";
+      const expected = blocked
+        ? (filter ? ["Blocked", "Bloqueado"] : ["Select it", "Selecione"])[+portuguese]
+        : ["Copied", "Copiado"][+portuguese];
       if (!text || copy.textContent !== expected || bounds() !== resting) {
         throw new Error("Copy feedback moved or failed: " + expected);
       }
       await new Promise(resolve => setTimeout(resolve, 1700));
-      if (copy.textContent !== "Copy" || bounds() !== resting) throw new Error("Copy did not reset");
+      if (copy.textContent !== ["Copy", "Copiar"][+portuguese] || bounds() !== resting) {
+        throw new Error("Copy did not reset");
+      }
     }
   }
   await settle();
-  return { shifts: window.__shifts, csp: window.__csp };
+  const observed = { shifts: [...window.__shifts], csp: window.__csp };
+  if (language) {
+    // A reader who changes the language asks for different text, so the lines may
+    // move. Only the result counts here: every word on the page must be searchable.
+    const before = language.textContent;
+    language.click();
+    await settle();
+    if (language.textContent === before) throw new Error("The language did not change");
+    translated();
+    if (find) {
+      const heading = document.querySelector("#h-quickstart").textContent.toLowerCase();
+      await find([heading, ""]);
+    }
+  }
+  return observed;
 }
 
-async function sample(cdp, url, viewport) {
+async function sample(cdp, url, viewport, locale, exercise) {
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   try {
@@ -317,7 +353,7 @@ async function sample(cdp, url, viewport) {
     await cdp.send("Emulation.setDeviceMetricsOverride", viewport, sessionId);
     await cdp.send("Page.enable", {}, sessionId);
     await cdp.send("Page.bringToFront", {}, sessionId);
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: OBSERVE }, sessionId);
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: observe(locale) }, sessionId);
     const loaded = cdp.once("Page.loadEventFired", sessionId);
     await cdp.send("Page.navigate", { url }, sessionId);
     await loaded;
@@ -327,13 +363,13 @@ async function sample(cdp, url, viewport) {
       sessionId,
     );
     const sample = JSON.parse(result.value);
-    if (slowFlows) {
+    if (exercise) {
       const flow = await cdp.send("Runtime.evaluate", {
         expression: `(${exerciseSite})()`, returnByValue: true, awaitPromise: true,
       }, sessionId);
       if (flow.exceptionDetails) {
         const { exception, text } = flow.exceptionDetails;
-        throw new Error(`${url} (${viewport.name}): ${exception?.description ?? text}`);
+        throw new Error(`${url} (${viewport.name}, ${locale}): ${exception?.description ?? text}`);
       }
       Object.assign(sample, flow.result.value);
     }
@@ -373,40 +409,41 @@ let exitCode = 0;
 try {
   const cdp = await connect(await deadline(endpoint(), "Chrome start"));
   const report = [];
-  for (const page of pages) {
-    for (const viewport of VIEWPORTS) {
-      const url = new URL(page, base).href;
-      await sample(cdp, url, viewport); // warm the browser process, not the cache
-      const samples = [];
-      for (let run = 0; run < runs; run++) {
-        const measured = await sample(cdp, url, viewport);
-        const reasons = broken(measured);
-        if (reasons.length) {
-          throw new Error(`${url} (${viewport.name}) did not load correctly: ${reasons.join("; ")}`);
-        }
-        samples.push(measured);
+  const cases = pages.flatMap((page) => VIEWPORTS.flatMap((viewport) =>
+    LOCALES.map((locale) => ({ page, viewport, locale }))));
+  for (const { page, viewport, locale } of cases) {
+    const url = new URL(page, base).href;
+    await sample(cdp, url, viewport, locale, false); // warm the browser process, not the cache
+    const samples = [];
+    for (let run = 0; run < runs; run++) {
+      const measured = await sample(cdp, url, viewport, locale, slowFlows);
+      const reasons = broken(measured);
+      if (reasons.length) {
+        throw new Error(`${url} (${viewport.name}, ${locale}) did not load correctly: ${reasons.join("; ")}`);
       }
-      const load = summary(samples.map((s) => s.load));
-      const lcp = summary(samples.map((s) => s.lcp));
-      const over = [load.median, load.p95, lcp.median, lcp.p95].some((value) => value >= budget);
-      if (over) exitCode = Math.max(exitCode, 1);
-      report.push({
-        page,
-        viewport: viewport.name,
-        runs,
-        budget_ms: budget,
-        within_budget: !over,
-        load_ms: load,
-        lcp_ms: lcp,
-        bytes: samples[0].bytes,
-        samples: samples.map((s) => ({
-          load: round(s.load),
-          lcp: round(s.lcp),
-          lcp_element_id: s.lcp_element_id,
-          shifts: s.shifts,
-        })),
-      });
+      samples.push(measured);
     }
+    const load = summary(samples.map((s) => s.load));
+    const lcp = summary(samples.map((s) => s.lcp));
+    const over = [load.median, load.p95, lcp.median, lcp.p95].some((value) => value >= budget);
+    if (over) exitCode = Math.max(exitCode, 1);
+    report.push({
+      page,
+      viewport: viewport.name,
+      locale,
+      runs,
+      budget_ms: budget,
+      within_budget: !over,
+      load_ms: load,
+      lcp_ms: lcp,
+      bytes: samples[0].bytes,
+      samples: samples.map((s) => ({
+        load: round(s.load),
+        lcp: round(s.lcp),
+        lcp_element_id: s.lcp_element_id,
+        shifts: s.shifts,
+      })),
+    });
   }
   cdp.close();
   console.log(JSON.stringify(report, null, 2));

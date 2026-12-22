@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.24.0.
+This source tree and its packaged documentation describe devtrim v0.25.0.
 
 ## Install
 
@@ -862,7 +862,7 @@ devtrim refuses to invent an estimate when traversal or metadata is incomplete.
 See [performance measurements](docs/performance.md) for workload sizes,
 before and after timings, browser checks and limits on the results.
 
-Use the pinned Rust 1.100.0 toolchain for builds; a standalone Cargo installed
+Use the pinned Rust 1.100.1 toolchain for builds; a standalone Cargo installed
 before rustup on PATH can otherwise bypass `rust-toolchain.toml`. MSRV remains
 1.88.0. Install the toolchains and gate tools once, then use the local helper:
 
@@ -943,23 +943,18 @@ checks that the harness accepts equivalent work and rejects invalid evidence.
 The individual delivery gates remain available below:
 
 ```bash
-rustup run 1.100.0 cargo fmt --all -- --check
+rustup run 1.100.1 cargo fmt --all -- --check
 ast-grep test --skip-snapshot-tests
 ast-grep scan --config sgconfig.yml
-rustup run 1.100.0 cargo clippy --locked --all-targets --all-features -- -D warnings
-rustup run 1.100.0 cargo test --locked --all-targets --all-features
+rustup run 1.100.1 cargo clippy --locked --all-targets --all-features -- -D warnings
+rustup run 1.100.1 cargo test --locked --all-targets --all-features
 rustup run 1.88.0 cargo test --locked --all-targets --all-features
 cargo audit
 cargo audit --file fuzz/Cargo.lock
-rustup run 1.100.0 cargo build --release --locked --target aarch64-apple-darwin
+rustup run 1.100.1 cargo build --release --locked --target aarch64-apple-darwin
 (cd video && npm ci --strict-allow-scripts && python3 -B ../scripts/video-audit.py && npm run lint && npm run format:check && npm run build)
 bash scripts/tests/release-policy.sh
-(for script in scripts/verify.sh scripts/release.sh scripts/update-homebrew.sh scripts/tests/release-policy.sh scripts/tests/update-homebrew-formula.sh scripts/perf/ab.sh scripts/perf/corpus.sh; do
-  bash -n "$script" || exit "$?"
-done)
-(for script in .githooks/pre-commit scripts/tests/shellcheck-tracked.sh scripts/tests/gitleaks-positive-control.sh; do
-  sh -n "$script" || exit "$?"
-done)
+scripts/tests/shell-syntax.sh
 scripts/tests/shellcheck-tracked.sh
 actionlint
 printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md

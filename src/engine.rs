@@ -436,15 +436,6 @@ pub fn verify_trusted_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn load_disk(roots: &[String]) -> Result<VolumeSpace> {
-    let ctx = read_only_ctx(roots)?;
-    let space = volume::free_space(&ctx.home)?;
-    Ok(VolumeSpace {
-        available_bytes: space.available,
-        total_bytes: space.total,
-    })
-}
-
 pub fn load_overview(roots: &[String], shred: bool) -> Result<OverviewSnapshot> {
     let ctx = read_only_ctx(roots)?;
     let disk = volume::free_space(&ctx.home).ok().map(|s| VolumeSpace {

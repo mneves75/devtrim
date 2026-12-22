@@ -2,6 +2,39 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+## [0.25.0] - 2026-12-22
+
+### Fixed
+
+- **A busy home folder no longer makes devtrim refuse to start:** loading the settings reads the permissions of every parent folder of `~/.config/devtrim` together with its access list, and refused when the folder changed between the two reads. Any program that adds or removes a file in that folder is such a change: with 0.24.0, 6 of 150 previews failed in a home folder another process was writing to. The check now starts over, at most 100 times, and still refuses a folder that never holds still or whose permissions let another account write to it (incident D-25, `safety/config-one-state`).
+- **The manual's search follows the language on screen:** after switching between English and Portuguese it still searched the first language's text.
+- **The desktop app says why an apply was refused:** the result dialog showed the first 480 characters of the CLI's JSON, which is the plan, and cut off the reason that follows it. It now lists the reasons and every item that did not finish, in a list that scrolls.
+- **The desktop app no longer reads missing data as good news:** without an earlier growth sample it showed a green "Runway stable", even on a full disk, and drew a midpoint nobody measured. It now says the runway is not measured, and on the growth page whether there is no earlier sample or only one too recent to give a rate. A failed snapshot, suggestion or history probe is shown instead of "none reported".
+- **The desktop window keeps up with the disk:** the reply to an older scan no longer ends a newer one, a scan that failed leaves no earlier list to review and no earlier size in the menu bar, a list changes nothing selected in the previous one, an explanation appears only beside the finding it was asked for, every way of closing an apply result has already rescanned, and a status message can be dismissed and goes away once it is over. Long folders say how many entries are left out, and History shows every record it counts.
+- **Pages and the dashboard are marked in the language they are written in:** for Portuguese readers the whole page claimed to be Portuguese while most of it is English, so a screen reader read it with the wrong voice. Only the translated parts say so now. The landing page also keeps its `code` markup, which the language script removed for everyone, and the dashboard's language button is labelled in the language on screen.
+- **The TUI footer fits 64 columns in Portuguese** (incident D-26), and **a failed `growth --record` no longer leaves a file behind each time** (incident D-27); a leftover that other users can open, or that you cannot read, is refused rather than published.
+- **Nothing on the site moves on a slow connection:** the copy buttons no longer grow in Portuguese, and the header keeps its height and one row down to 320 px, where its links used to wrap onto a second one below 626 px. The dashboard appears once, complete and in the reader's language, where the header, banner and headings used to move as their buttons arrived.
+
+### Performance
+
+- **Site videos are 54% smaller:** 7,599,807 to 3,482,032 bytes, at a mean VMAF of 94.7 or more against the previous files.
+
+### Removed
+
+- Nine unreferenced images (10.5 MB): mock-ups from 0.1.0 and screenshots from 0.12.3. They stay in the Git history.
+
+### Changed
+
+- **Dependencies:** Remotion 4.0.550, Prettier 3.10.3, `@types/react` 19.3.4 and everystate 0.4.12, plus `semver` 7.8.6 in the short film's source for `GHSA-rfgr-cjwv-66j6`. No version younger than seven days is taken.
+- **CI:** pull requests and `main` run the same `gates.yml`, and the portable checks moved to Linux, where they finish in about a minute.
+- **Tests:** the end-to-end suites no longer queue for one shared lock, which worked around the settings refusal fixed above, and finish three to seven times sooner. Three tests that a stronger property contains are gone. Two that could not fail now can: the protected folders are spelled out in their test, and the settings-owner property draws owners that must be accepted. A killed terminal session no longer hangs the harness.
+
+### Build and verification
+
+- Rust 1.100.1, MSRV 1.88.0, Python 3.15.3, Node v26.15.0. Every gate runs on GitHub's runners through `gates.yml`; the desktop window is built and tested only on the maintainer's Mac.
+
 ## [0.24.0] - 2026-12-19
 
 ### Security

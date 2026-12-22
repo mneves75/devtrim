@@ -44,12 +44,7 @@ run build cargo build --locked
 run tui python3 scripts/tests/tui.py "${CARGO_TARGET_DIR:-target}/debug/devtrim"
 run read-only-views python3 scripts/tests/read-only-views.py "${CARGO_TARGET_DIR:-target}/debug/devtrim"
 if [[ "$mode" == offline ]]; then
-  for script in scripts/verify.sh scripts/release.sh scripts/verify-live.sh scripts/update-homebrew.sh scripts/tests/release-policy.sh scripts/tests/update-homebrew-formula.sh scripts/perf/ab.sh scripts/perf/corpus.sh; do
-    run "bash-syntax:$script" bash -n "$script"
-  done
-  for script in .githooks/pre-commit scripts/tests/shellcheck-tracked.sh scripts/tests/gitleaks-positive-control.sh; do
-    run "sh-syntax:$script" sh -n "$script"
-  done
+  run shell-syntax scripts/tests/shell-syntax.sh
   run shellcheck scripts/tests/shellcheck-tracked.sh
   run workflow actionlint
   run release-policy bash scripts/tests/release-policy.sh

@@ -3418,9 +3418,9 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
             if app.choice_count() > 0 {
                 // `A` toggles, so its verb names what the next press does.
                 let toggle = if app.excluded.is_empty() {
-                    locale.text("none", "nenhum")
+                    locale.text("none", "nada")
                 } else {
-                    locale.text("all", "todos")
+                    locale.text("all", "tudo")
                 };
                 keys.extend([
                     ("Space", locale.text("pick", "marcar")),
@@ -3467,7 +3467,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     }
     keys.extend([
         ("q", locale.text("quit", "sair")),
-        ("?", locale.text("keys", "teclas")),
+        ("?", locale.text("keys", "mais")),
     ]);
     keys
 }
@@ -5372,7 +5372,7 @@ mod tests {
         );
         let mut permanent = cleanup(vec![trash("first", 1, 2), trash("second", 1, 2)]);
         permanent.handle_key(key(KeyCode::Char('s')));
-        for (name, app) in [
+        for (name, mut app) in [
             ("menu", App::default()),
             ("results", with_choices),
             ("permanent results", permanent),
@@ -5382,18 +5382,21 @@ mod tests {
             ("outcome", outcome),
             ("error", error),
         ] {
-            let row = footer(&app);
-            for key in ["q quit", "? keys"] {
-                assert!(row.contains(key), "{name}: {key:?} missing from {row:?}");
-            }
-            if matches!(
-                app.screen,
-                Screen::Results | Screen::Detail | Screen::Outcome | Screen::Error
-            ) {
-                assert!(
-                    row.contains("b back"),
-                    "{name}: b back missing from {row:?}"
-                );
+            for (locale, leave, back) in [
+                (Locale::EnUs, ["q quit", "? keys"], "b back"),
+                (Locale::PtBr, ["q sair", "? mais"], "b voltar"),
+            ] {
+                app.locale = locale;
+                let row = footer(&app);
+                for key in leave {
+                    assert!(row.contains(key), "{name}: {key:?} missing from {row:?}");
+                }
+                if matches!(
+                    app.screen,
+                    Screen::Results | Screen::Detail | Screen::Outcome | Screen::Error
+                ) {
+                    assert!(row.contains(back), "{name}: {back} missing from {row:?}");
+                }
             }
         }
     }

@@ -593,25 +593,26 @@ Non-negotiable boundaries:
 13. **Write-ahead journal** — attempt/result records surround every deletion and
    typed command; symlink-safe parent handles, serialized appends, and
    bounded read-only history preserve a coherent local audit trail.
-14. **Regression gates** — CI runs six jobs. The Ubuntu `portable checks`
-   job runs format, root and fuzz-lock dependency audits, positive-control
+14. **Regression gates** — CI and the release call one shared workflow,
+   `gates.yml`, on the commit being merged or shipped. The Ubuntu `portable checks`
+   job runs the release and workflow policy tests, ShellCheck, actionlint,
+   format, root and fuzz-lock dependency audits, positive-control
    structural lints for the deletion sink, shell invocation, naming, and
-   unbounded subprocesses, the site and video-audit controls, and the video
-   audit, lint, format check and build. The macOS `verify` job runs the release-policy
-   tests, ShellCheck, full-history Gitleaks and TruffleHog secret scans,
-   strict Clippy (which forbids `unsafe`, `unwrap`/`expect`, and unreasoned
+   unbounded subprocesses, the site and video-audit controls, the video
+   audit, lint, format check and build, and full-history Gitleaks and
+   TruffleHog secret scans. The macOS job runs strict Clippy (which forbids
+   `unsafe`, `unwrap`/`expect`, and unreasoned
    lint suppression in the crate), tests, a real PTY menu/help/cancel/quit
    flow with isolated HOME/PATH, explicit dimensions, visible-content checks,
    and terminal restoration checks, the MSRV tests, and an explicit arm64
    release build. Four macOS jobs beside it run the planted violations, one
-   `--shard K/4` quarter of the table each; the release policy requires the
-   four to cover the table once in identical jobs. MSRV and the planted
+   `--shard K/4` quarter of the table each; the workflow policy requires the
+   shards to cover the table once. MSRV and the planted
    violations are skipped only for a pull request that changes nothing but
-   documentation, site, media or lint rules. A non-rendering executable is a
-   negative control.
-   Read-only hosted release jobs additionally run all five bounded fuzz targets, video,
-   workflow-policy, and repeat the secret scans before publication authority is
-   available.
+   documentation, site, media or lint rules, never for a push to `main` or a
+   release. A non-rendering executable is a negative control.
+   The release additionally runs all five bounded fuzz targets, and no job with
+   publication authority starts before every gate has passed.
 
 ## Supply chain
 
@@ -629,7 +630,7 @@ Non-negotiable boundaries:
   feature adds the safe `kill_process_group`, which `process::BoundedCommand`
   needs to kill a timed-out command's group. It adds no crate to the lockfile;
   std has no group kill and the crate forbids unsafe code.
-- Rust 1.100.0, the current stable release, is pinned in `rust-toolchain.toml` and hosted workflows; `rust-version` records the separate MSRV. An exact pin keeps local and hosted builds on one compiler; it moved past 1.98.0 for the vtable-generation miscompilation documented in the [Rust 1.98.1 advisory](https://blog.rust-lang.org/2026/09/03/Rust-1.98.1/). Fuzzing alone uses the floating nightly (cargo-fuzz needs nightly's sanitizers), so a nightly regression can fail a release's fuzz job but never reaches the shipped binary, which the pinned stable compiler builds.
+- Rust 1.100.1, the current stable release, is pinned in `rust-toolchain.toml` and hosted workflows; `rust-version` records the separate MSRV. An exact pin keeps local and hosted builds on one compiler; it moved past 1.98.0 for the vtable-generation miscompilation documented in the [Rust 1.98.1 advisory](https://blog.rust-lang.org/2026/09/03/Rust-1.98.1/). Fuzzing alone uses the floating nightly (cargo-fuzz needs nightly's sanitizers), so a nightly regression can fail a release's fuzz job but never reaches the shipped binary, which the pinned stable compiler builds.
 - GitHub Actions are pinned to immutable commit SHAs.
 - Dependabot checks the root and fuzz Cargo graphs, the demo video's npm graph,
   and Actions weekly, with a seven-day cooldown before a new release is proposed.

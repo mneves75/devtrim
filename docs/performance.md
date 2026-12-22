@@ -1,5 +1,46 @@
 # devtrim performance measurements
 
+## 0.25.0 measurements (2026-12-22)
+
+Other work kept the measuring machine's load average above 300, so nothing here
+is a local wall-clock time. Processes, CPU time of the process tree
+(`scripts/perf/counters.py`), bytes and layout shifts depend little on load; CI
+times come from GitHub's own runners.
+
+| Workload | 0.24.0 | 0.25.0 | Reason |
+|---|---:|---:|---|
+| Both site videos | 7,599,807 B | 3,482,032 B | re-encoded; mean VMAF 94.7 or more against the previous files |
+| `index.html`, gzip-6 | 11,974 B | 11,996 B | language marks |
+| `MANUAL.html`, gzip-6 | 32,531 B | 32,665 B | a `DEVTRIM_LANG` paragraph |
+| Previews that failed in a busy home folder | 6 of 150 | 0 of 300 | incident D-25 |
+| Checks before a release may build | about 69 min | about 9 min | the shared, sharded `gates.yml` |
+
+A scan costs what it did: `scan --json` starts 89 processes in both versions, and
+CPU time and instructions differ by 3% or less for `scan`, `purge` and
+`clean node-modules`. One `git ls-files -z --with-tree=HEAD` per repository instead
+of `ls-files` and `ls-tree` started 69 and used 15% less CPU, but in a sparse
+repository it stores tree objects, and a preview must store nothing
+(`eval_a_preview_stores_nothing_in_a_sparse_repository`). It was taken out.
+
+Building three planted mutants at once instead of two took the four CI shards from
+398, 454, 487 and 353 s to 341, 342, 413 and 362 s.
+
+`pageload.mjs --slow-flows` (cache off, 400 ms round trip, 500 kbit/s) reports no
+layout shift on load or after interaction for `index.html`, `MANUAL.html` and a
+240-child dashboard with its warning banner, at desktop and phone width, in
+English and Portuguese. What moved before, and why:
+
+| What moved | Cause | Fix |
+|---|---|---|
+| Copy buttons, in Portuguese | the translated label is wider | the width fits both languages |
+| Site header, below 626 px | its links wrapped onto a second row | one row down to 320 px |
+| Dashboard header, banner and "Disk explorer" heading | Chrome painted them before the buttons beside them had arrived | `rel="expect"` holds the first paint until the page is parsed |
+| Dashboard legend, in Portuguese | it was painted in English and then translated | the same |
+
+The dashboard is one file opened from disk, so holding its first paint costs
+nothing a reader can see. The two site pages are not held: they arrive over a
+network, and showing text early matters more there.
+
 ## 0.24.0 measurements (2026-12-19)
 
 Local Apple silicon measurements comparing `0.24.0` working tree (`devtrim-after`)

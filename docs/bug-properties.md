@@ -41,7 +41,7 @@ exists at HEAD.
 | 15f11a2 | fix(release): patch video dependencies for v0.20.1 (#136) | docs/ci-only | scripts/video-audit.py, every_lockfile_pins_the_version_cargo_toml_declares | video tooling and release metadata |
 | 99eb991 | fix(worktrees): refuse a final `..` gitdir and align the security docs | property | worktree_gitdir_rejects_non_normal_endings (also worktrees/gitdir-trailing-slash, worktrees/commondir-symlink) | the trailing-segment predicate is pure; symlinked `commondir` is filesystem identity (incident D-16) |
 | ce9f107 | fix(security): devtrim v0.19.1 hardening and full-audit fixes (#133) | property | source_packages_matches_apfs_full_casefold, non_normal_raw_paths_are_always_refused (also xcode/apfs-source-packages-fold, xcode/non-normal-target, artifacts/non-normal-target, git/config-no-fallback, git/local-env-vars, process/second-signal-kill) | `is_source_packages` and `reject_non_normal_raw_path` are pure; Git env/signals/canonical containment are process and filesystem state (incidents D-15, D-17, D-18) |
-| 7186f00 | fix(release): give the planted table a budget that fits the release runner (#131) | docs/ci-only | the_planted_table_fits_its_budget_and_the_budget_fits_the_release_job | release workflow budget and budget test only (incident D-14) |
+| 7186f00 | fix(release): give the planted table a budget that fits the release runner (#131) | docs/ci-only | workflow-policy/needs a limit of | release workflow budget and budget test only (incident D-14) |
 | 06ddf0f | fix(safety): read Trash ancestor ACLs before modes and refuse a shared parent (#126) | not-pure | trash/parent-identity, trash/parent-sticky, refuse_shared_trash_ancestors | ACL and ownership of real folders above the Trash target |
 | f744916 | fix(release): gate budget and Trash move ancestor check (#117) | not-pure | trash/ancestor-mode, trash/ancestor-acl, trash_refuses_a_folder_above_another_account_could_change | folder modes and ACLs read through descriptors; the gate budget is CI |
 | 8452aca | fix: devtrim 0.17.1, the 0.17.0 gate's findings (#108) | not-pure | trash/apply-entry, trash/entry-time-record, trash/held-single-link, process/output-limit, git/probe-ownership | Trash entry times, link counts, pipe limits and probe-folder ownership are filesystem and process state |
@@ -191,6 +191,16 @@ f1ae56b, 43c0438; 12 of 12 red), `red2.txt` (batch 2: acc53f9, d8d54ba,
 7 green) and `red3.txt` (batch 3: b0aa29a; only the edge-space property red).
 In batch 2 the edge-space property also fails, because acc53f9^ predates that
 rule; batch 3 is the isolating run.
+
+## Fixes since `1e2299e`
+
+| Change | Class | Catcher | Reason |
+|---|---|---|---|
+| tracked files hidden by a missing or partial Git index (0.24.0) | not-pure | project/empty-index, project/partial-index, project/unreadable-last-commit | what a real `git` lists (incident D-24) |
+| settings refused in a busy home folder (0.25.0) | not-pure | safety/config-one-state | two reads of a folder another process changes (incident D-25) |
+| Portuguese footer wider than the screen (0.25.0) | covered | every_footer_keeps_how_to_leave_at_the_minimum_size | a fixed set of footers in two languages (incident D-26) |
+| one temporary file per failed `growth --record` (0.25.0) | not-pure | growth_snapshots_suggest_and_skill_honor_read_only_contracts | a write that fails in a real folder (incident D-27) |
+| layout shifts and language marks on the pages (0.25.0) | docs/ci-only | `scripts/perf/pageload.mjs --slow-flows` | the site and the dashboard's page, no devtrim logic |
 
 ## Additional generated checks
 

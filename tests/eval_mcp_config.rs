@@ -23,7 +23,6 @@ fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
 
 fn mcp_call_on(server: &[&str], sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
     use std::io::Write as _;
-    let _parent = sandbox.stable_parent();
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(server)
         .env_clear()

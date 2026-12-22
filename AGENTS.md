@@ -1,7 +1,7 @@
 # devtrim — Agent Guide
 
 macOS Rust CLI for inspecting disk use and cleaning closed categories of developer output via exact previews and Trash (`NSFileManager`) by default.
-Rust Edition 2024, MSRV `1.88.0`, release toolchain `1.100.0`; user-facing strings are English.
+Rust Edition 2024, MSRV `1.88.0`, release toolchain `1.100.1`; user-facing strings are English.
 
 ## Architecture Map (1-line)
 
@@ -15,13 +15,13 @@ Rust Edition 2024, MSRV `1.88.0`, release toolchain `1.100.0`; user-facing strin
 sh scripts/install-hooks.sh                          # install Git hooks once per clone from main (never point core.hooksPath at .githooks)
 bash scripts/verify.sh focused                       # Rust fmt, clippy, ast-grep, tests, TUI, read-only views, HTML/CSP, agent-docs
 bash scripts/verify.sh offline                       # full offline suite: shell syntax, ShellCheck, actionlint, release-policy, planted violations, MSRV 1.88, cargo audit, gitleaks
-rustup run 1.100.0 cargo test --locked --all-targets --all-features
-rustup run 1.100.0 cargo test --locked --test evals --test eval_system --test eval_reports --test eval_safety --test eval_review
+rustup run 1.100.1 cargo test --locked --all-targets --all-features
+rustup run 1.100.1 cargo test --locked --test evals --test eval_system --test eval_reports --test eval_safety --test eval_review
 rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV check
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.11 WASM, 12 bounded models
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.12 WASM, 12 bounded models
 node scripts/perf/pageload.mjs <chrome> <site-url> 1 5000 --slow-flows index.html MANUAL.html
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew
@@ -34,7 +34,7 @@ scripts/release.sh <version>-beta<N>                 # staging immutable tag; sc
 - **Fail closed & isolation:** Unknown activity/ownership/liveness/path/measurement withholds scope, discloses failure, and returns nonzero. Protect `/Volumes`, home and above, and `Library` outside closed managed cache carve-outs. Treat scanned Git repos as hostile (scrubbed env, no hooks/helpers/pagers/config reads). Only `apfs` read-only FFI may use `unsafe`.
 - **Surfaces & boundaries:** `mcp` is read-only unless `--allow-apply` (Trash-only, danger `<= 8`, fresh digest-bound plan). `desktop/` escapes all output via `engine::display_text`/`display_block` (`tests/desktop_text.rs`). Shipped HTML (`index.html`, `MANUAL.html`) uses hashed CSP (`--write` via `csp.py`) with no inline style/event attrs.
 - **Output:** Keep CLI JSON on one newline-terminated line. MCP defaults to both text and structured results. `--structured-only` removes only successful calls’ duplicate text. A category filter on `list_findings` scopes both work and errors.
-- **Toolchains, locks & test isolation:** Never test cleanup against real `$HOME`—give worktrees isolated `CARGO_TARGET_DIR`, `HOME`, `CARGO_HOME`, `NPM_CONFIG_CACHE`, `UV_CACHE_DIR`/`UV_TOOL_DIR`. With isolated `CARGO_HOME`, set `RUSTC`/`RUSTDOC` from `rustup which` and prepend toolchain `bin` to `PATH`. Version bumps must update root `Cargo.lock`, `fuzz/Cargo.lock`, and `desktop/Cargo.lock` (`RUSTFLAGS='--cfg fuzzing' rustup run 1.100.0 cargo check --locked --manifest-path fuzz/Cargo.toml --bins`).
+- **Toolchains, locks & test isolation:** Never test cleanup against real `$HOME`—give worktrees isolated `CARGO_TARGET_DIR`, `HOME`, `CARGO_HOME`, `NPM_CONFIG_CACHE`, `UV_CACHE_DIR`/`UV_TOOL_DIR`. With isolated `CARGO_HOME`, set `RUSTC`/`RUSTDOC` from `rustup which` and prepend toolchain `bin` to `PATH`. Version bumps must update root `Cargo.lock`, `fuzz/Cargo.lock`, and `desktop/Cargo.lock` (`RUSTFLAGS='--cfg fuzzing' rustup run 1.100.1 cargo check --locked --manifest-path fuzz/Cargo.toml --bins`).
 - **`CLAUDE.md` contract:** `CLAUDE.md` must stay `@AGENTS.md\n` (enforced by `scripts/verify.sh`, `.githooks/pre-push`, `.github/workflows/release.yml`, `scripts/tests/release-policy.sh`, and `tests/eval_safety.rs`). Keep `scripts/install-hooks.sh` referenced here.
 
 ## Where to Look

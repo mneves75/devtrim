@@ -1354,7 +1354,10 @@ proptest! {
 
     #[test]
     fn normalized_roots_match_all_ancestor_checks(
-        paths in proptest::collection::vec("/?(a|a-b|a/b|aa|\\.|\\.\\.|/){0,6}", 0..45),
+        paths in proptest::collection::vec(
+            proptest::string::string_regex("/?(a|a-b|a/b|aa|\\.|\\.\\.|/){0,6}").unwrap(),
+            0..45,
+        ),
     ) {
         let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
         let mut expected: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
@@ -1869,8 +1872,13 @@ proptest! {
 
     /// D-20 / A-1: config ownership trust accepts only the current `euid` or root (`0`).
     #[test]
-    fn config_owner_trust_accepts_only_euid_or_root(owner in any::<u32>(), euid in any::<u32>()) {
-        let expected = owner == euid || owner == 0;
+    fn config_owner_trust_accepts_only_euid_or_root(
+        other in any::<u32>(),
+        euid in any::<u32>(),
+        pick in 0usize..3,
+    ) {
+        let owner = [other, euid, 0][pick];
+        let expected = pick != 0 || other == euid || other == 0;
         prop_assert_eq!(crate::safety::config_owner_trusted(owner, euid), expected);
     }
 

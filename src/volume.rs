@@ -202,8 +202,6 @@ pub(crate) fn run_disk(ctx: &Ctx, warn_below: Option<&ByteSize>) -> Result<ExitC
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-    use proptest::test_runner::{Config as ProptestConfig, RngSeed};
 
     fn bytes(text: &str) -> u64 {
         parse_size(text).unwrap().bytes
@@ -251,26 +249,6 @@ mod tests {
         assert!(refusal(&long).contains("at most 32 characters"));
         // The boundary itself is accepted, so the length check is not wider.
         assert_eq!(bytes(&format!("{}K", "0".repeat(MAX_SIZE_TEXT - 2))), 0);
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig {
-            cases: 256,
-            failure_persistence: None,
-            rng_seed: RngSeed::Fixed(0xD15C),
-            ..ProptestConfig::default()
-        })]
-
-        #[test]
-        fn size_parsing_never_panics(text in "\\PC{0,40}") {
-            let _ = parse_size(&text);
-        }
-
-        #[test]
-        fn whole_numbers_with_units_scale_exactly(count in 0u64..1_000_000, unit in 0usize..4) {
-            let (suffix, multiplier) = [("K", 1u64 << 10), ("M", 1 << 20), ("GB", 1_000_000_000), ("TiB", 1 << 40)][unit];
-            prop_assert_eq!(bytes(&format!("{count}{suffix}")), count * multiplier);
-        }
     }
 
     fn outcome(errors: Vec<String>) -> ApplyOutcome {

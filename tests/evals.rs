@@ -1773,6 +1773,42 @@ fn eval_a_home_folder_repository_never_owns_the_projects_under_it() {
     );
 }
 
+/// A sparse index lists a folder outside the checkout as one entry. Git spells
+/// it out for some queries, and may then store trees in the repository it reads.
+#[test]
+fn eval_a_preview_stores_nothing_in_a_sparse_repository() {
+    let sandbox = Sandbox::in_target("eval-sparse-index");
+    sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
+    let project = sandbox.path().join("dev/project");
+    for file in ["a/t", "b/package.json", "b/node_modules/pkg/index.js"] {
+        write(&project.join(file), "{}");
+    }
+    repo(&sandbox, &project, STALE, &["a", "b"]);
+    let sparse = ["sparse-checkout", "set", "--cone", "--sparse-index", "a"];
+    git(&sandbox, &project, STALE, &sparse);
+    write(&project.join("b/package.json"), "{}");
+    write(&project.join("b/node_modules/pkg/new.js"), "staged");
+    let staged = ["add", "-f", "--sparse", "b/node_modules/pkg/new.js"];
+    git(&sandbox, &project, STALE, &staged);
+    write(&project.join("package.json"), "{}");
+    write(&project.join("node_modules/pkg/index.js"), "untracked");
+    let project = project.canonicalize().unwrap();
+
+    let before = Tree::snapshot(sandbox.path());
+    let root = project.to_str().unwrap();
+    let preview = run(&sandbox, &["purge", "--root", root, "--json"]);
+    before.assert_only(
+        &Tree::snapshot(sandbox.path()),
+        &Allowed::default(),
+        "a preview of a sparse repository",
+    );
+    assert_eq!(
+        actionable_targets(&json(&preview)),
+        [project.join("node_modules")],
+        "only the folder Git does not track is offered"
+    );
+}
+
 // ---------- each removal is judged again just before it happens ----------
 
 /// The preflight judges every finding before any is removed, but removing the
@@ -2486,8 +2522,13 @@ fn eval_worktrees_dirty_count_never_runs_a_filter_added_during_the_probe() {
         &["worktree", "add", "-q", "-b", "edited", "../app-edited"],
     );
     let edited = dev.join("app-edited");
-    std::thread::sleep(std::time::Duration::from_millis(1100));
     write(&edited.join("README"), "README");
+    std::fs::File::options()
+        .write(true)
+        .open(edited.join("README"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
 
     let marker = sandbox.path().join("filter-ran");
     let planted = sandbox.path().join("planted");

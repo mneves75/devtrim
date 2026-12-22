@@ -32,6 +32,7 @@ Ratatui interface and its shared safety/release boundaries.
 | [019](019-overview-and-explorer.md) | Overview on open, scan and apply progress, stop between targets, culprit and verdicts in analyze | P2 | L | 018 | SHIPPED 0.15.0 |
 | [020](020-agent-era-perf-ux.md) | APFS `getattrlistbulk` walks, local Docker buildx pruning, enriched worktrees/leftovers, Mole-inspired TUI & 2026+ site | P1 | L | 019 | SHIPPED 0.16.0 |
 | [025](025-agentrinse-lessons.md) | Lessons from agentrinse: an empty Git answer is not proof; temporary packs and detached commits in the reports | P1 | M | 024 | DONE on its branch; unreleased |
+| [026](026-0.25-hillclimb.md) | Update dependencies, cut processes, bytes and gate time, fix an audit's findings | P1 | L | 025 | IN PROGRESS for 0.25.0 |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED | REJECTED
 

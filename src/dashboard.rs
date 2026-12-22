@@ -24,6 +24,9 @@ const ROOT_RESERVE: usize = 1_024;
 const MAX_ERRORS: usize = 256;
 const CSS: &str = include_str!("dashboard/style.css");
 const JS: &str = include_str!("dashboard/app.js");
+/// Its `rel="expect"` link holds the first paint until the empty `#read` after
+/// the script is parsed, so nothing is drawn in another language or before the
+/// buttons beside it. Aimed at the script or the body, Chrome paints earlier.
 const HTML: &str = include_str!("dashboard/page.html");
 
 #[derive(Serialize)]
