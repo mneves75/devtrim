@@ -1,9 +1,9 @@
 {
   "target_version": "0.25.0",
   "base_commit": "ce84a62",
-  "branch": "t3/hillclimb-perf-deps-refactor",
+  "branch": "main",
   "updated_at": "2026-12-22",
-  "note": "Checks run while the release was assembled, each on the commit it names. The hosted gates run on every push; their results are in pull request #161.",
+  "note": "Checks run while the release was assembled, each on the commit it names, and the hosted runs that released it.",
   "checks": [
     {
       "id": "rust-suite",
@@ -111,7 +111,7 @@
     {
       "id": "film-controls",
       "what": "python3 -B scripts/tests/film-controls.py",
-      "commit": "the one that regenerates video/film/facts.json",
+      "commit": "5a33388",
       "result": "pass",
       "note": "failed before it: the facts were the pages of 0.23.0; only the local gate runs this"
     },
@@ -121,6 +121,28 @@
       "commit": "86c10d8",
       "result": "pass",
       "note": "six jobs, 1 to 8 minutes each"
+    },
+    {
+      "id": "hosted-main",
+      "what": "GitHub run 51069054001, every shared gate on main",
+      "commit": "a23e94a",
+      "result": "pass",
+      "note": "six jobs, 7 minutes in all"
+    },
+    {
+      "id": "beta",
+      "what": "GitHub run 51070627073, then scripts/verify-live.sh 0.25.0-beta1",
+      "commit": "a23e94a",
+      "result": "pass",
+      "note": "15 minutes; tui.py and read-only-views.py also pass on the published binary"
+    },
+    {
+      "id": "production",
+      "what": "GitHub run 51074991479, then scripts/verify-live.sh 0.25.0",
+      "commit": "a23e94a",
+      "result": "pass",
+      "note": "14 minutes; the same ZIP as the beta; Homebrew installs and tests 0.25.0"
     }
-  ]
+  ],
+  "released_commit": "a23e94a"
 }

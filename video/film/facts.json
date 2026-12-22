@@ -60,8 +60,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f7fff8513",
-  "text": " devtrim v0.24.0 · Scan everything",
+  "id": "fce26abdf",
+  "text": " devtrim v0.25.0 · Scan everything",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -160,8 +160,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
-  "id": "f8d8c909c",
-  "text": " devtrim v0.24.0 · Menu",
+  "id": "f8577c86e",
+  "text": " devtrim v0.25.0 · Menu",
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
@@ -425,8 +425,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "f8def71e7",
-  "text": " devtrim v0.24.0 · Project purge",
+  "id": "f76c93259",
+  "text": " devtrim v0.25.0 · Project purge",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -595,8 +595,8 @@
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
-  "id": "ff5d1007e",
-  "text": " devtrim v0.24.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
+  "id": "faa85a109",
+  "text": " devtrim v0.25.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
@@ -1305,8 +1305,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "f2a71431d",
-  "text": "Install v0.24.0.",
+  "id": "f19b796b6",
+  "text": "Install v0.25.0.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1385,8 +1385,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "fd729bfde",
-  "text": "devtrim v0.24.0",
+  "id": "f5b4e6cc0",
+  "text": "devtrim v0.25.0",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -2877,11 +2877,6 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
- },
- {
-  "id": "f5b4e6cc0",
-  "text": "devtrim v0.25.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {

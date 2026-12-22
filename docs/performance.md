@@ -13,7 +13,7 @@ times come from GitHub's own runners.
 | `index.html`, gzip-6 | 11,974 B | 11,996 B | language marks |
 | `MANUAL.html`, gzip-6 | 32,531 B | 32,665 B | a `DEVTRIM_LANG` paragraph |
 | Previews that failed in a busy home folder | 6 of 150 | 0 of 300 | incident D-25 |
-| Checks before a release may build | about 69 min | about 9 min | the shared, sharded `gates.yml` |
+| Checks before a release may build, beta and production | 67 and 73 min | 13 and 14 min | the shared, sharded `gates.yml`; GitHub starts only some of the macOS jobs at once |
 
 A scan costs what it did: `scan --json` starts 89 processes in both versions, and
 CPU time and instructions differ by 3% or less for `scan`, `purge` and
