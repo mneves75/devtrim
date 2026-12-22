@@ -12,6 +12,7 @@ mod support;
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use support::{Sandbox, json, run, write};
 
@@ -128,16 +129,9 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     let state = sandbox.path().join(".local/state/devtrim");
     let staging = state.join(".snapshots.tmp");
     write(&staging, &"cut short".repeat(1024));
-    let chmod = |access: &[&str]| {
+    let chmod = |path: &Path, access: &[&str]| {
         let mut command = Command::new("/bin/chmod");
-        assert!(
-            command
-                .args(access)
-                .arg(&staging)
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(command.args(access).arg(path).status().unwrap().success());
     };
     let everyone = "group:everyone allow read";
     for (open, close) in [
@@ -146,23 +140,15 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
         (&["200"], &["600"]),
         (&["+a", everyone], &["-N"]),
     ] {
-        chmod(open);
+        chmod(&staging, open);
         let refused = run(&sandbox, &["growth", "--record", "--json"]);
         assert_eq!(refused.status.code(), Some(1), "{open:?}");
         let refused = json(&refused);
         assert_eq!(refused["recorded"], false, "{open:?}: {refused}");
         assert!(refused["errors"].to_string().contains(".snapshots.tmp"));
         assert_eq!(std::fs::metadata(&staging).unwrap().len(), 9 * 1024);
-        chmod(close);
+        chmod(&staging, close);
     }
-    // A rule that denies the owner the read is neither a mode nor a grant. chmod cannot
-    // take it off a file it may not open, so the file goes.
-    chmod(&["+a", "group:everyone deny read"]);
-    let refused = run(&sandbox, &["growth", "--record", "--json"]);
-    assert_eq!(refused.status.code(), Some(1));
-    std::fs::remove_file(&staging).unwrap();
-    write(&staging, "cut short");
-    chmod(&["600"]);
     let recorded = json(&run(&sandbox, &["growth", "--record", "--json"]));
     assert_eq!(recorded["recorded"], true, "{recorded}");
     let mut kept: Vec<_> = std::fs::read_dir(&state)
@@ -172,6 +158,15 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
         .collect();
     kept.sort();
     assert_eq!(kept, ["snapshots.jsonl", "snapshots.lock"]);
+    // A rule the folder hands down can deny the owner the read, which is neither a mode
+    // nor a grant. Publishing that file would end the history at the next run.
+    chmod(
+        &state,
+        &["+a", "group:everyone deny read,file_inherit,only_inherit"],
+    );
+    let refused = run(&sandbox, &["growth", "--record", "--json"]);
+    chmod(&state, &["-N"]);
+    assert_eq!(refused.status.code(), Some(1), "{:?}", json(&refused));
     let samples = std::fs::read_to_string(state.join("snapshots.jsonl")).unwrap();
     assert_eq!(samples.lines().count(), 1, "{samples}");
 

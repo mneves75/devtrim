@@ -6,11 +6,11 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 
-- **`growth --record` never keeps a history it cannot read back:** a leftover staging file with an access rule that denies its owner the read is refused, as one open to other users already was.
+- **`growth --record` never keeps a history it cannot read back:** it opens the new file for reading before it writes to it, so an access rule that denies its owner the read, on that file or handed down by the folder, stops the record and keeps the history.
 
 ### Changed
 
-- **CI:** the policy check lists every command each gate job runs, in order, so a step that only prints a gate's name no longer counts as running it. The check that the short film's facts match the pages now runs on every pull request; 0.24.0 left them stale and only the local gate noticed.
+- **CI:** the policy check lists every command of each gate step, in order, and the whole fuzz job, so a step that only prints a gate's name no longer counts as running it. The check that the short film's facts match the pages now runs on every pull request; 0.24.0 left them stale and only the local gate noticed.
 - The homepage and the manual link to v0.25.0, and the homepage's screens come from the released program.
 
 ## [0.25.0] - 2026-12-22

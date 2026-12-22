@@ -266,7 +266,7 @@ fn stage_snapshots<'a>(
 ) -> Result<SyncedSnapshots<'a>> {
     let path = parent.join(STAGING_FILE);
     let flags =
-        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut file = File::from(
         openat(dir, STAGING_FILE, flags, Mode::from_bits_truncate(0o600))
             .map_err(io::Error::from)
@@ -284,6 +284,11 @@ fn stage_snapshots<'a>(
             path.display()
         );
     }
+    // The folder can hand a new file a rule that denies its owner the read.
+    let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    openat(dir, STAGING_FILE, read, Mode::empty())
+        .map_err(io::Error::from)
+        .with_context(|| format!("cannot read {} back", path.display()))?;
     let mut records = String::new();
     for sample in samples {
         records.push_str(&serde_json::to_string(sample).context("cannot serialize snapshot")?);

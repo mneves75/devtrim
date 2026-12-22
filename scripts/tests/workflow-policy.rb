@@ -28,37 +28,47 @@ CI = {
   "jobs" => { "gates" => { "uses" => GATES } },
 }.freeze
 
-# Every command line of each job, in order. Another line, even one that only prints, can turn the
-# next into text, undo a failure or swap a pinned tool, so any difference is refused.
+# Every command line of each job, in order, one list per step. Another line, even one that only
+# prints, can turn the next into text, undo a failure or swap a pinned tool, and what a step
+# exports reaches only the next one, so any difference is refused.
 COMMANDS = {
   "portable" => [
-    "rustup toolchain install", "scripts/ci/install-tools.sh \"$RUNNER_TEMP/tools\" >> \"$GITHUB_PATH\"",
-    "bash scripts/tests/release-policy.sh", "scripts/tests/shell-syntax.sh", "scripts/tests/shellcheck-tracked.sh", "actionlint",
-    "cargo fmt --all -- --check", "ast-grep test --skip-snapshot-tests", "ast-grep scan --config sgconfig.yml",
-    "cargo audit", "cargo audit --file fuzz/Cargo.lock",
-    "python3 -B scripts/tests/pageload-controls-validation.py", "python3 -B scripts/tests/verify-live-controls.py",
-    "python3 -B scripts/site/csp.py --check index.html MANUAL.html", "python3 -B scripts/tests/csp-controls.py",
-    "python3 -B scripts/tests/video-audit-controls.py", "python3 -B video/film/scripts/facts.py --check video/film/facts.json https://mneves75.github.io/devtrim/ index.html MANUAL.html",
-    "npm_version=\"$(npm --version)\"", "grep -Fqx '11.21.3' <<<\"$npm_version\"",
-    "strict_allow_scripts=\"$(npm config get strict-allow-scripts)\"", "grep -Fqx 'true' <<<\"$strict_allow_scripts\"",
-    "npm ci --strict-allow-scripts", "python3 -B ../scripts/video-audit.py",
-    "npm run lint", "npm run format:check", "npm run build", "gitleaks git --redact --no-banner .",
+    ["rustup toolchain install"],
+    ["scripts/ci/install-tools.sh \"$RUNNER_TEMP/tools\" >> \"$GITHUB_PATH\""],
+    ["bash scripts/tests/release-policy.sh", "scripts/tests/shell-syntax.sh", "scripts/tests/shellcheck-tracked.sh", "actionlint"],
+    ["cargo fmt --all -- --check"],
+    ["ast-grep test --skip-snapshot-tests", "ast-grep scan --config sgconfig.yml"],
+    ["cargo audit", "cargo audit --file fuzz/Cargo.lock"],
+    ["python3 -B scripts/tests/pageload-controls-validation.py", "python3 -B scripts/tests/verify-live-controls.py",
+     "python3 -B scripts/site/csp.py --check index.html MANUAL.html", "python3 -B scripts/tests/csp-controls.py",
+     "python3 -B scripts/tests/video-audit-controls.py",
+     "python3 -B video/film/scripts/facts.py --check video/film/facts.json https://mneves75.github.io/devtrim/ index.html MANUAL.html"],
+    ["npm_version=\"$(npm --version)\"", "grep -Fqx '11.21.3' <<<\"$npm_version\"",
+     "strict_allow_scripts=\"$(npm config get strict-allow-scripts)\"", "grep -Fqx 'true' <<<\"$strict_allow_scripts\"",
+     "npm ci --strict-allow-scripts", "python3 -B ../scripts/video-audit.py",
+     "npm run lint", "npm run format:check", "npm run build"],
     # TruffleHog prints raw matches on stdout, which must never reach the log.
-    "trufflehog git \"file://$(pwd)\" --results=verified,unknown --fail --fail-on-scan-errors --no-update --no-color > /dev/null",
-    "python3 -B scripts/tests/secret-scan-controls.py", "scripts/ci/clean-checkout.sh",
+    ["gitleaks git --redact --no-banner .",
+     "trufflehog git \"file://$(pwd)\" --results=verified,unknown --fail --fail-on-scan-errors --no-update --no-color > /dev/null",
+     "python3 -B scripts/tests/secret-scan-controls.py"],
+    ["scripts/ci/clean-checkout.sh"],
   ],
   "verify" => [
-    "scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\"", "rustup toolchain install",
-    "cargo clippy --locked --all-targets --all-features -- -D warnings", "cargo test --locked --all-targets --all-features",
-    "python3 -B scripts/tests/audit-incidents.py", "python3 -B scripts/tests/audit-incidents-controls.py",
-    "cargo build --locked", "python3 scripts/tests/tui.py target/debug/devtrim", "python3 scripts/tests/read-only-views.py target/debug/devtrim",
-    "rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features",
-    "cargo build --release --locked --target aarch64-apple-darwin",
-    "binary_type=\"$(file target/aarch64-apple-darwin/release/devtrim)\"", "grep -q 'arm64' <<<\"$binary_type\"",
-    "target/aarch64-apple-darwin/release/devtrim --version", "scripts/ci/clean-checkout.sh",
+    ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],
+    ["rustup toolchain install"],
+    ["cargo clippy --locked --all-targets --all-features -- -D warnings"],
+    ["cargo test --locked --all-targets --all-features"],
+    ["python3 -B scripts/tests/audit-incidents.py", "python3 -B scripts/tests/audit-incidents-controls.py"],
+    ["cargo build --locked", "python3 scripts/tests/tui.py target/debug/devtrim", "python3 scripts/tests/read-only-views.py target/debug/devtrim"],
+    ["rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features"],
+    ["cargo build --release --locked --target aarch64-apple-darwin",
+     "binary_type=\"$(file target/aarch64-apple-darwin/release/devtrim)\"", "grep -q 'arm64' <<<\"$binary_type\"",
+     "target/aarch64-apple-darwin/release/devtrim --version"],
+    ["scripts/ci/clean-checkout.sh"],
   ],
   "planted" => [
-    "scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\"", "rustup toolchain install", "cargo fetch --locked", "#{PLANTED} --shard ${{ matrix.shard }}/N",
+    ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],
+    ["rustup toolchain install", "cargo fetch --locked", "#{PLANTED} --shard ${{ matrix.shard }}/N"],
   ],
 }.freeze
 RUNNERS = { "portable" => "ubuntu-24.04", "verify" => "macos-15", "planted" => "macos-15" }.freeze
@@ -86,9 +96,13 @@ RELEASE_CONDITIONS = [
   exists = source == "validate" ? "needs.validate.outputs" : "steps.state.outputs"
   [name, "needs.validate.outputs.is_beta == '#{beta}' && #{exists}.release_exists == 'false'"]
 end.freeze
-# How the fuzz job must end, word for word: every target for a minute, then the clean checkout.
+# What the fuzz job runs after its checkout, word for word: every target for a minute.
 FUZZ_TARGETS = Dir.glob(File.join(ROOT, "fuzz/fuzz_targets/*.rs")).map { |path| File.basename(path, ".rs") }.sort.freeze
 FUZZ_STEPS = [
+  { "name" => "Install the current nightly and cargo-fuzz", "run" => <<~RUN },
+    rustup toolchain install nightly --profile minimal --component rust-src
+    cargo install cargo-fuzz --locked --version 0.13.2
+  RUN
   { "name" => "Fuzz every target for 60 seconds", "shell" => "bash", "run" => <<~RUN },
     set -euo pipefail
     targets='#{FUZZ_TARGETS.join(" ")}'
@@ -180,8 +194,9 @@ def gates_errors(gates)
       closed = (CONDITIONAL[job_name] || []).map { |line| line.sub("/N", "/#{shards.size}") }
       (lines(step) - closed).each { |line| errors << "#{where} carries a condition but runs more than a scoped gate: #{line}" }
     end
-    found = steps.flat_map { |step| lines(step) }
-    want = COMMANDS[job_name].map { |line| line.sub("}}/N", "}}/#{shards.size}") }
+    steps_run = steps.map { |step| lines(step) }.reject(&:empty?)
+    found, want = [steps_run, COMMANDS[job_name]].map { |groups| groups.flat_map { |group| [*group, "a new step"] } }
+    want = want.map { |line| line.sub("}}/N", "}}/#{shards.size}") }
     at = (0...[found.size, want.size].max).find { |index| found[index] != want[index] }
     errors << "#{label} must run: #{want[at] || "nothing more"}; found: #{found[at] || "nothing"}" if at
   end
@@ -213,8 +228,8 @@ def release_errors(release)
   { "fuzz" => "validate", "prepare" => %w[validate gates fuzz], "publish" => %w[validate prepare] }.each do |name, needs|
     errors << "release job #{name} must need exactly #{Array(needs).join(", ")}" unless jobs[name]["needs"] == needs
   end
-  errors << "release fuzz job must end with every target for a minute, unconditionally, and the clean checkout" unless
-    jobs["fuzz"]["steps"].last(2) == FUZZ_STEPS
+  errors << "release fuzz job must only check out and run every target for a minute, unconditionally" unless
+    jobs["fuzz"]["steps"][0]["uses"].to_s.start_with?("actions/checkout@") && jobs["fuzz"]["steps"].drop(1) == FUZZ_STEPS
 
   publish = jobs["publish"]
   errors << "the publisher must hold exactly its four grants" unless
@@ -275,6 +290,9 @@ if ARGV == ["--plant"]
     ["gates", "        run: cargo fmt --all -- --check\n", "        shell: bash {0} true\n        run: cargo fmt --all -- --check\n", "step Format sets shell"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        if: false\n        run: cargo fmt --all -- --check\n", "must run under exactly"],
     ["gates", "          bash scripts/tests/release-policy.sh\n", "          echo first\n          bash scripts/tests/release-policy.sh\n", "must run: bash scripts/tests/release-policy.sh; found: echo first"],
+    # A folder added to PATH counts from the next step on, so the tools need a step of their own.
+    ["gates", "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: scripts/ci/install-tools.sh \"$RUNNER_TEMP/tools\" >> \"$GITHUB_PATH\"\n\n      - name: Release policy, shell and workflow gates\n        run: |\n",
+     "        run: |\n          scripts/ci/install-tools.sh \"$RUNNER_TEMP/tools\" >> \"$GITHUB_PATH\"\n", "must run: a new step; found: bash scripts/tests/release-policy.sh"],
     ["gates", "--no-color > /dev/null\n", "--no-color\n", "must run: trufflehog"],
     ["gates", "run: scripts/ci/scope.sh >>", "run: scripts/ci/scope.sh; echo rust=false >>", "scope the slow gates second"],
     ["gates", "          rustup run 1.88.0 cargo test", "          cargo clippy\n          rustup run 1.88.0 cargo test", "runs more than a scoped gate: cargo clippy"],
@@ -290,6 +308,8 @@ if ARGV == ["--plant"]
     ["release", "    needs: [validate, prepare]\n", "    needs: [validate, prepare]\n    if: always()\n", "job publish carries a condition"],
     ["release", " validate_path'", "'", "for a minute, unconditionally"],
     ["release", "          cargo fuzz build\n", "", "for a minute, unconditionally"],
+    ["release", "          rustup toolchain install nightly", "          cargo install cargo-audit\n          rustup toolchain install nightly", "for a minute, unconditionally"],
+    ["release", "      - name: Fuzz every target for 60 seconds\n", "      - name: Audit\n        run: npm audit\n\n      - name: Fuzz every target for 60 seconds\n", "for a minute, unconditionally"],
     ["release", "-max_total_time=60\n", "-runs=0\n", "for a minute, unconditionally"],
     ["release", "-max_total_time=60\n", "-max_total_time=60 || true\n", "for a minute, unconditionally"],
     ["release", "      - name: Fuzz every target for 60 seconds\n", "      - name: Fuzz every target for 60 seconds\n        if: false\n", "for a minute, unconditionally"],
