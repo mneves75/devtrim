@@ -21,6 +21,9 @@ times come from GitHub's own runners.
 
 The JSON output was identical between the two versions for every command measured.
 
+Building three planted mutants at once instead of two took the four CI shards from
+398, 454, 487 and 353 s to 341, 342, 413 and 362 s.
+
 `pageload.mjs --slow-flows` (cache off, 400 ms round trip, 500 kbit/s) reports no
 layout shift on load or after interaction for `index.html`, `MANUAL.html` and a
 240-child dashboard with its warning banner, at desktop and phone width, in

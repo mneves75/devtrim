@@ -21,9 +21,9 @@
     {
       "id": "desktop-crate",
       "what": "cd desktop && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt -- --check",
-      "commit": "c9fd3b5",
+      "commit": "2f01222",
       "result": "pass",
-      "note": "13 tests; local only, no hosted job builds the window"
+      "note": "14 tests; local only, no hosted job builds the window"
     },
     {
       "id": "tui",
@@ -72,6 +72,27 @@
       "commit": "cc3d22c",
       "result": "pass",
       "note": "27 incidents, each with a live catcher"
+    },
+    {
+      "id": "review-fixes",
+      "what": "a check for each of the six findings of the independent review, before and after its fix",
+      "commit": "85a2528, 38a54da and 2f01222",
+      "result": "pass",
+      "note": "every new check failed on the code the review read"
+    },
+    {
+      "id": "result-dialog-size",
+      "what": "the desktop result dialog with a 2 MB result, the most it accepts",
+      "commit": "2f01222",
+      "result": "pass",
+      "note": "0.41 s for the first frame, under 1 ms for each scroll step"
+    },
+    {
+      "id": "hosted-gates",
+      "what": "GitHub run 51009030990, every shared gate",
+      "commit": "4768c27",
+      "result": "pass",
+      "note": "7 min 20 s from start to finish"
     }
   ]
 }
