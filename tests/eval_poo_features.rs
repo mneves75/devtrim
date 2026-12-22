@@ -129,7 +129,14 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     write(&staging, &"cut short".repeat(1024));
     let chmod = |access: &[&str]| {
         let mut command = Command::new("/bin/chmod");
-        assert!(command.args(access).arg(&staging).status().unwrap().success());
+        assert!(
+            command
+                .args(access)
+                .arg(&staging)
+                .status()
+                .unwrap()
+                .success()
+        );
     };
     let everyone = "group:everyone allow read";
     for (open, close) in [(&["644"][..], &["600"][..]), (&["+a", everyone], &["-N"])] {
