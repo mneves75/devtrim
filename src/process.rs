@@ -1005,31 +1005,37 @@ mod tests {
     #[test]
     fn output_held_open_by_a_descendant_is_abandoned_at_the_deadline() {
         let directory = temp("process-descendant");
-        let descendant_file = directory.join("descendant");
         // The shell exits at once and its background `sleep` keeps the pipes
         // open far past the limit, so the child is already gone when the
-        // deadline passes. The limit is long enough for a loaded machine to
-        // start and finish the shell.
-        let leaves = script(
-            &directory,
-            "leaves",
-            &format!(
-                "sleep 120 &\necho $! > '{}'\nexit 0",
-                descendant_file.display()
-            ),
-        );
-
-        let result = within(Duration::from_secs(90), move || {
-            Command::new(leaves).output_within(Duration::from_secs(20))
-        });
-        let descendant = pid_from(&descendant_file);
-        Command::new("/bin/kill")
-            .args(["-9", &descendant])
-            .output()
-            .ok();
-        let error = result
-            .expect("the descendant held the call past its deadline")
-            .unwrap_err();
+        // deadline passes, and the call always takes the whole limit.
+        let abandoned_after = |seconds: u64| {
+            let descendant_file = directory.join(format!("descendant-{seconds}"));
+            let leaves = script(
+                &directory,
+                &format!("leaves-{seconds}"),
+                &format!(
+                    "sleep 120 &\necho $! > '{}'\nexit 0",
+                    descendant_file.display()
+                ),
+            );
+            let result = within(Duration::from_secs(90), move || {
+                Command::new(leaves).output_within(Duration::from_secs(seconds))
+            });
+            if let Ok(descendant) = std::fs::read_to_string(&descendant_file) {
+                Command::new("/bin/kill")
+                    .args(["-9", descendant.trim()])
+                    .output()
+                    .ok();
+            }
+            result
+                .expect("the descendant held the call past its deadline")
+                .unwrap_err()
+        };
+        let mut error = abandoned_after(2);
+        if error.to_string().contains("and was killed") {
+            // A loaded machine had not even finished the shell.
+            error = abandoned_after(20);
+        }
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
         assert!(

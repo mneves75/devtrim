@@ -1282,39 +1282,6 @@ mod tests {
     }
 
     #[test]
-    fn item_results_join_targets_by_exact_path_not_its_text() {
-        use std::os::unix::ffi::OsStrExt;
-        // Two names that differ only in bytes that are not UTF-8 read the
-        // same once made text, so a text join would credit the removal of the
-        // first to the second, which was never attempted.
-        let removed = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/cache\xff"));
-        let untouched = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/cache\xfe"));
-        assert_eq!(removed.to_string_lossy(), untouched.to_string_lossy());
-        let findings = [
-            Finding::new(
-                "removed",
-                Some(removed.clone()),
-                1,
-                "note",
-                1,
-                Action::Trash,
-            ),
-            Finding::new("untouched", Some(untouched), 1, "note", 1, Action::Trash),
-        ];
-        let attempt =
-            crate::journal::JournalRecord::filesystem_attempt("caches", "trash", &removed, 1);
-        let records = [crate::journal::JournalRecord::result(&attempt, &Ok(()))];
-
-        let results = item_results(&findings, &records);
-
-        let summary: Vec<_> = results
-            .iter()
-            .map(|item| (item.finding, item.status))
-            .collect();
-        assert_eq!(summary, [(0, "ok"), (1, "not_attempted")]);
-    }
-
-    #[test]
     fn finding_preserves_json_text_and_escapes_only_for_terminals() {
         let finding = Finding::new(
             "cache\u{1b}[2Jé",

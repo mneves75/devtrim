@@ -4229,6 +4229,50 @@ mod tests {
         path
     }
 
+    /// The roots are spelled out: read from `PROTECTED`, the expectation would
+    /// shrink with the table and a dropped root would go unnoticed.
+    #[test]
+    fn protected_system_roots_and_descendants() {
+        let home = Path::new("/Users/example");
+        assert!(is_protected(Path::new("/"), home));
+        for root in [
+            "/System",
+            "/bin",
+            "/sbin",
+            "/usr",
+            "/etc",
+            "/var",
+            "/private/etc",
+            "/private/var",
+            "/Applications",
+            "/Library",
+            "/boot",
+            "/dev",
+            "/Volumes",
+        ] {
+            let root = Path::new(root);
+            assert!(is_protected(root, home), "{}", root.display());
+            assert!(
+                is_protected(&root.join("child"), home),
+                "{}/child",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn protected_user_roots_and_descendants() {
+        let home = Path::new("/Users/example");
+        for (name, descendants) in [("Library", false), (".ssh", true), (".gnupg", true)] {
+            let root = home.join(name);
+            assert!(is_protected(&root, home), "{name}");
+            assert!(
+                !descendants || is_protected(&root.join("child"), home),
+                "{name}/child"
+            );
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig {
             cases: 64,
@@ -4236,32 +4280,6 @@ mod tests {
             rng_seed: RngSeed::Fixed(0xD37_71A),
             ..ProptestConfig::default()
         })]
-
-        #[test]
-        fn protected_system_roots_and_descendants(
-            index in 0usize..PROTECTED.len(),
-            leaf in "[a-z]{1,12}",
-        ) {
-            let home = Path::new("/Users/example");
-            let root = Path::new(PROTECTED[index]);
-            prop_assert!(is_protected(root, home));
-            if root != Path::new("/") {
-                prop_assert!(is_protected(&root.join(leaf), home));
-            }
-        }
-
-        #[test]
-        fn protected_user_roots_and_descendants(
-            index in 0usize..PROTECTED_USER.len(),
-            leaf in "[a-z]{1,12}",
-        ) {
-            let home = Path::new("/Users/example");
-            let root = home.join(PROTECTED_USER[index]);
-            prop_assert!(is_protected(&root, home));
-            if PROTECTED_USER[index] != "Library" {
-                prop_assert!(is_protected(&root.join(leaf), home));
-            }
-        }
 
         #[test]
         fn library_managed_namespaces_are_exact_exceptions(
@@ -5953,7 +5971,11 @@ mod tests {
         reads.set(0);
         let error = check_settled(&open, "config ancestor", folder, |_| {
             reads.set(reads.get() + 1);
-            let mode = if reads.get() % 2 == 0 { 0o700 } else { 0o750 };
+            let mode = if reads.get().is_multiple_of(2) {
+                0o700
+            } else {
+                0o750
+            };
             std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode))?;
             Ok(())
         })

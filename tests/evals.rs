@@ -2486,8 +2486,13 @@ fn eval_worktrees_dirty_count_never_runs_a_filter_added_during_the_probe() {
         &["worktree", "add", "-q", "-b", "edited", "../app-edited"],
     );
     let edited = dev.join("app-edited");
-    std::thread::sleep(std::time::Duration::from_millis(1100));
     write(&edited.join("README"), "README");
+    std::fs::File::options()
+        .write(true)
+        .open(edited.join("README"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
 
     let marker = sandbox.path().join("filter-ran");
     let planted = sandbox.path().join("planted");

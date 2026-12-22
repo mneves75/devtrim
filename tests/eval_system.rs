@@ -1475,7 +1475,6 @@ fn eval_simulators_respect_configured_protect() {
 /// One `devtrim mcp --allow-apply` session answering a single tool call.
 fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
     use std::io::Write as _;
-    let _parent = sandbox.stable_parent();
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(["mcp", "--allow-apply"])
         .env_clear()
@@ -1672,7 +1671,6 @@ fn docker_vm_images(sandbox: &Sandbox) -> Vec<PathBuf> {
 }
 
 fn docker_apply_with_external_settings(sandbox: &Sandbox) -> std::process::Output {
-    let _parent = sandbox.stable_parent();
     std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(["clean", "docker", "--apply", "--yolo", "--json"])
         .env_clear()
@@ -1914,7 +1912,6 @@ fn eval_docker_fifo_config_fails_closed_without_hanging_or_journaling() {
 esac"#,
     );
 
-    let parent = sandbox.stable_parent();
     let started = std::time::Instant::now();
     let apply = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
         .args(["clean", "docker", "--apply", "--yolo", "--json"])
@@ -1925,7 +1922,6 @@ esac"#,
         .output()
         .unwrap();
     let elapsed = started.elapsed();
-    drop(parent);
     let document = json(&apply);
     assert!(
         elapsed < std::time::Duration::from_secs(10),
