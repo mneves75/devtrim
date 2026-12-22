@@ -864,12 +864,6 @@ pub(crate) struct TrackedIndex {
     resolved: std::collections::HashMap<usize, std::collections::HashSet<(u64, u64)>>,
 }
 
-/// State of a repository's `HEAD` tree listing while building [`TrackedIndex`].
-enum HeadTreeState {
-    Committed(Vec<u8>),
-    Unborn,
-}
-
 impl TrackedIndex {
     pub(crate) fn list(root: &Path) -> Result<Self> {
         let query = |arguments: &[&str]| {
@@ -879,29 +873,13 @@ impl TrackedIndex {
                 format!("Git tracked-file check failed for {}", root.display())
             })
         };
-        // Run both read-only listings side by side so verifying HEAD does not
-        // double per-repository Git latency on large workspaces.
-        let (index_result, head_result) = std::thread::scope(|scope| {
-            let head_handle = scope
-                .spawn(|| query(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]));
-            let index_result = query(&["ls-files", "-z"]);
-            let head_result = head_handle
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Git HEAD listing thread panicked")));
-            (index_result, head_result)
-        });
-        // Both listings end every path with a NUL, so one can follow the other.
-        let mut listed = index_result?;
-        let mut head_state = HeadTreeState::Unborn;
-        match head_result {
-            Ok(committed) => head_state = HeadTreeState::Committed(committed),
+        // One process lists the index and adds each path only the last commit
+        // holds; it fails when any part of that commit's tree cannot be read.
+        let listed = match query(&["ls-files", "-z", "--with-tree=HEAD"]) {
             // Before the first commit the index is all there is.
-            Err(_) if unborn_branch(root) => {}
-            Err(error) => return Err(error),
-        }
-        if let HeadTreeState::Committed(committed) = head_state {
-            listed.extend(committed);
-        }
+            Err(_) if unborn_branch(root) => query(&["ls-files", "-z"]),
+            listed => listed,
+        }?;
         Ok(Self {
             root: root.to_path_buf(),
             listed,
@@ -960,7 +938,7 @@ impl TrackedIndex {
 }
 
 /// Unique relative ancestor paths `depth` components below a repository root,
-/// drawn from NUL-delimited `ls-files -z` / `ls-tree -z` bytes. Uses a fast
+/// drawn from NUL-delimited `ls-files -z` bytes. Uses a fast
 /// zero-allocation byte-prefix path for normal relative paths (deduplicating
 /// repeated prefixes in large monorepos) and falls back to `Path::components()`
 /// if an entry is absolute or contains empty, `.`, or `..` segments.
@@ -2819,6 +2797,24 @@ mod tests {
         init_old_git_repo(&nothing).unwrap();
         vendor(&nothing);
         assert!(!tracks_files_under(&nothing, &nothing.join("vendor")).unwrap());
+
+        let damaged = base.join("damaged");
+        init_old_git_repo(&damaged).unwrap();
+        vendor(&damaged);
+        commit_old_git_fixture(&damaged, &["vendor"]).unwrap();
+        let subtree = Command::new("git")
+            .arg("-C")
+            .arg(&damaged)
+            .args(["rev-parse", "HEAD:vendor"])
+            .output()
+            .unwrap();
+        let subtree = String::from_utf8(subtree.stdout).unwrap();
+        let (folder, name) = subtree.trim().split_at(2);
+        std::fs::remove_file(damaged.join(".git/objects").join(folder).join(name)).unwrap();
+        assert!(
+            tracks_files_under(&damaged, &damaged.join("vendor")).is_err(),
+            "PV project/unreadable-last-commit: a last commit missing one folder read as whole"
+        );
 
         let missing = "0123456789abcdef0123456789abcdef01234567\n";
         std::fs::write(emptied.join(".git/HEAD"), missing).unwrap();

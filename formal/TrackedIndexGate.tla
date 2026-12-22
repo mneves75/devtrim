@@ -1,7 +1,7 @@
 ---- MODULE TrackedIndexGate ----
 (***************************************************************************)
-(* Tracked-file safety gate (`src/ops/project.rs`: `TrackedIndex::list`,   *)
-(* `HeadTreeState`, and `unborn_branch`).                                  *)
+(* Tracked-file safety gate (`src/ops/project.rs`: `TrackedIndex::list`    *)
+(* and `unborn_branch`).                                                   *)
 (*                                                                         *)
 (* Models whether a candidate folder (`node_modules`, `Pods`, etc.) is     *)
 (* kept, offered, or refused when the index is intact, missing/empty,      *)
@@ -11,14 +11,14 @@
 (* Invariants:                                                             *)
 (*   TI1 NoCommittedFolderOffered: a folder committed in HEAD is never     *)
 (*       offered for deletion.                                             *)
-(*   TI2 NoRefusedTreeTreatedAsUnborn: a failed `ls-tree` is accepted as   *)
+(*   TI2 NoRefusedTreeTreatedAsUnborn: a failed listing is accepted as     *)
 (*       unborn only when no commit exists and ref storage is empty.       *)
 (*   TI3 NoIndexTrackedFolderOffered: a folder tracked in the index is     *)
 (*       never offered for deletion.                                       *)
 (***************************************************************************)
 
 CONSTANTS
-    CheckHeadTree,     \* code: TRUE (also query `ls-tree -r HEAD`)
+    CheckHeadTree,     \* code: TRUE (`ls-files --with-tree=HEAD`)
     AlwaysUnionHead,   \* code: TRUE (union HEAD regardless of index state)
     FullRefEnum        \* code: TRUE (full `for-each-ref`, never `--count=1`)
 
