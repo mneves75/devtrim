@@ -38,7 +38,7 @@ COMMANDS = {
     "cargo audit", "cargo audit --file fuzz/Cargo.lock",
     "python3 -B scripts/tests/pageload-controls-validation.py", "python3 -B scripts/tests/verify-live-controls.py",
     "python3 -B scripts/site/csp.py --check index.html MANUAL.html", "python3 -B scripts/tests/csp-controls.py",
-    "python3 -B scripts/tests/video-audit-controls.py",
+    "python3 -B scripts/tests/video-audit-controls.py", "python3 -B video/film/scripts/facts.py --check video/film/facts.json https://mneves75.github.io/devtrim/ index.html MANUAL.html",
     "npm_version=\"$(npm --version)\"", "grep -Fqx '11.21.3' <<<\"$npm_version\"",
     "strict_allow_scripts=\"$(npm config get strict-allow-scripts)\"", "grep -Fqx 'true' <<<\"$strict_allow_scripts\"",
     "npm ci --strict-allow-scripts", "python3 -B ../scripts/video-audit.py",

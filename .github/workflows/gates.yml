@@ -65,6 +65,7 @@ jobs:
           python3 -B scripts/site/csp.py --check index.html MANUAL.html
           python3 -B scripts/tests/csp-controls.py
           python3 -B scripts/tests/video-audit-controls.py
+          python3 -B video/film/scripts/facts.py --check video/film/facts.json https://mneves75.github.io/devtrim/ index.html MANUAL.html
 
       - name: Video install, audit, lint, format, and build
         working-directory: video
