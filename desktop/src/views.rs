@@ -182,7 +182,13 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
                 locale.text("free", "livres")
             )
         })
-        .unwrap_or_else(|| locale.text("Scanning disk…", "Lendo disco…").into());
+        .unwrap_or_else(|| {
+            if state.loading_overview {
+                locale.text("Scanning disk…", "Lendo disco…").into()
+            } else {
+                locale.text("Disk not measured", "Disco não medido").into()
+            }
+        });
 
     let reclaimable_text = state
         .overview
@@ -705,7 +711,9 @@ impl Runway {
         match (growth.and_then(|growth| growth.days_until_full), burn) {
             (Some(days), _) => Self::Days(days),
             (None, Some(burn)) if burn <= 1 => Self::Stable,
-            (None, _) => Self::Unknown,
+            // A known loss without a prediction: nothing is free any more.
+            (None, Some(_)) => Self::Days(0.0),
+            (None, None) => Self::Unknown,
         }
     }
 }

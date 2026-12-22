@@ -139,7 +139,11 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
         );
     };
     let everyone = "group:everyone allow read";
-    for (open, close) in [(&["644"][..], &["600"][..]), (&["+a", everyone], &["-N"])] {
+    for (open, close) in [
+        (&["640"][..], &["600"][..]),
+        (&["604"], &["600"]),
+        (&["+a", everyone], &["-N"]),
+    ] {
         chmod(open);
         let refused = run(&sandbox, &["growth", "--record", "--json"]);
         assert_eq!(refused.status.code(), Some(1), "{open:?}");

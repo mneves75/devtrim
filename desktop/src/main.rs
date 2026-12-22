@@ -16,7 +16,6 @@ mod tray;
 mod views;
 mod worker;
 
-use devtrim::engine::format_bytes;
 use model::{AppState, ConfirmPhase, NavSection, ThemePref};
 use rune::AppSpec;
 use tray::TrayAction;
@@ -47,14 +46,9 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
         match msg {
             WorkerMsg::Overview { request, result } => {
                 state.show_overview(request, result);
-                if let Some(tray) = &state.tray
-                    && let Some(overview) = &state.overview
-                    && let Some(disk) = &overview.disk
-                {
-                    tray.update_status(
-                        &format!("{} free", format_bytes(disk.available_bytes)),
-                        &format_bytes(overview.actionable_bytes),
-                    );
+                if let Some(tray) = &state.tray {
+                    let (title, summary) = state.tray_status();
+                    tray.update_status(&title, &summary);
                 }
             }
             WorkerMsg::FreePlan {
@@ -770,11 +764,22 @@ mod tests {
         first.growth.as_mut().unwrap().baseline_ts = None;
         assert!(text_on(first, NavSection::Growth).contains("No earlier sample"));
 
+        let full = || {
+            let mut state = measured(Some(1 << 30));
+            state.growth.as_mut().unwrap().current.free_bytes = 0;
+            state
+        };
+        assert!(text_on(full(), NavSection::Overview).contains("~0.0 days runway"));
+        assert!(text_on(full(), NavSection::Growth).contains("~0.0 days until full"));
+
         for nav in [NavSection::Overview, NavSection::Categories] {
             let mut failed = AppState::sample_fixture();
+            assert!(failed.tray_status().1.contains("reclaimable"));
             failed.show_overview(failed.overview_request, Err("disk went away".into()));
+            assert_eq!(failed.tray_status().1, "Last scan failed");
             let page = text_on(failed, nav);
             assert!(page.contains("disk went away") && page.contains("Rescan to try again"));
+            assert!(page.contains("Disk not measured") && !page.contains("Scanning"));
         }
 
         let mut failed = AppState::sample_fixture();

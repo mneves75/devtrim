@@ -12,7 +12,7 @@ use crate::worker::Probe;
 use devtrim::engine::{
     Action, CategoryOverview, ConfigSummary, DirEntryItem, DirListing, ExplainSnapshot,
     FindingItem, FreePlanSnapshot, GrowthReport, HistorySnapshot, Locale, OverviewSnapshot,
-    RebuildCost, StatusReport, VolumeSpace, reads_left_to_right,
+    RebuildCost, StatusReport, VolumeSpace, format_bytes, reads_left_to_right,
 };
 use rune::TextEdit;
 use std::path::{Path, PathBuf};
@@ -326,6 +326,25 @@ impl AppState {
             }
             Err(error) => self.status_banner = Some(format!("Scan failed: {error}")),
         }
+    }
+
+    /// The menu bar's title and summary, with no figure from before a scan that failed.
+    pub fn tray_status(&self) -> (String, String) {
+        let unmeasured = || "devtrim".to_owned();
+        let Some(overview) = &self.overview else {
+            let scan = if self.loading_overview {
+                "Scanning…"
+            } else {
+                "Last scan failed"
+            };
+            return (unmeasured(), scan.into());
+        };
+        let title = overview.disk.as_ref().map_or_else(unmeasured, |disk| {
+            format!("{} free", format_bytes(disk.available_bytes))
+        });
+        let reclaimable = format_bytes(overview.actionable_bytes);
+        let summary = format!("{title} · {reclaimable} reclaimable");
+        (title, summary)
     }
 
     pub fn select_finding(&mut self, index: Option<usize>) {
