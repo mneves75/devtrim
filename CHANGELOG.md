@@ -2,6 +2,28 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Fixed
+
+- **A busy home folder no longer makes devtrim refuse to start:** loading the settings reads the permissions of every parent folder of `~/.config/devtrim` together with its access list, and refused when the folder changed between the two reads. Any program that adds or removes a file in that folder is such a change: with 0.24.0, 6 of 150 previews failed in a home folder another process was writing to. The check now starts over, at most 100 times, and still refuses a folder that never holds still or whose permissions let another account write to it (incident D-25, `safety/config-one-state`).
+- **The manual's search follows the language on screen:** after switching between English and Portuguese it still searched the first language's text.
+- **Nothing on the site moves on a slow connection:** the copy buttons no longer grow in Portuguese, and the header keeps its height and one row down to 320 px, where its links used to wrap onto a second one below 626 px.
+
+### Performance
+
+- **One Git process per repository to list tracked files:** `git ls-files -z --with-tree=HEAD` replaces `ls-files` plus `ls-tree`. `scan --json` starts 69 processes instead of 89 and uses 15% less CPU on the measured corpus; `purge` uses 25% less and `clean node-modules` 16% less, with identical output.
+- **Site videos are 54% smaller:** 7,599,807 to 3,482,032 bytes, at a mean VMAF of 94.7 or more against the previous files.
+
+### Removed
+
+- Nine unreferenced images (10.5 MB): mock-ups from 0.1.0 and screenshots from 0.12.3. They stay in the Git history.
+
+### Changed
+
+- **Dependencies:** Remotion 4.0.550, Prettier 3.10.3, `@types/react` 19.3.4 and everystate 0.4.12, plus `semver` 7.8.6 in the short film's source for `GHSA-rfgr-cjwv-66j6`. No version younger than seven days is taken.
+- **CI:** pull requests and `main` run the same `gates.yml`, and the portable checks moved to Linux, where they finish in about a minute.
+
 ## [0.24.0] - 2026-12-19
 
 ### Security

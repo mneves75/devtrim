@@ -2966,10 +2966,21 @@ CASES = (
     Case(
         name="safety/config-ancestor",
         relative_path="src/safety.rs",
-        before="    if group_or_world_writable && (is_immediate_parent || !sticky) {\n",
-        after="    if false && group_or_world_writable && (is_immediate_parent || !sticky) {\n",
+        before="        if mode & 0o022 != 0 && !(sticky_allowed && sticky) {\n",
+        after="        if false && mode & 0o022 != 0 && !(sticky_allowed && sticky) {\n",
         tests=("safety::tests::load_config_refuses_writable_ancestor_directories",),
         marker="PV safety/config-ancestor",
+    ),
+    # The owner, mode and ACL count only when nothing changed while they were read.
+    Case(
+        name="safety/config-one-state",
+        relative_path="src/safety.rs",
+        before="        before = after;\n    }\n    bail!(\n        \"refusing {what} whose permissions kept changing",
+        after="        return Ok(());\n    }\n    bail!(\n        \"refusing {what} whose permissions kept changing",
+        tests=(
+            "safety::tests::a_permission_check_starts_over_when_its_folder_changes_and_refuses_one_that_never_settles",
+        ),
+        marker="PV safety/config-one-state",
     ),
     # An exit-0 answer with nothing in it is no proof (agentrinse #229): Git
     # lists nothing for a missing index, so the last commit decides, an
