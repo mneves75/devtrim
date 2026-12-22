@@ -2988,8 +2988,8 @@ CASES = (
     Case(
         name="project/empty-index",
         relative_path="src/ops/project.rs",
-        before='        let listed = match query(&["ls-files", "-z", "--with-tree=HEAD"]) {\n',
-        after='        let listed = match query(&["ls-files", "-z"]) {\n',
+        before="            Ok(committed) => head_state = HeadTreeState::Committed(committed),\n",
+        after="            Ok(_) => {},\n",
         tests=(
             "ops::node_modules::tests::a_committed_node_modules_is_protected_when_the_index_lists_nothing",
             "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
@@ -2999,8 +2999,8 @@ CASES = (
     Case(
         name="project/partial-index",
         relative_path="src/ops/project.rs",
-        before='        let listed = match query(&["ls-files", "-z", "--with-tree=HEAD"]) {\n',
-        after='        let listed = match query(&["ls-files", "-z"]) {\n            Ok(index) if index.is_empty() => query(&["ls-files", "-z", "--with-tree=HEAD"]),\n',
+        before="            Ok(committed) => head_state = HeadTreeState::Committed(committed),\n",
+        after="            Ok(committed) if listed.is_empty() => head_state = HeadTreeState::Committed(committed),\n            Ok(_) => {},\n",
         tests=(
             "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_only_a_new_file",
             "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
@@ -3010,8 +3010,8 @@ CASES = (
     Case(
         name="project/unreadable-last-commit",
         relative_path="src/ops/project.rs",
-        before='            Err(_) if unborn_branch(root) => query(&["ls-files", "-z"]),\n',
-        after='            Err(_) => query(&["ls-files", "-z"]),\n',
+        before="            Err(_) if unborn_branch(root) => {}\n",
+        after="            Err(_) => {}\n",
         tests=("ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",),
         marker="PV project/unreadable-last-commit",
     ),
