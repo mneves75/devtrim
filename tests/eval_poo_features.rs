@@ -155,6 +155,14 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
         assert_eq!(std::fs::metadata(&staging).unwrap().len(), 9 * 1024);
         chmod(close);
     }
+    // A rule that denies the owner the read is neither a mode nor a grant. chmod cannot
+    // take it off a file it may not open, so the file goes.
+    chmod(&["+a", "group:everyone deny read"]);
+    let refused = run(&sandbox, &["growth", "--record", "--json"]);
+    assert_eq!(refused.status.code(), Some(1));
+    std::fs::remove_file(&staging).unwrap();
+    write(&staging, "cut short");
+    chmod(&["600"]);
     let recorded = json(&run(&sandbox, &["growth", "--record", "--json"]));
     assert_eq!(recorded["recorded"], true, "{recorded}");
     let mut kept: Vec<_> = std::fs::read_dir(&state)

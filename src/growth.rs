@@ -266,7 +266,7 @@ fn stage_snapshots<'a>(
 ) -> Result<SyncedSnapshots<'a>> {
     let path = parent.join(STAGING_FILE);
     let flags =
-        OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut file = File::from(
         openat(dir, STAGING_FILE, flags, Mode::from_bits_truncate(0o600))
             .map_err(io::Error::from)
