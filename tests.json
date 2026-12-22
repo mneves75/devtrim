@@ -113,7 +113,7 @@
       "what": "python3 -B scripts/tests/film-controls.py",
       "commit": "5a33388",
       "result": "pass",
-      "note": "failed before it: the facts were the pages of 0.23.0; only the local gate runs this"
+      "note": "failed before it: the pages had changed since the facts were written; only the local gate runs this"
     },
     {
       "id": "hosted-gates",

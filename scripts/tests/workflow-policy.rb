@@ -194,11 +194,13 @@ def gates_errors(gates)
       closed = (CONDITIONAL[job_name] || []).map { |line| line.sub("/N", "/#{shards.size}") }
       (lines(step) - closed).each { |line| errors << "#{where} carries a condition but runs more than a scoped gate: #{line}" }
     end
-    steps_run = steps.map { |step| lines(step) }.reject(&:empty?)
-    found, want = [steps_run, COMMANDS[job_name]].map { |groups| groups.flat_map { |group| [*group, "a new step"] } }
-    want = want.map { |line| line.sub("}}/N", "}}/#{shards.size}") }
-    at = (0...[found.size, want.size].max).find { |index| found[index] != want[index] }
-    errors << "#{label} must run: #{want[at] || "nothing more"}; found: #{found[at] || "nothing"}" if at
+    found = steps.map { |step| lines(step) }.reject(&:empty?)
+    want = COMMANDS[job_name].map { |group| group.map { |line| line.sub("}}/N", "}}/#{shards.size}") } }
+    next if found == want
+    at = (0..want.size).find { |index| found[index] != want[index] }
+    want, found = want[at] || [], found[at] || []
+    at = (0..want.size).find { |index| found[index] != want[index] }
+    errors << "#{label} must run: #{want[at] || "a new step"}; found: #{found[at] || "nothing"}"
   end
 
   # Shards 1/N to N/N, each once: a missing or repeated one leaves cases unproven. The harness

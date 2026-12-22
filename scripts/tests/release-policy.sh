@@ -166,10 +166,10 @@ require_fixed "$release_workflow" '[[ "$(jq -r .isImmutable <<<"$release_state")
 require_fixed "$release_workflow" 'handoff_digest: ${{ steps.handoff.outputs.digest }}'
 require_fixed "$release_workflow" 'cp MANUAL.html README.md LICENSE favicon.svg "dist/$out/"'
 # Every attestation check names this repository's release workflow and denies self-hosted runners.
-# The flags sit in argument lists, where a commented line would drop one without an error.
+# The flags sit in argument lists, where a comment would drop one without an error.
 while read -r checks signer owner; do
   for flag in 'gh attestation verify' '--signer-workflow' "--signer-workflow \"$signer/.github/workflows/release.yml\"" '--deny-self-hosted-runners'; do
-    [[ "$(grep -v '^[[:space:]]*#' "$owner" | grep -Fc -- "$flag")" -eq "$checks" ]] || fail "$owner must hold $checks times: $flag"
+    [[ "$(sed -E 's/(^|[[:space:]])#.*//' "$owner" | grep -Fc -- "$flag")" -eq "$checks" ]] || fail "$owner must hold $checks times: $flag"
   done
 done <<OWNERS
 2 \${GITHUB_REPOSITORY} $release_workflow
