@@ -27,7 +27,7 @@ Line numbers refer to the tree on branch `main`.
 | 9. Cryptographic plan-digest & approval binding | explicit (`ConfirmPhase` + `plan_digest` + `--expect-digest`) | `formal/PlanApplyBinding.tla` |
 | 10. Multi-category routed cleanup | explicit (`CleanAllPlan` + `ops::apply_routed` + `PlannedRoute`) | `formal/CompositeClean.tla` |
 | 11. Desktop Disk Explorer | explicit (`ExplorerPhase`) | `formal/Explorer.tla` |
-| 12. Growth snapshot publication | explicit (`StagingPhase` + `StagedSnapshot`) | `formal/GrowthSnapshot.tla` |
+| 12. Growth snapshot publication | explicit (`SyncedSnapshots`) | `formal/GrowthSnapshot.tla` |
 | 13. Tracked-file index & HEAD gate | explicit (`TrackedIndex::list`) | `formal/TrackedIndexGate.tla` |
 
 ---
@@ -442,24 +442,24 @@ changes at the same path, task cancellation and worker liveness are outside it.
 ## 12. Growth snapshot publication (`src/growth.rs`)
 
 **Kind: explicit.** `build_report` records only on request and after successful
-probes. `append_snapshot` holds the exclusive `snapshots.lock` guard and
-drives `StagedSnapshot` through `StagingPhase`:
-`Writing { file } → Synced → Published`. Publishing an unsynced temp file is
-rejected by `publish` before `renameat`.
+probes. `append_snapshot` holds the exclusive `snapshots.lock` guard, and
+`stage_snapshots` returns a `SyncedSnapshots` only after `sync_all`. That value
+alone can be published, so publishing an unsynced file does not compile.
 
 | Transition | Operation |
 |---|---|
-| Idle → `Writing` | `StagedSnapshot::create` locks, rereads the latest history, appends a sample, keeps the newest `MAX_SAMPLES`, and creates a private `0600` `O_EXCL` temporary file. |
-| `Writing` → `Synced` | `write_and_sync` writes JSONL records and requires `sync_all` to succeed. |
-| `Synced` → `Published` | `publish` calls `renameat` to replace the visible file, then the lock guard drops. |
-| `Writing` or `Synced` → Failed | An error before publication leaves the previous visible file in place. |
+| Idle → Written | `append_snapshot` locks, rereads the latest history, appends a sample and keeps the newest `MAX_SAMPLES`; `stage_snapshots` empties the one private `0600` staging file and writes them. |
+| Written → Synced | `sync_all` succeeds and `stage_snapshots` returns `SyncedSnapshots`. |
+| Synced → Published | `publish` calls `renameat` to replace the visible file, then the lock guard drops. |
+| Written or Synced → Failed | An error before publication leaves the previous visible file in place, and at most the one staging file, which the next attempt reuses. |
 
 `formal/GrowthSnapshot.tla` starts empty with three single-append writers
 and a retention limit of two so the third successful append exercises
 eviction. The production limit is 720. Without writer exclusion, two writers
 can both read an empty file and the second rename loses the first sample.
-The model assumes atomic rename and unique staging files. It omits temporary
-file cleanup, directory durability after power loss, and corrupt input.
+The model assumes atomic rename and gives each writer its own staged value; the
+lock is what lets the code share one staging file. It omits directory
+durability after power loss, and corrupt input.
 
 ## 13. Tracked-file index & HEAD gate (`src/ops/project.rs`)
 

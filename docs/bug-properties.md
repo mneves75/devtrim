@@ -192,6 +192,16 @@ f1ae56b, 43c0438; 12 of 12 red), `red2.txt` (batch 2: acc53f9, d8d54ba,
 In batch 2 the edge-space property also fails, because acc53f9^ predates that
 rule; batch 3 is the isolating run.
 
+## Fixes since `1e2299e`
+
+| Change | Class | Catcher | Reason |
+|---|---|---|---|
+| tracked files hidden by a missing or partial Git index (0.24.0) | not-pure | project/empty-index, project/partial-index, project/unreadable-last-commit | what a real `git` lists (incident D-24) |
+| settings refused in a busy home folder (0.25.0) | not-pure | safety/config-one-state | two reads of a folder another process changes (incident D-25) |
+| Portuguese footer wider than the screen (0.25.0) | covered | every_footer_keeps_how_to_leave_at_the_minimum_size | a fixed set of footers in two languages (incident D-26) |
+| one temporary file per failed `growth --record` (0.25.0) | not-pure | growth_snapshots_suggest_and_skill_honor_read_only_contracts | a write that fails in a real folder (incident D-27) |
+| layout shifts and language marks on the pages (0.25.0) | docs/ci-only | `scripts/perf/pageload.mjs --slow-flows` | the site and the dashboard's page, no devtrim logic |
+
 ## Additional generated checks
 
 - `normalized_roots_match_all_ancestor_checks` compares adjacent path
