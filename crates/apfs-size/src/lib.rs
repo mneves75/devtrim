@@ -23,7 +23,7 @@
     )
 )]
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -36,7 +36,7 @@ pub struct FileBlocks {
     pub private: u64,
 }
 
-/// Entry type reported by [`read_dir_bulk`], [`visit_dir_bulk`], and [`visit_dir_names`].
+/// Entry type reported by [`visit_dir_bulk`] and [`visit_dir_names`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     File,
@@ -133,24 +133,7 @@ pub struct NameEntryRef<'a> {
     pub can_skip_empty: bool,
 }
 
-/// One directory entry returned by [`read_dir_bulk`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BulkEntry {
-    pub name: OsString,
-    pub kind: EntryKind,
-    pub dev: u64,
-    pub ino: u64,
-    pub nlink: u32,
-    pub allocated: u64,
-    /// APFS private bytes for an uncompressed regular file, or `None` when
-    /// APFS withholds it (compressed file, non-APFS volume, or non-regular entry).
-    pub private: Option<u64>,
-    pub modified: Option<SystemTime>,
-    /// True when a directory entry is a filesystem mount point or autofs trigger.
-    pub mountpoint: bool,
-}
-
-/// Why [`read_dir_bulk`], [`visit_dir_bulk`], or [`visit_dir_names`] could not read a directory.
+/// Why [`visit_dir_bulk`] or [`visit_dir_names`] could not read a directory.
 #[derive(Debug)]
 pub enum BulkError {
     /// The platform or filesystem does not support `getattrlistbulk(2)` for
@@ -191,33 +174,6 @@ pub fn file_blocks(path: &Path, dev: u64, ino: u64) -> Option<FileBlocks> {
     {
         let _ = (path, dev, ino);
         None
-    }
-}
-
-/// Reads every entry of `directory` in batched `getattrlistbulk(2)` calls
-/// without following symlinks. Returns [`BulkError::Unsupported`] off macOS or
-/// when the filesystem cannot serve the requested attribute set, and
-/// [`BulkError::Io`] on real I/O errors so callers fail closed.
-pub fn read_dir_bulk(directory: &Path) -> Result<Vec<BulkEntry>, BulkError> {
-    let mut buffer = BulkBuffer::new();
-    let mut entries = Vec::new();
-    match visit_dir_bulk(directory, BulkMode::Full, &mut buffer, |entry| {
-        entries.push(BulkEntry {
-            name: entry.name.to_os_string(),
-            kind: entry.kind,
-            dev: entry.dev,
-            ino: entry.ino,
-            nlink: entry.nlink,
-            allocated: entry.allocated,
-            private: entry.private,
-            modified: entry.modified,
-            mountpoint: entry.mountpoint,
-        });
-        Ok::<(), std::convert::Infallible>(())
-    }) {
-        Ok(()) => Ok(entries),
-        Err(BulkVisitError::Bulk(error)) => Err(error),
-        Err(BulkVisitError::Visitor(never)) => match never {},
     }
 }
 
@@ -1152,6 +1108,47 @@ pub fn fd_has_acl_allow<Fd>(_descriptor: Fd) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+
+    /// One directory entry that outlives the buffer it was read into.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BulkEntry {
+        name: OsString,
+        kind: EntryKind,
+        dev: u64,
+        ino: u64,
+        nlink: u32,
+        allocated: u64,
+        private: Option<u64>,
+        modified: Option<SystemTime>,
+        mountpoint: bool,
+    }
+
+    impl From<BulkEntryRef<'_>> for BulkEntry {
+        fn from(entry: BulkEntryRef<'_>) -> Self {
+            Self {
+                name: entry.name.to_os_string(),
+                kind: entry.kind,
+                dev: entry.dev,
+                ino: entry.ino,
+                nlink: entry.nlink,
+                allocated: entry.allocated,
+                private: entry.private,
+                modified: entry.modified,
+                mountpoint: entry.mountpoint,
+            }
+        }
+    }
+
+    fn read_dir(directory: &Path, mode: BulkMode, buffer: &mut BulkBuffer) -> Vec<BulkEntry> {
+        let mut entries = Vec::new();
+        visit_dir_bulk(directory, mode, buffer, |entry| {
+            entries.push(entry.into());
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .expect("APFS supports getattrlistbulk");
+        entries
+    }
 
     struct Reply {
         length: u32,
@@ -1272,17 +1269,7 @@ mod tests {
         output: &mut Vec<BulkEntry>,
     ) -> Result<(), BulkError> {
         match parse_bulk_batch_with_layout(buffer, expected, layout, &mut |entry| {
-            output.push(BulkEntry {
-                name: entry.name.to_os_string(),
-                kind: entry.kind,
-                dev: entry.dev,
-                ino: entry.ino,
-                nlink: entry.nlink,
-                allocated: entry.allocated,
-                private: entry.private,
-                modified: entry.modified,
-                mountpoint: entry.mountpoint,
-            });
+            output.push(entry.into());
             Ok::<(), std::convert::Infallible>(())
         }) {
             Ok(()) => Ok(()),
@@ -1818,7 +1805,7 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
-    /// The real kernel reply for both `file_blocks` and `read_dir_bulk`,
+    /// The real kernel reply for both `file_blocks` and `visit_dir_bulk`,
     /// proving exact parity with `lstat` across regular files, clones, hard
     /// links, symlinks, and subdirectories.
     #[cfg(target_os = "macos")]
@@ -1882,7 +1869,8 @@ mod tests {
         let link = directory.join("link");
         std::os::unix::fs::symlink(&clone, &link).unwrap();
 
-        let bulk = read_dir_bulk(&directory).expect("APFS supports getattrlistbulk");
+        let mut buffer = BulkBuffer::default();
+        let bulk = read_dir(&directory, BulkMode::Full, &mut buffer);
         assert_eq!(bulk.len(), 5, "{bulk:?}");
         let by_name = |name: &str| {
             bulk.iter()
@@ -1921,42 +1909,10 @@ mod tests {
         assert_eq!(by_name("hardlink").nlink, 2);
 
         // Verify all streaming modes and `visit_dir_names` match `lstat` while reusing one buffer.
-        let mut buffer = BulkBuffer::default();
-        let mut visited_full = Vec::new();
-        visit_dir_bulk(&directory, BulkMode::Full, &mut buffer, |entry| {
-            visited_full.push(BulkEntry {
-                name: entry.name.to_os_string(),
-                kind: entry.kind,
-                dev: entry.dev,
-                ino: entry.ino,
-                nlink: entry.nlink,
-                allocated: entry.allocated,
-                private: entry.private,
-                modified: entry.modified,
-                mountpoint: entry.mountpoint,
-            });
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .unwrap();
-        assert_eq!(visited_full, bulk);
+        assert_eq!(read_dir(&directory, BulkMode::Full, &mut buffer), bulk);
 
         for mode in [BulkMode::SizeOnly, BulkMode::StatsNoPrivate] {
-            let mut visited = Vec::new();
-            visit_dir_bulk(&directory, mode, &mut buffer, |entry| {
-                visited.push(BulkEntry {
-                    name: entry.name.to_os_string(),
-                    kind: entry.kind,
-                    dev: entry.dev,
-                    ino: entry.ino,
-                    nlink: entry.nlink,
-                    allocated: entry.allocated,
-                    private: entry.private,
-                    modified: entry.modified,
-                    mountpoint: entry.mountpoint,
-                });
-                Ok::<(), std::convert::Infallible>(())
-            })
-            .unwrap();
+            let visited = read_dir(&directory, mode, &mut buffer);
             assert_eq!(visited.len(), bulk.len());
             for expected in &bulk {
                 let actual = visited

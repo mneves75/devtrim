@@ -8,8 +8,8 @@ set -euo pipefail
 
 skip=(':(exclude,glob)*.md' ':(exclude)LICENSE' ':(exclude)index.html'
   ':(exclude)MANUAL.html' ':(exclude)styles.css' ':(exclude)favicon.svg'
-  ':(exclude)docs/' ':(exclude)media/' ':(exclude)video/' ':(exclude)design/'
-  ':(exclude)assets/' ':(exclude)plans/' ':(exclude)memory/' ':(exclude)agent_planning/'
+  ':(exclude)docs/' ':(exclude)media/' ':(exclude)video/'
+  ':(exclude)plans/' ':(exclude)memory/' ':(exclude)agent_planning/'
   ':(exclude)rules/' ':(exclude)rule-tests/' ':(exclude)sgconfig.yml' ':(exclude).githooks/')
 rust=true
 if [[ "$EVENT" == pull_request ]]; then
