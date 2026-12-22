@@ -258,7 +258,7 @@ struct SyncedSnapshots<'a> {
 /// Writes and syncs the staging file. One name is enough under the caller's
 /// exclusive lock, and a write that failed (a full disk, say) leaves at most this
 /// one file, which the next attempt empties and uses again. A file that others can
-/// open is refused as it stands: publishing it would hand them the samples.
+/// open, or its owner cannot read, is refused: the history would take its permissions.
 fn stage_snapshots<'a>(
     dir: &'a File,
     parent: &Path,
@@ -278,8 +278,11 @@ fn stage_snapshots<'a>(
         .with_context(|| format!("cannot inspect {}", path.display()))?;
     let acl_grants = apfs_size::fd_has_acl_allow(&file)
         .with_context(|| format!("cannot inspect ACLs of {}", path.display()))?;
-    if metadata.mode() & 0o077 != 0 || acl_grants {
-        bail!("refusing {}: other users can open it", path.display());
+    if metadata.mode() & 0o777 != 0o600 || acl_grants {
+        bail!(
+            "refusing {}: its permissions must be 600 with no ACL grants",
+            path.display()
+        );
     }
     let mut records = String::new();
     for sample in samples {

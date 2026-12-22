@@ -123,7 +123,8 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
 
     // Recording reuses the staging file a failed attempt left, so failures never
     // pile up in the state folder. A file others can open would hand them the
-    // samples it becomes, so it is refused as it stands.
+    // samples it becomes, and one the owner cannot read would lose them, so both
+    // are refused as they stand.
     let state = sandbox.path().join(".local/state/devtrim");
     let staging = state.join(".snapshots.tmp");
     write(&staging, &"cut short".repeat(1024));
@@ -142,6 +143,7 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     for (open, close) in [
         (&["640"][..], &["600"][..]),
         (&["604"], &["600"]),
+        (&["200"], &["600"]),
         (&["+a", everyone], &["-N"]),
     ] {
         chmod(open);

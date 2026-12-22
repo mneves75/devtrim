@@ -448,7 +448,7 @@ alone can be published, so publishing an unsynced file does not compile.
 
 | Transition | Operation |
 |---|---|
-| Idle → Written | `append_snapshot` locks, rereads the latest history, appends a sample and keeps the newest `MAX_SAMPLES`; `stage_snapshots` opens the one staging file, refuses it when other users can open it, empties it and writes them. |
+| Idle → Written | `append_snapshot` locks, rereads the latest history, appends a sample and keeps the newest `MAX_SAMPLES`; `stage_snapshots` opens the one staging file, refuses it unless its mode is 600 with no ACL grants, empties it and writes them. |
 | Written → Synced | `sync_all` succeeds and `stage_snapshots` returns `SyncedSnapshots`. |
 | Synced → Published | `publish` calls `renameat` to replace the visible file, then the lock guard drops. |
 | Written or Synced → Failed | An error before publication leaves the previous visible file in place, and at most the one staging file, which the next attempt reuses. |

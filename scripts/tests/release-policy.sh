@@ -167,8 +167,8 @@ require_fixed "$release_workflow" '--json isDraft,isImmutable,isPrerelease,tagNa
 require_fixed "$release_workflow" '[[ "$(jq -r .isImmutable <<<"$release_state")" == "true" ]]'
 require_fixed "$release_workflow" 'handoff_digest: ${{ steps.handoff.outputs.digest }}'
 require_fixed "$release_workflow" 'cp MANUAL.html README.md LICENSE favicon.svg "dist/$out/"'
+require_fixed "$release_workflow" '--signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"'
 for attestation_owner in "$release_workflow" "$release_script" "$homebrew_script"; do
-  require_fixed "$attestation_owner" '--signer-workflow'
   [[ "$(grep -Fc -- '--deny-self-hosted-runners' "$attestation_owner")" -eq "$(grep -Fc -- '--signer-workflow' "$attestation_owner")" ]] ||
     fail "$attestation_owner must deny self-hosted runners in every attestation check"
 done

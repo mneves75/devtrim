@@ -200,6 +200,7 @@ def release_errors(release)
   errors << "release gates job must call the shared gates, unconditionally" unless
     jobs["gates"] == { "name" => "Gates", "needs" => "validate", "permissions" => READ_ONLY, "uses" => GATES }
   jobs.each { |name, job| errors << "release job #{name} must declare its own permissions" unless job["permissions"].is_a?(Hash) }
+  jobs.except("gates").each { |name, job| errors << "release job #{name} must run on macos-15" unless job["runs-on"] == "macos-15" }
   { "fuzz" => "validate", "prepare" => %w[validate gates fuzz], "publish" => %w[validate prepare] }.each do |name, needs|
     errors << "release job #{name} must need exactly #{Array(needs).join(", ")}" unless jobs[name]["needs"] == needs
   end
@@ -287,6 +288,7 @@ if ARGV == ["--plant"]
     ["release", "      - name: Verify reviewed release inputs by digest\n", "      - name: Verify reviewed release inputs by digest\n        if: false\n", "conditions differ"],
     ["release", "      attestations: write\n", "      attestations: write\n      issues: write\n", "exactly its four grants"],
     ["release", "        id: meta\n", "        id: meta\n        if: false\n", "conditions differ"],
+    ["release", "    needs: [validate, prepare]\n    runs-on: macos-15\n", "    needs: [validate, prepare]\n    runs-on: self-hosted\n", "publish must run on macos-15"],
     ["release", "          gh release create \"${release_args[@]}\"\n", "          bash handoff/run.sh\n", "must not execute downloaded"],
   ].each do |name, before, after, expected|
     text = TEXTS[name].sub(before) { after }
