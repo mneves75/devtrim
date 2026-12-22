@@ -121,10 +121,27 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     assert_eq!(growth_doc["operation"], "growth");
     assert_eq!(growth_doc["recorded"], false);
 
-    // Recording reuses the staging file a failed attempt left, so failures
-    // never pile up in the state folder.
+    // Recording reuses the staging file a failed attempt left, so failures never
+    // pile up in the state folder. A file others can open would hand them the
+    // samples it becomes, so it is refused as it stands.
     let state = sandbox.path().join(".local/state/devtrim");
-    write(&state.join(".snapshots.tmp"), &"cut short".repeat(1024));
+    let staging = state.join(".snapshots.tmp");
+    write(&staging, &"cut short".repeat(1024));
+    let chmod = |access: &[&str]| {
+        let mut command = Command::new("/bin/chmod");
+        assert!(command.args(access).arg(&staging).status().unwrap().success());
+    };
+    let everyone = "group:everyone allow read";
+    for (open, close) in [(&["644"][..], &["600"][..]), (&["+a", everyone], &["-N"])] {
+        chmod(open);
+        let refused = run(&sandbox, &["growth", "--record", "--json"]);
+        assert_eq!(refused.status.code(), Some(1), "{open:?}");
+        let refused = json(&refused);
+        assert_eq!(refused["recorded"], false, "{open:?}: {refused}");
+        assert!(refused["errors"].to_string().contains(".snapshots.tmp"));
+        assert_eq!(std::fs::metadata(&staging).unwrap().len(), 9 * 1024);
+        chmod(close);
+    }
     let recorded = json(&run(&sandbox, &["growth", "--record", "--json"]));
     assert_eq!(recorded["recorded"], true, "{recorded}");
     let mut kept: Vec<_> = std::fs::read_dir(&state)
