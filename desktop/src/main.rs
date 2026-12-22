@@ -671,6 +671,37 @@ mod tests {
         assert_eq!(worker::apply_detail("not JSON", "killed"), "killed");
     }
 
+    /// The list of what did not finish was cut at 480 characters, so a long one
+    /// hid the items after the first few.
+    #[test]
+    fn the_last_unfinished_item_can_be_scrolled_to() {
+        let mut state = AppState::sample_fixture();
+        let detail: Vec<_> = (1..=500).map(|n| format!("error: /c/{n}: busy")).collect();
+        state.confirm = ConfirmPhase::Finished {
+            operation: "caches".into(),
+            ok: false,
+            summary: "500 items did not finish".into(),
+            detail: detail.join("\n"),
+        };
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, views::view, (1180.0, 760.0), env);
+        rt.frame(1.0 / 60.0);
+        rt.update(|_, tx| tx.scroll_to_instant("apply-result-list", 0.0, f32::MAX));
+        rt.frame(1.0 / 60.0);
+        let shown = |key: &str| {
+            let mut elements = rt.elements().into_iter();
+            elements.find(|element| element.key.as_deref() == Some(key))
+        };
+        let lines = shown("apply-result-detail").unwrap();
+        assert!(lines.text.unwrap().ends_with("/c/500: busy"));
+        let list = shown("apply-result-list").expect("the list scrolls");
+        let bottom = |rect: [f32; 4]| rect[1] + rect[3];
+        assert!(bottom(lines.rect) <= bottom(list.rect) && bottom(list.rect) < 760.0);
+    }
+
     /// A reply that is late, or about something no longer selected, must not
     /// change what the window says about the disk.
     #[test]
@@ -704,6 +735,10 @@ mod tests {
         state.show_overview(2, Ok(overview.clone()));
         assert!(!state.loading_overview);
         assert!(state.finding().is_none(), "a row of the previous list");
+
+        state.show_overview(2, Err("disk went away".into()));
+        state.open_confirm_category("caches");
+        assert!(!state.confirm.is_open(), "a list older than a failed scan");
     }
 
     /// No earlier sample, or a probe that failed, is not good news.
@@ -730,7 +765,17 @@ mod tests {
         };
         assert!(text_on(measured(None), NavSection::Overview).contains("Runway not measured"));
         assert!(text_on(measured(Some(-5)), NavSection::Overview).contains("Runway stable"));
-        assert!(text_on(measured(None), NavSection::Growth).contains("No earlier sample"));
+        assert!(text_on(measured(None), NavSection::Growth).contains("No rate yet"));
+        let mut first = measured(None);
+        first.growth.as_mut().unwrap().baseline_ts = None;
+        assert!(text_on(first, NavSection::Growth).contains("No earlier sample"));
+
+        for nav in [NavSection::Overview, NavSection::Categories] {
+            let mut failed = AppState::sample_fixture();
+            failed.show_overview(failed.overview_request, Err("disk went away".into()));
+            let page = text_on(failed, nav);
+            assert!(page.contains("disk went away") && page.contains("Rescan to try again"));
+        }
 
         let mut failed = AppState::sample_fixture();
         failed.snapshots.errors.push("tmutil failed".into());

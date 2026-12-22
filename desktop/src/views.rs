@@ -417,9 +417,20 @@ fn build_active_page(state: &AppState, kit: &Kit, wide: bool) -> El {
     }
 }
 
+/// Stands in for the last scan's rows on the pages that list them.
+fn scan_failed(locale: devtrim::engine::Locale) -> &'static str {
+    locale.text(
+        "The last scan failed. Rescan to try again.",
+        "A última varredura falhou. Reescaneie para tentar de novo.",
+    )
+}
+
 fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
     let locale = state.locale;
     let Some(overview) = &state.overview else {
+        if !state.loading_overview {
+            return page.child(muted(kit, scan_failed(locale)));
+        }
         return page.child(
             panel(
                 kit,
@@ -746,7 +757,12 @@ fn rebuild_cost_card(name: &str, bytes: u64, caption: &str, tier: Color, kit: &K
 
 fn build_categories(state: &AppState, kit: &Kit, mut page: El, wide: bool) -> El {
     let Some(overview) = &state.overview else {
-        return page.child(text("Waiting for scan…").color(kit.c.text_muted));
+        let waiting = if state.loading_overview {
+            "Waiting for scan…"
+        } else {
+            scan_failed(state.locale)
+        };
+        return page.child(muted(kit, waiting));
     };
 
     // Filter bar
@@ -1202,6 +1218,9 @@ fn build_growth(state: &AppState, kit: &Kit, mut page: El) -> El {
             let runway_text = match Runway::of(Some(growth)) {
                 Runway::Days(days) => format!("~{days:.1} days until full at current burn rate"),
                 Runway::Stable => "Free space is stable or growing".into(),
+                Runway::Unknown if growth.baseline_ts.is_some() => {
+                    "No rate yet from the earlier sample".into()
+                }
                 Runway::Unknown => "No earlier sample to compare with yet".into(),
             };
             let mut free_space =
@@ -1821,10 +1840,6 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                     .description(shown(summary))
                     .build(kit)
             };
-            let mut truncated_detail: String = detail.chars().take(480).collect();
-            if truncated_detail.len() < detail.len() {
-                truncated_detail.push('…');
-            }
             let footer = row().w_full().child(el().grow(1.0)).child(
                 Button::new("Close")
                     .variant(ButtonVariant::Contrast)
@@ -1844,13 +1859,22 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                         .gap(10.0)
                         .child(callout)
                         .child(
-                            // CLI output arrives as lines, so line breaks stay.
-                            rune::text(devtrim::engine::display_block(&truncated_detail))
-                                .key("apply-result-detail")
-                                .font(small_mono(kit))
-                                .color(kit.c.text_muted)
-                                .wrap_anywhere()
-                                .w_full(),
+                            col()
+                                .key("apply-result-list")
+                                .w_full()
+                                .max_h(240.0)
+                                .shrink()
+                                .min_h(0.0)
+                                .scroll(ScrollSpec::default())
+                                .child(
+                                    // CLI output arrives as lines, so line breaks stay.
+                                    rune::text(devtrim::engine::display_block(detail))
+                                        .key("apply-result-detail")
+                                        .font(small_mono(kit))
+                                        .color(kit.c.text_muted)
+                                        .wrap_anywhere()
+                                        .w_full(),
+                                ),
                         ),
                 )
                 .footer(footer)

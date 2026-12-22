@@ -308,16 +308,18 @@ impl AppState {
         );
     }
 
-    /// Shows the reply to the latest request. Its rows are new, so none is selected.
+    /// Shows the reply to the latest request. Its rows are new, so none is selected; a scan that
+    /// failed leaves none, because the previous ones no longer describe the disk.
     pub fn show_overview(&mut self, request: u64, result: Result<OverviewSnapshot, String>) {
         if request != self.overview_request {
             return;
         }
         self.loading_overview = false;
+        self.overview = None;
+        self.select_finding(None);
         match result {
             Ok(overview) => {
                 self.overview = Some(overview);
-                self.select_finding(None);
                 if self.status_banner.as_deref() == Some(AWAITING_PREVIEW) {
                     self.status_banner = None;
                 }
