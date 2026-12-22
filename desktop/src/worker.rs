@@ -314,7 +314,7 @@ fn read_capped<R: std::io::Read + Send + 'static>(
 }
 
 /// What the result dialog says under its summary: the reasons an apply gave,
-/// then every item it did not finish. The CLI prints both after the whole plan,
+/// then every item it did not finish, one escaped row each. The CLI prints both after the whole plan,
 /// so the start of its raw output would show the plan instead.
 pub fn apply_detail(stdout: &str, stderr: &str) -> String {
     #[derive(serde::Deserialize)]
@@ -343,7 +343,8 @@ pub fn apply_detail(stdout: &str, stderr: &str) -> String {
             lines.push(format!("{status}: {path}{reason}"));
         }
     }
-    lines.join("\n")
+    let rows = lines.iter().map(|line| devtrim::engine::display_text(line));
+    rows.collect::<Vec<_>>().join("\n")
 }
 
 fn run_apply_subprocess(request: &ApplyRequest) -> WorkerMsg {

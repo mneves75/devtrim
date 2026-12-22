@@ -880,7 +880,8 @@ impl TrackedIndex {
             })
         };
         // Run both read-only listings side by side so verifying HEAD does not
-        // double per-repository Git latency on large workspaces.
+        // double per-repository Git latency on large workspaces. The single
+        // `ls-files --with-tree=HEAD` can store trees in a sparse repository.
         let (index_result, head_result) = std::thread::scope(|scope| {
             let head_handle = scope
                 .spawn(|| query(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]));
@@ -2819,6 +2820,24 @@ mod tests {
         init_old_git_repo(&nothing).unwrap();
         vendor(&nothing);
         assert!(!tracks_files_under(&nothing, &nothing.join("vendor")).unwrap());
+
+        let damaged = base.join("damaged");
+        init_old_git_repo(&damaged).unwrap();
+        vendor(&damaged);
+        commit_old_git_fixture(&damaged, &["vendor"]).unwrap();
+        let subtree = Command::new("git")
+            .arg("-C")
+            .arg(&damaged)
+            .args(["rev-parse", "HEAD:vendor"])
+            .output()
+            .unwrap();
+        let subtree = String::from_utf8(subtree.stdout).unwrap();
+        let (folder, name) = subtree.trim().split_at(2);
+        std::fs::remove_file(damaged.join(".git/objects").join(folder).join(name)).unwrap();
+        assert!(
+            tracks_files_under(&damaged, &damaged.join("vendor")).is_err(),
+            "PV project/unreadable-last-commit: a last commit missing one folder read as whole"
+        );
 
         let missing = "0123456789abcdef0123456789abcdef01234567\n";
         std::fs::write(emptied.join(".git/HEAD"), missing).unwrap();

@@ -8,7 +8,8 @@ numbers are in `docs/performance.md`; the status of each check is in
 - **Dependencies:** everything at least seven days old is updated. Newer versions
   wait for their week.
 - **CI:** pull requests, `main` and releases run one shared set of gates.
-- **Scan:** one Git process per repository to list tracked files.
+- **Scan:** costs what it did in 0.24.0. A single Git query per repository was
+  cheaper but could write to a sparse repository, so it was taken out.
 - **Settings:** a busy home folder no longer makes devtrim refuse to start (D-25).
 - **Site and dashboard:** nothing moves on a slow connection, only translated
   parts say they are Portuguese, and the videos are 54% smaller.

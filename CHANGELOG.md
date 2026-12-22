@@ -19,7 +19,6 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Performance
 
-- **One Git process per repository to list tracked files:** `git ls-files -z --with-tree=HEAD` replaces `ls-files` plus `ls-tree`. `scan --json` starts 69 processes instead of 89 and uses 15% less CPU on the measured corpus; `purge` uses 25% less and `clean node-modules` 16% less, with identical output.
 - **Site videos are 54% smaller:** 7,599,807 to 3,482,032 bytes, at a mean VMAF of 94.7 or more against the previous files.
 
 ### Removed

@@ -66,6 +66,15 @@ TOOLS_STEP = {
   "run" => "scripts/ci/install-tools.sh \"$RUNNER_TEMP/tools\" >> \"$GITHUB_PATH\"",
 }.freeze
 
+# The release steps that may carry a condition, and which: a retry skips what is already published.
+RELEASE_CONDITIONS = [
+  ["Install pinned Rust", true, "validate"], ["Build beta artifact", true, "validate"], ["Package beta artifact", true, "validate"],
+  ["Attest beta artifact", true, "state"], ["Publish beta prerelease", true, "state"],
+  ["Select verified beta artifact", false, "state"], ["Publish production release", false, "state"],
+].map do |name, beta, source|
+  exists = source == "validate" ? "needs.validate.outputs" : "steps.state.outputs"
+  [name, "needs.validate.outputs.is_beta == '#{beta}' && #{exists}.release_exists == 'false'"]
+end.freeze
 # How the fuzz job must end, word for word: every target for a minute, then the clean checkout.
 FUZZ_TARGETS = Dir.glob(File.join(ROOT, "fuzz/fuzz_targets/*.rs")).map { |path| File.basename(path, ".rs") }.sort.freeze
 FUZZ_STEPS = [
@@ -153,7 +162,7 @@ def gates_errors(gates)
       errors << "#{where} sets #{extra.join(", ")}" if extra.any?
       errors << "#{where} runs outside the checkout root" if step.key?("working-directory") && step["working-directory"] != "video"
       # Plain commands only: `bash -e` ends the step at the first that fails, and nothing here may undo that.
-      lines(step).grep(/\|\||&&|;|\bexit\b|\bset \+|\A(if|while|until|for|!|case)\b|\btrue\b.*\z(?<!'true' <<<"\$strict_allow_scripts")/).each do |line|
+      lines(step).grep(/\|\||&&|;|(?<!<)<<(?!<)|\bexit\b|\bset \+|\A(if|while|until|for|!|case)\b|\btrue\b.*\z(?<!'true' <<<"\$strict_allow_scripts")/).each do |line|
         errors << "#{where} holds more than a plain command: #{line}"
       end
       next unless step.key?("if")
@@ -198,7 +207,10 @@ def release_errors(release)
     jobs["fuzz"]["steps"].last(2) == FUZZ_STEPS
 
   publish = jobs["publish"]
-  errors << "the publisher lacks contents: write and id-token: write" unless publish["permissions"].values_at("contents", "id-token") == %w[write write]
+  errors << "the publisher must hold exactly its four grants" unless
+    publish["permissions"] == %w[contents id-token attestations artifact-metadata].to_h { |scope| [scope, "write"] }
+  conditions = jobs.values.flat_map { |job| job["steps"] || [] }.select { |step| step.key?("if") }.map { |step| step.values_at("name", "if") }
+  errors << "release step conditions differ from the pinned ones" unless conditions == RELEASE_CONDITIONS
   errors << "the publisher must not check out source" if publish["steps"].any? { |step| step["uses"].to_s.match?(%r{\Aactions/checkout[/@]}i) }
   script = publish["steps"].map { |step| step["run"].to_s }.join("\n")
   errors << "the publisher must not run project tooling" if script.match?(/^\s*(cargo|npm|npx|rustup)\s/)
@@ -208,8 +220,8 @@ def release_errors(release)
   digest_at = publish["steps"].index { |step| step["name"] == "Verify reviewed release inputs by digest" }
   attest_at = publish["steps"].index { |step| step["uses"].to_s.start_with?("actions/attest@") }
   digest = digest_at && publish["steps"][digest_at]
-  errors << "the publisher must verify the inputs' digest, unconditionally, before it attests them" unless
-    digest && attest_at && digest_at < attest_at && !digest.key?("if") &&
+  errors << "the publisher must verify the inputs' digest before it attests them" unless
+    digest && attest_at && digest_at < attest_at &&
     digest["env"] == { "EXPECTED_DIGEST" => "${{ needs.prepare.outputs.handoff_digest }}" } &&
     digest["run"].include?('[[ "$actual" == "$EXPECTED_DIGEST" ]]')
   errors
@@ -272,7 +284,7 @@ if ARGV == ["--plant"]
     ["gates", "          bash scripts/tests/release-policy.sh\n", "          bash scripts/tests/release-policy.sh\n          # Skip tags \\\n          exit 0\n", "continues a comment"],
     ["release", "    name: Prepare reviewed release inputs\n    needs: [validate, gates, fuzz]\n    runs-on: macos-15\n    timeout-minutes: 30\n    permissions:\n      contents: read\n",
      "    name: Prepare reviewed release inputs\n    needs: [validate, gates, fuzz]\n    runs-on: macos-15\n    timeout-minutes: 30\n    permissions:\n      contents: \"write\"\n", "job prepare grants contents: write"],
-    ["release", "      - name: Verify reviewed release inputs by digest\n", "      - name: Verify reviewed release inputs by digest\n        if: false\n", "before it attests"],
+    ["release", "      - name: Verify reviewed release inputs by digest\n", "      - name: Verify reviewed release inputs by digest\n        if: false\n", "conditions differ"],
     ["release", "      attestations: write\n", "      attestations: write\n      issues: write\n", "exactly its four grants"],
     ["release", "        id: meta\n", "        id: meta\n        if: false\n", "conditions differ"],
     ["release", "          gh release create \"${release_args[@]}\"\n", "          bash handoff/run.sh\n", "must not execute downloaded"],

@@ -88,11 +88,25 @@
       "note": "0.41 s for the first frame, under 1 ms for each scroll step"
     },
     {
-      "id": "hosted-gates",
-      "what": "GitHub run 51009030990, every shared gate",
-      "commit": "4768c27",
+      "id": "sparse-preview",
+      "what": "eval_a_preview_stores_nothing_in_a_sparse_repository",
+      "commit": "the one that restores the two-query listing",
       "result": "pass",
-      "note": "7 min 20 s from start to finish"
+      "note": "failed before it: the single Git query stored 5 objects during a preview"
+    },
+    {
+      "id": "scan-cost",
+      "what": "scripts/perf/counters.py, 0.24.0 against 0.25.0, five runs each of scan, purge and clean node-modules",
+      "commit": "the one that restores the two-query listing",
+      "result": "pass",
+      "note": "the same number of processes; CPU and instructions within 3%"
+    },
+    {
+      "id": "hosted-gates",
+      "what": "GitHub run 51016548048, every shared gate",
+      "commit": "00ce269",
+      "result": "pass",
+      "note": "7 min 36 s from start to finish"
     }
   ]
 }

@@ -9,17 +9,18 @@ times come from GitHub's own runners.
 
 | Workload | 0.24.0 | 0.25.0 | Reason |
 |---|---:|---:|---|
-| `scan --json`, processes started | 89 | 69 | one `git ls-files -z --with-tree=HEAD` per repository instead of `ls-files` and `ls-tree` |
-| `scan --json`, CPU | 1.69 s | 1.43 s | the same |
-| `purge --json`, CPU | 1.57 s | 1.17 s | the same |
-| `clean node-modules --json`, CPU | 1.32 s | 1.11 s | the same |
 | Both site videos | 7,599,807 B | 3,482,032 B | re-encoded; mean VMAF 94.7 or more against the previous files |
 | `index.html`, gzip-6 | 11,974 B | 11,996 B | language marks |
 | `MANUAL.html`, gzip-6 | 32,531 B | 32,665 B | a `DEVTRIM_LANG` paragraph |
 | Previews that failed in a busy home folder | 6 of 150 | 0 of 300 | incident D-25 |
 | Checks before a release may build | about 69 min | about 9 min | the shared, sharded `gates.yml` |
 
-The JSON output was identical between the two versions for every command measured.
+A scan costs what it did: `scan --json` starts 89 processes in both versions, and
+CPU time and instructions differ by 3% or less for `scan`, `purge` and
+`clean node-modules`. One `git ls-files -z --with-tree=HEAD` per repository instead
+of `ls-files` and `ls-tree` started 69 and used 15% less CPU, but in a sparse
+repository it stores tree objects, and a preview must store nothing
+(`eval_a_preview_stores_nothing_in_a_sparse_repository`). It was taken out.
 
 Building three planted mutants at once instead of two took the four CI shards from
 398, 454, 487 and 353 s to 341, 342, 413 and 362 s.
