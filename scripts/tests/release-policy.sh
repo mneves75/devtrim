@@ -135,7 +135,6 @@ require_fixed "$release_script" 'refs/remotes/origin/${default_branch}^{commit}'
 require_fixed "$release_script" 'historical or superseded commits cannot be tagged'
 require_fixed "$release_script" 'DEVTRIM_AUTOREVIEW_COMMIT'
 require_fixed "$release_script" 'git push --no-verify origin'
-require_fixed "$release_script" '--signer-workflow "$repo/.github/workflows/release.yml"'
 require_fixed "$release_script" 'if [[ "$expected_prerelease" == "false" ]]; then'
 require_fixed "$release_script" 'scripts/update-homebrew.sh "$ver"'
 require_fixed "$release_script" 'resume idempotently with scripts/update-homebrew.sh ${ver}'
@@ -147,7 +146,6 @@ require_fixed "$homebrew_script" '[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 require_fixed "$homebrew_script" 'isDraft,isPrerelease,isImmutable,assets'
 require_fixed "$homebrew_script" '[[ "$asset_total" == "2" && "$asset_count" == "1" && "$sums_count" == "1" ]]'
 require_fixed "$homebrew_script" '[[ "$(< "$verify_dir/SHA256SUMS.txt")" == "${checksum}  ${asset}" ]]'
-require_fixed "$homebrew_script" '--signer-workflow "$source_repo/.github/workflows/release.yml"'
 require_fixed "$formula_updater" 'expected at most one simple explicit version'
 require_fixed "$homebrew_script" 'status --porcelain=v1 --untracked-files=all)" == " M Formula/devtrim.rb"'
 require_fixed "$homebrew_script" 'git -C "$tap_dir" push origin HEAD:refs/heads/main'
@@ -167,11 +165,16 @@ require_fixed "$release_workflow" '--json isDraft,isImmutable,isPrerelease,tagNa
 require_fixed "$release_workflow" '[[ "$(jq -r .isImmutable <<<"$release_state")" == "true" ]]'
 require_fixed "$release_workflow" 'handoff_digest: ${{ steps.handoff.outputs.digest }}'
 require_fixed "$release_workflow" 'cp MANUAL.html README.md LICENSE favicon.svg "dist/$out/"'
-require_fixed "$release_workflow" '--signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"'
-for attestation_owner in "$release_workflow" "$release_script" "$homebrew_script"; do
-  [[ "$(grep -Fc -- '--deny-self-hosted-runners' "$attestation_owner")" -eq "$(grep -Fc -- '--signer-workflow' "$attestation_owner")" ]] ||
-    fail "$attestation_owner must deny self-hosted runners in every attestation check"
-done
+# Every attestation check names this repository's release workflow and denies self-hosted runners.
+while read -r checks signer owner; do
+  for flag in 'gh attestation verify' '--signer-workflow' "--signer-workflow \"$signer/.github/workflows/release.yml\"" '--deny-self-hosted-runners'; do
+    [[ "$(grep -Fc -- "$flag" "$owner")" -eq "$checks" ]] || fail "$owner must hold $checks times: $flag"
+  done
+done <<OWNERS
+2 \${GITHUB_REPOSITORY} $release_workflow
+1 \$repo $release_script
+1 \$source_repo $homebrew_script
+OWNERS
 # Every tool row carries a full SHA-256, checked before the asset is unpacked, and the secret
 # scanner proves it detects before its directory reaches PATH.
 [[ "$(grep -Ec '^[a-z-]+\|[^|]+\|[^|]+\|[^|]+\|[0-9a-f]{64}\|[^|]+\|[^|]+$' "$tool_installer")" -eq 6 ]] ||
