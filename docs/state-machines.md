@@ -502,7 +502,7 @@ Run the check with:
 python3 -B scripts/formal/check.py <path-to-everystate-npm-package>
 ```
 
-Use the extracted `everystate@0.4.11` npm package. The package directory can
+Use the extracted `everystate@0.4.12` npm package. The package directory can
 also come from `EVERYSTATE_PKG`.
 
 **What the script checks.** It verifies the SHA-256 hashes of the WASM engine and
@@ -527,7 +527,7 @@ controls. Only a base configuration can expect success.
 
 **Local verification.** On 2026-12-19, all 69 configurations across 12 models
 (including `formal/TrackedIndexGate.tla` and its 5 configurations) gave the
-declared outcomes under pinned `everystate@0.4.11`. The 12 base configurations
+declared outcomes under pinned `everystate@0.4.12`. The 12 base configurations
 explored 7,529 distinct states in total (`TrackedIndexGate.cfg`: 200). The
 checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
