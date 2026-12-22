@@ -244,6 +244,7 @@ if ARGV == ["--plant"]
     ["gates", "      - name: Format\n", "      - name: Cache\n        uses: actions/cache@#{"0" * 40}\n      - name: Format\n", "uses actions/cache"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        run: cargo fmt --all -- --check || echo ok\n", "more than a plain command"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        run: echo cargo fmt --all -- --check\n", "must run once: cargo fmt"],
+    ["gates", "        run: cargo fmt --all -- --check\n", "        run: |\n          cat <<'END'\n          cargo fmt --all -- --check\n          END\n", "more than a plain command"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        shell: bash {0} true\n        run: cargo fmt --all -- --check\n", "step Format sets shell"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        if: false\n        run: cargo fmt --all -- --check\n", "must run under exactly"],
     ["gates", "          bash scripts/tests/release-policy.sh\n", "          echo first\n          bash scripts/tests/release-policy.sh\n", "release-policy.sh first"],
@@ -272,6 +273,8 @@ if ARGV == ["--plant"]
     ["release", "    name: Prepare reviewed release inputs\n    needs: [validate, gates, fuzz]\n    runs-on: macos-15\n    timeout-minutes: 30\n    permissions:\n      contents: read\n",
      "    name: Prepare reviewed release inputs\n    needs: [validate, gates, fuzz]\n    runs-on: macos-15\n    timeout-minutes: 30\n    permissions:\n      contents: \"write\"\n", "job prepare grants contents: write"],
     ["release", "      - name: Verify reviewed release inputs by digest\n", "      - name: Verify reviewed release inputs by digest\n        if: false\n", "before it attests"],
+    ["release", "      attestations: write\n", "      attestations: write\n      issues: write\n", "exactly its four grants"],
+    ["release", "        id: meta\n", "        id: meta\n        if: false\n", "conditions differ"],
     ["release", "          gh release create \"${release_args[@]}\"\n", "          bash handoff/run.sh\n", "must not execute downloaded"],
   ].each do |name, before, after, expected|
     text = TEXTS[name].sub(before) { after }

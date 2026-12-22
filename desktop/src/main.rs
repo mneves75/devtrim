@@ -661,6 +661,13 @@ mod tests {
             worker::apply_detail(&stdout, "unused"),
             "plan drifted\nerror: /b: in use\nnot attempted: (command)"
         );
+        let forged = r#"{"results":[{"path":"/a\nerror: /b","status":"error","error":"x\ny"}],"errors":["e\nf"]}"#;
+        assert_eq!(
+            worker::apply_detail(forged, ""),
+            r"e\nf
+error: /a\nerror: /b: x\ny",
+            "a name with a line break is one row"
+        );
         assert_eq!(worker::apply_detail("not JSON", ""), "not JSON");
         assert_eq!(worker::apply_detail("not JSON", "killed"), "killed");
     }
