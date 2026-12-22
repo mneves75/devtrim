@@ -8,27 +8,27 @@
     {
       "id": "rust-suite",
       "what": "cargo test --locked --all-targets --all-features",
-      "commit": "011627c plus the edits committed as af512fa..cc3d22c",
+      "commit": "86c10d8",
       "result": "pass",
-      "note": "every binary, 0 failed; the edited suites ran again after cc3d22c's edits"
+      "note": "every binary, 0 failed"
     },
     {
       "id": "clippy",
       "what": "cargo clippy --locked --all-targets --all-features -- -D warnings",
-      "commit": "cc3d22c",
+      "commit": "86c10d8",
       "result": "pass"
     },
     {
       "id": "desktop-crate",
       "what": "cd desktop && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt -- --check",
-      "commit": "684388d",
+      "commit": "0f4b285",
       "result": "pass",
       "note": "14 tests; local only, no hosted job builds the window"
     },
     {
       "id": "tui",
       "what": "scripts/tests/tui.py and scripts/tests/read-only-views.py on target/debug/devtrim",
-      "commit": "011627c",
+      "commit": "86c10d8",
       "result": "pass"
     },
     {
@@ -69,14 +69,14 @@
     {
       "id": "incidents",
       "what": "python3 -B scripts/tests/audit-incidents.py",
-      "commit": "cc3d22c",
+      "commit": "86c10d8",
       "result": "pass",
       "note": "27 incidents, each with a live catcher"
     },
     {
       "id": "review-fixes",
-      "what": "a check for each finding of the two independent review rounds, six and three, before and after its fix",
-      "commit": "85a2528, f704859 and 684388d",
+      "what": "a check for each finding of the reviews and the first security gate round, before and after its fix",
+      "commit": "85a2528, f704859, 684388d, 0f4b285 and 86c10d8",
       "result": "pass",
       "note": "every new check failed on the code the review read"
     },
@@ -90,23 +90,37 @@
     {
       "id": "sparse-preview",
       "what": "eval_a_preview_stores_nothing_in_a_sparse_repository",
-      "commit": "the one that restores the two-query listing",
+      "commit": "0f4b285",
       "result": "pass",
       "note": "failed before it: the single Git query stored 5 objects during a preview"
     },
     {
       "id": "scan-cost",
       "what": "scripts/perf/counters.py, 0.24.0 against 0.25.0, five runs each of scan, purge and clean node-modules",
-      "commit": "the one that restores the two-query listing",
+      "commit": "0f4b285",
       "result": "pass",
       "note": "the same number of processes; CPU and instructions within 3%"
     },
     {
-      "id": "hosted-gates",
-      "what": "GitHub run 51016548048, every shared gate",
-      "commit": "00ce269",
+      "id": "planted-violations",
+      "what": "python3 scripts/tests/planted-violations.py, the whole table",
+      "commit": "86c10d8",
       "result": "pass",
-      "note": "7 min 36 s from start to finish"
+      "note": "317 of 317 caught; its controls pass too"
+    },
+    {
+      "id": "film-controls",
+      "what": "python3 -B scripts/tests/film-controls.py",
+      "commit": "the one that regenerates video/film/facts.json",
+      "result": "pass",
+      "note": "failed before it: the facts were the pages of 0.23.0; only the local gate runs this"
+    },
+    {
+      "id": "hosted-gates",
+      "what": "GitHub run 51024298532, every shared gate",
+      "commit": "86c10d8",
+      "result": "pass",
+      "note": "six jobs, 1 to 8 minutes each"
     }
   ]
 }

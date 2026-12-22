@@ -60,8 +60,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "fba3330b7",
-  "text": " devtrim v0.23.0 · Scan everything",
+  "id": "f7fff8513",
+  "text": " devtrim v0.24.0 · Scan everything",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -160,8 +160,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
-  "id": "f020f2f6e",
-  "text": " devtrim v0.23.0 · Menu",
+  "id": "f8d8c909c",
+  "text": " devtrim v0.24.0 · Menu",
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
@@ -425,8 +425,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "fc52ba4d2",
-  "text": " devtrim v0.23.0 · Project purge",
+  "id": "f8def71e7",
+  "text": " devtrim v0.24.0 · Project purge",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -595,8 +595,8 @@
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
-  "id": "f799e4d5f",
-  "text": " devtrim v0.23.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
+  "id": "ff5d1007e",
+  "text": " devtrim v0.24.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
@@ -1305,8 +1305,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "fd437185d",
-  "text": "Install v0.23.0.",
+  "id": "f2a71431d",
+  "text": "Install v0.24.0.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1385,8 +1385,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "fd2cc8e90",
-  "text": "devtrim v0.23.0",
+  "id": "fd729bfde",
+  "text": "devtrim v0.24.0",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -1420,8 +1420,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
-  "id": "f7d2e4bc2",
-  "text": "v0.24.0 Filter sections Theme: Dark",
+  "id": "fe8ec6501",
+  "text": "v0.25.0 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -2575,6 +2575,11 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
+  "id": "f9655b227",
+  "text": "The terminal interface speaks English or Brazilian Portuguese, after your locale. DEVTRIM_LANG=pt-BR or DEVTRIM_LANG=en-US chooses one; reports, errors and --json stay in English.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
+ },
+ {
   "id": "fe6290eec",
   "text": "Every non-interactive command except completions and manpage, which write plain text and refuse it, accepts --json, emitting exactly one document — for cleanup and report commands this response envelope:",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
@@ -2875,8 +2880,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
-  "id": "fd729bfde",
-  "text": "devtrim v0.24.0",
+  "id": "f5b4e6cc0",
+  "text": "devtrim v0.25.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
