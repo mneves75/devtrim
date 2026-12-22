@@ -215,6 +215,8 @@ async function exerciseSite() {
   const list = document.querySelector("#folders");
   const portuguese = document.documentElement.lang === "pt-BR";
   let find;
+  const rows = new Set([...document.querySelectorAll(".bar-links a")].filter(a => a.offsetHeight).map(a => a.offsetTop));
+  if (rows.size > 1) throw new Error("The header links take more than one row");
   if (list) {
     // Use a synthetic devtrim dashboard with at least 201 direct children.
     const more = document.querySelector("#more");
