@@ -126,7 +126,7 @@ User instructions take precedence over skill procedures. Before dispatch or comp
 
 ## Release
 1. Bump the package versions in `Cargo.toml` and `desktop/Cargo.toml` and every version reference packaged with the artifact. Refresh `Cargo.lock`, `fuzz/Cargo.lock` and `desktop/Cargo.lock`. Both standalone workspaces pin the root package by path. Verify each workspace with `--locked` so hosted builds leave the checkout clean.
-2. Add the dated `CHANGELOG.md` section; update README, manual, security, and agent docs. Keep the production landing page on the live stable version during beta staging.
+2. Turn the changelog's `Unreleased` heading into the dated section, so that it is the first `## [` heading: `scripts/release.sh` refuses to tag while anything sits above it. File incidents under the version, not under `Unreleased`. Update README, manual, security, and agent docs. Keep the production landing page on the live stable version during beta staging.
 3. Run every command above; MSRV must execute and may never be skipped. Also run a real PTY TUI cancel flow against a disposable home, shell syntax and ShellCheck for every script under the release policy, `actionlint`, Gitleaks, and TruffleHog. The hosted workflows pin the authoritative tool versions — TruffleHog, Gitleaks, actionlint, ShellCheck, ast-grep and cargo-audit in `scripts/ci/install-tools.sh`, Node and its bundled npm in `gates.yml`, Rust in `rust-toolchain.toml`; a local gate run names the versions it used beside its result — the changelog entry of each release records them — and a newer local TruffleHog or npm counts only next to the pinned hosted run.
 4. Run the local autoreview helper in local mode and inspect the final diff.
 5. Commit and push a clean tree.

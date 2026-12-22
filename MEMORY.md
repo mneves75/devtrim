@@ -1,6 +1,12 @@
 # Project Memory
 
-## Current production state (0.24.0)
+## Current production state (0.25.0)
+
+[Version 0.25.0](https://github.com/mneves75/devtrim/releases/tag/v0.25.0) shipped commit `a23e94a41a48b54f098c39183fd62284ff0954e6` (tree `5c7ea69fb365ef36fd43e00187e18b5bd44e7f11`) on 2026-12-22, from PRs [#161](https://github.com/mneves75/devtrim/pull/161) and [#162](https://github.com/mneves75/devtrim/pull/162). [Main CI](https://github.com/mneves75/devtrim/actions/runs/51069054001), [beta](https://github.com/mneves75/devtrim/actions/runs/51070627073) and [production](https://github.com/mneves75/devtrim/actions/runs/51074991479) passed, and both releases carry the same ZIP, SHA-256 `1048606c5ba55a77610b0318950551c2576db388932d69851b5456b6bbb1f072`. The production tag records `WAIVED SEC-16 SEC-21`; the owner's waiver covers this version only and ends on 2026-12-29.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/95ac93b59520396f759d934860e78b7933356403) was updated and tested, `scripts/verify-live.sh 0.25.0` passed, and the release host resolves only `/opt/homebrew/bin/devtrim`, at 0.25.0. A release now waits about 14 minutes for its checks instead of about 70. What changed and what it measured: [performance](docs/performance.md) and [plan 026](plans/026-0.25-hillclimb.md).
+
+## Previous production state (0.24.0)
 
 [Version 0.24.0](https://github.com/mneves75/devtrim/releases/tag/v0.24.0) shipped `ce84a62` on 2026-12-22 ([hosted run](https://github.com/mneves75/devtrim/actions/runs/50985605726)). ZIP SHA-256 `2bbc629c7404d3b6e0eea24ea59d241de37cbb9c010aab0c7c5c5ec3eff5158e`. Homebrew was updated and `scripts/verify-live.sh 0.24.0` passed. The security waivers for SEC-16 (no HSTS on github.io) and SEC-21 (FileVault off on the build host) covered that version only.
 

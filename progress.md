@@ -1,9 +1,9 @@
 # Progress — 0.25.0
 
-Branch `t3/hillclimb-perf-deps-refactor` from `ce84a62` (production 0.24.0), PR
-#161. The scope and what was left out are in `plans/026-0.25-hillclimb.md`; the
-numbers are in `docs/performance.md`; the status of each check is in
-`tests.json`.
+**In production since 2026-12-22**: `v0.25.0` on `a23e94a`, from PRs #161 and
+#162; Homebrew and the site are updated. The scope and what was left out are in
+`plans/026-0.25-hillclimb.md`; the numbers are in `docs/performance.md`; the
+status of each check is in `tests.json`.
 
 - **Dependencies:** everything at least seven days old is updated. Newer versions
   wait for their week.
