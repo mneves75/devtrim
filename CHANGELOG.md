@@ -6,7 +6,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 
-- **`growth --record` never keeps a history it cannot read back:** it opens the new file for reading before it writes to it, so an access rule that denies its owner the read, on that file or handed down by the folder, stops the record and keeps the history. The error names the file, and recording works again once it is deleted.
+- **`growth --record` never keeps a history it cannot read back:** it opens the new file for reading before it writes to it, so an access rule that denies its owner the read, on that file or handed down by the folder, stops the record and keeps the history. The error names the file; recording works again once the rule and that file are gone.
 
 ### Changed
 
