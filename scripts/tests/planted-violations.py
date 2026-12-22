@@ -3115,12 +3115,8 @@ def select_cases(prefix: str, shard: tuple[int, int] | None) -> list:
 
 def job_count() -> int:
     cpus = os.cpu_count() or 1
-    if cpus <= 2:
-        default = 1
-    elif cpus <= 4:
-        default = 2
-    else:
-        default = min(JOBS_CAP, cpus // 2)
+    # Most of a mutant build is one thread, so a hosted runner's three cores take three.
+    default = 1 if cpus <= 2 else min(JOBS_CAP, max(3, cpus // 2))
     return positive_integer_setting("DEVTRIM_PV_JOBS", default)
 
 
