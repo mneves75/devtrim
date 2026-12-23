@@ -2,6 +2,13 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Changed
+
+- The homepage and manual now link to v0.25.1. The homepage shows terminal screens captured from the released executable.
+- The README explains how to require a matching preview when applying a cleanup plan.
+
 ## [0.25.1] - 2026-12-23
 
 ### Added

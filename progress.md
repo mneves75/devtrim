@@ -1,9 +1,19 @@
-# Progress — 0.25.0
+# Progress — 0.25.1
 
-**In production since 2026-12-22**: `v0.25.0` on `a23e94a`, from PRs #161 and
-#162; Homebrew and the site are updated. The scope and what was left out are in
-`plans/026-0.25-hillclimb.md`; the numbers are in `docs/performance.md`; the
-status of each check is in `tests.json`.
+**In production since 2026-12-23.** [PR #157](https://github.com/mneves75/devtrim/pull/157)
+shipped as [v0.25.1](https://github.com/mneves75/devtrim/releases/tag/v0.25.1)
+at `92193d7`. Homebrew installs the verified release. See [release checks](tests.json)
+and [production history](MEMORY.md).
+
+- A `DISK_SPACE_KEEP` entry at the checkout root protects that checkout’s
+  `node_modules` and build artifacts. CLI and MCP explanations show its path.
+- Actionable, error-free JSON previews of `clean`, `purge` and `free` return
+  `plan_digest`. Use `--expect-digest` to stop if the reviewed plan changes.
+
+## Previous release (0.25.0)
+
+Released on 2026-12-22 as `v0.25.0` on `a23e94a`, from PRs #161 and
+#162. See [scope](plans/026-0.25-hillclimb.md) and [measurements](docs/performance.md).
 
 - **Dependencies:** everything at least seven days old is updated. Newer versions
   wait for their week.

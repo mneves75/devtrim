@@ -1,148 +1,59 @@
 {
-  "target_version": "0.25.0",
-  "base_commit": "ce84a62",
+  "target_version": "0.25.1",
+  "base_commit": "dade36e",
   "branch": "main",
-  "updated_at": "2026-12-22",
-  "note": "Checks run while the release was assembled, each on the commit it names, and the hosted runs that released it.",
+  "updated_at": "2026-12-23",
+  "note": "Verification for the 0.25.1 release. The 0.25.0 results remain in tests.json at dade36e.",
   "checks": [
     {
-      "id": "rust-suite",
-      "what": "cargo test --locked --all-targets --all-features",
-      "commit": "86c10d8",
-      "result": "pass",
-      "note": "every binary, 0 failed"
-    },
-    {
-      "id": "clippy",
-      "what": "cargo clippy --locked --all-targets --all-features -- -D warnings",
-      "commit": "86c10d8",
-      "result": "pass"
-    },
-    {
-      "id": "desktop-crate",
-      "what": "cd desktop && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt -- --check",
-      "commit": "0f4b285",
-      "result": "pass",
-      "note": "14 tests; local only, no hosted job builds the window"
-    },
-    {
-      "id": "tui",
-      "what": "scripts/tests/tui.py and scripts/tests/read-only-views.py on target/debug/devtrim",
-      "commit": "86c10d8",
-      "result": "pass"
-    },
-    {
-      "id": "tui-unread-output",
-      "what": "a killed session with unread output, with the old and the new close order",
-      "commit": "011627c",
-      "result": "pass",
-      "note": "the old order never returned and was stopped after 10 s; the new one took 0.05 s"
-    },
-    {
-      "id": "pages-slow",
-      "what": "pageload.mjs --slow-flows on index.html and MANUAL.html",
-      "commit": "0be85fd",
-      "result": "pass",
-      "note": "desktop and phone, en-US and pt-BR, no layout shift"
-    },
-    {
-      "id": "dashboard-slow",
-      "what": "pageload.mjs --slow-flows on a 240-child dashboard with its warning banner",
-      "commit": "af512fa",
-      "result": "pass",
-      "note": "the same four combinations; the previous page failed three ways"
-    },
-    {
-      "id": "strengthened-tests",
-      "what": "protected_system_roots_and_descendants and config_owner_trust_accepts_only_euid_or_root on a broken build",
-      "commit": "cc3d22c",
-      "result": "pass",
-      "note": "both failed with /Applications dropped and root refused as owner; restored"
-    },
-    {
-      "id": "busy-home",
-      "what": "300 previews in a quiet home folder and 300 in one another process writes to",
-      "commit": "1b1ee5e",
-      "result": "pass",
-      "note": "0 failures; 0.24.0 failed 6 of 150"
-    },
-    {
-      "id": "incidents",
-      "what": "python3 -B scripts/tests/audit-incidents.py",
-      "commit": "86c10d8",
-      "result": "pass",
-      "note": "27 incidents, each with a live catcher"
-    },
-    {
-      "id": "review-fixes",
-      "what": "a check for each finding of the reviews and the first security gate round, before and after its fix",
-      "commit": "85a2528, f704859, 684388d, 0f4b285 and 86c10d8",
-      "result": "pass",
-      "note": "every new check failed on the code the review read"
-    },
-    {
-      "id": "result-dialog-size",
-      "what": "the desktop result dialog with a 2 MB result, the most it accepts",
-      "commit": "684388d",
-      "result": "pass",
-      "note": "0.41 s for the first frame, under 1 ms for each scroll step"
-    },
-    {
-      "id": "sparse-preview",
-      "what": "eval_a_preview_stores_nothing_in_a_sparse_repository",
-      "commit": "0f4b285",
-      "result": "pass",
-      "note": "failed before it: the single Git query stored 5 objects during a preview"
-    },
-    {
-      "id": "scan-cost",
-      "what": "scripts/perf/counters.py, 0.24.0 against 0.25.0, five runs each of scan, purge and clean node-modules",
-      "commit": "0f4b285",
-      "result": "pass",
-      "note": "the same number of processes; CPU and instructions within 3%"
-    },
-    {
-      "id": "planted-violations",
-      "what": "python3 scripts/tests/planted-violations.py, the whole table",
-      "commit": "86c10d8",
-      "result": "pass",
-      "note": "317 of 317 caught; its controls pass too"
-    },
-    {
-      "id": "film-controls",
-      "what": "python3 -B scripts/tests/film-controls.py",
-      "commit": "5a33388",
-      "result": "pass",
-      "note": "failed before it: the facts were the pages of 0.23.0; only the local gate runs this"
-    },
-    {
       "id": "hosted-gates",
-      "what": "GitHub run 51024298532, every shared gate",
-      "commit": "86c10d8",
+      "what": "GitHub run 51395191055 for PR #157",
+      "commit": "26f9e09",
       "result": "pass",
-      "note": "six jobs, 1 to 8 minutes each"
+      "note": "Six jobs passed. The tested tree matches the released tree."
     },
     {
       "id": "hosted-main",
-      "what": "GitHub run 51069054001, every shared gate on main",
-      "commit": "a23e94a",
+      "what": "GitHub run 51412954285 on main",
+      "commit": "92193d7",
       "result": "pass",
-      "note": "six jobs, 7 minutes in all"
+      "note": "All six jobs passed, including macOS checks and four planted-violation shards."
     },
     {
       "id": "beta",
-      "what": "GitHub run 51070627073, then scripts/verify-live.sh 0.25.0-beta1",
-      "commit": "a23e94a",
+      "what": "GitHub run 51414784726 and scripts/verify-live.sh 0.25.1-beta1",
+      "commit": "92193d7",
       "result": "pass",
-      "note": "15 minutes; tui.py and read-only-views.py also pass on the published binary"
+      "note": "Verified the immutable prerelease, checksum and provenance."
+    },
+    {
+      "id": "reviewed-plan",
+      "what": "Run the beta against two disposable stale Git checkouts",
+      "commit": "92193d7",
+      "result": "pass",
+      "note": "Marking one checkout kept the other in the preview. Applying with the previous digest failed before either project changed."
     },
     {
       "id": "production",
-      "what": "GitHub run 51074991479, then scripts/verify-live.sh 0.25.0",
-      "commit": "a23e94a",
+      "what": "GitHub run 51418399977 and scripts/verify-live.sh 0.25.1",
+      "commit": "92193d7",
       "result": "pass",
-      "note": "14 minutes; the same ZIP as the beta; Homebrew installs and tests 0.25.0"
+      "note": "The stable ZIP and checksum manifest matched the beta byte for byte."
+    },
+    {
+      "id": "homebrew",
+      "what": "scripts/update-homebrew.sh 0.25.1",
+      "commit": "92193d7",
+      "result": "pass",
+      "note": "After correcting temporary formula permissions, the audit, upgrade and formula tests passed at tap commit d53cce6."
+    },
+    {
+      "id": "installed-cli",
+      "what": "Run the installed Homebrew executable against disposable checkouts",
+      "commit": "92193d7",
+      "result": "pass",
+      "note": "The preview skipped only the marked checkout. The explanation named the marker, the digest changed and both projects remained intact."
     }
   ],
-  "released_commit": "a23e94a"
+  "released_commit": "92193d7"
 }
