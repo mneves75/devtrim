@@ -1763,32 +1763,23 @@ mod tests {
     fn execute_from(release: &Path) -> std::process::Child {
         let program = release.join("codex-path/rg");
         std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-        let child = std::process::Command::new(&program)
+        let mut child = std::process::Command::new(&program)
             .arg("--exact")
             .arg("ops::agents::tests::codex_release_resident_child")
             .arg("--ignored")
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        // lsof sees the mapping only once exec has replaced the forked image. A
-        // probe the busy host makes refuse is only another poll here; the test
-        // itself asserts what a refusal does.
-        let canonical = release.canonicalize().unwrap();
-        for _ in 0..100 {
-            if crate::safety::executable_mappings().is_ok_and(|mappings| {
-                mappings
-                    .iter()
-                    .any(|mapped| mapped.path.starts_with(&canonical))
-            }) {
-                return child;
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        // lsof sees the mapping only once exec has replaced the forked image,
+        // and only the new image prints.
+        let printed = child.stdout.as_mut().unwrap().read_exact(&mut [0]);
+        if printed.is_err() {
+            child.kill().ok();
+            child.wait().unwrap();
+            panic!("control: the program never ran from the release");
         }
-        let mut child = child;
-        child.kill().unwrap();
-        child.wait().unwrap();
-        panic!("control: lsof never reported the program running from the release");
+        child
     }
 
     /// No process executes anything: the probe for fixtures that do not test

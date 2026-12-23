@@ -14,9 +14,11 @@ and leave every later target untouched.
 """
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import errno
 import fcntl
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import pty
@@ -130,11 +132,13 @@ class Session:
         return self
 
     def __exit__(self, *_):
+        # The terminal closes first: macOS keeps a killed process exiting until
+        # its unread output is taken, and nothing reads it any more.
+        os.close(self.master)
+        os.close(self.slave)
         if self.process is not None and self.process.poll() is None:
             self.process.kill()
             self.process.wait()
-        os.close(self.master)
-        os.close(self.slave)
 
     def read_output(self):
         remaining = self.deadline - time.monotonic()
@@ -297,6 +301,17 @@ def verify_scan_error_exit(binary):
                 session.quit(expected_status=1 if failed else 0)
                 if termios.tcgetattr(session.master) != session.original:
                     raise AssertionError("PV tui/scan-error: terminal was not restored")
+
+
+def verify_a_session_ends_with_unread_output():
+    """Leaving a session must not wait for output nobody will read."""
+    with tempfile.TemporaryDirectory(prefix="devtrim-tui-") as directory:
+        script = ["-c", "while :; do echo unread; done"]
+        with Session("/bin/sh", Path(directory), arguments=script) as session:
+            while b"unread" not in session.output:
+                session.read_output()
+            signal.alarm(10)
+    signal.alarm(0)
 
 
 def verify_menu(binary):
@@ -1004,23 +1019,34 @@ def main():
     arguments = parser.parse_args()
     binary = arguments.binary.resolve(strict=True)
     try:
+        verify_a_session_ends_with_unread_output()
         verify_menu(binary)
-        verify_type_ahead(binary)
-        verify_paste_and_modified_keys_never_approve(binary)
-        verify_selection(binary)
-        verify_action_keys_explain_themselves(binary)
-        verify_scan_lands_on_the_home(binary)
-        verify_purge(binary)
-        verify_minimum_size(binary)
-        verify_confirmation_feedback_at_minimum_size(binary)
-        verify_too_small_screen_quits_only_on_q(binary)
-        verify_outcome_rescans(binary)
-        verify_scan_error_exit(binary)
-        stop_seconds = verify_slow_scan_stops(binary)
-        verify_blocked_apply_refuses_quit(binary)
-        verify_scan_board(binary)
-        verify_stop_between_targets(binary)
-        verify_stop_during_a_command(binary)
+        checks = (
+            verify_blocked_apply_refuses_quit,
+            verify_stop_between_targets,
+            verify_stop_during_a_command,
+            verify_type_ahead,
+            verify_paste_and_modified_keys_never_approve,
+            verify_selection,
+            verify_action_keys_explain_themselves,
+            verify_scan_lands_on_the_home,
+            verify_purge,
+            verify_minimum_size,
+            verify_confirmation_feedback_at_minimum_size,
+            verify_too_small_screen_quits_only_on_q,
+            verify_outcome_rescans,
+            verify_scan_error_exit,
+            verify_scan_board,
+        )
+        # Each scenario owns a PTY and home. Session uses preexec_fn to attach
+        # the controlling terminal, so each worker must remain single-threaded.
+        workers = min(4, os.cpu_count() or 1)
+        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            stops = pool.submit(verify_slow_scan_stops, binary)
+            results = [pool.submit(check, binary) for check in checks]
+            stop_seconds = stops.result()
+            for result in results:
+                result.result()
     except (AssertionError, OSError, termios.error) as error:
         # The stack names which check failed and where; a bare OSError such
         # as ESRCH says nothing about which call raised it.

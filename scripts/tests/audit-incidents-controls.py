@@ -8,12 +8,14 @@ in 0.11.0 without anything noticing.
 """
 
 import contextlib
+import functools
 import importlib.util
 import io
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 AUDIT = Path(__file__).with_name("audit-incidents.py")
 LEDGER = Path("docs/incidents.md").read_text(encoding="utf-8")
@@ -65,9 +67,7 @@ def run(ledger: str) -> subprocess.CompletedProcess:
         path.unlink()
 
 
-def run_in_process(ledger: str, real_tests: list[str]) -> subprocess.CompletedProcess:
-    module = load_audit()
-    module.runnable_tests = lambda: real_tests
+def run_in_process(ledger: str, module) -> subprocess.CompletedProcess:
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as handle:
         handle.write(ledger)
         path = Path(handle.name)
@@ -98,23 +98,22 @@ def refused(name: str, failures: list[str], expected: str) -> int:
     return 0
 
 
-def module_failures() -> tuple[int, list[str]]:
+def module_failures(module) -> int:
     """Defects a ledger edit alone cannot plant: a tagged declared version, a
     namesake compiled out beside one that runs, and a test listing that fails."""
     count = 0
-    module = load_audit()
-    module.declared_version = lambda: "0.17.1"
     planted = LEDGER.replace(D07, "| D-07 | 0.17.1 |").replace("| cf7962b |", "| — |")
-    count += refused("tagged declared version", module.audit(planted), "allowed only for an in-flight release")
+    with patch.object(module, "declared_version", return_value="0.17.1"):
+        count += refused("tagged declared version", module.audit(planted), "allowed only for an in-flight release")
 
-    module = load_audit()
     name = "active_build_cwd_skips_repo_and_refuses_apply"
     real = module.runnable_tests()
     namesakes = [path for path in real if path.endswith(f"::{name}")]
-    module.runnable_tests = lambda: [path for path in real if path not in namesakes[1:]]
     planted = LEDGER.replace("| cf7962b | journal-stop/model |", f"| cf7962b | {name} |")
-    count += refused("namesake compiled out", module.audit(planted), "name it by its full path")
+    with patch.object(module, "runnable_tests", return_value=[path for path in real if path not in namesakes[1:]]):
+        count += refused("namesake compiled out", module.audit(planted), "name it by its full path")
 
+    # Exercise a real lookup on a fresh module, even after a successful listing.
     module = load_audit()
     real_run = module.subprocess.run
 
@@ -127,14 +126,19 @@ def module_failures() -> tuple[int, list[str]]:
 
     module.subprocess = FailingCargo
     count += refused("test listing fails", module.audit(LEDGER), "failed")
-    return count, real
+    return count
 
 
 MODULE_CONTROLS = 3
 
 
 def main() -> int:
-    failures, real_tests = module_failures()
+    # Only the ledger changes across these controls. Keep one snapshot per run.
+    module = load_audit()
+    module.runnable_tests = functools.cache(module.runnable_tests)
+    module.function_counts = functools.cache(module.function_counts)
+    module.head_commits = functools.cache(module.head_commits)
+    failures = module_failures(module)
     original = run(LEDGER)
     if original.returncode != 0:
         print(f"FAIL the unmodified ledger must pass:\n{original.stdout}{original.stderr}")
@@ -147,7 +151,7 @@ def main() -> int:
         planted = LEDGER.replace(before, after)
         # Exercise the real subprocess CLI for the first refusal, then reuse
         # the verified runnable test list for remaining ledger mutations.
-        result = run(planted) if index == 0 else run_in_process(planted, real_tests)
+        result = run(planted) if index == 0 else run_in_process(planted, module)
         if result.returncode != 1 or expected not in result.stdout:
             print(f"FAIL {name}: expected exit 1 naming {expected!r}, got {result.returncode}:\n{result.stdout}{result.stderr}")
             failures += 1

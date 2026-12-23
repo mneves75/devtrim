@@ -21,6 +21,7 @@ pub mod engine;
 mod explain;
 mod free;
 mod growth;
+pub mod i18n;
 mod journal;
 mod largest;
 mod mcp;
@@ -116,5 +117,9 @@ pub mod fuzz_api {
 
     pub fn parse_config_str(input: &str) -> anyhow::Result<()> {
         crate::safety::parse_config_str(input).map(|_| ())
+    }
+
+    pub fn parse_porcelain_status(output: &[u8]) -> anyhow::Result<usize> {
+        crate::ops::project::parse_porcelain_status_count(output)
     }
 }

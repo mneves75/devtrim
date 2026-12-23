@@ -44,16 +44,18 @@ import time
 from collections import deque
 from pathlib import Path
 
-TOOLCHAIN = "1.100.0"
+REPOSITORY = Path(__file__).resolve().parents[2]
+TOOLCHAIN = re.search(
+    r'^channel = "([^"]+)"$', (REPOSITORY / "rust-toolchain.toml").read_text(), re.MULTILINE
+).group(1)
 # Every mutant recompiles the devtrim crate; a feature-eval mutant also relinks
-# the binary and runs it against real fixtures. The release job runs the whole
-# table on one macos-15-intel runner: 276 cases took 3314 s there (v0.18.0-beta2)
-# and 287 ran out of 3600 s with 200 of 290 runs done (v0.19.0-beta1), 18 s a
-# run, on a runner that built each mutant twice as slowly as v0.18.0's. The
-# runs it never reached are mostly feature evals, which also relink, so the
-# budget assumes 25 s a case. tests/release_budget.rs fails when the table
-# outgrows it, or it outgrows the release gate job's limit.
-TOTAL_DEADLINE_SECONDS = 7800
+# the binary and runs it against real fixtures. A case takes about 5 s of a
+# hosted arm64 runner and took 18 s of a slow Intel one, so each selected case
+# is allowed 25 s. workflow-policy.rb holds the CI job's limit to these two
+# numbers, so the table cannot outgrow the job unnoticed.
+SECONDS_PER_CASE = 25
+# The unmutated build and the baseline tests, paid once however few cases run.
+BASELINE_SECONDS = 600
 # Unit fixtures can also build and query many real Git repositories. Give
 # them the same bounded budget as feature evals; a timeout is never proof.
 TEST_TIMEOUT_SECONDS = 120
@@ -61,7 +63,6 @@ TEST_TIMEOUT_SECONDS = 120
 # cargo target directory, so memory and disk, not cores, set the ceiling.
 JOBS_CAP = 6
 
-REPOSITORY = Path(__file__).resolve().parents[2]
 # `crates` holds the workspace member devtrim depends on (`apfs-size`).
 # `desktop/src` is here for `tests/desktop_text.rs`, which reads the companion's
 # views as text; the companion itself is never built in the copy.
@@ -1533,10 +1534,18 @@ CASES = (
     Case(
         name="project/unborn-dangling",
         relative_path="src/ops/project.rs",
-        before="            .is_some_and(|references| references.status.success())\n",
+        before="            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
         after="            .is_some_and(|_| true)\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
         marker="PV project/unborn-dangling",
+    ),
+    Case(
+        name="project/unborn-every-ref",
+        relative_path="src/ops/project.rs",
+        before="        && git_output(&[\"for-each-ref\"])\n            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
+        after="        && git_output(&[\"for-each-ref\", \"--count=1\"]).is_some_and(|references| references.status.success())\n",
+        tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
+        marker="PV project/unborn-every-ref",
     ),
     Case(
         name="project/unborn-broken-refs",
@@ -2957,10 +2966,86 @@ CASES = (
     Case(
         name="safety/config-ancestor",
         relative_path="src/safety.rs",
-        before="    if group_or_world_writable && (is_immediate_parent || !sticky) {\n",
-        after="    if false && group_or_world_writable && (is_immediate_parent || !sticky) {\n",
+        before="        if mode & 0o022 != 0 && !(sticky_allowed && sticky) {\n",
+        after="        if false && mode & 0o022 != 0 && !(sticky_allowed && sticky) {\n",
         tests=("safety::tests::load_config_refuses_writable_ancestor_directories",),
         marker="PV safety/config-ancestor",
+    ),
+    # The owner, mode and ACL count only when nothing changed while they were read.
+    Case(
+        name="safety/config-one-state",
+        relative_path="src/safety.rs",
+        before="        before = after;\n    }\n    bail!(\n        \"refusing {what} whose permissions kept changing",
+        after="        return Ok(());\n    }\n    bail!(\n        \"refusing {what} whose permissions kept changing",
+        tests=(
+            "safety::tests::a_permission_check_starts_over_when_its_folder_changes_and_refuses_one_that_never_settles",
+        ),
+        marker="PV safety/config-one-state",
+    ),
+    # An exit-0 answer with nothing in it is no proof (agentrinse #229): Git
+    # lists nothing for a missing index, so the last commit decides, an
+    # unreadable last commit refuses, and a status without its header refuses.
+    Case(
+        name="project/empty-index",
+        relative_path="src/ops/project.rs",
+        before="            Ok(committed) => head_state = HeadTreeState::Committed(committed),\n",
+        after="            Ok(_) => {},\n",
+        tests=(
+            "ops::node_modules::tests::a_committed_node_modules_is_protected_when_the_index_lists_nothing",
+            "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
+        ),
+        marker="PV project/empty-index",
+    ),
+    Case(
+        name="project/partial-index",
+        relative_path="src/ops/project.rs",
+        before="            Ok(committed) => head_state = HeadTreeState::Committed(committed),\n",
+        after="            Ok(committed) if listed.is_empty() => head_state = HeadTreeState::Committed(committed),\n            Ok(_) => {},\n",
+        tests=(
+            "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_only_a_new_file",
+            "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
+        ),
+        marker="PV project/partial-index",
+    ),
+    Case(
+        name="project/unreadable-last-commit",
+        relative_path="src/ops/project.rs",
+        before="            Err(_) if unborn_branch(root) => {}\n",
+        after="            Err(_) => {}\n",
+        tests=("ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",),
+        marker="PV project/unreadable-last-commit",
+    ),
+    Case(
+        name="git/status-header",
+        relative_path="src/ops/project.rs",
+        before='            .is_some_and(|branch| !branch.is_empty())\n',
+        after="            .is_some()\n",
+        tests=("ops::project::tests::porcelain_status_counts_renames_and_copies_once_and_refuses_truncation",),
+        marker="PV git/status-header",
+    ),
+    Case(
+        name="worktrees/detached-commits",
+        relative_path="src/worktrees.rs",
+        before="                let own_commits = if record.detached {\n",
+        after="                let own_commits = if false && record.detached {\n",
+        tests=("eval_worktrees_reports_dirty_clean_activity_and_in_use_state",),
+        marker="PV worktrees/detached-commits", target="evals",
+    ),
+    Case(
+        name="worktrees/uncounted-commits",
+        relative_path="src/worktrees.rs",
+        before='        (Some(false), Some(0)) if commits_counted => Some("clean".to_owned()),\n',
+        after='        (Some(false), Some(0)) => Some("clean".to_owned()),\n',
+        tests=("eval_worktrees_never_calls_uncounted_commits_clean",),
+        marker="PV worktrees/uncounted-commits", target="evals",
+    ),
+    Case(
+        name="leftovers/temporary-packs",
+        relative_path="src/ops/leftovers.rs",
+        before="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n",
+        after="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;\n",
+        tests=("eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only",),
+        marker="PV leftovers/temporary-packs", target="evals",
     ),
 )
 
@@ -3030,12 +3115,8 @@ def select_cases(prefix: str, shard: tuple[int, int] | None) -> list:
 
 def job_count() -> int:
     cpus = os.cpu_count() or 1
-    if cpus <= 2:
-        default = 1
-    elif cpus <= 4:
-        default = 2
-    else:
-        default = min(JOBS_CAP, cpus // 2)
+    # Most of a mutant build is one thread, so a hosted runner's three cores take three.
+    default = 1 if cpus <= 2 else min(JOBS_CAP, max(3, cpus // 2))
     return positive_integer_setting("DEVTRIM_PV_JOBS", default)
 
 
@@ -3500,7 +3581,7 @@ class MutationStage:
                 if worker.last_target in integration:
                     chosen = worker.last_target
                 elif integration:
-                    chosen = min(integration, key=lambda name: len(self.remaining[name]))
+                    chosen = max(integration, key=lambda name: len(self.remaining[name]))
                 elif self.remaining.get(worker.last_target):
                     chosen = worker.last_target
                 else:
@@ -3693,7 +3774,7 @@ def run_cases(
     summary["jobs"], summary["test_jobs"] = jobs, test_jobs
     # Amortize incremental cache creation/cloning only when workers compile multiple lib cases.
     SUPERVISOR.lib_incremental = sum(1 for case in cases if case.target == "lib") >= max(6, jobs * 3)
-    deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
+    deadline = time.monotonic() + BASELINE_SECONDS + SECONDS_PER_CASE * len(cases)
     workspace = scratch / "src-copy"
     target_dir = scratch / "cargo-target"
     workspace.mkdir()

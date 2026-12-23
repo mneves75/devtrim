@@ -184,6 +184,10 @@ pub(crate) enum Command {
         /// (off by default: MCP stays strictly read-only unless opted in)
         #[arg(long)]
         allow_apply: bool,
+        /// Omit the duplicate JSON text on successful calls. Requires a client
+        /// that reads structuredContent. Errors still include text.
+        #[arg(long)]
+        structured_only: bool,
     },
     /// Print the bundled coding-agent SKILL.md reference
     Skill,

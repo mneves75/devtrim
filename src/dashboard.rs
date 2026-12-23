@@ -24,6 +24,9 @@ const ROOT_RESERVE: usize = 1_024;
 const MAX_ERRORS: usize = 256;
 const CSS: &str = include_str!("dashboard/style.css");
 const JS: &str = include_str!("dashboard/app.js");
+/// Its `rel="expect"` link holds the first paint until the empty `#read` after
+/// the script is parsed, so nothing is drawn in another language or before the
+/// buttons beside it. Aimed at the script or the body, Chrome paints earlier.
 const HTML: &str = include_str!("dashboard/page.html");
 
 #[derive(Serialize)]
@@ -789,14 +792,6 @@ fn escape_script_json(raw: &str) -> String {
     escaped
 }
 
-fn is_zero(value: &u64) -> bool {
-    *value == 0
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 fn kind_code(kind: &str) -> &'static str {
     match kind {
         "directory" => "d",
@@ -806,33 +801,49 @@ fn kind_code(kind: &str) -> &'static str {
     }
 }
 
-#[derive(Serialize)]
-struct CompactNode<'a> {
-    n: &'a str,
-    k: &'static str,
-    #[serde(skip_serializing_if = "is_zero")]
-    b: u64,
-    #[serde(skip_serializing_if = "is_false")]
-    p: bool,
-    #[serde(skip_serializing_if = "is_zero")]
-    sb: u64,
-    #[serde(skip_serializing_if = "is_zero")]
-    se: u64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    c: Vec<CompactNode<'a>>,
-}
+/// Compact embedded-HTML tree node serialized as a positional JSON tuple array
+/// to omit repeated `"n"/"k"/"b"/"c"` object keys across up to 10,000 nodes:
+/// - `[name, kind]` when normal leaf/empty with `bytes == 0`
+/// - `[name, kind, bytes]` when normal leaf/empty with `bytes > 0`
+/// - `[name, kind, bytes, children]` when normal node with children
+/// - `[name, kind, bytes, partial_0_or_1, summarized_bytes, summarized_entries, children?]`
+///   when `partial` or summarized metadata is non-zero.
+struct CompactNode<'a>(&'a Node);
 
-impl<'a> CompactNode<'a> {
-    fn from_node(node: &'a Node) -> Self {
-        Self {
-            n: &node.name,
-            k: kind_code(node.kind),
-            b: node.bytes,
-            p: node.partial,
-            sb: node.summarized_bytes,
-            se: node.summarized_entries,
-            c: node.children.iter().map(Self::from_node).collect(),
+impl Serialize for CompactNode<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq as _;
+
+        let node = self.0;
+        let has_flags = node.partial || node.summarized_bytes != 0 || node.summarized_entries != 0;
+        let children: Vec<CompactNode<'_>> = node.children.iter().map(CompactNode).collect();
+        let len = if has_flags {
+            if children.is_empty() { 6 } else { 7 }
+        } else if !children.is_empty() {
+            4
+        } else if node.bytes != 0 {
+            3
+        } else {
+            2
+        };
+        let mut seq = serializer.serialize_seq(Some(len))?;
+        seq.serialize_element(&node.name)?;
+        seq.serialize_element(kind_code(node.kind))?;
+        if len >= 3 {
+            seq.serialize_element(&node.bytes)?;
         }
+        if has_flags {
+            seq.serialize_element(&u8::from(node.partial))?;
+            seq.serialize_element(&node.summarized_bytes)?;
+            seq.serialize_element(&node.summarized_entries)?;
+        }
+        if !children.is_empty() {
+            seq.serialize_element(&children)?;
+        }
+        seq.end()
     }
 }
 
@@ -891,6 +902,33 @@ fn render_template(template: &str, replacements: &[(&str, &str)]) -> String {
     out
 }
 
+// Render before the inventory script arrives so notices never displace the explorer.
+fn banner_message(snapshot: &Snapshot) -> String {
+    if snapshot.errors.is_empty() {
+        return String::new();
+    }
+    let mut message = String::from(if snapshot.coverage.partial {
+        "Map is a partial lower bound."
+    } else {
+        "Map measurement is complete."
+    });
+    if snapshot.volume.error.is_some() {
+        message.push_str(" Volume data unavailable.");
+    }
+    let failures = snapshot
+        .recommendations
+        .errors
+        .iter()
+        .filter_map(|error| error.split(':').next())
+        .collect::<std::collections::BTreeSet<_>>();
+    match failures.len() {
+        0 => {}
+        1 => message.push_str(" 1 cleanup category unavailable."),
+        count => message.push_str(&format!(" {count} cleanup categories unavailable.")),
+    }
+    message
+}
+
 fn document(snapshot: &Snapshot) -> Result<String> {
     // Embedded HTML snapshots compact inventory nodes (omitting redundant child
     // paths and zero/false defaults) while `--json` stdout keeps the full shape.
@@ -900,7 +938,7 @@ fn document(snapshot: &Snapshot) -> Result<String> {
         root: &snapshot.root,
         output_file: &snapshot.output_file,
         generated_unix_seconds: snapshot.generated_unix_seconds,
-        inventory: CompactNode::from_node(&snapshot.inventory),
+        inventory: CompactNode(&snapshot.inventory),
         coverage: &snapshot.coverage,
         volume: &snapshot.volume,
         recommendations: &snapshot.recommendations,
@@ -911,10 +949,11 @@ fn document(snapshot: &Snapshot) -> Result<String> {
     let data = escape_script_json(&raw);
     let root_html = html_escape(&snapshot.root);
     let current_name_html = html_escape(&snapshot.inventory.name);
-    let (banner_attrs, banner_text) = if snapshot.errors.is_empty() {
-        (" hidden", "")
+    let banner_text = banner_message(snapshot);
+    let banner_attrs = if banner_text.is_empty() {
+        " hidden"
     } else {
-        ("", "<span>Snapshot has warnings.</span>")
+        ""
     };
     let recs_class = if snapshot.recommendations.categories.is_empty() {
         ""
@@ -934,7 +973,13 @@ fn document(snapshot: &Snapshot) -> Result<String> {
             ("__CSS__", CSS),
             ("__ROOT__", &root_html),
             ("__BANNER_ATTRS__", banner_attrs),
-            ("__BANNER_TEXT__", banner_text),
+            ("__BANNER_TEXT__", &html_escape(&banner_text)),
+            ("__DEPTH__", &snapshot.coverage.max_depth.to_string()),
+            ("__NODES__", &snapshot.coverage.max_nodes.to_string()),
+            (
+                "__SUMMARIZED__",
+                &snapshot.coverage.summarized_entries.to_string(),
+            ),
             ("__CURRENT_NAME__", &current_name_html),
             ("__RECS_CLASS__", recs_class),
             ("__DATA__", &data),

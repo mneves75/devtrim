@@ -511,8 +511,8 @@ fn eval_apply_ignores_new_targets_and_refuses_swapped_ones_after_preview() {
     ] {
         write(&home.join(relative).join("payload.bin"), "previewed");
     }
-    let mut session = Interactive::start(&sandbox, &["clean", "caches", "--apply", "--shred"]);
-    session.wait_for("Type the number to continue:");
+    let mut session =
+        Interactive::at_confirmation(&sandbox, &["clean", "caches", "--apply", "--shred"]);
 
     // After consent was asked for, before it is given.
     write(
@@ -1773,6 +1773,42 @@ fn eval_a_home_folder_repository_never_owns_the_projects_under_it() {
     );
 }
 
+/// A sparse index lists a folder outside the checkout as one entry. Git spells
+/// it out for some queries, and may then store trees in the repository it reads.
+#[test]
+fn eval_a_preview_stores_nothing_in_a_sparse_repository() {
+    let sandbox = Sandbox::in_target("eval-sparse-index");
+    sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
+    let project = sandbox.path().join("dev/project");
+    for file in ["a/t", "b/package.json", "b/node_modules/pkg/index.js"] {
+        write(&project.join(file), "{}");
+    }
+    repo(&sandbox, &project, STALE, &["a", "b"]);
+    let sparse = ["sparse-checkout", "set", "--cone", "--sparse-index", "a"];
+    git(&sandbox, &project, STALE, &sparse);
+    write(&project.join("b/package.json"), "{}");
+    write(&project.join("b/node_modules/pkg/new.js"), "staged");
+    let staged = ["add", "-f", "--sparse", "b/node_modules/pkg/new.js"];
+    git(&sandbox, &project, STALE, &staged);
+    write(&project.join("package.json"), "{}");
+    write(&project.join("node_modules/pkg/index.js"), "untracked");
+    let project = project.canonicalize().unwrap();
+
+    let before = Tree::snapshot(sandbox.path());
+    let root = project.to_str().unwrap();
+    let preview = run(&sandbox, &["purge", "--root", root, "--json"]);
+    before.assert_only(
+        &Tree::snapshot(sandbox.path()),
+        &Allowed::default(),
+        "a preview of a sparse repository",
+    );
+    assert_eq!(
+        actionable_targets(&json(&preview)),
+        [project.join("node_modules")],
+        "only the folder Git does not track is offered"
+    );
+}
+
 // ---------- each removal is judged again just before it happens ----------
 
 /// The preflight judges every finding before any is removed, but removing the
@@ -2051,6 +2087,61 @@ fn eval_worktrees_lists_and_sizes_only_worktrees_that_lead_back_to_their_reposit
     );
 }
 
+/// A detached worktree whose commits Git cannot count may hold work nothing
+/// else does, so its row never says `clean`.
+#[test]
+fn eval_worktrees_never_calls_uncounted_commits_clean() {
+    let sandbox = Sandbox::in_target("eval-worktrees-uncounted");
+    sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
+    sandbox.script("pgrep", "exit 1");
+    let dev = sandbox.path().join("dev");
+    let app = dev.join("app");
+    write(&app.join("README"), "readme");
+    repo(&sandbox, &app, STALE, &["README"]);
+    git(
+        &sandbox,
+        &app,
+        STALE,
+        &["worktree", "add", "-q", "--detach", "../app-solo"],
+    );
+    let solo = dev.join("app-solo");
+    let commit = |message: &str| {
+        let arguments = ["commit", "-q", "--allow-empty", "-m", message];
+        git(&sandbox, &solo, STALE, &arguments);
+        let head = std::fs::read_to_string(app.join(".git/worktrees/app-solo/HEAD")).unwrap();
+        let (folder, name) = head.trim().split_at(2);
+        app.join(".git/objects").join(folder).join(name)
+    };
+    let first = commit("one");
+    commit("two");
+    let report = || {
+        run(
+            &sandbox,
+            &["worktrees", "--root", dev.to_str().unwrap(), "--json"],
+        )
+    };
+
+    let counted = report();
+    let document = json(&counted);
+    assert!(counted.status.success(), "{document}");
+    let note = finding_at(&document, &solo)["note"].as_str().unwrap();
+    assert!(
+        note.contains("2 commits on no branch or tag; clean"),
+        "positive control: {document}"
+    );
+
+    std::fs::remove_file(&first).unwrap();
+    let uncounted = report();
+    let document = json(&uncounted);
+    let note = finding_at(&document, &solo)["note"].as_str().unwrap();
+    assert!(
+        !uncounted.status.success()
+            && !note.contains("clean")
+            && document["errors"].to_string().contains("app-solo"),
+        "PV worktrees/uncounted-commits: {document}"
+    );
+}
+
 #[test]
 fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
     let sandbox = Sandbox::in_target("eval-worktrees-state");
@@ -2098,9 +2189,33 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
             "../app-active",
         ],
     );
+    git(
+        &sandbox,
+        &app,
+        STALE,
+        &["worktree", "add", "-q", "--detach", "../app-solo"],
+    );
+    git(
+        &sandbox,
+        &app,
+        STALE,
+        &["worktree", "add", "-q", "--detach", "../app-shared"],
+    );
     let clean = dev.join("app-clean");
     let dirty = dev.join("app-dirty");
     let active = dev.join("app-active");
+    // Two commits nothing but this worktree's HEAD names, one of them adding
+    // a file called `HEAD`, which Git must not read as the revision.
+    let solo = dev.join("app-solo");
+    write(&solo.join("HEAD"), "a file, not a revision");
+    git(&sandbox, &solo, STALE, &["add", "HEAD"]);
+    git(&sandbox, &solo, STALE, &["commit", "-q", "-m", "one"]);
+    git(
+        &sandbox,
+        &solo,
+        STALE,
+        &["commit", "-q", "--allow-empty", "-m", "two"],
+    );
     write(&dirty.join("untracked-a.txt"), "a");
     write(&dirty.join("untracked-b.txt"), "b");
 
@@ -2131,6 +2246,15 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
     assert!(note(&clean).contains("last active "), "{document}");
     assert!(note(&dirty).contains("dirty (2 changes)"), "{document}");
     assert!(note(&active).contains("in-use"), "{document}");
+    assert!(
+        note(&solo).contains("detached HEAD; 2 commits on no branch or tag; clean"),
+        "PV worktrees/detached-commits: {document}"
+    );
+    let shared = note(&dev.join("app-shared"));
+    assert!(
+        shared.contains("detached HEAD; clean"),
+        "a detached HEAD a branch also reaches holds nothing of its own: {document}"
+    );
     assert!(
         document["findings"]
             .as_array()
@@ -2234,11 +2358,48 @@ fn eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only() {
     repo(&sandbox, &app, STALE, &["README"]);
     let tmp_objdir = app.join(".git/objects/tmp_objdir-incoming-abc");
     write(&tmp_objdir.join("pack.tmp"), &"x".repeat(4096));
+    // Git names a pack `tmp_*` until it is complete. Near misses: a finished
+    // pack, a folder and a link under such a name, and a name Git's own
+    // cleanup does not treat as temporary.
+    let pack = app.join(".git/objects/pack");
+    let tmp_pack = pack.join("tmp_pack_AbC123");
+    let tmp_idx = pack.join("tmp_idx_AbC123");
+    for path in [&tmp_pack, &tmp_idx] {
+        write(path, &"p".repeat(8192));
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+            )
+            .unwrap();
+    }
+    write(&pack.join("pack-0123.keep"), "finished");
+    write(&pack.join(".tmp-1-pack-0123.pack"), "repack");
+    write(&pack.join("tmp_folder/inside"), "folder");
+    std::os::unix::fs::symlink(&tmp_pack, pack.join("tmp_link")).unwrap();
+    // A linked worktree shares the store, so its files are listed once.
+    git(
+        &sandbox,
+        &app,
+        STALE,
+        &["worktree", "add", "-q", "--detach", "../app-linked"],
+    );
     // Hostile `.git` pointers: one escaping the scan root and one traversing a
     // symlinked ancestor must both be ignored.
     let outside_git = sandbox.path().join("outside-git");
     let outside_tmp = outside_git.join("objects/tmp_objdir-escape");
     write(&outside_tmp.join("pack.tmp"), &"e".repeat(4096));
+    let outside_pack = outside_git.join("objects/pack");
+    write(&outside_pack.join("tmp_pack_escape"), &"e".repeat(4096));
+    // A store whose `pack` folder is a link out of the scan root.
+    let linked_pack = dev.join("linked-pack");
+    write(&linked_pack.join("README"), "readme");
+    repo(&sandbox, &linked_pack, STALE, &["README"]);
+    let moved = linked_pack.join(".git/objects/pack");
+    std::fs::rename(&moved, linked_pack.join(".git/objects/pack-away")).unwrap();
+    std::os::unix::fs::symlink(&outside_pack, &moved).unwrap();
     // An unreadable `commondir` outside scan roots must never be opened;
     // opening it would raise a permission error and fail the scan.
     let outside_commondir = outside_git.join("commondir");
@@ -2273,7 +2434,13 @@ fn eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only() {
         document["errors"].as_array().unwrap().is_empty(),
         "out-of-scope unreadable commondir must never be opened: {document}"
     );
-    for expected in [&tmp_objdir, &ollama_models, &lmstudio_models] {
+    for expected in [
+        &tmp_objdir,
+        &tmp_pack,
+        &tmp_idx,
+        &ollama_models,
+        &lmstudio_models,
+    ] {
         let finding = finding_at(&document, expected);
         assert_eq!(finding["action"]["type"], "info", "{document}");
         assert!(finding["size_bytes"].as_u64().unwrap() > 0, "{document}");
@@ -2289,6 +2456,30 @@ fn eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only() {
             .iter()
             .any(|path| path.contains("tmp_objdir-escape") || path.contains("tmp_objdir-via-link")),
         "hostile .git pointers must not escape scan roots or traverse symlinks: {document}"
+    );
+    let mut packs: Vec<&str> = listed_paths
+        .iter()
+        .copied()
+        .filter(|path| path.contains("/objects/pack"))
+        .collect();
+    packs.sort_unstable();
+    assert_eq!(
+        packs,
+        [tmp_idx.to_str().unwrap(), tmp_pack.to_str().unwrap()],
+        "PV leftovers/temporary-packs: {document}"
+    );
+    let pack_row = finding_at(&document, &tmp_pack);
+    assert_eq!(
+        pack_row["size_bytes"].as_u64().unwrap(),
+        on_disk(&[&tmp_pack]),
+        "{document}"
+    );
+    assert!(
+        pack_row["note"]
+            .as_str()
+            .unwrap()
+            .contains("last written 2023-11-14 UTC"),
+        "{document}"
     );
 
     let apply = run(
@@ -2331,8 +2522,13 @@ fn eval_worktrees_dirty_count_never_runs_a_filter_added_during_the_probe() {
         &["worktree", "add", "-q", "-b", "edited", "../app-edited"],
     );
     let edited = dev.join("app-edited");
-    std::thread::sleep(std::time::Duration::from_millis(1100));
     write(&edited.join("README"), "README");
+    std::fs::File::options()
+        .write(true)
+        .open(edited.join("README"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
 
     let marker = sandbox.path().join("filter-ran");
     let planted = sandbox.path().join("planted");

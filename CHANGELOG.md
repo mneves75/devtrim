@@ -2,12 +2,95 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [0.22.1] - 2026-12-13
+## [0.25.1] - 2026-12-23
 
 ### Added
 
 - Pause project cleanup with a `DISK_SPACE_KEEP` entry at the Git checkout or linked worktree root. Both project categories recheck the marker before removal. CLI and MCP explanations identify it.
 - Successful actionable `clean`, `purge` and `free` JSON previews expose the existing `plan_digest` for use with `--expect-digest`.
+
+### Changed
+
+- The homepage and the manual link to v0.25.0, and the homepage's screens come from the released program.
+
+## [0.25.0] - 2026-12-22
+
+### Fixed
+
+- **A busy home folder no longer makes devtrim refuse to start:** loading the settings reads the permissions of every parent folder of `~/.config/devtrim` together with its access list, and refused when the folder changed between the two reads. Any program that adds or removes a file in that folder is such a change: with 0.24.0, 6 of 150 previews failed in a home folder another process was writing to. The check now starts over, at most 100 times, and still refuses a folder that never holds still or whose permissions let another account write to it (incident D-25, `safety/config-one-state`).
+- **The manual's search follows the language on screen:** after switching between English and Portuguese it still searched the first language's text.
+- **The desktop app says why an apply was refused:** the result dialog showed the first 480 characters of the CLI's JSON, which is the plan, and cut off the reason that follows it. It now lists the reasons and every item that did not finish, in a list that scrolls.
+- **The desktop app no longer reads missing data as good news:** without an earlier growth sample it showed a green "Runway stable", even on a full disk, and drew a midpoint nobody measured. It now says the runway is not measured, and on the growth page whether there is no earlier sample or only one too recent to give a rate. A failed snapshot, suggestion or history probe is shown instead of "none reported".
+- **The desktop window keeps up with the disk:** the reply to an older scan no longer ends a newer one, a scan that failed leaves no earlier list to review and no earlier size in the menu bar, a list changes nothing selected in the previous one, an explanation appears only beside the finding it was asked for, every way of closing an apply result has already rescanned, and a status message can be dismissed and goes away once it is over. Long folders say how many entries are left out, and History shows every record it counts.
+- **Pages and the dashboard are marked in the language they are written in:** for Portuguese readers the whole page claimed to be Portuguese while most of it is English, so a screen reader read it with the wrong voice. Only the translated parts say so now. The landing page also keeps its `code` markup, which the language script removed for everyone, and the dashboard's language button is labelled in the language on screen.
+- **The TUI footer fits 64 columns in Portuguese** (incident D-26), and **a failed `growth --record` no longer leaves a file behind each time** (incident D-27); a leftover that other users can open, or that you cannot read, is refused rather than published.
+- **Nothing on the site moves on a slow connection:** the copy buttons no longer grow in Portuguese, and the header keeps its height and one row down to 320 px, where its links used to wrap onto a second one below 626 px. The dashboard appears once, complete and in the reader's language, where the header, banner and headings used to move as their buttons arrived.
+
+### Performance
+
+- **Site videos are 54% smaller:** 7,599,807 to 3,482,032 bytes, at a mean VMAF of 94.7 or more against the previous files.
+
+### Removed
+
+- Nine unreferenced images (10.5 MB): mock-ups from 0.1.0 and screenshots from 0.12.3. They stay in the Git history.
+
+### Changed
+
+- **Dependencies:** Remotion 4.0.550, Prettier 3.10.3, `@types/react` 19.3.4 and everystate 0.4.12, plus `semver` 7.8.6 in the short film's source for `GHSA-rfgr-cjwv-66j6`. No version younger than seven days is taken.
+- **CI:** pull requests and `main` run the same `gates.yml`, and the portable checks moved to Linux, where they finish in about a minute.
+- **Tests:** the end-to-end suites no longer queue for one shared lock, which worked around the settings refusal fixed above, and finish three to seven times sooner. Three tests that a stronger property contains are gone. Two that could not fail now can: the protected folders are spelled out in their test, and the settings-owner property draws owners that must be accepted. A killed terminal session no longer hangs the harness.
+
+### Build and verification
+
+- Rust 1.100.1, MSRV 1.88.0, Python 3.15.3, Node v26.15.0. Every gate runs on GitHub's runners through `gates.yml`; the desktop window is built and tested only on the maintainer's Mac.
+
+## [0.24.0] - 2026-12-19
+
+### Security
+
+- **Committed folders stay protected when the Git index is missing, emptied, or partial:** `git ls-files` exits 0 with no output when the index is missing or empty, and lists only newly staged paths after an index is lost or after `git rm --cached`; `clean artifacts`, `clean node-modules`, `purge` and the other routes into them read that as "nothing is tracked", offering committed `node_modules` or `Pods` for removal. `TrackedIndex` now checks both the index (`git ls-files -z`) and the last commit's tree (`git ls-tree -r -z --name-only --full-tree HEAD`), at preview and again at apply, and refuses an unreadable last commit unless `unborn_branch` confirms no commits and no references (`for-each-ref` without `--count=1`, requiring empty output). Linked worktrees beside a bare `.git` (and a bare `.git` whose `HEAD` resolves) keep their findings. Catchers: planted cases `project/empty-index`, `project/partial-index`, `project/unreadable-last-commit`, and `project/unborn-every-ref` (incident D-24).
+- **Descriptor-anchored temporary pack inspection in `clean leftovers`:** `git_temporary_findings` and `temporary_pack_findings` now open `.git/objects` and `pack` via held `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` descriptors, check directory identity with `fstat`, and inspect entries via `statat(..., AT_SYMLINK_NOFOLLOW)`, eliminating the pathname reopen race while keeping fail-closed `ENOTDIR` on a regular-file `pack` and clean skipping on symlinked or missing `pack` (`leftovers/temporary-packs`).
+- **Reject malformed empty porcelain branch headers (`## \0`):** `parse_porcelain_status` now requires a non-empty branch description after `## ` and is wired into `fuzz/fuzz_targets/probe_parsers.rs` (`git/status-header`).
+
+### Added
+
+- **Bilingual `en-US` / `pt-BR` interactive surfaces with automatic OS and browser detection (`src/i18n.rs`):** CLI/TUI surfaces detect `DEVTRIM_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG` (falling back to `en-US`, keeping `C`/`POSIX` and `env_clear()` sandboxes in English), the Desktop companion adds `defaults read -g AppleLanguages` fallback plus `EN`/`PT` toggles in the top bar and Settings, and the offline dashboard, landing page, and manual detect `navigator.languages` (persisted in `localStorage("devtrim-lang")`) with `#lang-toggle` buttons and locale-aware number formatting. Machine-readable `--json` schemas stay English and locale-invariant.
+- **Explicit state machines, 12th TLA+ model, and 4 new fixed-seed properties:** refactored `TrackedIndex::list` (`HeadTreeState`) and growth snapshot staging (`StagingPhase` / `StagedSnapshot`), added `formal/TrackedIndexGate.tla` (5 configs: 12 models / 69 configs / 7,529 base distinct states passing under pinned `everystate@0.4.11`; see `docs/state-machines.md` and `docs/invariants.md`), and added 4 fixed-seed property tests in `src/properties.rs` (36 total) covering porcelain status headers, checked `stat` byte allocation, zero-alloc `TrackedIndex` ancestor union, and locale precedence.
+- **`clean leftovers` lists temporary pack files:** an interrupted fetch or repack leaves `tmp_*` files in `.git/objects/pack`, each up to the size of the whole pack (18.6 GiB in two files on the development machine). Each file is a report-only row with its size and last write. devtrim never modifies `.git`.
+- **`worktrees` counts commits on no branch, tag, or remote-tracking branch:** a detached HEAD whose commits are unreachable from any branch, tag, or remote-tracking branch reads `N commits on no branch or tag`, because `git worktree remove` drops its `HEAD` and reflog without a warning (leaving them unreferenced unless another worktree or custom ref holds them).
+
+### Performance
+
+- **Concurrent `TrackedIndex` and leaner offline assets:** `TrackedIndex::list` runs `git ls-files -z` and `git ls-tree -r -z --name-only --full-tree HEAD` concurrently via `std::thread::scope` with zero-allocation byte-prefix ancestor deduplication (`tracked_ancestors_at_depth`). `Finding::new` skips `symlink_metadata` for non-actionable `Info`/`None` rows. The offline dashboard switched to positional tuple JSON (`CompactNode`), video posters were re-encoded (`desktop-poster.webp` −20.8%, `demo-poster.webp` −4.9%), `[profile.dev.package."*"] debug = false` trims dev dependency debuginfo, and `planted-violations.py` uses heaviest-first (LPT) scheduling on worker 0. See [docs/performance.md](docs/performance.md).
+- **Zero-CLS bilingual web layouts & native APG accessibility:** fixed interactive `en-US` ↔ `pt-BR` and slow-network layout shifts across `index.html`, `MANUAL.html`, and `dashboard.html` (verified at `1280×800` and `390×844` with cache disabled and zero CSP violations), added `aria-controls` on walkthrough tabs and a polite `aria-live` copy-status `<output>` on `MANUAL.html`, and cleared `video-card` padding warnings.
+
+### Changed
+
+- **Dependency updates:** refreshed patch/minor dependencies across root `Cargo.lock` (6 bumps), `fuzz/Cargo.lock` (6 bumps), and `desktop/Cargo.lock` (28 bumps, keeping zero `windows-sys` downgrades), alongside `video/` `semver` override (`7.8.6` for `GHSA-rfgr-cjwv-66j6`).
+- `worktrees` calls a worktree `clean` only when the `git status` answer starts with its branch header and (for a detached HEAD) its commit count succeeded, so an empty status answer is a failed probe and uncounted commits are never shown as `clean` (`worktrees/uncounted-commits`).
+- Unborn-branch ref tests capture `git hash-object -w` output per repository instead of hardcoding a SHA-1 OID, so they pass under `GIT_DEFAULT_HASH=sha256`.
+- Link the homepage and manual to v0.23.0 and refresh the terminal examples from the released source.
+
+### Build and verification
+
+- Local release checks used Rust 1.100.0, MSRV 1.88.0, nightly 1.102.0-nightly (`2026-11-25`) with `cargo-fuzz` 0.13.2, `ast-grep` 0.51.4, Python 3.15.3, `actionlint` 1.7.12, ShellCheck 0.12.0, Gitleaks 8.30.1, TruffleHog 3.100.2, `cargo-audit` 0.22.2, and Node v26.15.0 with npm 11.21.3. Hosted release gates remain pending until tagged.
+
+## [0.23.0] - 2026-12-13
+
+### Performance
+
+- Index journal results once by the exact path or command arguments. Keep the preview order and first failure for each item. Drop nested scan roots in one pass after sorting.
+- Write compact, newline-terminated CLI JSON. MCP keeps text and structured results by default. Hosts that read `structuredContent` can opt into `devtrim mcp --structured-only` to omit duplicate success text. Errors still include text.
+- Scope MCP `list_findings` work and errors to the selected category. An unknown category now returns an error. Only serialize rows within the requested limit.
+- Defer Desktop Explorer until it opens. Coalesce navigation while busy and clear stale results when the path changes.
+- Load homepage posters near the viewport. Keep the manual controls in place during search and feedback. Render dashboard notices before the inventory loads and append rows in batches while preserving focus.
+
+### Build and verification
+
+- Refresh the CLI, fuzz, Desktop, video and audio dependencies. Keep Rust 1.88 support. Use line tables for development builds by default (`CARGO_PROFILE_DEV_DEBUG=2` restores full debugging information).
+- Run independent terminal and model checks on up to four workers. Reuse the incident index and keep the companion Git query out of a simulated hang.
+- Add Explorer and growth snapshot TLA+ models, generated regression cases, and a slow-network Chrome interaction check. See [measurements and limits](docs/performance.md).
+- Local checks used Rust 1.100.0 and 1.88.0, ast-grep 0.51.4, Python 3.15.3, actionlint 1.7.12, ShellCheck 0.12.0, Node 24.19.0 with npm 11.17.0 and Node 26.15.0 with npm 11.21.3. Hosted release gates remain pending.
 
 ## [0.22.0] - 2026-12-08
 

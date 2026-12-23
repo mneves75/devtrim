@@ -24,18 +24,16 @@ violates one cannot merge, so reporting it wastes the review.
 | `python3 scripts/tests/tui.py target/debug/devtrim` | real PTY menu/help/cancel/quit with isolated HOME/PATH, explicit dimensions, visible-content assertions, and restored terminal state; release-policy tests reject a non-rendering executable |
 | `cargo audit` (root and `fuzz/`) | advisories |
 | `scripts/tests/shellcheck-tracked.sh` | every tracked `*.sh` plus both Git hooks; the helper uses a temporary NUL-delimited Git-index manifest, preserves whitespace, protects leading dashes, and fails before linting if ShellCheck is unavailable or worktree discovery/enumeration fails |
-| `bash -n` separately for each Bash script, `sh -n` separately for the hook and POSIX helpers, then `scripts/tests/release-policy.sh` | shell syntax (additional filename arguments to `-n` are not parsed), positive controls for difficult filenames, missing ShellCheck, and worktree failure, and that the hook, `ci.yml`, and `release.yml` still carry each pinned safety clause |
+| `scripts/tests/shell-syntax.sh`, `actionlint`, then `scripts/tests/release-policy.sh` | shell and workflow syntax, positive controls for difficult filenames, missing ShellCheck, and worktree failure, the shape of `ci.yml`, `gates.yml` and `release.yml` (`workflow-policy.rb`, each rule proven on a planted violation), and `CLAUDE.md` importing `AGENTS.md` |
 | `npm run lint` in `video/` (ESLint followed by the explicit native TypeScript 7.0.2 CLI) | Remotion lint rules and TypeScript types; classic TypeScript 5.9.3 remains for tooling APIs |
 | `npm run format:check` in `video/` (prettier) | all `video/src` formatting |
 | `npm ci --strict-allow-scripts` + `scripts/video-audit.py` | video advisories at any severity unless waived in date in `video/audit-waivers.json`, and lifecycle scripts restricted to the `allowScripts` allowlist |
 | `npm run build` in `video/` (`remotion bundle`) | the video bundle still builds |
 | `gitleaks git --redact --no-banner .` and `trufflehog git "file://$(pwd)" --results=verified,unknown --fail --fail-on-scan-errors --no-update --no-color` | full-history secret scans in ordinary PR/main CI and release gates; the Gitleaks installer first proves detection with a non-allowlisted synthetic PAT assembled at runtime |
 
-Some gates run only in `release.yml`, so a pull request can merge without them
-and review still owns what they cover: the five bounded fuzz targets
-(report missing fuzz coverage for a changed parser or safety boundary),
-the agent-doc source check (S11),
-and `actionlint`.
+The five bounded fuzz targets run only in `release.yml`, so a pull request can
+merge without them and review still owns what they cover: report missing fuzz
+coverage for a changed parser or safety boundary.
 
 `no-abbreviated-bindings` and `no-shell-invocation` each have a stated blind
 spot, and the blind spot is where review still has work to do.
@@ -232,7 +230,7 @@ exactly four:
   trusted only inside that owner's cache namespace.
 - `hardened_git` in `src/ops/project.rs` — `"git"`, from `repo_last_activity`
   through `hardened_git_log`, and as a literal from `TrackedIndex::list`,
-  `unborn_branch`, `worktree_listing`, `worktree_dirty_count`, `git_common_dir`, `ignores_path` and `records_submodule`, its
+  `unborn_branch`, `worktree_listing`, `commits_on_no_branch`, `worktree_dirty_count`, `git_common_dir`, `ignores_path` and `records_submodule`, its
   only production callers.
 
 The only other variable programs in the tree are inside `#[cfg(test)] mod

@@ -1,149 +1,148 @@
 {
-  "target_version": "0.21.1",
-  "base_commit": "4df0e1c",
-  "branch": "feat/0-21-1",
-  "updated_at": "2026-12-07",
-  "note": "Checks run while the release was assembled, each on the commit it names. The full release gate runs on the frozen tree; its results are in the pull request and the private gate record, and this file is updated with them after the release.",
+  "target_version": "0.25.0",
+  "base_commit": "ce84a62",
+  "branch": "main",
+  "updated_at": "2026-12-22",
+  "note": "Checks run while the release was assembled, each on the commit it names, and the hosted runs that released it.",
   "checks": [
     {
-      "id": "focused",
-      "what": "bash scripts/verify.sh focused",
-      "commit": "e538202",
+      "id": "rust-suite",
+      "what": "cargo test --locked --all-targets --all-features",
+      "commit": "86c10d8",
       "result": "pass",
-      "note": "ran on the working tree committed as 80825af..e538202"
+      "note": "every binary, 0 failed"
     },
     {
-      "id": "planted-mcp",
-      "what": "python3 -B scripts/tests/planted-violations.py mcp/",
-      "commit": "e717dd0",
-      "result": "pass",
-      "note": "3 of 3 caught: mcp/read-only-default, mcp/trash-only, mcp/digest-drift"
-    },
-    {
-      "id": "planted-desktop",
-      "what": "python3 -B scripts/tests/planted-violations.py desktop/",
-      "commit": "e717dd0",
-      "result": "pass",
-      "note": "2 of 2 caught: desktop/escape-shown, desktop/escape-text"
+      "id": "clippy",
+      "what": "cargo clippy --locked --all-targets --all-features -- -D warnings",
+      "commit": "86c10d8",
+      "result": "pass"
     },
     {
       "id": "desktop-crate",
-      "what": "cd desktop && cargo test --locked --offline && cargo clippy --locked --offline --all-targets -- -D warnings && cargo fmt -- --check",
-      "commit": "e717dd0",
+      "what": "cd desktop && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt -- --check",
+      "commit": "0f4b285",
       "result": "pass",
-      "note": "6 tests; local only, no hosted job builds the companion"
+      "note": "14 tests; local only, no hosted job builds the window"
     },
     {
-      "id": "desktop-escape-mutant",
-      "what": "no_screen_draws_a_hostile_name_raw against a build whose escape returns its input",
-      "commit": "e717dd0",
-      "result": "pass",
-      "note": "the mutant failed on every screen and dialog with its own raw texts; restored afterwards"
+      "id": "tui",
+      "what": "scripts/tests/tui.py and scripts/tests/read-only-views.py on target/debug/devtrim",
+      "commit": "86c10d8",
+      "result": "pass"
     },
     {
-      "id": "trash-ancestor",
-      "what": "cargo test --locked --lib -- a_trash_ancestor_on_a_foreign_filesystem_is_refused",
-      "commit": "9294726",
+      "id": "tui-unread-output",
+      "what": "a killed session with unread output, with the old and the new close order",
+      "commit": "011627c",
       "result": "pass",
-      "note": "red before the fix: a devfs folder was accepted"
+      "note": "the old order never returned and was stopped after 10 s; the new one took 0.05 s"
     },
     {
-      "id": "normalization-probe",
-      "what": "second mkdir of the other Unicode spelling on case-sensitive APFS and case-sensitive HFS+ disk images (macOS 27.3)",
-      "commit": "9294726",
+      "id": "pages-slow",
+      "what": "pageload.mjs --slow-flows on index.html and MANUAL.html",
+      "commit": "0be85fd",
       "result": "pass",
-      "note": "EEXIST on both; both spellings name one folder; images detached"
+      "note": "desktop and phone, en-US and pt-BR, no layout shift"
+    },
+    {
+      "id": "dashboard-slow",
+      "what": "pageload.mjs --slow-flows on a 240-child dashboard with its warning banner",
+      "commit": "af512fa",
+      "result": "pass",
+      "note": "the same four combinations; the previous page failed three ways"
+    },
+    {
+      "id": "strengthened-tests",
+      "what": "protected_system_roots_and_descendants and config_owner_trust_accepts_only_euid_or_root on a broken build",
+      "commit": "cc3d22c",
+      "result": "pass",
+      "note": "both failed with /Applications dropped and root refused as owner; restored"
+    },
+    {
+      "id": "busy-home",
+      "what": "300 previews in a quiet home folder and 300 in one another process writes to",
+      "commit": "1b1ee5e",
+      "result": "pass",
+      "note": "0 failures; 0.24.0 failed 6 of 150"
+    },
+    {
+      "id": "incidents",
+      "what": "python3 -B scripts/tests/audit-incidents.py",
+      "commit": "86c10d8",
+      "result": "pass",
+      "note": "27 incidents, each with a live catcher"
+    },
+    {
+      "id": "review-fixes",
+      "what": "a check for each finding of the reviews and the first security gate round, before and after its fix",
+      "commit": "85a2528, f704859, 684388d, 0f4b285 and 86c10d8",
+      "result": "pass",
+      "note": "every new check failed on the code the review read"
+    },
+    {
+      "id": "result-dialog-size",
+      "what": "the desktop result dialog with a 2 MB result, the most it accepts",
+      "commit": "684388d",
+      "result": "pass",
+      "note": "0.41 s for the first frame, under 1 ms for each scroll step"
+    },
+    {
+      "id": "sparse-preview",
+      "what": "eval_a_preview_stores_nothing_in_a_sparse_repository",
+      "commit": "0f4b285",
+      "result": "pass",
+      "note": "failed before it: the single Git query stored 5 objects during a preview"
+    },
+    {
+      "id": "scan-cost",
+      "what": "scripts/perf/counters.py, 0.24.0 against 0.25.0, five runs each of scan, purge and clean node-modules",
+      "commit": "0f4b285",
+      "result": "pass",
+      "note": "the same number of processes; CPU and instructions within 3%"
+    },
+    {
+      "id": "planted-violations",
+      "what": "python3 scripts/tests/planted-violations.py, the whole table",
+      "commit": "86c10d8",
+      "result": "pass",
+      "note": "317 of 317 caught; its controls pass too"
     },
     {
       "id": "film-controls",
       "what": "python3 -B scripts/tests/film-controls.py",
-      "commit": "this commit",
+      "commit": "5a33388",
       "result": "pass",
-      "note": "facts.json regenerated for the manual's 0.21.1 text (566 facts)"
+      "note": "failed before it: the facts were the pages of 0.23.0; only the local gate runs this"
     },
     {
-      "id": "locked-builds",
-      "what": "cargo check --locked (root) and cargo check --locked --offline (desktop) after the version bump",
-      "commit": "this commit",
-      "result": "pass"
-    },
-    {
-      "id": "fuzz-lock",
-      "what": "RUSTFLAGS='--cfg fuzzing' cargo check --locked --manifest-path fuzz/Cargo.toml --bins",
-      "commit": "this commit",
-      "result": "not-run",
-      "note": "cannot run from a worktree nested inside another checkout (cargo finds the outer workspace); runs with the release gate from a checkout of its own"
-    },
-    {
-      "id": "release-gate",
-      "what": "verify.sh offline, MSRV, five nightly fuzz targets, fresh cargo audit for both lockfiles, TruffleHog, video gate",
-      "commit": "frozen tree",
-      "result": "pending",
-      "note": "runs after the freeze, so this file cannot hold its result; the release is cut only if every item passes, and the private release record holds the output"
-    },
-    {
-      "id": "security-audit",
-      "what": "security-audit skill, standard profile, budget 20 agents, on 6af44d9",
-      "commit": "6af44d9",
-      "result": "incomplete",
-      "note": "validation budget exhausted: 53 units, 29 covered, 5 candidate, 19 deferred; all five leads fixed or disclosed; the release gate's audit covers the deferred units"
-    },
-    {
-      "id": "hosted-ci-main",
-      "what": "CI on main push, run 47836094645",
-      "commit": "6b223cc",
+      "id": "hosted-gates",
+      "what": "GitHub run 51024298532, every shared gate",
+      "commit": "86c10d8",
       "result": "pass",
-      "note": "attempt 3; attempts 1 and 2 failed on journal::tests::attempt_guard_keeps_a_pair_in_one_rotation_generation"
+      "note": "six jobs, 1 to 8 minutes each"
     },
     {
-      "id": "hosted-release-beta",
-      "what": "Release workflow for v0.21.1-beta1, run 47841736096",
-      "commit": "6b223cc",
+      "id": "hosted-main",
+      "what": "GitHub run 51069054001, every shared gate on main",
+      "commit": "a23e94a",
       "result": "pass",
-      "note": "deterministic gates, five fuzz targets, publish"
+      "note": "six jobs, 7 minutes in all"
     },
     {
-      "id": "hosted-release-production",
-      "what": "Release workflow for v0.21.1, run 47858002485",
-      "commit": "6b223cc",
+      "id": "beta",
+      "what": "GitHub run 51070627073, then scripts/verify-live.sh 0.25.0-beta1",
+      "commit": "a23e94a",
       "result": "pass",
-      "note": "attempt 2; attempt 1 failed on the same journal test"
+      "note": "15 minutes; tui.py and read-only-views.py also pass on the published binary"
     },
     {
-      "id": "verify-live",
-      "what": "scripts/verify-live.sh 0.21.1",
-      "commit": "6b223cc",
+      "id": "production",
+      "what": "GitHub run 51074991479, then scripts/verify-live.sh 0.25.0",
+      "commit": "a23e94a",
       "result": "pass",
-      "note": "site equals main; release immutable, attested, checksum and provenance match"
-    },
-    {
-      "id": "homebrew",
-      "what": "scripts/update-homebrew.sh 0.21.1",
-      "commit": "6b223cc",
-      "result": "pass",
-      "note": "tap 9935ca6; /opt/homebrew/bin/devtrim reports 0.21.1"
-    },
-    {
-      "id": "journal-rotation-flake",
-      "what": "journal::tests::attempt_guard_keeps_a_pair_in_one_rotation_generation on hosted runners",
-      "commit": "6b223cc",
-      "result": "flaky",
-      "note": "failed three hosted runs of this commit and passed three; passes locally; follow-up for 0.21.2"
-    },
-    {
-      "id": "site-render",
-      "what": "index.html in Chrome at desktop width and at 390 px",
-      "commit": "site/0-21-1-closeout",
-      "result": "pass",
-      "note": "looked at by eye; no overflow"
-    },
-    {
-      "id": "site-pageload",
-      "what": "node scripts/perf/pageload.mjs ... 30 50 index.html MANUAL.html",
-      "commit": "site/0-21-1-closeout",
-      "result": "not verified",
-      "note": "over budget on this tree and on main alike while the host was at load average 43"
+      "note": "14 minutes; the same ZIP as the beta; Homebrew installs and tests 0.25.0"
     }
   ],
-  "release_commit": "6b223cc"
+  "released_commit": "a23e94a"
 }

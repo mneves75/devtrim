@@ -5,7 +5,7 @@ Full conventions, command catalog, and release runbook moved from root `AGENTS.m
 # AGENTS.md — devtrim
 
 devtrim is a macOS Rust CLI for inspecting disk use and cleaning closed categories of developer output.
-It previews exact findings and uses the Trash by default. Edition 2024, MSRV 1.88, release toolchain 1.100.0.
+It previews exact findings and uses the Trash by default. Edition 2024, MSRV 1.88, release toolchain 1.100.1.
 
 ## Start and ownership
 
@@ -33,7 +33,7 @@ again for the MSRV or nightly; an exported release compiler would override them.
 
 Every version bump updates the local `devtrim` entry in `Cargo.lock`,
 `fuzz/Cargo.lock`, and `desktop/Cargo.lock`. Before tagging, with the release compiler selected, run
-`RUSTFLAGS='--cfg fuzzing' rustup run 1.100.0 cargo check --locked --manifest-path fuzz/Cargo.toml --bins`.
+`RUSTFLAGS='--cfg fuzzing' rustup run 1.100.1 cargo check --locked --manifest-path fuzz/Cargo.toml --bins`.
 This catches stale lock metadata early; it does not replace the five nightly fuzz runs.
 
 User instructions take precedence over skill procedures. Before dispatch or compaction, read the
@@ -99,35 +99,35 @@ User instructions take precedence over skill procedures. Before dispatch or comp
 - Live proof after each deploy and before the next tag: `scripts/verify-live.sh [<version>]` and `python3 -B scripts/tests/verify-live-controls.py`.
 - Incident ledger: `python3 -B scripts/tests/audit-incidents.py` and `python3 -B scripts/tests/audit-incidents-controls.py`. Add a ledger row in the commit fixing a user-met defect.
 - Real terminal smoke: `python3 scripts/tests/tui.py target/debug/devtrim` (isolated HOME/PATH, explicit terminal dimensions, visible-content assertions).
-- Feature evals: `rustup run 1.100.0 cargo test --locked --test evals --test eval_system --test eval_reports --test eval_safety --test eval_review` (part of the test gate; every command against planted fixtures through the real binary).
+- Feature evals: `rustup run 1.100.1 cargo test --locked --test evals --test eval_system --test eval_reports --test eval_safety --test eval_review` (part of the test gate; every command against planted fixtures through the real binary).
 - Native Docker (opt-in, needs Apple `container`, the Docker CLI with buildx, and network): `scripts/tests/native-docker.sh target/debug/devtrim`.
 - Page load (opt-in, needs Chrome): serve the checkout with `python3 -m http.server 4173 --bind 127.0.0.1`, then `node scripts/perf/pageload.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" http://127.0.0.1:4173/ 30 50 index.html MANUAL.html`; `python3 scripts/tests/pageload-controls.py <chrome>` proves it can fail.
 - Paint-control validation (no browser): `python3 -B scripts/tests/pageload-controls-validation.py`; stale LCP candidates must fail even when their timestamps exceed the budget.
 - Read-only views: `python3 scripts/tests/read-only-views.py target/debug/devtrim` (analyze navigation/progress/help/resize; status sampling/resize/blocked-probe quit; terminal restoration).
 - Application device boundaries: `python3 -B scripts/tests/app-storage-devices.py target/debug/devtrim`. Use disposable read-only test mounts and detach each exact test mount.
 - Desktop companion (local only, never in CI; needs the pinned Rune checkout): `cd desktop && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt -- --check`. Scenes and snapshots need a debug build and a disposable HOME; never start the release bundle to test.
-- Format: `rustup run 1.100.0 cargo fmt --all -- --check`
-- Lint: `rustup run 1.100.0 cargo clippy --locked --all-targets --all-features -- -D warnings`
+- Format: `rustup run 1.100.1 cargo fmt --all -- --check`
+- Lint: `rustup run 1.100.1 cargo clippy --locked --all-targets --all-features -- -D warnings`
 - Structural lint: `ast-grep test --skip-snapshot-tests` then `ast-grep scan --config sgconfig.yml`
-- Test: `rustup run 1.100.0 cargo test --locked --all-targets --all-features`
+- Test: `rustup run 1.100.1 cargo test --locked --all-targets --all-features`
 - MSRV: `rustup run 1.88.0 cargo test --locked --all-targets --all-features`
 - Audit: `cargo audit`
-- Fuzz (local release gate, nightly): with the nightly toolchain's bin dir first on PATH (`PATH="$(dirname "$(rustup which cargo --toolchain nightly)"):$HOME/.cargo/bin:$PATH"`; `release.yml` installs the current nightly the same way, unpinned, so each release fuzzes on a fresh compiler), run `cargo fuzz run <target> -- -max_total_time=60` for each target in `fuzz/fuzz_targets/`. A standalone stable cargo earlier on PATH breaks cargo-fuzz's inner build.
+- Fuzz (local release gate, nightly): with the nightly toolchain's bin dir first on PATH (`PATH="$(dirname "$(rustup which cargo --toolchain nightly)"):$HOME/.cargo/bin:$PATH"`; `release.yml` installs the current nightly, unpinned, and runs three targets at a time, so each release fuzzes on a fresh compiler), run `cargo fuzz run <target> -- -max_total_time=60` for each target in `fuzz/fuzz_targets/`. A standalone stable cargo earlier on PATH breaks cargo-fuzz's inner build.
 - Video: `cd video && npm ci && python3 -B ../scripts/video-audit.py && npm run lint && npm run format:check && npm run build`. Only the owner can approve an in-date advisory waiver with GHSA ID, UTC expiry and reason.
 - Film checks (needs ffmpeg; part of `verify.sh offline`, not CI, which builds no film): `python3 -B scripts/tests/film-controls.py`.
-- Build: `rustup run 1.100.0 cargo build --release --locked --target aarch64-apple-darwin`
+- Build: `rustup run 1.100.1 cargo build --release --locked --target aarch64-apple-darwin`
 - Site/manual: `python3 -m http.server 4173`, then open `/index.html` or `/MANUAL.html`
-- Safety controls: `python3 -B scripts/tests/planted-violations.py` and `python3 -B scripts/tests/planted-violations-controls.py`. Run the full unsharded table offline and in the read-only release job. Never run it in the credential-bearing script. CI scopes only the table and MSRV, and runs both when the diff is unknown. Use checksum-verified ast-grep and cargo-audit assets in CI and release.
-- CI runs the complete planted table in four disjoint template-matched shards, and MSRV in the verify job. The scope rule exempts only eligible documentation, site, media or lint-rule PRs, using both sides of moves. A mutant must compile, select tests and fail at its tagged assertion. Review all unplanted claims and preserve gates, exact workflow triggers, checkout inputs and job conditions as enforced by release policy. Never mask failure through continue-on-error or alter gate execution by adding alternate shells, directories, defaults or environments.
+- Safety controls: `python3 -B scripts/tests/planted-violations.py` and `python3 -B scripts/tests/planted-violations-controls.py`. Run the full table offline; CI and the release run it as four shards. Never run it in the credential-bearing script. CI scopes only the table and MSRV, and runs both when the diff is unknown. Use checksum-verified ast-grep and cargo-audit assets in CI and release.
+- CI and the release share `.github/workflows/gates.yml`, which runs the complete planted table in four disjoint shards and MSRV in the macOS job. The scope rule exempts only eligible documentation, site, media or lint-rule PRs, using both sides of moves. A mutant must compile, select tests and fail at its tagged assertion. Review all unplanted claims and preserve gates, exact workflow triggers, checkout inputs and job conditions as enforced by release policy. Never mask failure through continue-on-error or alter gate execution by adding alternate shells, directories, defaults or environments.
 - Hooks: from main run `scripts/install-hooks.sh` once per clone and again after changes to tracked hooks reach main. Never point core.hooksPath into the worktree. Commit or push only reviewed trees.
 - Site CSP: after editing inline code run `python3 -B scripts/site/csp.py --write index.html MANUAL.html`. Gates are `python3 -B scripts/site/csp.py --check index.html MANUAL.html` and `python3 -B scripts/tests/csp-controls.py`.
 - Before releasing, run `bash scripts/tests/release-policy.sh`, `scripts/tests/shellcheck-tracked.sh`, `actionlint` and `cargo audit --file fuzz/Cargo.lock`. Run `scripts/tests/gitleaks-positive-control.sh "$(command -v gitleaks)"` before trusting the PATH installation or any clean result. Run `gitleaks git --redact --no-banner .` and `trufflehog git "file://$(pwd)" --results=verified,unknown --fail --fail-on-scan-errors --no-update --no-color`. Use the [individual delivery gates](README.md#build-and-verify) when running the shell syntax checks.
 - `CLAUDE.md` must stay `@AGENTS.md\n` (enforced by `scripts/verify.sh`, `.githooks/pre-push`, `.github/workflows/release.yml`, and `scripts/tests/release-policy.sh`); edit `AGENTS.md` or `docs/agents/reference.md` and keep `scripts/install-hooks.sh` cited in `AGENTS.md`.
 
 ## Release
-1. Bump `Cargo.toml` and every version reference packaged with the artifact. This includes regenerating `fuzz/Cargo.lock` (`cd fuzz && cargo update -p devtrim --precise <version>`): the fuzz crate depends on `devtrim` by path, so its tracked lockfile still pins the old version and the hosted "fuzz gates leave the checkout clean" step fails on a dirty `fuzz/Cargo.lock` after every bump.
-2. Add the dated `CHANGELOG.md` section; update README, manual, security, and agent docs. Keep the production landing page on the live stable version during beta staging.
-3. Run every command above; MSRV must execute and may never be skipped. Also run a real PTY TUI cancel flow against a disposable home, shell syntax and ShellCheck for every script under the release policy, `actionlint`, Gitleaks, and TruffleHog. The hosted workflows pin the authoritative tool versions — TruffleHog 3.97.1, Gitleaks 8.30.1, actionlint 1.7.12, ShellCheck 0.11.0, Node 24.19.0 with npm 11.17.0 (`release-policy.sh` asserts each of them in the workflows); a local gate run names the versions it used beside its result — the changelog entry of each release records them — and a newer local TruffleHog or npm counts only next to the pinned hosted run.
+1. Bump the package versions in `Cargo.toml` and `desktop/Cargo.toml` and every version reference packaged with the artifact. Refresh `Cargo.lock`, `fuzz/Cargo.lock` and `desktop/Cargo.lock`. Both standalone workspaces pin the root package by path. Verify each workspace with `--locked` so hosted builds leave the checkout clean.
+2. Turn the changelog's `Unreleased` heading into the dated section, so that it is the first `## [` heading: `scripts/release.sh` refuses to tag while anything sits above it. File incidents under the version, not under `Unreleased`. Update README, manual, security, and agent docs. Keep the production landing page on the live stable version during beta staging.
+3. Run every command above; MSRV must execute and may never be skipped. Also run a real PTY TUI cancel flow against a disposable home, shell syntax and ShellCheck for every script under the release policy, `actionlint`, Gitleaks, and TruffleHog. The hosted workflows pin the authoritative tool versions — TruffleHog, Gitleaks, actionlint, ShellCheck, ast-grep and cargo-audit in `scripts/ci/install-tools.sh`, Node and its bundled npm in `gates.yml`, Rust in `rust-toolchain.toml`; a local gate run names the versions it used beside its result — the changelog entry of each release records them — and a newer local TruffleHog or npm counts only next to the pinned hosted run.
 4. Run the local autoreview helper in local mode and inspect the final diff.
 5. Commit and push a clean tree.
 6. GitHub immutable releases must be enabled. Stage with `scripts/release.sh <version>-beta<N>`; every retry uses a new `N`. The credential-bearing script performs provenance-only preflight and pushes an annotated tag; read-only hosted jobs rerun every gate before the no-checkout publisher receives release-write/OIDC authority.

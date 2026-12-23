@@ -158,7 +158,7 @@ Non-negotiable boundaries:
 - Xcode and Swift toolchain apply reassert that every target still has the exact direct-child category shape its scanner authorized before the shared deletion sink can consume it. The one deeper Xcode shape is a directory of a DerivedData folder that still holds Swift package checkouts and is not itself a Git repository, never its `SourcePackages`.
 - `node_modules` apply reasserts that each target is a real `node_modules` directory leaf inside its owning repository and rejects symlinks, ASCII-case-insensitive `.git` and outer `node_modules` ancestors, and non-normal paths before the shared deletion sink can consume it.
 - Artifact discovery never traverses an ASCII-case variant of `node_modules`, and artifact apply independently refuses any target below such an ancestor before corroboration or deletion.
-- `artifacts` and `node_modules` never offer or apply a directory holding a file its repository tracks. The index is listed once per repository and each tracked path's ancestor at the directory's depth is looked up on the volume and compared with the directory by device and inode, so a directory renamed only in case, in Unicode case, or to an ASCII alias the volume folds to (`STRASSE` for `Straße`) is still recognized: Git compares spellings, the volume compares names. `artifacts` never offers or applies a tree holding an entry named `*-keypair.json`, matched in any case and with the Kelvin sign and long s that APFS folds onto `k` and `s`, without following links: `cargo build-sbf` writes a Solana program's keypair there once, and no rebuild restores it. Nor does it offer or apply a tree holding a Git metadata name anywhere below its root, which the sink would refuse anyway. These checks run at preview and again at apply, and a query or walk that fails refuses. `artifacts` and `node_modules` preflight every finding before changing anything; a finding the sink then refuses costs only itself.
+- `artifacts` and `node_modules` never offer or apply a directory holding a file its repository tracks. Both the index (`ls-files -z`) and the last commit's tree (`ls-tree -r -z --name-only --full-tree HEAD`) are listed once per repository and each tracked path's ancestor at the directory's depth is looked up on the volume and compared with the directory by device and inode, so a directory renamed only in case, in Unicode case, or to an ASCII alias the volume folds to (`STRASSE` for `Straße`) is still recognized: Git compares spellings, the volume compares names. Combining both listings keeps a missing, emptied, or partial index (or a staged `git rm --cached`) from hiding committed files; before the first commit (`project::unborn_branch`, requiring symbolic `HEAD`, `refs verify`, empty `for-each-ref`, and a complete commit-free object listing) the index decides alone, and any other failure refuses. Content staged but never committed is unknown once its index is gone, like any untracked file. `artifacts` never offers or applies a tree holding an entry named `*-keypair.json`, matched in any case and with the Kelvin sign and long s that APFS folds onto `k` and `s`, without following links: `cargo build-sbf` writes a Solana program's keypair there once, and no rebuild restores it. Nor does it offer or apply a tree holding a Git metadata name anywhere below its root, which the sink would refuse anyway. These checks run at preview and again at apply, and a query or walk that fails refuses. `artifacts` and `node_modules` preflight every finding before changing anything; a finding the sink then refuses costs only itself.
 - Filesystem targets go to Trash unless permanent deletion is explicitly shown; apply derives the mode from that typed preview action.
 - Literal and physically resolved parents must agree; symlinked ancestors fail closed. Any ASCII-case variant of a `.git` path component is refused.
 - `trash-empty` leaves a direct Trash child named as an ASCII-case variant of `.git` in place with a warning, so the shared metadata denial does not block other exact previewed children. An item the sink refuses at apply — a trashed project that still holds its repository — is recorded and skipped; the purge continues with the other exact items and reports nonzero. `--only-devtrim` narrows the purge to items whose device, inode and birth time match a Trash move devtrim journaled as successful, so another program's item — even one carrying a name devtrim's item had — is never offered; a history that cannot be read whole refuses the purge and offers nothing.
@@ -238,10 +238,11 @@ Non-negotiable boundaries:
   HEAD's commit date and HEAD's newest reflog entry, so a clone or checkout of
   old history is active. Both dates are rendered in UTC, the clock the
   staleness cutoff counts in; the probe pins `TZ=UTC0` for `git` alone.
-- The two read-only reports add four Git queries through the same hardened
+- The two read-only reports add five Git queries through the same hardened
   builder: `worktree list --porcelain -z`, `rev-parse --path-format=absolute
-  --git-common-dir`, and `status --porcelain=v1 -z --untracked-files=normal`
-  for `worktrees` (plus a single read-only active-process CWD probe per run so
+  --git-common-dir`, `status --porcelain=v1 --branch -z --untracked-files=normal`
+  and, for a detached HEAD, `rev-list --count HEAD --not --branches --tags
+  --remotes --` for `worktrees` (plus a single read-only active-process CWD probe per run so
   active worktrees show `in-use` and a probe failure never claims `clean`), and
   `check-ignore -q -- .scratch/` for the `.scratch` rows of `clean leftovers`
   (run only when that folder exists; exit 0 is ignored, 1 is not, anything else
@@ -253,8 +254,9 @@ Non-negotiable boundaries:
   defines, and the repository's configuration and `info/attributes` can change
   while devtrim reads them, so no key list read beforehand can neutralize them
   (CORE-GIT-1, found by the 0.17.0 gate). The worktree side of the count
-  therefore runs `git status --porcelain=v1 -z --untracked-files=normal
-  --ignore-submodules=all` through a Git directory devtrim owns
+  therefore runs `git status --porcelain=v1 --branch -z --untracked-files=normal
+  --ignore-submodules=all` (an answer without its `## ` branch header refuses,
+  so silence never reads as clean) through a Git directory devtrim owns
   (`isolated_git_dir`: `$TMPDIR/devtrim-git-probe-<uid>-<format>`, created once
   with mode 0700 and reused). It is refused unless its folder belongs to the
   current user with no group or other write, every folder above that belongs to
@@ -286,12 +288,14 @@ Non-negotiable boundaries:
   file content, so untrusted repositories and their submodules never execute
   content filters or diff drivers or inspect paths outside the validated
   worktree. `clean leftovers` also surfaces Git `.git/objects/tmp_objdir-*`
-  folders (reading `.git`/`commondir` pointers with `O_NOFOLLOW | O_NONBLOCK`
+  folders and the direct `tmp_*` regular files of `.git/objects/pack` (reading `.git`/`commondir` pointers with `O_NOFOLLOW | O_NONBLOCK`
   capped at 4 KiB across `orphaned_worktree`, `leads_back`, and `leftovers`,
-  skipping `.scratch` and `tmp_objdir` for any out-of-scope gitfile, verifying
+  skipping `.scratch` and the object store for any out-of-scope gitfile, verifying
   `gitdir` is symlink-free and inside the repository/scan roots before opening
-  `commondir` relative to the open `gitdir` descriptor via `openat`, and
-  rejecting symlinked ancestors or out-of-scope targets)
+  `commondir` relative to the open `gitdir` descriptor via `openat`, opening
+  `objects` and `pack` via held `O_DIRECTORY | O_NOFOLLOW` descriptors and
+  inspecting entries with `statat(..., AT_SYMLINK_NOFOLLOW)`, and rejecting
+  symlinked ancestors or out-of-scope targets)
   and local AI model stores (`~/.ollama/models`, `~/.lmstudio/models`) strictly
   as `Action::Info`. A path
   a worktree listing names is repository data: it is measured and inspected by
@@ -591,25 +595,26 @@ Non-negotiable boundaries:
 13. **Write-ahead journal** — attempt/result records surround every deletion and
    typed command; symlink-safe parent handles, serialized appends, and
    bounded read-only history preserve a coherent local audit trail.
-14. **Regression gates** — CI runs six jobs. The Ubuntu `portable checks`
-   job runs format, root and fuzz-lock dependency audits, positive-control
+14. **Regression gates** — CI and the release call one shared workflow,
+   `gates.yml`, on the commit being merged or shipped. The Ubuntu `portable checks`
+   job runs the release and workflow policy tests, ShellCheck, actionlint,
+   format, root and fuzz-lock dependency audits, positive-control
    structural lints for the deletion sink, shell invocation, naming, and
-   unbounded subprocesses, the site and video-audit controls, and the video
-   audit, lint, format check and build. The macOS `verify` job runs the release-policy
-   tests, ShellCheck, full-history Gitleaks and TruffleHog secret scans,
-   strict Clippy (which forbids `unsafe`, `unwrap`/`expect`, and unreasoned
+   unbounded subprocesses, the site and video-audit controls, the video
+   audit, lint, format check and build, and full-history Gitleaks and
+   TruffleHog secret scans. The macOS job runs strict Clippy (which forbids
+   `unsafe`, `unwrap`/`expect`, and unreasoned
    lint suppression in the crate), tests, a real PTY menu/help/cancel/quit
    flow with isolated HOME/PATH, explicit dimensions, visible-content checks,
    and terminal restoration checks, the MSRV tests, and an explicit arm64
    release build. Four macOS jobs beside it run the planted violations, one
-   `--shard K/4` quarter of the table each; the release policy requires the
-   four to cover the table once in identical jobs. MSRV and the planted
+   `--shard K/4` quarter of the table each; the workflow policy requires the
+   shards to cover the table once. MSRV and the planted
    violations are skipped only for a pull request that changes nothing but
-   documentation, site, media or lint rules. A non-rendering executable is a
-   negative control.
-   Read-only hosted release jobs additionally run all five bounded fuzz targets, video,
-   workflow-policy, and repeat the secret scans before publication authority is
-   available.
+   documentation, site, media or lint rules, never for a push to `main` or a
+   release. A non-rendering executable is a negative control.
+   The release additionally runs all five bounded fuzz targets, and no job with
+   publication authority starts before every gate has passed.
 
 ## Supply chain
 
@@ -627,7 +632,7 @@ Non-negotiable boundaries:
   feature adds the safe `kill_process_group`, which `process::BoundedCommand`
   needs to kill a timed-out command's group. It adds no crate to the lockfile;
   std has no group kill and the crate forbids unsafe code.
-- Rust 1.100.0, the current stable release, is pinned in `rust-toolchain.toml` and hosted workflows; `rust-version` records the separate MSRV. An exact pin keeps local and hosted builds on one compiler; it moved past 1.98.0 for the vtable-generation miscompilation documented in the [Rust 1.98.1 advisory](https://blog.rust-lang.org/2026/09/03/Rust-1.98.1/). Fuzzing alone uses the floating nightly (cargo-fuzz needs nightly's sanitizers), so a nightly regression can fail a release's fuzz job but never reaches the shipped binary, which the pinned stable compiler builds.
+- Rust 1.100.1, the current stable release, is pinned in `rust-toolchain.toml` and hosted workflows; `rust-version` records the separate MSRV. An exact pin keeps local and hosted builds on one compiler; it moved past 1.98.0 for the vtable-generation miscompilation documented in the [Rust 1.98.1 advisory](https://blog.rust-lang.org/2026/09/03/Rust-1.98.1/). Fuzzing alone uses the floating nightly (cargo-fuzz needs nightly's sanitizers), so a nightly regression can fail a release's fuzz job but never reaches the shipped binary, which the pinned stable compiler builds.
 - GitHub Actions are pinned to immutable commit SHAs.
 - Dependabot checks the root and fuzz Cargo graphs, the demo video's npm graph,
   and Actions weekly, with a seven-day cooldown before a new release is proposed.
@@ -680,6 +685,10 @@ Non-negotiable boundaries:
 started it. It opens no socket and has no caller identity: whoever holds the
 pipe is the caller.
 
+- **Response format.** `--structured-only` removes duplicate success text for
+  hosts that read `structuredContent`. The payload still contains the same local
+  paths, findings and plan digests. Treat it as private. This flag grants no
+  apply permission and leaves error text available.
 - **Read-only unless started with `--allow-apply`.** Without the flag every
   live `apply` is refused, whatever the call's arguments say (planted case
   `mcp/read-only-default`). The flag is the one consent input the caller

@@ -121,6 +121,52 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     assert_eq!(growth_doc["operation"], "growth");
     assert_eq!(growth_doc["recorded"], false);
 
+    // Recording reuses the staging file a failed attempt left, so failures never
+    // pile up in the state folder. A file others can open would hand them the
+    // samples it becomes, and one the owner cannot read would lose them, so both
+    // are refused as they stand.
+    let state = sandbox.path().join(".local/state/devtrim");
+    let staging = state.join(".snapshots.tmp");
+    write(&staging, &"cut short".repeat(1024));
+    let chmod = |access: &[&str]| {
+        let mut command = Command::new("/bin/chmod");
+        assert!(
+            command
+                .args(access)
+                .arg(&staging)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let everyone = "group:everyone allow read";
+    for (open, close) in [
+        (&["640"][..], &["600"][..]),
+        (&["604"], &["600"]),
+        (&["200"], &["600"]),
+        (&["+a", everyone], &["-N"]),
+    ] {
+        chmod(open);
+        let refused = run(&sandbox, &["growth", "--record", "--json"]);
+        assert_eq!(refused.status.code(), Some(1), "{open:?}");
+        let refused = json(&refused);
+        assert_eq!(refused["recorded"], false, "{open:?}: {refused}");
+        assert!(refused["errors"].to_string().contains(".snapshots.tmp"));
+        assert_eq!(std::fs::metadata(&staging).unwrap().len(), 9 * 1024);
+        chmod(close);
+    }
+    let recorded = json(&run(&sandbox, &["growth", "--record", "--json"]));
+    assert_eq!(recorded["recorded"], true, "{recorded}");
+    let mut kept: Vec<_> = std::fs::read_dir(&state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("snapshots"))
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["snapshots.jsonl", "snapshots.lock"]);
+    let samples = std::fs::read_to_string(state.join("snapshots.jsonl")).unwrap();
+    assert_eq!(samples.lines().count(), 1, "{samples}");
+
     // `devtrim suggest --json` surfaces the unexplained large directory as Info only.
     let suggest_out = run(&sandbox, &["suggest", "--root", "dev", "--json"]);
     let suggest_doc = json(&suggest_out);

@@ -1,6 +1,6 @@
 # State machines
 
-This page maps the ten state machines devtrim's safety rests on. For each it
+This page maps thirteen devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -9,8 +9,8 @@ statements).
 
 The models in `formal/` check the consequential ones. You run them with
 `python3 -B scripts/formal/check.py <everystate-package>`; "Running the
-models" at the end of this page explains how. `docs/invariants.md` lists every
-invariant and how each is proven.
+models" at the end of this page explains how. `docs/invariants.md` lists the
+tracked invariants, evidence, and limits.
 
 Line numbers refer to the tree on branch `main`.
 
@@ -26,6 +26,9 @@ Line numbers refer to the tree on branch `main`.
 | 8. `uv` cache lock and stop admission | implicit (`Admission` + `UvCacheLock`) | `formal/UvLockStop.tla` |
 | 9. Cryptographic plan-digest & approval binding | explicit (`ConfirmPhase` + `plan_digest` + `--expect-digest`) | `formal/PlanApplyBinding.tla` |
 | 10. Multi-category routed cleanup | explicit (`CleanAllPlan` + `ops::apply_routed` + `PlannedRoute`) | `formal/CompositeClean.tla` |
+| 11. Desktop Disk Explorer | explicit (`ExplorerPhase`) | `formal/Explorer.tla` |
+| 12. Growth snapshot publication | explicit (`SyncedSnapshots`) | `formal/GrowthSnapshot.tla` |
+| 13. Tracked-file index & HEAD gate | explicit (`HeadTreeState` + `TrackedIndex::list`) | `formal/TrackedIndexGate.tla` |
 
 ---
 
@@ -40,9 +43,9 @@ with `Registry` at 291 and `RegistryPhase` at 267. `Registry` holds:
   - `Interrupted { spawning: usize }` — stop signal received; new spawns are refused while in-flight spawns finish during `SPAWN_GRACE`;
   - `Exited` — all registered groups have been signalled and devtrim is exiting with the lock held (all spawn/unregister/interrupt transitions refused).
 
-There is also a `Condvar`, `SPAWNED` (299). Exhaustive transition methods on
-`Registry` (`try_begin_spawn` 313, `finish_spawn` 326, `unregister` 342,
-`begin_interrupt` 351, `kill_all` 374) enforce valid transitions.
+There is also a `Condvar`, `SPAWNED`. Exhaustive transition methods on
+`Registry` (`try_begin_spawn`, `finish_spawn`, `unregister`,
+`begin_interrupt`, `kill_all`) enforce valid transitions.
 
 **States of one command:** `Idle → Counted → Forked → Registered → Reaped`.
 The exits are `Refused` and `Killed`.
@@ -51,17 +54,17 @@ The exits are `Refused` and `Killed`.
 
 | Transition | Guard | Where |
 |---|---|---|
-| Idle → Counted (`try_begin_spawn`) | `Running { spawning }`; `Interrupted \| Exited` returns `Err(Interrupted)` | `Registry::try_begin_spawn` 313; `spawn_registered` 391-395 |
+| Idle → Counted (`try_begin_spawn`) | `Running { spawning }`; `Interrupted \| Exited` returns `Err(Interrupted)` | `Registry::try_begin_spawn`; `spawn_registered` |
 | Counted → Forked | `Command::spawn` runs with the lock released, so spawns run in parallel | 396 |
-| Forked → Registered (`finish_spawn`) | re-takes the lock; `Running \| Interrupted` with `spawning > 0` decrements `spawning`, inserts `group` on `Ok`, and notifies `SPAWNED` | `Registry::finish_spawn` 326; 397-419 |
-| Registered → Reaped (`unregister`) | `try_wait` reaps, and the group is unregistered in the same critical section (refused in `Exited`) | `Registry::unregister` 342; `poll_exit` 424-433 |
-| Registered → Killed (timeout) | the group is killed **before** the leader is reaped, so the id cannot be reused | `kill_and_reap` 543 |
-| Running → Interrupted (`begin_interrupt`) | the first stop signal | `Registry::begin_interrupt` 351; `kill_and_exit` 504-506 |
-| Interrupted: wait | `wait_timeout_while(has_spawning, SPAWN_GRACE = 2 s)` | 507-509 (`SPAWN_GRACE` 500) |
-| Interrupted → Exited (`kill_all`) | `kill_all` (`SIGKILL` to every registered group, transitions `phase = Exited`), then `exit(128+sig)` **with the lock still held** | `Registry::kill_all` 374; 510-514 |
-| CLI second signal → Exited | non-blocking `try_kill_registered` (`LIVE.try_lock()` -> `kill_all` if unlocked), then `std::process::exit` at once without waiting for in-flight spawns | `exit_on_interrupt` 472-482; `try_kill_registered` 522-534 |
-| TUI second signal → Exited | `kill_and_exit`, which does kill | `forward_interrupts` 570-584 |
-| TUI first signal | recorded, then acted on by the view's thread through `restore_and_exit`, which calls `kill_and_exit` | `received` 591; `tui.rs` 1599, 1748 |
+| Forked → Registered (`finish_spawn`) | re-takes the lock; `Running \| Interrupted` with `spawning > 0` decrements `spawning`, inserts `group` on `Ok`, and notifies `SPAWNED` | `Registry::finish_spawn` |
+| Registered → Reaped (`unregister`) | `try_wait` reaps, and the group is unregistered in the same critical section (refused in `Exited`) | `Registry::unregister`; `poll_exit` |
+| Registered → Killed (timeout) | the group is killed **before** the leader is reaped, so the id cannot be reused | `kill_and_reap` |
+| Running → Interrupted (`begin_interrupt`) | the first stop signal | `Registry::begin_interrupt`; `kill_and_exit` |
+| Interrupted: wait | `wait_timeout_while(has_spawning, SPAWN_GRACE = 2 s)` | 507-509 (`SPAWN_GRACE`) |
+| Interrupted → Exited (`kill_all`) | `kill_all` (`SIGKILL` to every registered group, transitions `phase = Exited`), then `exit(128+sig)` **with the lock still held** | `Registry::kill_all` |
+| CLI second signal → Exited | non-blocking `try_kill_registered` (`LIVE.try_lock()` -> `kill_all` if unlocked), then `std::process::exit` at once without waiting for in-flight spawns | `exit_on_interrupt`; `try_kill_registered` |
+| TUI second signal → Exited | `kill_and_exit`, which does kill | `forward_interrupts` |
+| TUI first signal | recorded, then acted on by the view's thread through `restore_and_exit`, which calls `kill_and_exit` | `received`; `tui.rs` |
 
 **Invariants**, model-checked in `formal/ProcessRegistry.tla`:
 
@@ -82,8 +85,8 @@ In both cases a live child can outlive devtrim.
 
 **Kind: explicit, plus implicit selection/mode fields.** The `Screen` enum (252)
 has seven states: `Menu`, `Loading`, `Results`, `Detail`, `Confirm`, `Outcome`
-and `Error`. `Intent { None, Load, Apply, Quit }` (375) and
-`BackgroundWork` (288) are explicit too:
+and `Error`. `Intent { None, Load, Apply, Quit }` and
+`BackgroundWork` are explicit too:
 
 - `BackgroundWork::Idle` — no worker active;
 - `BackgroundWork::Scanning { started, board }` — carries optional `ScanBoard` and never an `ApplyMonitor`;
@@ -92,7 +95,7 @@ and `Error`. `Intent { None, Load, Apply, Quit }` (375) and
 `try_start_scan` and `try_start_apply` refuse to start while `!Idle`, and
 `finish` returns `BackgroundWork` to `Idle`.
 
-The remaining UI fields on `App` (382) are:
+The remaining UI fields on `App` are:
 
 - `confirmation: Option<ConfirmationKind>`;
 - `excluded: BTreeSet<usize>`;
@@ -104,21 +107,21 @@ The cumulative failure flag is implicit as well.
 
 | Transition | Guard | Where |
 |---|---|---|
-| any → Loading (scan) | `Intent::Load`; `try_start_scan` (`Idle → Scanning`), clears selection, `shred`, `confirmation` and `input` | `begin_load` 805-820; loop 1676-1684 |
-| Loading → Results | the worker returns its findings; `background.finish()` (`→ Idle`) | `finish_load` 882; `show_results` 990 |
-| Loading → Error | the worker fails | `fail` 1147-1152 |
-| Results: toggle the selection | the row is selectable; this only narrows (`excluded`) | `toggle_selected` 764, `toggle_all` 781 |
-| Results: toggle `shred` | `can_toggle_shred` (722) | 1390-1401 |
+| any → Loading (scan) | `Intent::Load`; `try_start_scan` (`Idle → Scanning`), clears selection, `shred`, `confirmation` and `input` | `begin_load`; loop 1676-1684 |
+| Loading → Results | the worker returns its findings; `background.finish()` (`→ Idle`) | `finish_load`; `show_results` |
+| Loading → Error | the worker fails | `fail` |
+| Results: toggle the selection | the row is selectable; this only narrows (`excluded`) | `toggle_selected`, `toggle_all` |
+| Results: toggle `shred` | `can_toggle_shred` | 1390-1401 |
 | Results ↔ Detail | `Enter` / `Esc` | 1423, 1438 |
-| Results → Confirm | an applying operation with at least one selected actionable finding; `confirmation` is computed from **the current** `effective_findings` | `begin_confirmation` 1156-1195 (`confirmation` set at 1178) |
-| Confirm → Results | `Esc`, `n`, or a mismatching typed answer (which stays on Confirm with the input cleared) | `handle_confirm_key` 1462-1526 |
-| Confirm → `Intent::Apply(plan)` | `y`, or the exact typed GB / `PURGE <gb>`; the plan is `effective_findings()` read **at that keystroke** | `approve` 1546-1554 |
-| `Intent::Apply` → Loading (apply) | `approved_plan_matches`, then `try_start_apply` (`Idle → Applying`); otherwise an error | `begin_apply` 822-835; loop 1685-1709; 1938-1942 |
-| Loading (apply): `x` | `background.is_applying()` and a bare `x`; `monitor.request_stop()` once | `in_background` 1762-1765; `request_stop` 840-857 |
-| Loading (scan): `q` / Ctrl-C | `restore_and_exit(SIGINT)` | `in_background` 1759-1761 |
-| Loading (any): signal | `restore_and_exit(signal)` | `in_background` 1747-1749 |
-| Loading → Outcome | the apply returns; `background.finish()` (`→ Idle`) | `in_background` 1772; `finish_apply` 896-924 |
-| any → Menu | `b`; resets `background.finish()` and clears selection, `shred` and `confirmation` | `back_to_menu` 1208-1223 |
+| Results → Confirm | an applying operation with at least one selected actionable finding; `confirmation` is computed from **the current** `effective_findings` | `begin_confirmation` (`confirmation` set at 1178) |
+| Confirm → Results | `Esc`, `n`, or a mismatching typed answer (which stays on Confirm with the input cleared) | `handle_confirm_key` |
+| Confirm → `Intent::Apply(plan)` | `y`, or the exact typed GB / `PURGE <gb>`; the plan is `effective_findings()` read **at that keystroke** | `approve` |
+| `Intent::Apply` → Loading (apply) | `approved_plan_matches`, then `try_start_apply` (`Idle → Applying`); otherwise an error | `begin_apply`; loop 1685-1709; 1938-1942 |
+| Loading (apply): `x` | `background.is_applying()` and a bare `x`; `monitor.request_stop()` once | `in_background`; `request_stop` |
+| Loading (scan): `q` / Ctrl-C | `restore_and_exit(SIGINT)` | `in_background` |
+| Loading (any): signal | `restore_and_exit(signal)` | `in_background` |
+| Loading → Outcome | the apply returns; `background.finish()` (`→ Idle`) | `in_background`; `finish_apply` |
+| any → Menu | `b`; resets `background.finish()` and clears selection, `shred` and `confirmation` | `back_to_menu` |
 
 **How an approval is invalidated.** devtrim never stores an approval. `approve`
 builds `ApprovedPlan` from the current selection and mode, and the loop
@@ -143,8 +146,8 @@ attempt in progress always finishes.
 
 - an `Action` (an enum);
 - an optional exact `PathBuf`;
-- the preview `FileIdentity` (`with_identity`, `report.rs` 374);
-- for `--only-devtrim`, a pinned Trash entry time (`with_trash_entry`, 380).
+- the preview `FileIdentity` (`with_identity`, `report.rs`);
+- for `--only-devtrim`, a pinned Trash entry time (`with_trash_entry`).
 
 Its lifecycle is the order of the calls in `run_op`. No variable names the
 phase.
@@ -154,21 +157,21 @@ The exits are `Refused` and `Unjournaled`.
 
 | Transition | Guard | Where |
 |---|---|---|
-| Scanned | `Op::scan` captures each target's identity during its one observation | `app.rs` 611 |
-| Scanned → Filtered | `filter_protected_findings` drops built-in, config and home-ancestor targets | `app.rs` 615; `ops/mod.rs` 515 |
-| Filtered → Effective | `effective_actions` maps Trash to Shred under `--shred`; it never adds a target | `app.rs` 616; `report.rs` 621 |
-| Effective → Gated | `safety::gate(plan_danger)`: y/N or typed GB, `-y` / `--yolo` | `app.rs` 679; `safety.rs` 1637 |
-| Gated → apply | `check_writable` (rotation happens here only); **no rescan** | `app.rs` 684-687 |
-| → Journaled | `journal::begin(attempt)` before any mutation; the stop check happens here | `ops/mod.rs` 581 |
-| Journaled → Validated | `validate_path_for_deletion`, the only constructor of `VerifiedTarget` | 592; `safety.rs` 995 |
-| Validated → Rechecked | `checked_removal_root(actual, expected)` through the parent `Dir` handle: the identity must equal the preview's and the device the parent's | `remove_path` 860-892 (`checked_removal_root` 1276) |
+| Scanned | `Op::scan` captures each target's identity during its one observation | `app.rs` |
+| Scanned → Filtered | `filter_protected_findings` drops built-in, config and home-ancestor targets | `app.rs`; `ops/mod.rs` |
+| Filtered → Effective | `effective_actions` maps Trash to Shred under `--shred`; it never adds a target | `app.rs`; `report.rs` |
+| Effective → Gated | `safety::gate(plan_danger)`: y/N or typed GB, `-y` / `--yolo` | `app.rs`; `safety.rs` |
+| Gated → apply | `check_writable` (rotation happens here only); **no rescan** | `app.rs` |
+| → Journaled | `journal::begin(attempt)` before any mutation; the stop check happens here | `ops/mod.rs` |
+| Journaled → Validated | `validate_path_for_deletion`, the only constructor of `VerifiedTarget` | 592; `safety.rs` |
+| Validated → Rechecked | `checked_removal_root(actual, expected)` through the parent `Dir` handle: the identity must equal the preview's and the device the parent's | `remove_path` (`checked_removal_root`) |
 | Rechecked (Trash entry pinned) | the entry's ctime equals the pinned one | 869-879 |
 | Rechecked → Removed (Trash) | ancestor ACL and mode checks, the handle identity, the final identity recheck, then a **path-based** `trash_context().delete` | 880-963 (window at 960-962) |
 | Rechecked → Removed (permanent) | machine 5 | 965-1185 |
-| → result | `attempt.finish_trashed`: the result is appended, then the rotation lock is dropped | 604; `journal.rs` 458-510 |
+| → result | `attempt.finish_trashed`: the result is appended, then the rotation lock is dropped | 604; `journal.rs` |
 
 The TUI follows the same sink. Its plan is `approved_plan_matches`, from
-machine 2. `run_apply` (1947) calls `check_writable` at 1962 and then
+machine 2. `run_apply` calls `check_writable` at 1962 and then
 `Op::apply`.
 
 ---
@@ -177,13 +180,13 @@ machine 2. `run_apply` (1947) calls `check_writable` at 1962 and then
 
 **Kind: implicit.** The state is three kinds of thing:
 
-- **Files:** `journal.jsonl` and the rotated `.1` to `.3` (`KEEP_ROTATED` 19).
+- **Files:** `journal.jsonl` and the rotated `.1` to `.3` (`KEEP_ROTATED`).
 - **Locks:** a `journal.lock` sibling, held as a shared flock by an apply and
   as an exclusive flock by rotation and by a complete reader.
 - **In-process state:** the `ApplyMonitor` stop flag (266) and an `Admission`
   token (403-411).
 
-`JournalAttempt { record, location, rotation_lock }` (376) is the one typed
+`JournalAttempt { record, location, rotation_lock }` is the one typed
 handle. Its existence means "attempt written, result pending".
 
 **Per-attempt states:** `Admitted? → Locked(shared) → AttemptWritten → (mutation) → ResultWritten → Unlocked`.
@@ -192,14 +195,14 @@ A crash leaves `AttemptWritten` without a result. The reader shows that as
 
 | Transition | Guard | Where |
 |---|---|---|
-| Stop check | an `Admission` is consumed by its own `begin`; otherwise `refuse_if_stopped` → `ApplyStopped`, before anything is opened | `begin` 422-430; `refuse_if_stopped` 384; `admit` 413 |
+| Stop check | an `Admission` is consumed by its own `begin`; otherwise `refuse_if_stopped` → `ApplyStopped`, before anything is opened | `begin`; `refuse_if_stopped`; `admit` |
 | → Locked(shared) | `acquire_apply_lock` (shared flock on `journal.lock`) | 898; used in `begin` |
 | → AttemptWritten | `append_at`: exclusive flock on the file, a newline first if the tail lacks one, `write_all`, `sync_data` | 543-565 |
 | monitor `began` | after the append | 345 |
 | → ResultWritten | `finish` / `finish_trashed` → `finish_record_at`; a failed write keeps the operation's own result (`preserve_operation_result`) | 452-510, 512 |
 | → Unlocked | `rotation_lock` is dropped with the `JournalAttempt`, **after** the result | 376, 492-510 |
-| Rotate | only from `check_writable`, when the journal is over 10 MiB (16): non-blocking exclusive lock (skipped with a warning while any apply holds it shared), recheck, then shift `2→3`, `1→2`, `journal→1` | `check_writable` 585-601; `rotate_if_needed` 711-751; `try_acquire_rotation_lock` 889 |
-| Complete read | exclusive history lock (retried `HISTORY_LOCK_RACE_RETRIES` = 3), current file plus 3 generations, a 64 KiB per-record ceiling, a 42,205,188-byte snapshot ceiling, refusing anything malformed | `acquire_history_lock` 910; `read_complete_history` 942; `read_history_snapshot` 952 |
+| Rotate | only from `check_writable`, when the journal is over 10 MiB (16): non-blocking exclusive lock (skipped with a warning while any apply holds it shared), recheck, then shift `2→3`, `1→2`, `journal→1` | `check_writable`; `rotate_if_needed`; `try_acquire_rotation_lock` |
+| Complete read | exclusive history lock (retried `HISTORY_LOCK_RACE_RETRIES` = 3), current file plus 3 generations, a 64 KiB per-record ceiling, a 42,205,188-byte snapshot ceiling, refusing anything malformed | `acquire_history_lock`; `read_complete_history`; `read_history_snapshot` |
 | Leaf open | `open_regular_at`: no-follow, regular file, owned by the current user, single link | 843 |
 
 **Invariants**, model-checked in `formal/JournalWAL.tla`:
@@ -215,13 +218,13 @@ The stop protocol is model-checked separately by the Rust bounded model
 
 ## 5. Permanent-deletion quarantine and restore (`src/ops/mod.rs`)
 
-**Kind: explicit (`QuarantineCleanup`).** Inside `remove_path` (860),
-directory removal is governed by `enum QuarantineCleanup` (779):
+**Kind: explicit (`QuarantineCleanup`).** Inside `remove_path`,
+directory removal is governed by `enum QuarantineCleanup`:
 
 - `Preparing { repaired: Vec<(cap_std::fs::Dir, PathBuf, rustix::fs::Mode)> }` — holds every folder whose owner permissions were repaired so a pre-removal abort can restore both modes and the original name;
 - `Removing` — entered irreversibly on the first physical deletion, dropping `repaired` and making post-deletion restoration unrepresentable.
 
-`QUARANTINE_ATTEMPT` (33) feeds `next_quarantine_name` (1562-1591).
+`QUARANTINE_ATTEMPT` feeds `next_quarantine_name`.
 
 **States:** `AtLeaf → AtQuarantine(Preparing) → Removing → Removed`.
 The exits are `RestoredAtLeaf` (refused while `Preparing`) and
@@ -229,11 +232,11 @@ The exits are `RestoredAtLeaf` (refused while `Preparing`) and
 
 | Transition | Guard | Where |
 |---|---|---|
-| AtLeaf → AtQuarantine | `rename_no_replace` (`renameat_with` plus `NOREPLACE`) to a fresh random name in the same `Dir`; it refuses an occupied name atomically | 966-970; `rename_no_replace` 1192 |
+| AtLeaf → AtQuarantine | `rename_no_replace` (`renameat_with` plus `NOREPLACE`) to a fresh random name in the same `Dir`; it refuses an occupied name atomically | 966-970; `rename_no_replace` |
 | verify | `verify_quarantined_target`: the quarantined object has the expected identity and is not a link; on a mismatch, restore | 971-972; 1593-1658 |
-| dir: open by handle (`Preparing`) | `open_dir(quarantine)`, handle identity == expected, `preflight_tree` (device, Git markers, writability); repairs recorded via `record_repair` | 978-1106; `QuarantineCleanup::record_repair` 793; `preflight_tree` 1428 |
-| `Preparing → Removing` | the first actual `remove_file` or `remove_open_dir` calls `mark_removal_started`, dropping `repaired` | `QuarantineCleanup::mark_removal_started` 808; 1130, 1159 |
-| error, `Preparing` → RestoredAtLeaf | `finish_or_restore` consumes `self`, puts back repaired modes in reverse, then `restore_quarantined_target` (`NotFound` check then `rename_no_replace`) | `QuarantineCleanup::finish_or_restore` 812; 1165; 1678-1705 |
+| dir: open by handle (`Preparing`) | `open_dir(quarantine)`, handle identity == expected, `preflight_tree` (device, Git markers, writability); repairs recorded via `record_repair` | 978-1106; `QuarantineCleanup::record_repair`; `preflight_tree` |
+| `Preparing → Removing` | the first actual `remove_file` or `remove_open_dir` calls `mark_removal_started`, dropping `repaired` | `QuarantineCleanup::mark_removal_started` |
+| error, `Preparing` → RestoredAtLeaf | `finish_or_restore` consumes `self`, puts back repaired modes in reverse, then `restore_quarantined_target` (`NotFound` check then `rename_no_replace`) | `QuarantineCleanup::finish_or_restore` |
 | error, `Removing` | `finish_or_restore` returns the error directly; the tree stays partly removed under its quarantine name | 825-827 |
 | restore refused (leaf occupied or rename failed) → StrandedAtQuarantine | both names are kept and the error names the quarantine path | 833-839 (`quarantine_restore_failure_preserves_both_names_and_reports_quarantine_path`) |
 | file → Removed | `dir.remove_file(quarantine_name)`: an unlink **by name** after verification | 1174-1183 |
@@ -256,7 +259,7 @@ verified handle.
 **Kind: implicit.** Ownership is the join of two records, with no named state:
 
 - the journal's `trash` records with `status == ok`, carrying `TrashedIdentity`
-  (dev, ino, birth time; `journal.rs` 35) and `EntryChanged` (the entry's
+  (dev, ino, birth time; `journal.rs`) and `EntryChanged` (the entry's
   ctime just after the move; 53);
 - each Trash child's single `symlink_metadata` observation.
 
@@ -266,13 +269,13 @@ has a new ctime `c'`.
 
 | Transition | Guard | Where |
 |---|---|---|
-| Devtrim moves an item (sink) | identity read from the approved observation (`apply_verified_finding` 576-580); a descriptor is held across the move and its ctime is journaled only on success | 886-963; `journal.rs` 458-473 |
+| Devtrim moves an item (sink) | identity read from the approved observation (`apply_verified_finding`); a descriptor is held across the move and its ctime is journaled only on success | 886-963; `journal.rs` |
 | History read | `read_complete_history`; any malformed, oversized or unreadable input refuses everything | 1724-1725 |
 | Match | `(identity, ctime)` of the entry ∈ the set of ok `trash` records | 1726-1744 |
-| Pin | the finding carries the identity and, with `pin_entry`, the entry ctime | `trash_findings_where` 1760-1822 (1812-1816) |
-| Apply gate | `--only-devtrim --apply` is refused since 0.17.1 (preview only) | `app.rs` 460-470 |
-| Recheck at apply (only for a finding that carries a pin) | `require_trash_entry`: ctime still equals the pin. The plain `trash-empty` and the TUI (`tui.rs` 1891) list with `pin_entry = false`, and the pinned list cannot be applied, so today only tests reach this recheck. It is defence in depth for the day `--only-devtrim --apply` returns. | `apply_trashed_finding` 549-555; `remove_path` 869-879; `safety.rs` 877 |
-| → Purged | permanent sink (machine 5), continuing past refusals | `purge_trash` 1824-1855 |
+| Pin | the finding carries the identity and, with `pin_entry`, the entry ctime | `trash_findings_where` |
+| Apply gate | `--only-devtrim --apply` is refused since 0.17.1 (preview only) | `app.rs` |
+| Recheck at apply (only for a finding that carries a pin) | `require_trash_entry`: ctime still equals the pin. The plain `trash-empty` and the TUI (`tui.rs`) list with `pin_entry = false`, and the pinned list cannot be applied, so today only tests reach this recheck. It is defence in depth for the day `--only-devtrim --apply` returns. | `apply_trashed_finding`; `remove_path`; `safety.rs` |
+| → Purged | permanent sink (machine 5), continuing past refusals | `purge_trash` |
 
 **Invariant**, model-checked in `formal/TrashOwnership.tla`: a purge removes
 only entries whose current incarnation devtrim itself moved.
@@ -285,7 +288,7 @@ only entries whose current incarnation devtrim itself moved.
 - **Move to capture (not modelled).** The model's `DevtrimTrash` writes the
   move and its ctime in one step. In the code, the ctime is read just after
   the move. A rename in that gap would be recorded as devtrim's own.
-  `app.rs` 455-459 names this gap as the reason `--only-devtrim` is
+  `app.rs` names this gap as the reason `--only-devtrim` is
   preview-only (CORE-TRASH-PROVENANCE-2).
 
 ---
@@ -304,11 +307,11 @@ pin directory on drop.
 
 | Transition | Guard | Where |
 |---|---|---|
-| Idle → Scanned | `is_local_buildx_node` requires `status == "running"`, worker ID, and `is_local_docker_host` (`unix://` socket, no `.`/`..`); `builder_node_fingerprint` records resolved `(name, endpoint, ids)` | `docker.rs` 149, 284, 317, 354, 457-528 |
-| Scanned → Verified | `verify_local_buildx_builder` re-queries `buildx ls`, checks local `docker-container` eligibility, and asserts `current_nodes == expected_nodes` | `docker.rs` 530-574, 1938-1944 |
-| Verified → Pinned | `write_pinned_buildx_config` validates local node endpoints again; `allocate_private_docker_config` creates an exclusive `0700` `attempt-<pid>-<seq>` dir (`mkdirat` `O_EXCL`) and `0600` `O_CREAT\|O_EXCL` JSON files | `docker.rs` 1496-1690; `ops/mod.rs` 130-144 |
-| Pinned → Pruned | `run_command_authority` executes `docker buildx prune` with `DOCKER_CONFIG` and `BUILDX_CONFIG` pointing at the private pin dir and `DOCKER_CONTEXT` / `BUILDX_BUILDER` removed | `ops/mod.rs` 137-161 |
-| Pruned → Done | `PrivateDockerConfigGuard::drop` removes the per-attempt dir via `cleanup_private_docker_config` (`validate_path_for_deletion` + `remove_path`) | `docker.rs` 1408-1412; `ops/mod.rs` 168-172 |
+| Idle → Scanned | `is_local_buildx_node` requires `status == "running"`, worker ID, and `is_local_docker_host` (`unix://` socket, no `.`/`..`); `builder_node_fingerprint` records resolved `(name, endpoint, ids)` | `docker.rs` |
+| Scanned → Verified | `verify_local_buildx_builder` re-queries `buildx ls`, checks local `docker-container` eligibility, and asserts `current_nodes == expected_nodes` | `docker.rs` |
+| Verified → Pinned | `write_pinned_buildx_config` validates local node endpoints again; `allocate_private_docker_config` creates an exclusive `0700` `attempt-<pid>-<seq>` dir (`mkdirat` `O_EXCL`) and `0600` `O_CREAT\|O_EXCL` JSON files | `docker.rs`; `ops/mod.rs` |
+| Pinned → Pruned | `run_command_authority` executes `docker buildx prune` with `DOCKER_CONFIG` and `BUILDX_CONFIG` pointing at the private pin dir and `DOCKER_CONTEXT` / `BUILDX_BUILDER` removed | `ops/mod.rs` |
+| Pruned → Done | `PrivateDockerConfigGuard::drop` removes the per-attempt dir via `cleanup_private_docker_config` (`validate_path_for_deletion` + `remove_path`) | `docker.rs`; `ops/mod.rs` |
 
 **Invariants**, model-checked in `formal/BuildxPin.tla`:
 
@@ -342,11 +345,11 @@ the result, and `UvCacheLock::drop` unlocks explicitly.
 
 | Transition | Guard | Where |
 |---|---|---|
-| Idle → Admitted | `journal::admit` checks `refuse_if_stopped` before touching `.lock` and sets `ApplyMonitor.admitted = true` inside `Admission` | `caches.rs` 420; `journal.rs` 403-420 |
-| Admitted → Locked | `lock_uv_cache` resolves symlink-free root, opens `.lock` with `O_CREAT\|O_NOFOLLOW`, and takes `NonBlockingLockExclusive` (`WOULDBLOCK` refuses and drops `Admission`) | `caches.rs` 421; `safety.rs` 944-993 |
-| Locked → Begun | `journal::begin` swaps `admitted` to `false`; if not admitted and stopped, or if opening/appending the journal fails, refuses and drops `UvCacheLock`; otherwise writes and syncs the attempt record | `ops/mod.rs` 581; `journal.rs` 422-449 |
-| Begun → Moving → Moved | `apply_uv_cache_finding` grants `uv` marker on proof of `UvCacheLock` and `remove_path` moves `.cache/uv` to Trash while exclusive `flock` is held | `caches.rs` 422; `ops/mod.rs` 536-604, 962 |
-| Moved → Resulted → Done | `finish_trashed` records the outcome; `UvCacheLock::drop` explicitly unlocks `flock` | `ops/mod.rs` 604; `safety.rs` 926-933 |
+| Idle → Admitted | `journal::admit` checks `refuse_if_stopped` before touching `.lock` and sets `ApplyMonitor.admitted = true` inside `Admission` | `caches.rs`; `journal.rs` |
+| Admitted → Locked | `lock_uv_cache` resolves symlink-free root, opens `.lock` with `O_CREAT\|O_NOFOLLOW`, and takes `NonBlockingLockExclusive` (`WOULDBLOCK` refuses and drops `Admission`) | `caches.rs`; `safety.rs` |
+| Locked → Begun | `journal::begin` swaps `admitted` to `false`; if not admitted and stopped, or if opening/appending the journal fails, refuses and drops `UvCacheLock`; otherwise writes and syncs the attempt record | `ops/mod.rs`; `journal.rs` |
+| Begun → Moving → Moved | `apply_uv_cache_finding` grants `uv` marker on proof of `UvCacheLock` and `remove_path` moves `.cache/uv` to Trash while exclusive `flock` is held | `caches.rs`; `ops/mod.rs` |
+| Moved → Resulted → Done | `finish_trashed` records the outcome; `UvCacheLock::drop` explicitly unlocks `flock` | `ops/mod.rs`; `safety.rs` |
 
 **Invariants**, model-checked in `formal/UvLockStop.tla`:
 
@@ -373,7 +376,7 @@ mismatch).
 
 | Transition | Guard | Where |
 |---|---|---|
-| Idle → Previewed | Fresh read-only preview computes `plan_digest` and `plan_danger` | `report::plan_digest`; `mcp.rs` 758-760; `desktop/src/model.rs` |
+| Idle → Previewed | Fresh read-only preview computes `plan_digest` and `plan_danger` | `report::plan_digest`; `mcp.rs`; `desktop/src/model.rs` |
 | Previewed → Reviewing (Desktop) | `ConfirmPhase::Reviewing` snapshots `plan_digest`, `danger`, `shred`, `requires_typed_gb`, and `selection_epoch` | `desktop/src/model.rs` `open_confirm_category`, `open_confirm_free` |
 | Reviewing → Closed (Desktop) | Any selection toggle, shred toggle, or rescan calls `invalidate_confirmation()`, incrementing `selection_epoch` and closing review | `desktop/src/model.rs` `invalidate_confirmation` |
 | Reviewing → Applied (Desktop) | `can_confirm(selection_epoch)` requires matching epoch and exact typed GB when `danger >= 9` or `shred`; spawns `devtrim <op> --apply --expect-digest <sha256>` | `desktop/src/model.rs` `dispatch_confirmed_apply`; `app.rs` `run_op`, `run_free` |
@@ -410,6 +413,88 @@ categories are refused at both preview and routing time.
 
 ---
 
+## 11. Desktop Disk Explorer (`desktop/src/model.rs`, `main.rs`, `views.rs`)
+
+The selected directory belongs to `Explorer`. Only `ExplorerPhase::Ready`
+owns a listing, including its unread count. The worker carries the original
+directory with its reply. At launch the Explorer is dormant, so it no
+longer queues an unrequested walk of the user's home directory.
+
+| Event | Guard | Transition |
+|---|---|---|
+| Poll | Explorer visible, worker available, Dormant | `take_request` enters Loading and queues one listing. A failed send enters Failed. |
+| Enter folder | Ready, selected row is a directory | `navigate` drops the listing and enters Dormant at the child path. |
+| Up | Selected directory has a parent | `navigate` selects the parent. While Loading, keep the one outstanding request. Otherwise enter Dormant. |
+| Retry | Failed | Enter Dormant at the same path. |
+| Reply | Loading, reply path differs from selected path | `finish` discards the result and enters Dormant. Only the latest selection is eligible for another request. |
+| Reply | Loading, same path | Enter Ready on success or Failed on error. |
+| Switch tabs | Any phase | Keep the selection and pending work. A hidden tab cannot start a request. |
+
+For example, navigate from a populated folder to an unreadable one. The old
+view kept the previous rows under the new path on failure. The new view drops
+the rows when navigation begins and shows an error with Retry on failure.
+
+`formal/Explorer.tla` uses a root, a home directory, and a child. Its controls
+reach the child and recover after a stale reply. The model assumes one
+reply per accepted request. It checks path selection. Filesystem identity
+changes at the same path, task cancellation and worker liveness are outside it.
+
+## 12. Growth snapshot publication (`src/growth.rs`)
+
+**Kind: explicit.** `build_report` records only on request and after successful
+probes. `append_snapshot` holds the exclusive `snapshots.lock` guard, and
+`stage_snapshots` returns a `SyncedSnapshots` only after `sync_all`. That value
+alone can be published, so publishing an unsynced file does not compile.
+
+| Transition | Operation |
+|---|---|
+| Idle → Written | `append_snapshot` locks, rereads the latest history, appends a sample and keeps the newest `MAX_SAMPLES`; `stage_snapshots` opens the one staging file, refuses it unless its mode is 600 with no ACL grants, empties it and writes them. |
+| Written → Synced | `sync_all` succeeds and `stage_snapshots` returns `SyncedSnapshots`. |
+| Synced → Published | `publish` calls `renameat` to replace the visible file, then the lock guard drops. |
+| Written or Synced → Failed | An error before publication leaves the previous visible file in place, and at most the one staging file, which the next attempt reuses. |
+
+`formal/GrowthSnapshot.tla` starts empty with three single-append writers
+and a retention limit of two so the third successful append exercises
+eviction. The production limit is 720. Without writer exclusion, two writers
+can both read an empty file and the second rename loses the first sample.
+The model assumes atomic rename and gives each writer its own staged value; the
+lock is what lets the code share one staging file. It omits directory
+durability after power loss, and corrupt input.
+
+## 13. Tracked-file index & HEAD gate (`src/ops/project.rs`)
+
+**Kind: explicit.** `TrackedIndex::list` runs `git ls-files -z` and
+`git ls-tree -r -z --name-only --full-tree HEAD` side by side and records the
+second in `HeadTreeState`: `Committed` or `Unborn`. Both listings are always
+combined, so an empty, missing, or partially repopulated index never hides a
+folder committed in `HEAD`. A failed `ls-tree` is accepted as `Unborn` only when
+`unborn_branch` confirms no commits and no references via a full `for-each-ref`
+listing (never `--count=1`, requiring empty stdout). The one-process
+`ls-files --with-tree=HEAD` gives the same list, but Git may then store trees in
+a repository with a sparse index, which a preview must never do.
+
+| Transition | Guard | Where |
+|---|---|---|
+| Query → `Committed` | both listings succeed | `TrackedIndex::list` |
+| Query → `Unborn` | `ls-tree` fails and `unborn_branch` holds | `TrackedIndex::list`; `unborn_branch` |
+| Query → Refused | `ls-files` fails, or `ls-tree` fails and `unborn_branch` does not hold | `TrackedIndex::list` |
+| Listed → `Keep` / `Offer` | whether a tracked path's ancestor is the folder, by device and inode | `tracked_ancestors_at_depth`; `TrackedIndex::resolve` |
+
+`formal/TrackedIndexGate.tla` models intact, empty, partially repopulated,
+staged-removal, and target-tracking index states alongside unreadable trees and
+non-commit refs (`BlobRefFirst`). Three mutants (`_MutantIndexOnly`,
+`_MutantEmptyIndexFallbackOnly`, `_MutantUnbornCountOne`) fail their guarded
+invariants (`NoCommittedFolderOffered` / `NoRefusedTreeTreatedAsUnborn`), and
+`_ReachOffer` proves `Offer` remains reachable.
+
+## Coverage boundaries
+
+The finding, Trash matching, Buildx, uv and snapshot protocols still depend
+on operation order or external resources. The models omit the MCP framing
+loop (line or length header → body → dispatch → reply), the other Desktop
+data panels (request → result or error), and actual kernel timing. Review
+the Rust mapping whenever a protocol changes.
+
 ## Running the models
 
 Run the check with:
@@ -418,12 +503,13 @@ Run the check with:
 python3 -B scripts/formal/check.py <path-to-everystate-npm-package>
 ```
 
-The package can also come from `EVERYSTATE_PKG`.
+Use the extracted `everystate@0.4.12` npm package. The package directory can
+also come from `EVERYSTATE_PKG`.
 
-**What the script checks.** It verifies the sha256 of
-`<pkg>/wasm/everystate.wasm` and runs every
-`formal/<Model>[_<Variant>].cfg` through `node <pkg>/wasm/cli.mjs`. It
-requires the result each cfg's first line declares:
+**What the script checks.** It verifies the SHA-256 hashes of the WASM engine and
+both JavaScript loaders under `<pkg>/wasm/`. It runs up to four isolated
+`node <pkg>/wasm/cli.mjs` processes at once, reports in file order, and
+requires the result each configuration's first line declares.
 
 - `\* expect: ok` needs exit 0 and status ok;
 - `\* expect: <Invariant>` needs exit 12, naming that invariant.
@@ -436,6 +522,13 @@ requires the result each cfg's first line declares:
   happens, so it must fail. This shows that the action is reachable and the
   pass is not vacuous.
 
-The script fails when any model lacks an ok cfg, a mutant or a reach control.
+The script starts from the `.tla` files and rejects an empty suite, missing
+base configurations, orphan configurations, missing mutants or missing reach
+controls. Only a base configuration can expect success.
 
-**Not a gate.** It is not part of any CI or release gate. It was run on 2026-12-08 with everystate 0.4.1 (wasm sha256 pinned in the script) and all 52 configurations of the 9 models gave their declared result; the models are hand-written from the code at that date, so a later code change can drift from them until someone reruns the check and rereads the cited lines.
+**Local verification.** On 2026-12-19, all 69 configurations across 12 models
+(including `formal/TrackedIndexGate.tla` and its 5 configurations) gave the
+declared outcomes under pinned `everystate@0.4.12`. The 12 base configurations
+explored 7,529 distinct states in total (`TrackedIndexGate.cfg`: 200). The
+checker is optional and runs separately from CI and release gates. Handwritten
+models can drift from the implementation.

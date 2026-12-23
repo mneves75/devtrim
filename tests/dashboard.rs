@@ -35,6 +35,55 @@ fn raw_embedded(document: &str) -> Value {
 }
 
 fn expand_compact_node(node: &Value, parent_path: Option<&str>, root_path: &str) -> Value {
+    if let Some(items) = node.as_array() {
+        let name = items[0].as_str().unwrap();
+        let path = match parent_path {
+            None => root_path.to_string(),
+            Some("/") => format!("/{name}"),
+            Some(parent) => format!("{parent}/{name}"),
+        };
+        let kind = match items[1].as_str().unwrap() {
+            "d" => "directory",
+            "f" => "file",
+            "l" => "symlink",
+            _ => "special",
+        };
+        let bytes = items.get(2).and_then(Value::as_u64).unwrap_or(0);
+        let has_flags = items.get(3).is_some_and(Value::is_u64);
+        let partial = has_flags && items[3].as_u64() == Some(1);
+        let summarized_bytes = if has_flags {
+            items.get(4).and_then(Value::as_u64).unwrap_or(0)
+        } else {
+            0
+        };
+        let summarized_entries = if has_flags {
+            items.get(5).and_then(Value::as_u64).unwrap_or(0)
+        } else {
+            0
+        };
+        let raw_children = if has_flags {
+            items.get(6).and_then(Value::as_array)
+        } else {
+            items.get(3).and_then(Value::as_array)
+        };
+        let children = raw_children
+            .map(|list| {
+                list.iter()
+                    .map(|child| expand_compact_node(child, Some(&path), root_path))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        return serde_json::json!({
+            "name": name,
+            "path": path,
+            "kind": kind,
+            "bytes": bytes,
+            "partial": partial,
+            "summarized_bytes": summarized_bytes,
+            "summarized_entries": summarized_entries,
+            "children": children,
+        });
+    }
     let name = node["n"].as_str().unwrap();
     let path = match parent_path {
         None => root_path.to_string(),
@@ -75,7 +124,7 @@ fn expand_compact_node(node: &Value, parent_path: Option<&str>, root_path: &str)
 
 fn embedded(document: &str) -> Value {
     let mut value = raw_embedded(document);
-    if value["inventory"].get("n").is_some() {
+    if value["inventory"].get("n").is_some() || value["inventory"].is_array() {
         let root_path = value["root"].as_str().unwrap().to_string();
         value["inventory"] = expand_compact_node(&value["inventory"], None, &root_path);
     }
@@ -307,6 +356,9 @@ fn offline_snapshot_maps_real_bytes_without_mutating_the_inventory() {
     assert!(raw_data["inventory"].get("se").is_none());
     assert_eq!(embedded(&document)["inventory"], metadata["inventory"]);
     assert!(document.contains("Content-Security-Policy"));
+    let markup = document.split_once("<script").unwrap().0;
+    assert!(markup.contains("Overview: up to 6 levels and 10000 entries."));
+    assert!(markup.contains("role=\"status\" hidden"));
     before
         .diff(&Tree::snapshot(&mapped), &Allowed::default())
         .unwrap();
@@ -606,10 +658,11 @@ fn partial_inventory_keeps_readable_bytes_and_does_not_follow_symlinks() {
     assert!(children.iter().any(|entry| entry["name"] == "linked"
         && entry["kind"] == "symlink"
         && entry["bytes"] == link));
-    assert_eq!(
-        embedded(&std::fs::read_to_string(output).unwrap())["coverage"]["partial"],
-        true
-    );
+    let document = std::fs::read_to_string(output).unwrap();
+    assert_eq!(embedded(&document)["coverage"]["partial"], true);
+    let markup = document.split_once("<script").unwrap().0;
+    assert!(markup.contains("Map is a partial lower bound."));
+    assert!(markup.contains("Show diagnostics</button>"));
     before
         .diff(&Tree::snapshot(&mapped), &Allowed::default())
         .unwrap();

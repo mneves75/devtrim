@@ -220,6 +220,8 @@ fn all_mutation_flags_are_rejected_in_the_json_envelope() {
 
 #[test]
 fn sparse_files_and_hard_links_are_counted_in_allocated_bytes_once() {
+    // Far past what the fixture allocates; the snapshots read all of it.
+    const HOLE: u64 = 16 * 1024 * 1024;
     let sandbox = Sandbox::new("app-storage-allocation");
     let media = sandbox
         .path()
@@ -229,14 +231,14 @@ fn sparse_files_and_hard_links_are_counted_in_allocated_bytes_once() {
     std::fs::hard_link(&original, media.join("duplicate-link")).unwrap();
     let sparse = media.join("sparse");
     let file = std::fs::File::create(&sparse).unwrap();
-    file.set_len(1024 * 1024 * 1024).unwrap();
+    file.set_len(HOLE).unwrap();
     drop(file);
     let before = Tree::snapshot(sandbox.path());
     let output = run(&sandbox, &["app-storage", "--json"]);
     let document = json(&output);
     assert!(output.status.success(), "{document}");
     assert_eq!(reported_bytes(&document), on_disk(&[&original, &sparse]));
-    assert!(reported_bytes(&document) < 1024 * 1024 * 1024);
+    assert!(reported_bytes(&document) < HOLE);
     before.assert_only(
         &Tree::snapshot(sandbox.path()),
         &Allowed::default(),

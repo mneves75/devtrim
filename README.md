@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.22.1.
+This source tree and its packaged documentation describe devtrim v0.25.1.
 
 ## Install
 
@@ -60,6 +60,7 @@ cp target/release/devtrim /usr/local/bin/
 - **Archives are sacred.** Xcode Archives are visible but never actionable.
 - **Capability-scoped flags.** Mutation flags are rejected when a command cannot use them; they never become silent no-ops. `scan --shred` remains meaningful because it changes the previewed action, while report-only commands reject it.
 - **Color is never the only signal.** The terminal interface styles through semantic tokens and honors `NO_COLOR`, degrading each token to a modifier that preserves the same distinction; the danger ladder stays ordered even with color stripped. Colors are named ANSI, so they resolve through your own terminal theme instead of a fixed palette that matches nowhere.
+- **English and Brazilian Portuguese UI.** Interactive surfaces (TUI, Desktop companion, offline dashboard, landing page, and manual) detect `en-US` or `pt-BR` automatically (`DEVTRIM_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`, `AppleLanguages` on Finder-launched Desktop, `navigator.languages` on web pages) and expose `EN`/`PT` toggles in Desktop and web UIs. Machine-readable `--json` schemas stay English and locale-invariant.
 - **Agent-friendly.** Every `--json` invocation emits exactly one JSON document and failures return nonzero.
 
 ## Data-loss risk, warranty, and macOS permissions
@@ -100,11 +101,12 @@ devtrim clean docker --apply -y           # local daemon images, build cache, an
 devtrim clean toolchains --apply -y       # only swift.org toolchains no symlink or swiftly references
 devtrim clean installers --apply -y       # stale installer archives in Downloads/Desktop
 devtrim clean agents --apply -y           # agent caches + older Codex/Claude releases + stale session history
-devtrim clean leftovers                   # report-only hints, ignored .scratch, abandoned tmp_objdir, local AI models
+devtrim clean leftovers                   # report-only hints, ignored .scratch, temporary Git packs and tmp_objdir, local AI models
 devtrim growth --since 7                  # read-only: category deltas, spikes, and days-until-full runway (--record appends a sample)
 devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution
 devtrim suggest --top 20                  # read-only: unexplained large directories under scan roots
 devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (read-only by default; apply is digest-bound and Trash-only)
+devtrim mcp --structured-only             # for clients that consume structuredContent directly
 devtrim skill                             # print embedded SKILL.md agent instructions
 devtrim worktrees                         # report-only: linked worktrees with size, dirty/in-use/clean state, and activity
 devtrim app-storage                       # report-only: WhatsApp storage, metadata only
@@ -330,12 +332,15 @@ Agent *scratch worktrees* are a different question and stay where they were:
 `clean leftovers` lists them for review and never deletes them, because a
 worktree's staleness cannot be proven from its name. It also lists the folders
 inside a repository's top-level `.scratch` when Git ignores that folder and
-tracks nothing in it, labelling a linked worktree there as one.
+tracks nothing in it, labelling a linked worktree there as one, and the
+temporary files an interrupted fetch or repack leaves in `.git/objects/pack`,
+one row per file with its size and last write.
 
 `devtrim worktrees` shows where linked worktrees take space: one
 `git worktree list --porcelain -z` per repository under the scan roots, through
 the hardened Git invocation, with the branch or detached HEAD and any lock or
-prune reason. A listed path is the repository's claim, so it is measured only
+prune reason. A detached HEAD also shows how many of its commits are unreachable from any
+branch, tag, or remote-tracking branch, since removing that worktree drops its `HEAD` and reflog (leaving them unreferenced unless another worktree or custom ref holds them). A listed path is the repository's claim, so it is measured only
 when it is a real directory inside a scan root whose `.git` file leads back to
 that repository; the main worktree is listed unsized. Sizes follow no link,
 stay on one device, never count a nested worktree twice, and are lower bounds
@@ -769,7 +774,15 @@ devtrim never silently falls back to another root.
 
 ## JSON contract
 
-Cleanup JSON mode returns one envelope, including empty and failed results:
+The CLI writes one compact JSON document followed by a newline. The example below
+shows the cleanup envelope with indentation for readability.
+
+MCP returns both `structuredContent` and equivalent compact JSON text by default.
+Use `devtrim mcp --structured-only` only with a host that reads the structured
+field. It sends `content: []` on success and keeps error text. The flag grants
+no permission to apply a plan. A `list_findings` request with a `category` now
+scans just that category and reports errors from that scope. Unknown categories
+return an error. Omit the filter for all ten categories.
 
 ```json
 {
@@ -865,7 +878,10 @@ devtrim refuses to invent an estimate when traversal or metadata is incomplete.
 
 ## Build and verify
 
-Use the pinned Rust 1.100.0 toolchain for builds; a standalone Cargo installed
+See [performance measurements](docs/performance.md) for workload sizes,
+before and after timings, browser checks and limits on the results.
+
+Use the pinned Rust 1.100.1 toolchain for builds; a standalone Cargo installed
 before rustup on PATH can otherwise bypass `rust-toolchain.toml`. MSRV remains
 1.88.0. Install the toolchains and gate tools once, then use the local helper:
 
@@ -946,23 +962,18 @@ checks that the harness accepts equivalent work and rejects invalid evidence.
 The individual delivery gates remain available below:
 
 ```bash
-rustup run 1.100.0 cargo fmt --all -- --check
+rustup run 1.100.1 cargo fmt --all -- --check
 ast-grep test --skip-snapshot-tests
 ast-grep scan --config sgconfig.yml
-rustup run 1.100.0 cargo clippy --locked --all-targets --all-features -- -D warnings
-rustup run 1.100.0 cargo test --locked --all-targets --all-features
+rustup run 1.100.1 cargo clippy --locked --all-targets --all-features -- -D warnings
+rustup run 1.100.1 cargo test --locked --all-targets --all-features
 rustup run 1.88.0 cargo test --locked --all-targets --all-features
 cargo audit
 cargo audit --file fuzz/Cargo.lock
-rustup run 1.100.0 cargo build --release --locked --target aarch64-apple-darwin
+rustup run 1.100.1 cargo build --release --locked --target aarch64-apple-darwin
 (cd video && npm ci --strict-allow-scripts && python3 -B ../scripts/video-audit.py && npm run lint && npm run format:check && npm run build)
 bash scripts/tests/release-policy.sh
-(for script in scripts/verify.sh scripts/release.sh scripts/update-homebrew.sh scripts/tests/release-policy.sh scripts/tests/update-homebrew-formula.sh scripts/perf/ab.sh scripts/perf/corpus.sh; do
-  bash -n "$script" || exit "$?"
-done)
-(for script in .githooks/pre-commit scripts/tests/shellcheck-tracked.sh scripts/tests/gitleaks-positive-control.sh; do
-  sh -n "$script" || exit "$?"
-done)
+scripts/tests/shell-syntax.sh
 scripts/tests/shellcheck-tracked.sh
 actionlint
 printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md

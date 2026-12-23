@@ -1,0 +1,172 @@
+# devtrim performance measurements
+
+## 0.25.0 measurements (2026-12-22)
+
+Other work kept the measuring machine's load average above 300, so nothing here
+is a local wall-clock time. Processes, CPU time of the process tree
+(`scripts/perf/counters.py`), bytes and layout shifts depend little on load; CI
+times come from GitHub's own runners.
+
+| Workload | 0.24.0 | 0.25.0 | Reason |
+|---|---:|---:|---|
+| Both site videos | 7,599,807 B | 3,482,032 B | re-encoded; mean VMAF 94.7 or more against the previous files |
+| `index.html`, gzip-6 | 11,974 B | 11,996 B | language marks |
+| `MANUAL.html`, gzip-6 | 32,531 B | 32,665 B | a `DEVTRIM_LANG` paragraph |
+| Previews that failed in a busy home folder | 6 of 150 | 0 of 300 | incident D-25 |
+| Checks before a release may build, beta and production | 67 and 73 min | 13 and 14 min | the shared, sharded `gates.yml`; GitHub starts only some of the macOS jobs at once |
+
+A scan costs what it did: `scan --json` starts 89 processes in both versions, and
+CPU time and instructions differ by 3% or less for `scan`, `purge` and
+`clean node-modules`. One `git ls-files -z --with-tree=HEAD` per repository instead
+of `ls-files` and `ls-tree` started 69 and used 15% less CPU, but in a sparse
+repository it stores tree objects, and a preview must store nothing
+(`eval_a_preview_stores_nothing_in_a_sparse_repository`). It was taken out.
+
+Building three planted mutants at once instead of two took the four CI shards from
+398, 454, 487 and 353 s to 341, 342, 413 and 362 s.
+
+`pageload.mjs --slow-flows` (cache off, 400 ms round trip, 500 kbit/s) reports no
+layout shift on load or after interaction for `index.html`, `MANUAL.html` and a
+240-child dashboard with its warning banner, at desktop and phone width, in
+English and Portuguese. What moved before, and why:
+
+| What moved | Cause | Fix |
+|---|---|---|
+| Copy buttons, in Portuguese | the translated label is wider | the width fits both languages |
+| Site header, below 626 px | its links wrapped onto a second row | one row down to 320 px |
+| Dashboard header, banner and "Disk explorer" heading | Chrome painted them before the buttons beside them had arrived | `rel="expect"` holds the first paint until the page is parsed |
+| Dashboard legend, in Portuguese | it was painted in English and then translated | the same |
+
+The dashboard is one file opened from disk, so holding its first paint costs
+nothing a reader can see. The two site pages are not held: they arrive over a
+network, and showing text early matters more there.
+
+## 0.24.0 measurements (2026-12-19)
+
+Local Apple silicon measurements comparing `0.24.0` working tree (`devtrim-after`)
+against `650729c` and Homebrew `0.23.0`. Note that the `hyperfine` after-run
+occurred under elevated host load (so compare `650729c` and `devtrim-after`
+within the same noisy batch rather than across quiet vs loaded runs).
+
+| Workload | Before | After | Delta / Reason |
+|---|---:|---:|---|
+| Full scan `hyperfine` (15 runs, quiet baseline) | `0.23.0`: 120.86 ms median (121.88 ms mean) | `650729c`: 152.21 ms median (152.29 ms mean) | +25.9% from sequential `ls-files` + `ls-tree` |
+| Full scan `hyperfine` (15 runs, same loaded host batch) | `650729c`: 247.03 ms median (245.71 ms mean) | `0.24.0`: 236.14 ms median (231.40 ms mean) | −10.9 ms median (−5.8% mean) via concurrent `TrackedIndex` + skipping `symlink_metadata` on `Info`/`None`; `0.23.0` in same batch: 219.80 ms median (237.55 ms mean) |
+| 3,021-node dashboard HTML (`dash-10k`, raw) | 148,288 B | 118,810 B | −29,478 B (−19.9%) via positional `CompactNode` tuples |
+| 3,021-node dashboard HTML (`dash-10k`, gzip-6) | 13,333 B | 14,880 B | +1,547 B (embedded `pt-BR` copy & CLS styles) |
+| 240-child dashboard HTML (`dash-src`, raw) | 50,717 B | 51,069 B | +352 B (embedded `pt-BR` copy & CLS styles) |
+| 240-child dashboard HTML (`dash-src`, gzip-6) | 11,766 B | 14,043 B | +2,277 B (embedded `pt-BR` copy & CLS styles) |
+| `media/desktop-poster.webp` (1770×1140) | 65,494 B | 51,900 B | −13,594 B (−20.8%) re-encoded WebP |
+| `media/demo-poster.webp` (960×540) | 9,434 B | 8,970 B | −464 B (−4.9%) re-encoded WebP |
+
+### Slow-network browser loads & layout stability (`0.24.0`)
+
+Measured with cache disabled over HTTP/1.1 gzip (400 ms RTT, 500/250 kbit/s)
+using `scripts/perf/pageload.mjs --slow-flows` (3 runs each, `en-US`) and a
+separate `pt-BR` load + EN↔PT toggle script (`cls-pt.mjs`).
+
+| Page & viewport | Before (`650729c` EN load / LCP / wire B) | After (`0.24.0` EN load / LCP / wire B) | EN shifts / CSP | `pt-BR` load+toggle shifts / CSP |
+|---|---:|---:|---:|---:|
+| `index.html` desktop (1280×800) | 987.5 ms / 996 ms / 15,848 B | 1001.2 ms / 1012 ms / 17,447 B | 0 / 0 | 0 / 0 |
+| `index.html` mobile (390×844) | 983.4 ms / 988 ms / 15,848 B | 985.1 ms / 996 ms / 17,447 B | 0 / 0 | 0 / 0 |
+| `MANUAL.html` desktop (1280×800) | 899.1 ms / 516 ms / 31,558 B | 943.4 ms / 548 ms / 32,831 B | 0 / 0 | 0 / 0 |
+| `MANUAL.html` mobile (390×844) | 915.2 ms / 528 ms / 31,558 B | 939.8 ms / 540 ms / 32,831 B | 0 / 0 | 0 / 0 |
+| `dashboard.html` desktop (1280×800) | 618.9 ms / 552 ms / 12,048 B | 665.8 ms / 536 ms / 14,343 B | 0 / 0 | 0 / 0 |
+| `dashboard.html` mobile (390×844) | 616.1 ms / 528 ms / 12,048 B | 635.2 ms / 500 ms / 14,343 B | 0 / 0 | 0 / 0 |
+
+Initial `pt-BR` checks caught and fixed layout shifts on `index.html` desktop
+(`0.00048`), `MANUAL.html` desktop (`0.00128`) and mobile (`0.23867`), and
+`dashboard.html` desktop (`0.0042`) and mobile (`0.1644`). Root-cause fixes:
+fixed inline widths on `.bar-links a`, `.manual-title h1`/`.chip`,
+`#theme-toggle` (`text-align: start; white-space: nowrap`), `.snapshot-label`,
+`.capture`, `.capture strong` (flex gap instead of bare space text node),
+`.panel-heading button`, and mobile `.preview-count`, plus `min-block-size`
+reservations on `#rec-intro` (`5lh`) and `#rec-note` (`3lh`).
+
+`pageload.mjs` now pins `navigator.languages = ["en-US", "en"]` (macOS headless
+Chrome ignores `--lang=en-US` when reporting `navigator.languages`).
+
+`[profile.dev.package."*"] debug = false` trims dependency debuginfo in dev/test
+builds, and `scripts/tests/planted-violations.py` schedules worker 0 on the
+heaviest integration target first (LPT). Baseline cold `cargo test --locked
+--all-targets --all-features` took 73.03 s (`lib` 23.90 s, `evals` 13.55 s,
+`app_storage` 12.36 s, `eval_system` 4.35 s, `eval_safety` 3.12 s); warm
+re-runs were not directly comparable to that cold baseline.
+
+## 0.23.0 measurements
+
+Local Apple silicon measurements against `1e2299e`, taken on 2026-12-13.
+Individual changes were measured separately. These figures do not predict
+total CI time or speed on a different filesystem.
+
+| Workload | Before | After | Reason |
+|---|---:|---:|---|
+| Match 5,000 findings to reversed journal results | 748.225 ms | 0.411 ms | Build exact-key indexes once |
+| Normalize 6,144 roots to 2,048 siblings | 483.236 ms | 3.447 ms | Each subtree is contiguous after sorting |
+| MCP top three caches | 177.23 ms | 29.09 ms | Scan one requested category |
+| MCP top three across all categories | 177.74 ms | 179.41 ms | Full scan still required |
+| CLI scan | 177.57 ms | 180.82 ms | Overlapping ranges, no measured improvement |
+| Dashboard More, synchronous click and layout | 89.90 ms | 47.85 ms | Keep existing rows |
+| 17 terminal scenarios | 23.336 s | 6.864 s | Up to four independent PTYs |
+| 64 model configurations | 5.604 s | 1.761 s | Up to four workers |
+| Cold test build, 16 executables | 21.902 s | 15.822 s | Line tables only |
+| Simulated Git hang | 30.01 s | 0.45 s | Only the timed query hangs |
+
+The journal timing isolates the join in a release test with LTO off and 16
+codegen units. Nine runs checked path, index and status. The root stress
+case used a parent, a subfolder and a target for each sibling. Generated
+tests compare both algorithms to simple reference implementations. These
+two stress cases account for the large speedups.
+
+The terminal and model numbers are medians of three runs. The build used
+the mean of two fresh targets per profile in ABBA order. The Git fixture
+comparison is one run per version. Production timeouts are unchanged.
+
+One reliability change adds time. Creating a sibling fixture can change
+the common directory's ctime while the CLI checks its configuration. A
+concurrent stress run produced five refusals in 240 previews. The shared
+test harness now allows concurrent commands but holds off sandbox setup
+and removal during `run`. The replay had zero refusals in 240 previews.
+Eight runs of the 40 system tests passed in 2.83–3.04 s each, up from
+about 2.1 s. This lock covers one test process. Run separate builds'
+integration suites sequentially when they share a checkout.
+
+## Data transferred
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Home and manual cold loads, desktop | 128,228 B | 52,355 B | 59.2% |
+| Home and manual cold loads, mobile | 128,220 B | 52,349 B | 59.2% |
+| CLI scan stdout | 57,765 B | 47,415 B | 17.9% |
+| MCP scan, default | 110,407 B | 98,686 B | 10.6% |
+| MCP scan, structured only | 110,407 B | 47,680 B | 56.8% |
+
+The final HTTP/1.1 trial used gzip, one fresh Chrome context per page
+and width, and counted headers. Desktop requests fell from 5,412 to
+4,071 B and responses from 122,816 to 48,284 B. The manual response grew
+by 510 B. Scrolling to both posters transfers another 76,592 B on desktop.
+With scripting disabled, native video controls and text
+links remain available without posters. These savings apply to initial
+loads. The offline dashboard added 93–121 B to render stable notices.
+
+CLI and MCP use local pipes. The MCP counts include an 87-byte request.
+Run `bash scripts/perf/corpus.sh <fresh-home> 20 5 100 20000`, then use
+the generated home and stub PATH as in `scripts/perf/ab.sh`. Compare
+`scan --json` and MCP `scan` with empty arguments. For `list_findings`, set
+`limit` to 3 with and without `category` set to `caches`. Timings are medians
+of 16 alternating process runs per binary. Full scans returned 110 findings.
+Require empty errors and matching decoded results before comparing times.
+The filtered call only reports errors in the selected category.
+
+## Layout stability
+
+Run the [slow browser flows](agents/verification.md#performance-and-regression-checks)
+with cache disabled at 390×844 and 1280×800, 400 ms RTT and 500/250 kbit/s.
+The observer includes entries immediately after input. Search, navigation
+and copy feedback produced eight shifts in the manual before the layout
+changes. Dashboard fixtures produced 76 shifts across four runs. Reserving
+the result area and rendering warnings up front removed the jumps. The
+final two pages and a generated 240-child dashboard returned zero shifts
+at both widths. Copy checks simulate both success and denial without
+writing to the system clipboard. The separate dashboard batch timings
+used 1,250 nodes.

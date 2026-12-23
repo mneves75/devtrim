@@ -30,6 +30,11 @@
   "link": "https://mneves75.github.io/devtrim/"
  },
  {
+  "id": "f69374b09",
+  "text": "EN",
+  "link": "https://mneves75.github.io/devtrim/#hero-h"
+ },
+ {
   "id": "f44663d40",
   "text": "Clean your Mac like you deploy code.",
   "link": "https://mneves75.github.io/devtrim/#hero-h"
@@ -55,8 +60,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f0f205fbd",
-  "text": " devtrim v0.22.0 · Scan everything",
+  "id": "fce26abdf",
+  "text": " devtrim v0.25.0 · Scan everything",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -155,8 +160,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
-  "id": "f44cee693",
-  "text": " devtrim v0.22.0 · Menu",
+  "id": "f8577c86e",
+  "text": " devtrim v0.25.0 · Menu",
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
@@ -420,8 +425,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "f47311283",
-  "text": " devtrim v0.22.0 · Project purge",
+  "id": "f76c93259",
+  "text": " devtrim v0.25.0 · Project purge",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -590,8 +595,8 @@
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
-  "id": "fb26dcceb",
-  "text": " devtrim v0.22.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
+  "id": "faa85a109",
+  "text": " devtrim v0.25.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
@@ -1300,8 +1305,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "f7482e22b",
-  "text": "Install v0.22.0.",
+  "id": "f19b796b6",
+  "text": "Install v0.25.0.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1380,8 +1385,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "ff99ac28a",
-  "text": "devtrim v0.22.0",
+  "id": "f5b4e6cc0",
+  "text": "devtrim v0.25.0",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -1412,11 +1417,11 @@
  {
   "id": "f1eb4fea7",
   "text": "devtrim manual",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html"
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
-  "id": "f94e7b7ee",
-  "text": "v0.22.0 Filter sections Theme: Dark",
+  "id": "fe8ec6501",
+  "text": "v0.25.0 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1437,6 +1442,11 @@
  {
   "id": "f0eb95fb6",
   "text": "Quick start",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-list"
+ },
+ {
+  "id": "f7d693692",
+  "text": "Local data and removal",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-list"
  },
  {
@@ -1690,11 +1700,6 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "f7d693692",
-  "text": "Local data and removal",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
- },
- {
   "id": "f9c673e71",
   "text": "devtrim has no account, backend or telemetry store. HTML reports contain local paths, sizes and diagnostics. Keep the printed output path: an explicit --output, or devtrim-dashboard-<random>.html in the OS temporary directory. devtrim does not expire reports; the OS controls temporary-directory cleanup. JSON exports, terminal logs, screenshots and shared copies remain where you put them.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
@@ -1795,8 +1800,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
  },
  {
-  "id": "f03f180cb",
-  "text": "Read-only list of every repository's linked worktrees under your scan roots (including ~/.codex/worktrees and ~/.t3/worktrees by default), from one git worktree list --porcelain -z per repository through the same hardened Git invocation the scans use: branch or detached HEAD, and the lock and prune reasons Git reports. A listed path is the repository's own claim, so it is measured only when it is a real directory inside a scan root whose .git file leads back to that repository; anything else is listed unsized with the reason. For each verified linked worktree, devtrim also reports running-process liveness (in-use when a current-user build or agent process works inside it), working-tree cleanliness (dirty (N changes) vs clean via hardened git status --porcelain=v1 -z), and last Git activity date (or no commits yet); a failed probe records an error rather than claiming idle or clean. The main worktree is listed but not measured. Sizes follow no link, stay on one device, never count a nested worktree twice, and are lower bounds when entries cannot be read; such a row stays listed and the run exits 1. The report never says safe, stale or removable and adds no deletion authority. A bare repository has no .git marker and is found only through one of its worktrees. git worktree remove <path> runs the repository's configured programs, so use it only in a repository you trust, after your own review.",
+  "id": "fc3bad202",
+  "text": "Read-only list of every repository's linked worktrees under your scan roots (including ~/.codex/worktrees and ~/.t3/worktrees by default), from one git worktree list --porcelain -z per repository through the same hardened Git invocation the scans use: branch or detached HEAD, and the lock and prune reasons Git reports. A listed path is the repository's own claim, so it is measured only when it is a real directory inside a scan root whose .git file leads back to that repository; anything else is listed unsized with the reason. For each verified linked worktree, devtrim also reports running-process liveness (in-use when a current-user build or agent process works inside it), working-tree cleanliness (dirty (N changes) vs clean via hardened git status --porcelain=v1 --branch -z, requiring its branch header), detached-HEAD commits unreachable from any branch, tag, or remote-tracking branch (N commits on no branch or tag), and last Git activity date (or no commits yet); a failed probe records an error rather than claiming idle or clean. The main worktree is listed but not measured. Sizes follow no link, stay on one device, never count a nested worktree twice, and are lower bounds when entries cannot be read; such a row stays listed and the run exits 1. The report never says safe, stale or removable and adds no deletion authority. A bare repository has no .git marker and is found only through one of its worktrees. git worktree remove <path> runs the repository's configured programs, so use it only in a repository you trust, after your own review.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
  },
  {
@@ -1880,13 +1885,13 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-status"
  },
  {
-  "id": "f8c6bda5f",
-  "text": "leftoversreport-only review hints, Git tmp_objdir debris and local AI modelsREAD-ONLY",
+  "id": "fb23aa091",
+  "text": "leftoversreport-only review hints, Git tmp_objdir debris, temporary packs and local AI modelsREAD-ONLY",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-leftovers"
  },
  {
-  "id": "faca4ecb6",
-  "text": "Lists possible agent scratch and .supergoal paths for manual review, folders inside a repository's top-level .scratch when Git ignores that folder (git check-ignore) and tracks nothing in it (labelling linked worktrees there as such), abandoned .git/objects/tmp_objdir-* directories left by interrupted Git operations (deduplicated per objects directory), and non-empty local AI model stores under ~/.ollama/models and ~/.lmstudio/models. It never deletes any of them: worktree or mission staleness cannot be proven from a name, devtrim never modifies .git, and local models are managed by their own runtimes.",
+  "id": "f55fd09af",
+  "text": "Lists possible agent scratch and .supergoal paths for manual review, folders inside a repository's top-level .scratch when Git ignores that folder (git check-ignore) and tracks nothing in it (labelling linked worktrees there as such), abandoned .git/objects/tmp_objdir-* directories left by interrupted Git operations (deduplicated per objects directory), direct tmp_* regular files in .git/objects/pack (one row per file with size and last-write UTC date, never the whole folder), and non-empty local AI model stores under ~/.ollama/models and ~/.lmstudio/models. It never deletes any of them: worktree or mission staleness cannot be proven from a name, devtrim never modifies .git, and local models are managed by their own runtimes.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-leftovers"
  },
  {
@@ -1935,8 +1940,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
-  "id": "f2e01e49b",
-  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest. It only moves items to the Trash: a plan at danger >= 9, or one holding permanent deletion or a typed command (a Docker prune, a simulator delete), is always refused, and the refusal names the command to run yourself. Run devtrim skill to print the embedded SKILL.md.",
+  "id": "f7fe662a6",
+  "text": "Exposes 12 typed tools over stdio JSON-RPC 2.0 (supporting both newline-delimited and Content-Length framing with bounded reads and per-request config reload). Strictly read-only by default: live apply requires launching devtrim mcp --allow-apply plus dry_run: false, approved_by_user: true, and an exact fresh SHA-256 plan_digest. It only moves items to the Trash: a plan at danger >= 9, or one holding permanent deletion or a typed command (a Docker prune, a simulator delete), is always refused, and the refusal names the command to run yourself. For clients that read structuredContent, devtrim mcp --structured-only omits duplicate text on successful calls. Errors keep their text. A list_findings category filter limits both the scan and its errors to that category. Run devtrim skill to print the embedded SKILL.md.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-mcp"
  },
  {
@@ -2567,6 +2572,11 @@
  {
   "id": "fac4f6cea",
   "text": "The file must be a regular file owned by you or by root, and only its owner may be able to change it: a config its group or others can write, or one an extended ACL grants access to, is refused; check its contents, then fix it (chmod go-w ~/.config/devtrim.toml; for an ACL, ls -le lists the entries and chmod -a# <index> ~/.config/devtrim.toml removes the granting one, leaving any deny entry in place). A config on a volume mounted to ignore ownership is refused too.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
+ },
+ {
+  "id": "f9655b227",
+  "text": "The terminal interface speaks English or Brazilian Portuguese, after your locale. DEVTRIM_LANG=pt-BR or DEVTRIM_LANG=en-US chooses one; reports, errors and --json stay in English.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {

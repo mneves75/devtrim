@@ -1256,10 +1256,8 @@ pub fn run(ctx: &Ctx, watch: bool) -> Result<std::process::ExitCode> {
     }
     let report = collect();
     if ctx.json {
-        let document =
-            serde_json::to_string_pretty(&report).context("cannot serialize status report")?;
-        report::write_stdout(document.as_bytes())?;
-        report::write_stdout(b"\n")?;
+        let document = serde_json::to_vec(&report).context("cannot serialize status report")?;
+        report::write_json_line(document)?;
     } else {
         report::write_stdout(human_text(&report).as_bytes())?;
     }

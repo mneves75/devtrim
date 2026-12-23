@@ -1,10 +1,7 @@
 //! Properties distilled from devtrim's fixed bugs (`docs/bug-properties.md`).
 //!
-//! Each property states, over generated inputs, the invariant one `fix` commit
-//! restored, and each was run red against that commit's pre-fix logic before
-//! it was kept. Only fixes whose logic is a pure function are here; the
-//! filesystem, process and race fixes are covered by their own tests, evals
-//! and planted cases.
+//! Generated inputs exercise pure logic. See the inventory for historical
+//! counterexamples and the separate filesystem, process and race checks.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -851,6 +848,54 @@ proptest! {
         prop_assert_eq!(read, expected);
     }
 
+    /// 0c761f8: compare the join to a linear scan over independent target IDs.
+    #[test]
+    fn apply_results_keep_plan_order_and_first_error(
+        plan in proptest::collection::vec(0usize..5, 0..16),
+        events in proptest::collection::vec((0usize..4, any::<bool>()), 0..24),
+    ) {
+        use crate::journal::JournalRecord;
+        use crate::report::CommandAuthority;
+        let mut targets = Vec::new();
+        let mut attempts = Vec::new();
+        for suffix in [0xfe, 0xff] {
+            let path = Path::new("/nonexistent-devtrim-properties").join(OsStr::from_bytes(&[suffix]));
+            attempts.push(JournalRecord::filesystem_attempt("caches", "trash", &path, 1));
+            targets.push(Finding::new("cache", Some(path), 1, "note", 1, Action::Trash));
+        }
+        for host in ["unix:///a.sock", "unix:///b.sock"] {
+            let command = CommandAuthority::DockerImagePrune { host: host.into() };
+            let (program, args) = command.parts();
+            attempts.push(JournalRecord::command_attempt("docker", program, &args, 1));
+            targets.push(Finding::command("images", 1, "note", 5, command));
+        }
+        targets.push(Finding::new("report", None, 0, "note", 0, Action::Info));
+        let findings: Vec<_> = plan.iter().map(|&id| targets[id].clone()).collect();
+        let records: Vec<_> = events.iter().enumerate().map(|(index, &(id, failed))| {
+            let outcome = if failed { Err(anyhow::anyhow!("failure {index}")) } else { Ok(()) };
+            JournalRecord::result(&attempts[id], &outcome)
+        }).collect();
+        let mut actual = crate::report::item_results(&findings, &records).into_iter();
+        for (index, id) in plan.into_iter().enumerate() {
+            if id == attempts.len() {
+                continue;
+            }
+            let result = actual.next().ok_or_else(|| TestCaseError::fail("missing item"))?;
+            let error = events.iter().position(|&event| event == (id, true))
+                .map(|position| format!("failure {position}"));
+            let status = if error.is_some() {
+                "error"
+            } else if events.contains(&(id, false)) {
+                "ok"
+            } else {
+                "not_attempted"
+            };
+            prop_assert_eq!((result.finding, result.status, result.error), (index, status, error));
+            prop_assert_eq!(result.path, findings[index].path.clone());
+        }
+        prop_assert!(actual.next().is_none());
+    }
+
     /// 15bf6af: a Docker size with no unit, an unknown unit or a negative
     /// number read as some number of bytes (`5XB` as 5, `-1GB` as 0). A known
     /// unit gives the exact byte count; anything else refuses.
@@ -1307,6 +1352,21 @@ proptest! {
         );
     }
 
+    #[test]
+    fn normalized_roots_match_all_ancestor_checks(
+        paths in proptest::collection::vec(
+            proptest::string::string_regex("/?(a|a-b|a/b|aa|\\.|\\.\\.|/){0,6}").unwrap(),
+            0..45,
+        ),
+    ) {
+        let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
+        let mut expected: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        expected.sort_unstable();
+        expected.dedup();
+        expected.retain(|path| !paths.iter().any(|other| other != path && path.starts_with(other)));
+        prop_assert_eq!(crate::ops::project::normalized_roots(&paths), expected);
+    }
+
     /// `src/safety.rs` (`clean`, `is_config_protected`): `clean` eliminates all
     /// `.` and `..` components, keeps rooted paths rooted, and `protect`
     /// matching is invariant across ASCII case and Unicode NFC vs NFD forms.
@@ -1483,6 +1543,59 @@ proptest! {
         }
     }
 
+    /// 9d07549: dropping one mapping's name used to silently shorten the list.
+    #[test]
+    fn every_executable_mapping_needs_its_own_name_and_device(
+        entries in proptest::collection::vec((1u64..5, 0u8..5, any::<bool>()), 2..10),
+        target in any::<usize>(),
+    ) {
+        use crate::safety::{MappedExecutable, parse_lsof_mappings};
+        let mut expected = Vec::new();
+        let mut fields = vec![String::from("p1\n")];
+        let mut chosen = 0;
+        for (index, &(dev, name, new_process)) in entries.iter().enumerate() {
+            if new_process {
+                fields.push(format!("p{}\n", index + 2));
+            }
+            fields.push(String::from("ftxt\n"));
+            if index == target % entries.len() {
+                chosen = fields.len();
+            }
+            fields.push(format!("D0x{dev:x}\n"));
+            fields.push(format!("n/bin/{name}\n"));
+            expected.push(MappedExecutable { dev, path: format!("/bin/{name}").into() });
+        }
+        expected.sort();
+        expected.dedup();
+        let parsed = parse_lsof_mappings(fields.concat().as_bytes(), Some(0))
+            .map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_eq!(parsed, expected);
+        for index in [chosen, chosen + 1] {
+            let field = std::mem::take(&mut fields[index]);
+            prop_assert!(parse_lsof_mappings(fields.concat().as_bytes(), Some(0)).is_err());
+            fields[index] = field;
+        }
+    }
+
+    /// ecbd9c7: match entire components across letter cases, at any depth.
+    #[test]
+    fn repository_and_dependency_names_ignore_case_but_not_suffixes(
+        mask in any::<u64>(),
+        depth in 0usize..8,
+    ) {
+        let git = toggle_protect_case(".git", mask);
+        let modules = toggle_protect_case("node_modules", mask);
+        prop_assert!(crate::safety::is_git_metadata_name(OsStr::new(&git)));
+        let other_git = format!("{git}ignore");
+        prop_assert!(!crate::safety::is_git_metadata_name(OsStr::new(&other_git)));
+        let path = Path::new("/repo").join(&modules);
+        prop_assert!(!crate::ops::has_node_modules_ancestor(&path));
+        let child = format!("{}target", "sub/".repeat(depth));
+        prop_assert!(crate::ops::has_node_modules_ancestor(&path.join(&child)));
+        let other = Path::new("/repo").join(format!("{modules}.old")).join(child);
+        prop_assert!(!crate::ops::has_node_modules_ancestor(&other));
+    }
+
     /// 99eb991 (D-16): `ends_with_non_normal_component` refuses `.`, `..`,
     /// trailing `/`, `/.`, and `/..` on `gitdir:` pointers while accepting any
     /// normal leaf component.
@@ -1615,12 +1728,11 @@ proptest! {
         );
     }
 
-    /// 0.21: `free::select_least_regret` always picks items in non-decreasing
-    /// `(RebuildCost, danger)` order and never reports `selected_bytes > total_available_bytes`.
+    /// 0.21: the first sufficient prefix of the full ranking is the whole plan.
     #[test]
     fn free_least_regret_is_monotone_in_rebuild_cost_and_bounded(
-        target in 0u64..50_000,
-        entries in proptest::collection::vec((1u64..10_000, 1u8..=10, 0u8..4), 0..20),
+        target in prop_oneof![Just(0u64), Just(u64::MAX), 0u64..50_000],
+        entries in proptest::collection::vec((prop_oneof![8 => 1u64..10_000, 1 => Just(u64::MAX)], 1u8..=10, 0u8..4), 0..20),
     ) {
         use crate::report::RebuildCost;
         let items: Vec<(&'static str, Finding)> = entries
@@ -1645,13 +1757,24 @@ proptest! {
                 ("caches", finding)
             })
             .collect();
+        let mut ranked = items.clone();
+        ranked.sort_by_key(|(_, item)| (
+            item.effective_rebuild_cost(), item.danger, std::cmp::Reverse(item.size_bytes), item.label.clone()
+        ));
         let plan = crate::free::select_least_regret(target, items, Vec::new());
-        prop_assert!(plan.selected_bytes <= plan.total_available_bytes);
-        for pair in plan.items.windows(2) {
-            let left = (pair[0].1.effective_rebuild_cost(), pair[0].1.danger);
-            let right = (pair[1].1.effective_rebuild_cost(), pair[1].1.danger);
-            prop_assert!(left <= right, "non-monotone selection: {left:?} > {right:?}");
+        let mut total = 0u128;
+        let mut count = 0;
+        for (_, item) in &ranked {
+            if total < u128::from(target) {
+                count += 1;
+            }
+            total += u128::from(item.size_bytes);
         }
+        prop_assert_eq!(&plan.items[..], &ranked[..count]);
+        let selected: u128 = plan.items.iter().map(|(_, item)| u128::from(item.size_bytes)).sum();
+        prop_assert_eq!(plan.selected_bytes, u64::try_from(selected).unwrap_or(u64::MAX));
+        prop_assert_eq!(plan.total_available_bytes, u64::try_from(total).unwrap_or(u64::MAX));
+        prop_assert_eq!(plan.shortfall_bytes(), target.saturating_sub(plan.selected_bytes));
     }
 
     /// 0.21: `growth::compute` never predicts a finite runway when free space
@@ -1659,24 +1782,33 @@ proptest! {
     #[test]
     fn growth_runway_is_none_unless_free_space_shrank(
         base_free in 0u64..1_000_000_000_000,
-        now_free in 0u64..1_000_000_000_000,
-        elapsed_secs in 0u64..(30 * 86_400),
+        now_free in prop_oneof![Just(0u64), 0u64..1_000_000_000_000],
+        elapsed_secs in prop_oneof![Just(0u64), Just(3599u64), Just(3600u64), 0u64..(30 * 86_400)],
+        old_size in 0u64..5_000_000_000,
+        offset in -1i64..=1,
     ) {
         use std::collections::BTreeMap;
         let base_ts = 1_700_000_000u64;
+        let threshold = (500 * 1024 * 1024).max(old_size.div_ceil(4));
+        let new_size = old_size + threshold.saturating_add_signed(offset);
         let base = crate::growth::Snapshot {
             ts: base_ts,
             free_bytes: base_free,
             total_bytes: 2_000_000_000_000,
-            categories: BTreeMap::new(),
+            categories: BTreeMap::from([("caches".into(), old_size)]),
         };
         let current = crate::growth::Snapshot {
             ts: base_ts.saturating_add(elapsed_secs),
             free_bytes: now_free,
             total_bytes: 2_000_000_000_000,
-            categories: BTreeMap::new(),
+            categories: BTreeMap::from([("caches".into(), new_size)]),
         };
         let report = crate::growth::compute(&[base], current, 7, false, Vec::new());
+        let should_predict = elapsed_secs >= 3600 && now_free > 0
+            && base_free.saturating_sub(now_free) * 86_400 > elapsed_secs;
+        prop_assert_eq!(report.days_until_full.is_some(), should_predict);
+        prop_assert_eq!(report.categories.len(), 1);
+        prop_assert_eq!(report.categories[0].anomaly, elapsed_secs > 0 && offset >= 0);
         if let Some(days) = report.days_until_full {
             prop_assert!(days.is_finite() && days >= 0.0);
             prop_assert!(now_free < base_free);
@@ -1740,8 +1872,166 @@ proptest! {
 
     /// D-20 / A-1: config ownership trust accepts only the current `euid` or root (`0`).
     #[test]
-    fn config_owner_trust_accepts_only_euid_or_root(owner in any::<u32>(), euid in any::<u32>()) {
-        let expected = owner == euid || owner == 0;
+    fn config_owner_trust_accepts_only_euid_or_root(
+        other in any::<u32>(),
+        euid in any::<u32>(),
+        pick in 0usize..3,
+    ) {
+        let owner = [other, euid, 0][pick];
+        let expected = pick != 0 || other == euid || other == 0;
         prop_assert_eq!(crate::safety::config_owner_trusted(owner, euid), expected);
     }
+
+    /// 0.24 / `248307d` / `7305e20`: porcelain v1 `-z --branch` requires a
+    /// trailing NUL, a non-empty branch name after `## `, well-formed entries,
+    /// and a non-empty original path for every rename/copy record.
+    #[test]
+    fn porcelain_status_requires_nonempty_branch_header_and_valid_entries(
+        branch in "[a-zA-Z0-9._/-]{0,20}",
+        records in proptest::collection::vec(
+            (
+                prop_oneof![
+                    Just((b'M', b' ')),
+                    Just((b' ', b'M')),
+                    Just((b'?', b'?')),
+                    Just((b'R', b' ')),
+                    Just((b'C', b' ')),
+                ],
+                "[a-zA-Z0-9._/-]{1,16}",
+                "[a-zA-Z0-9._/-]{0,16}",
+            ),
+            0..6,
+        ),
+        trailing_nul in any::<bool>(),
+    ) {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"## ");
+        raw.extend_from_slice(branch.as_bytes());
+        raw.push(0);
+        let mut expected_valid = !branch.is_empty() && trailing_nul;
+        for ((index_col, worktree_col), path, original) in &records {
+            raw.push(*index_col);
+            raw.push(*worktree_col);
+            raw.push(b' ');
+            raw.extend_from_slice(path.as_bytes());
+            raw.push(0);
+            if matches!(*index_col, b'R' | b'C') || matches!(*worktree_col, b'R' | b'C') {
+                raw.extend_from_slice(original.as_bytes());
+                raw.push(0);
+                if original.is_empty() {
+                    expected_valid = false;
+                }
+            }
+        }
+        if !trailing_nul {
+            raw.pop();
+        }
+        let parsed = crate::ops::project::parse_porcelain_status_count(&raw);
+        if expected_valid {
+            prop_assert_eq!(parsed.ok(), Some(records.len()));
+        } else {
+            prop_assert!(parsed.is_err(), "accepted malformed porcelain status: {raw:?}");
+        }
+    }
+
+    /// 0.24 / `7305e20`: `allocated_bytes_from_stat` returns exact `blocks * 512`
+    /// or refuses negative/overflowing `st_blocks`.
+    #[test]
+    fn allocated_bytes_from_stat_matches_exact_blocks_or_refuses_overflow(
+        blocks in prop_oneof![
+            Just(i64::MIN),
+            Just(-1i64),
+            Just(0i64),
+            Just(1i64),
+            Just(i64::MAX / 512),
+            Just((i64::MAX / 512) + 1),
+            Just(i64::MAX),
+            -1024i64..=1024 * 1024,
+        ],
+    ) {
+        let mut stat: rustix::fs::Stat = sample_stat();
+        stat.st_blocks = blocks;
+        let result = crate::safety::allocated_bytes_from_stat(&stat, Path::new("/tmp/prop"));
+        let expected = u64::try_from(blocks)
+            .ok()
+            .and_then(|unsigned| unsigned.checked_mul(512));
+        prop_assert_eq!(result.ok(), expected);
+    }
+
+    /// 0.24 / `6ad7bda` / `248307d`: fast byte-prefix `tracked_ancestors_at_depth`
+    /// matches the reference `Path::components()` implementation, and unioning
+    /// index + HEAD preserves every committed ancestor even when index is empty
+    /// or partial.
+    #[test]
+    fn tracked_ancestors_union_matches_reference_for_index_and_head(
+        index_paths in proptest::collection::vec(
+            prop_oneof![
+                "[a-z]{1,4}/[a-z]{1,4}/[a-z]{1,4}",
+                "[a-z]{1,4}/./[a-z]{1,4}",
+                "[a-z]{1,4}//[a-z]{1,4}",
+                "[a-z]{1,4}",
+                "/abs/[a-z]{1,4}",
+            ],
+            0..12,
+        ),
+        head_paths in proptest::collection::vec("[a-z]{1,4}/[a-z]{1,4}/[a-z]{1,4}", 0..12),
+        depth in 0usize..=4,
+    ) {
+        let mut listed = Vec::new();
+        for path in index_paths.iter().chain(head_paths.iter()) {
+            listed.extend_from_slice(path.as_bytes());
+            listed.push(0);
+        }
+        let actual = crate::ops::project::tracked_ancestors_at_depth(&listed, depth);
+        let mut expected = std::collections::HashSet::new();
+        if depth > 0 {
+            for entry in listed.split(|byte| *byte == 0) {
+                let path = Path::new(OsStr::from_bytes(entry));
+                if path.components().count() > depth {
+                    expected.insert(path.components().take(depth).collect::<PathBuf>());
+                }
+            }
+        }
+        prop_assert_eq!(&actual, &expected);
+
+        let head_only_bytes: Vec<u8> = head_paths
+            .iter()
+            .flat_map(|path| path.as_bytes().iter().copied().chain(std::iter::once(0)))
+            .collect();
+        let head_expected = crate::ops::project::tracked_ancestors_at_depth(&head_only_bytes, depth);
+        prop_assert!(head_expected.is_subset(&actual));
+    }
+
+    /// 0.24: locale detection honors `DEVTRIM_LANG > LC_ALL > LC_MESSAGES > LANG`
+    /// and normalizes BCP-47/POSIX spellings into `EnUs` / `PtBr`.
+    #[test]
+    fn locale_detection_precedence_and_normalization(
+        devtrim_lang in prop_oneof![Just(None), Just(Some("")), Just(Some("fr_FR.UTF-8")), Just(Some("pt-BR")), Just(Some("pt_BR.UTF-8")), Just(Some("en_US.UTF-8")), Just(Some("C"))],
+        lc_all in prop_oneof![Just(None), Just(Some("pt_PT@euro")), Just(Some("en-GB")), Just(Some("POSIX")), Just(Some("de_DE"))],
+        lc_messages in prop_oneof![Just(None), Just(Some("pt")), Just(Some("en")), Just(Some("es_ES"))],
+        lang in prop_oneof![Just(None), Just(Some("pt_BR.UTF-8")), Just(Some("en_US.UTF-8")), Just(Some("ja_JP"))],
+    ) {
+        use crate::i18n::Locale;
+        use std::ffi::OsString;
+        let lookup = |key: &str| match key {
+            "DEVTRIM_LANG" => devtrim_lang.map(OsString::from),
+            "LC_ALL" => lc_all.map(OsString::from),
+            "LC_MESSAGES" => lc_messages.map(OsString::from),
+            "LANG" => lang.map(OsString::from),
+            _ => None,
+        };
+        let expected = [devtrim_lang, lc_all, lc_messages, lang]
+            .into_iter()
+            .flatten()
+            .find_map(Locale::parse)
+            .unwrap_or(Locale::EnUs);
+        prop_assert_eq!(Locale::from_env_lookup(lookup), expected);
+    }
+}
+
+fn sample_stat() -> rustix::fs::Stat {
+    // Obtain a real kernel-initialized `Stat` without any `unsafe` block
+    // (`unsafe_code = "forbid"` at crate root).
+    let file = std::fs::File::open("/dev/null").expect("open /dev/null");
+    rustix::fs::fstat(file).expect("fstat /dev/null")
 }

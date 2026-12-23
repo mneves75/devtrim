@@ -166,3 +166,11 @@ frames earlier (pause between phrases 0.35 s, still longer than the 0.30 s
 between words). From the easing curves, 99% opacity now holds 0.84 s
 (0.71 s before). Build: facts fresh 38/38, -13.9 LUFS / -1.4 dBTP, sync 45 +
 14 cues, one 16.67 ms frame interval. Poster unchanged in content (frame 0).
+
+0.25.0 - smaller delivery (2026-12-22)
+- media/demo.mp4 is that film encoded again with the settings build.py now uses
+  (libx264 slower, tune animation, CRF 27, AAC 96 kbit/s): 5,521,191 -> 2,321,503
+  bytes. VMAF against the old file: mean 95.1, worst frame 87.9 (1 of 480
+  sampled below 90). check_media.py passes; check_sync.py worst offset 7.0 ms.
+- media/desktop.mp4, same settings at CRF 28: 2,078,616 -> 1,160,529 bytes,
+  VMAF mean 94.7, worst sampled frame 90.7.

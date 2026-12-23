@@ -31,10 +31,19 @@ pub struct ApplyRequest {
     pub roots: Vec<String>,
 }
 
+/// What a read-only probe found and what it could not read. An empty list
+/// means "nothing there" only when `errors` is empty too.
+#[derive(Default)]
+pub struct Probe {
+    pub items: Vec<FindingItem>,
+    pub errors: Vec<String>,
+}
+
 pub enum WorkerCmd {
     Overview {
         roots: Vec<String>,
         shred: bool,
+        request: u64,
     },
     FreePlan {
         roots: Vec<String>,
@@ -59,22 +68,28 @@ pub enum WorkerCmd {
 }
 
 pub enum WorkerMsg {
-    Overview(Result<OverviewSnapshot, String>),
+    Overview {
+        request: u64,
+        result: Result<OverviewSnapshot, String>,
+    },
     FreePlan {
         size_label: String,
         shred: bool,
         selection_epoch: u64,
         result: Result<FreePlanSnapshot, String>,
     },
-    Explain(Result<ExplainSnapshot, String>),
+    Explain {
+        path: PathBuf,
+        result: Result<ExplainSnapshot, String>,
+    },
     Explorer {
         dir: PathBuf,
         result: Result<DirListing, String>,
     },
     Growth {
         growth: Result<GrowthReport, String>,
-        snapshots: Vec<FindingItem>,
-        suggest: Vec<FindingItem>,
+        snapshots: Probe,
+        suggest: Probe,
     },
     Vitals(StatusReport),
     History(Result<HistorySnapshot, String>),
@@ -107,8 +122,12 @@ impl WorkerBridge {
         self.rx.try_recv().ok()
     }
 
-    pub fn request_overview(&self, roots: Vec<String>, shred: bool) {
-        let _ = self.tx.send(WorkerCmd::Overview { roots, shred });
+    pub fn request_overview(&self, roots: Vec<String>, shred: bool, request: u64) {
+        let _ = self.tx.send(WorkerCmd::Overview {
+            roots,
+            shred,
+            request,
+        });
     }
 
     pub fn request_free_plan(
@@ -132,8 +151,8 @@ impl WorkerBridge {
         let _ = self.tx.send(WorkerCmd::Explain { roots, path });
     }
 
-    pub fn request_explorer(&self, dir: PathBuf) {
-        let _ = self.tx.send(WorkerCmd::Explorer(dir));
+    pub fn request_explorer(&self, dir: PathBuf) -> bool {
+        self.tx.send(WorkerCmd::Explorer(dir)).is_ok()
     }
 
     pub fn request_growth(&self, roots: Vec<String>, since_days: u32) {
@@ -160,9 +179,15 @@ impl WorkerBridge {
 fn worker_loop(rx: Receiver<WorkerCmd>, tx: Sender<WorkerMsg>) {
     while let Ok(command) = rx.recv() {
         let reply = match command {
-            WorkerCmd::Overview { roots, shred } => WorkerMsg::Overview(
-                devtrim::engine::load_overview(&roots, shred).map_err(|error| format!("{error:#}")),
-            ),
+            WorkerCmd::Overview {
+                roots,
+                shred,
+                request,
+            } => WorkerMsg::Overview {
+                request,
+                result: devtrim::engine::load_overview(&roots, shred)
+                    .map_err(|error| format!("{error:#}")),
+            },
             WorkerCmd::FreePlan {
                 roots,
                 target_bytes,
@@ -176,9 +201,11 @@ fn worker_loop(rx: Receiver<WorkerCmd>, tx: Sender<WorkerMsg>) {
                 result: devtrim::engine::load_free_plan(&roots, target_bytes, shred)
                     .map_err(|error| format!("{error:#}")),
             },
-            WorkerCmd::Explain { roots, path } => WorkerMsg::Explain(
-                devtrim::engine::explain_path(&roots, &path).map_err(|error| format!("{error:#}")),
-            ),
+            WorkerCmd::Explain { roots, path } => {
+                let result = devtrim::engine::explain_path(&roots, &path)
+                    .map_err(|error| format!("{error:#}"));
+                WorkerMsg::Explain { path, result }
+            }
             WorkerCmd::Explorer(dir) => {
                 let result = devtrim::engine::list_directory_entries(&dir)
                     .map_err(|error| format!("{error:#}"));
@@ -187,14 +214,14 @@ fn worker_loop(rx: Receiver<WorkerCmd>, tx: Sender<WorkerMsg>) {
             WorkerCmd::Growth { roots, since_days } => {
                 let growth = devtrim::engine::load_growth(&roots, since_days)
                     .map_err(|error| format!("{error:#}"));
-                let (snapshots, _) = devtrim::engine::load_snapshots();
-                let suggest = devtrim::engine::load_suggest(&roots, 15)
-                    .map(|(items, _)| items)
-                    .unwrap_or_default();
+                let probe = |(items, errors)| Probe { items, errors };
                 WorkerMsg::Growth {
                     growth,
-                    snapshots,
-                    suggest,
+                    snapshots: probe(devtrim::engine::load_snapshots()),
+                    suggest: probe(
+                        devtrim::engine::load_suggest(&roots, 15)
+                            .unwrap_or_else(|error| (Vec::new(), vec![format!("{error:#}")])),
+                    ),
                 }
             }
             WorkerCmd::Vitals => WorkerMsg::Vitals(devtrim::engine::load_status()),
@@ -284,6 +311,40 @@ fn read_capped<R: std::io::Read + Send + 'static>(
         }
         Ok(buf)
     })
+}
+
+/// What the result dialog says under its summary: the reasons an apply gave,
+/// then every item it did not finish, one escaped row each. The CLI prints both after the whole plan,
+/// so the start of its raw output would show the plan instead.
+pub fn apply_detail(stdout: &str, stderr: &str) -> String {
+    #[derive(serde::Deserialize)]
+    struct Item {
+        path: Option<String>,
+        status: String,
+        error: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Response {
+        #[serde(default)]
+        results: Vec<Item>,
+        errors: Vec<String>,
+    }
+    let Ok(response) = serde_json::from_str::<Response>(stdout) else {
+        return if stderr.is_empty() { stdout } else { stderr }.to_owned();
+    };
+    let mut lines = response.errors;
+    for item in response.results {
+        if item.status != "ok" {
+            let status = item.status.replace('_', " ");
+            let path = item.path.unwrap_or_else(|| "(command)".into());
+            let reason = item
+                .error
+                .map_or_else(String::new, |why| format!(": {why}"));
+            lines.push(format!("{status}: {path}{reason}"));
+        }
+    }
+    let rows = lines.iter().map(|line| devtrim::engine::display_text(line));
+    rows.collect::<Vec<_>>().join("\n")
 }
 
 fn run_apply_subprocess(request: &ApplyRequest) -> WorkerMsg {
@@ -392,12 +453,11 @@ fn run_apply_subprocess(request: &ApplyRequest) -> WorkerMsg {
                 }
             } else {
                 format!(
-                    "Apply '{}' refused or failed (exit {:?}).",
-                    request.operation,
-                    exit.code()
+                    "Apply '{}' was refused or failed ({exit}).",
+                    request.operation
                 )
             };
-            let detail = if !stdout.is_empty() { stdout } else { stderr };
+            let detail = apply_detail(&stdout, &stderr);
             WorkerMsg::ApplyDone {
                 operation: request.operation.clone(),
                 ok,

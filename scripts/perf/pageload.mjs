@@ -2,7 +2,10 @@
 // Measure cold page loads of the shipped HTML pages in headless Chrome over the
 // DevTools protocol, with no dependency beyond Node's built-in WebSocket.
 //
-// usage: node scripts/perf/pageload.mjs <chrome> <base-url> <runs> <budget-ms> <page>...
+// usage: node scripts/perf/pageload.mjs <chrome> <base-url> <runs> <budget-ms> [--slow-flows] <page>...
+// --slow-flows exercises the shipped site on 400 ms RTT, 500/250 kbit/s.
+// It loads each page as an English and as a Portuguese reader and fails on any
+// observed layout shift, including shifts after input.
 //
 // Every sample opens a fresh tab with the HTTP cache disabled, so it is a cold
 // load of the page and every subresource it requests; one unmeasured load per
@@ -18,25 +21,26 @@
 // subresource loaded, every image decoded, no Content-Security-Policy
 // violation fired, and both timings are finite and positive. The run exits 1
 // when any page's median or p95 of either timing reaches the budget, and 2 on
-// a broken sample or measurement error. These are local numbers — loopback
-// server, no network or CPU throttling — not what a visitor on a real network
-// sees.
+// a broken sample or measurement error. Default runs are unthrottled.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const [chrome, base, runsText, budgetText, ...pages] = process.argv.slice(2);
+const slowFlows = pages[0] === "--slow-flows";
+if (slowFlows) pages.shift();
 const runs = Number(runsText);
 const budget = Number(budgetText);
 if (!chrome || !base || !Number.isInteger(runs) || runs < 1 || !(budget > 0) || pages.length === 0) {
-  console.error("usage: pageload.mjs <chrome> <base-url> <runs> <budget-ms> <page>...");
+  console.error("usage: pageload.mjs <chrome> <base-url> <runs> <budget-ms> [--slow-flows] <page>...");
   process.exit(2);
 }
 const VIEWPORTS = [
   { name: "desktop", width: 1280, height: 800, mobile: false, deviceScaleFactor: 1 },
   { name: "mobile", width: 390, height: 844, mobile: true, deviceScaleFactor: 3 },
 ];
+const LOCALES = slowFlows ? ["en-US", "pt-BR"] : ["en-US"];
 const STEP_DEADLINE_MS = 15_000;
 const PAINT_DEADLINE_MS = 5_000;
 const PAINT_QUIET_MS = 250;
@@ -44,6 +48,7 @@ const PAINT_QUIET_MS = 250;
 const profile = mkdtempSync(join(tmpdir(), "devtrim-pageload-"));
 const browser = spawn(chrome, [
   "--headless=new",
+  "--lang=en-US",
   "--remote-debugging-port=0",
   `--user-data-dir=${profile}`,
   "--no-first-run",
@@ -130,7 +135,23 @@ function connect(url) {
 
 // Runs before any page script; CDP-injected scripts are not subject to the
 // page's CSP, so they can observe the violations it reports.
-const OBSERVE = `
+const observe = (locale) => `
+  // Every sample is a first visit, with no language or theme saved by the last one.
+  try { localStorage.clear(); } catch {}
+  Object.defineProperty(navigator, "languages", { get: () => ["${locale}", "en"] });
+  Object.defineProperty(navigator, "language", { get: () => "${locale}" });
+  window.__shifts = [];
+  if (${slowFlows} && !PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
+    window.__shifts.push({error: "LayoutShift API unavailable"});
+  }
+  if (${slowFlows}) new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      window.__shifts.push({
+        ms: entry.startTime, value: entry.value, recentInput: entry.hadRecentInput,
+        sources: entry.sources.map(({ node }) => node?.id || node?.className || node?.nodeName),
+      });
+    }
+  }).observe({ type: "layout-shift", buffered: true });
   window.__lcp = 0;
   window.__lcpElementId = null;
   window.__csp = [];
@@ -188,16 +209,151 @@ const READ = `(async () => {
   });
 })()`;
 
-async function sample(cdp, url, viewport) {
+async function exerciseSite() {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 300));
+  const filter = document.querySelector("#filter");
+  const list = document.querySelector("#folders");
+  const language = document.querySelector("#lang-toggle");
+  const portuguese = language?.textContent === "PT";
+  const translated = () => {
+    if (document.documentElement.lang !== "en") throw new Error("Only translated parts may say they are Portuguese");
+    const guarantees = document.querySelector(".pillars");
+    if (guarantees && guarantees.querySelectorAll("code").length !== 4) throw new Error("Translating dropped code markup");
+  };
+  translated();
+  let find;
+  const rows = new Set([...document.querySelectorAll(".bar-links a")].filter(a => a.offsetHeight).map(a => a.offsetTop));
+  if (rows.size > 1) throw new Error("The header links take more than one row");
+  if (list) {
+    // Use a synthetic devtrim dashboard with at least 201 direct children.
+    const more = document.querySelector("#more");
+    const search = document.querySelector("#search");
+    const first = list.firstElementChild;
+    if (list.childElementCount !== 100 || more.hidden) throw new Error("Expected a paginated dashboard");
+    more.focus();
+    more.click();
+    await settle();
+    if (list.firstElementChild !== first || list.childElementCount !== 200 ||
+        !list.children[100].contains(document.activeElement)) throw new Error("Pagination lost rows or focus");
+    for (const query of ["<>[no-matches]⚡", ""]) {
+      search.focus();
+      search.value = query;
+      search.dispatchEvent(new Event("input"));
+      await settle();
+      if (list.querySelectorAll(".folder-row").length !== (query ? 0 : 100)) {
+        throw new Error("Dashboard search did not reset its results");
+      }
+    }
+  } else if (filter) {
+    const links = [...document.querySelectorAll("#toc-list a")];
+    const sections = [...document.querySelectorAll("main > section")];
+    if (!sections.length || sections.some(s => !links.some(a => a.hash === "#" + s.id))) {
+      throw new Error("Missing contents link");
+    }
+    document.querySelector("#theme-toggle").click();
+    await settle();
+    find = async queries => {
+      for (const query of queries) {
+        filter.value = query;
+        filter.dispatchEvent(new Event("input"));
+        await settle();
+        const visible = sections.filter(s => !s.hidden).length;
+        const matches = sections.filter(s => s.textContent.toLowerCase().includes(query));
+        if (visible !== matches.length || matches.some(s => s.hidden)) throw new Error("Filtering failed: " + query);
+      }
+    };
+    await find(["docker", "no-such-section-xyz", ""]);
+    const summary = document.querySelector("#toc-contents summary");
+    if (summary.offsetHeight) {
+      summary.click();
+      await settle();
+      if (!links[0].offsetHeight) throw new Error("Contents did not open");
+      summary.click();
+    }
+  } else {
+    const tabs = document.querySelectorAll("[role=tab]");
+    if (tabs.length < 2) throw new Error("No walkthrough tabs");
+    for (const tab of tabs) {
+      tab.click();
+      await settle();
+      if (tab.getAttribute("aria-selected") !== "true") throw new Error("Tab did not activate");
+    }
+    const videos = document.querySelectorAll("video");
+    if (videos.length !== 2 || [...videos].some(v => v.poster)) throw new Error("Expected two deferred posters");
+    for (const video of videos) {
+      video.scrollIntoView({behavior: "instant", block: "center"});
+      // A separate Image() would fetch the poster itself and hide a broken video.
+      const loaded = () => video.poster && performance.getEntriesByName(video.poster, "resource")
+        .some(entry => entry.responseStatus === 200 && entry.encodedBodySize > 0);
+      for (let attempt = 0; attempt < 12 && !loaded(); attempt++) await settle();
+      if (!loaded()) throw new Error("Missing poster request for " + video.src);
+    }
+  }
+  if (!list) {
+    // Exercise both outcomes without touching the system clipboard.
+    const copy = [...document.querySelectorAll("button[data-copy], .copy-btn")]
+      .find(button => button.offsetWidth);
+    if (!copy) throw new Error("Missing Copy button");
+    copy.scrollIntoView({ behavior: "instant", block: "center" });
+    await settle();
+    const bounds = () => JSON.stringify(copy.getBoundingClientRect());
+    const resting = bounds();
+    for (const blocked of [false, true]) {
+      let text;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { async writeText(value) {
+          text = value;
+          if (blocked) throw new Error("Clipboard blocked");
+        } },
+      });
+      copy.click();
+      await settle();
+      const expected = blocked
+        ? (filter ? ["Blocked", "Bloqueado"] : ["Select it", "Selecione"])[+portuguese]
+        : ["Copied", "Copiado"][+portuguese];
+      if (!text || copy.textContent !== expected || bounds() !== resting) {
+        throw new Error("Copy feedback moved or failed: " + expected);
+      }
+      await new Promise(resolve => setTimeout(resolve, 1700));
+      if (copy.textContent !== ["Copy", "Copiar"][+portuguese] || bounds() !== resting) {
+        throw new Error("Copy did not reset");
+      }
+    }
+  }
+  await settle();
+  const observed = { shifts: [...window.__shifts], csp: window.__csp };
+  if (language) {
+    // A reader who changes the language asks for different text, so the lines may
+    // move. Only the result counts here: every word on the page must be searchable.
+    const before = language.textContent;
+    language.click();
+    await settle();
+    if (language.textContent === before) throw new Error("The language did not change");
+    translated();
+    if (find) {
+      const heading = document.querySelector("#h-quickstart").textContent.toLowerCase();
+      await find([heading, ""]);
+    }
+  }
+  return observed;
+}
+
+async function sample(cdp, url, viewport, locale, exercise) {
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   try {
     await cdp.send("Network.enable", {}, sessionId);
     await cdp.send("Network.setCacheDisabled", { cacheDisabled: true }, sessionId);
+    if (slowFlows) {
+      await cdp.send("Network.emulateNetworkConditions", {
+        offline: false, latency: 400, downloadThroughput: 500000 / 8, uploadThroughput: 250000 / 8,
+      }, sessionId);
+    }
     await cdp.send("Emulation.setDeviceMetricsOverride", viewport, sessionId);
     await cdp.send("Page.enable", {}, sessionId);
     await cdp.send("Page.bringToFront", {}, sessionId);
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: OBSERVE }, sessionId);
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: observe(locale) }, sessionId);
     const loaded = cdp.once("Page.loadEventFired", sessionId);
     await cdp.send("Page.navigate", { url }, sessionId);
     await loaded;
@@ -206,7 +362,18 @@ async function sample(cdp, url, viewport) {
       { expression: READ, returnByValue: true, awaitPromise: true },
       sessionId,
     );
-    return JSON.parse(result.value);
+    const sample = JSON.parse(result.value);
+    if (exercise) {
+      const flow = await cdp.send("Runtime.evaluate", {
+        expression: `(${exerciseSite})()`, returnByValue: true, awaitPromise: true,
+      }, sessionId);
+      if (flow.exceptionDetails) {
+        const { exception, text } = flow.exceptionDetails;
+        throw new Error(`${url} (${viewport.name}, ${locale}): ${exception?.description ?? text}`);
+      }
+      Object.assign(sample, flow.result.value);
+    }
+    return sample;
   } finally {
     await cdp.send("Target.closeTarget", { targetId });
   }
@@ -218,6 +385,7 @@ function broken(s) {
   if (s.failed.length) reasons.push(`failed requests ${s.failed.join(", ")}`);
   if (s.undecoded.length) reasons.push(`undecoded images ${s.undecoded.join(", ")}`);
   if (s.csp.length) reasons.push(`CSP violations ${s.csp.join("; ")}`);
+  if (s.shifts?.length) reasons.push(`layout shifts ${JSON.stringify(s.shifts)}`);
   if (!(Number.isFinite(s.load) && s.load > 0)) reasons.push(`load ${s.load}`);
   if (!(Number.isFinite(s.lcp) && s.lcp > 0)) reasons.push(`no LCP observed (${s.lcp})`);
   if (s.visibility !== "visible") reasons.push(`document visibility ${s.visibility}`);
@@ -241,39 +409,41 @@ let exitCode = 0;
 try {
   const cdp = await connect(await deadline(endpoint(), "Chrome start"));
   const report = [];
-  for (const page of pages) {
-    for (const viewport of VIEWPORTS) {
-      const url = new URL(page, base).href;
-      await sample(cdp, url, viewport); // warm the browser process, not the cache
-      const samples = [];
-      for (let run = 0; run < runs; run++) {
-        const measured = await sample(cdp, url, viewport);
-        const reasons = broken(measured);
-        if (reasons.length) {
-          throw new Error(`${url} (${viewport.name}) did not load correctly: ${reasons.join("; ")}`);
-        }
-        samples.push(measured);
+  const cases = pages.flatMap((page) => VIEWPORTS.flatMap((viewport) =>
+    LOCALES.map((locale) => ({ page, viewport, locale }))));
+  for (const { page, viewport, locale } of cases) {
+    const url = new URL(page, base).href;
+    await sample(cdp, url, viewport, locale, false); // warm the browser process, not the cache
+    const samples = [];
+    for (let run = 0; run < runs; run++) {
+      const measured = await sample(cdp, url, viewport, locale, slowFlows);
+      const reasons = broken(measured);
+      if (reasons.length) {
+        throw new Error(`${url} (${viewport.name}, ${locale}) did not load correctly: ${reasons.join("; ")}`);
       }
-      const load = summary(samples.map((s) => s.load));
-      const lcp = summary(samples.map((s) => s.lcp));
-      const over = [load.median, load.p95, lcp.median, lcp.p95].some((value) => value >= budget);
-      if (over) exitCode = Math.max(exitCode, 1);
-      report.push({
-        page,
-        viewport: viewport.name,
-        runs,
-        budget_ms: budget,
-        within_budget: !over,
-        load_ms: load,
-        lcp_ms: lcp,
-        bytes: samples[0].bytes,
-        samples: samples.map((s) => ({
-          load: round(s.load),
-          lcp: round(s.lcp),
-          lcp_element_id: s.lcp_element_id,
-        })),
-      });
+      samples.push(measured);
     }
+    const load = summary(samples.map((s) => s.load));
+    const lcp = summary(samples.map((s) => s.lcp));
+    const over = [load.median, load.p95, lcp.median, lcp.p95].some((value) => value >= budget);
+    if (over) exitCode = Math.max(exitCode, 1);
+    report.push({
+      page,
+      viewport: viewport.name,
+      locale,
+      runs,
+      budget_ms: budget,
+      within_budget: !over,
+      load_ms: load,
+      lcp_ms: lcp,
+      bytes: samples[0].bytes,
+      samples: samples.map((s) => ({
+        load: round(s.load),
+        lcp: round(s.lcp),
+        lcp_element_id: s.lcp_element_id,
+        shifts: s.shifts,
+      })),
+    });
   }
   cdp.close();
   console.log(JSON.stringify(report, null, 2));
