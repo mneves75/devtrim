@@ -196,7 +196,7 @@ curl -fsSL https://mneves75.github.io/devtrim/llms.txt
 Core contract for automated callers:
 - Every `--json` call emits one JSON document to stdout (`0` = clean, `1` = partial/runtime error including unknown `optimize --task`, `2` = CLI usage or capability-scoped flag refusal).
 - Report-only commands reject mutation flags (`--apply`, `-y`, `--yolo`, `--shred`) with exit `2`.
-- Non-TTY applies with actionable findings require `-y` (danger ≤ 8) or `--yolo` (danger ≥ 9); empty plans skip confirmation. Each CLI `--apply` invocation scans fresh and applies that invocation's plan (an earlier `--json` preview does not pin a later process); when actions run, apply JSON includes per-action `results` and, unless aborted by a fatal error, `summary` (with `home_volume` when measured).
+- Non-TTY applies with actionable findings require `-y` (danger ≤ 8) or `--yolo` (danger ≥ 9). Empty plans skip confirmation. Each CLI `--apply` scans again. Supply `--expect-digest` to require a match with an earlier preview. When actions run, apply JSON includes per-action `results` and, unless aborted by a fatal error, `summary` (with `home_volume` when measured).
 - Prefer Trash-first filesystem commands over `--shred`, `trash-empty --apply`, or permanent command-based cleanups (`clean docker`, `clean simulators`) unless permanent removal is explicitly requested.
 
 **Review a plan across CLI invocations.** A successful `clean`, `purge` or
@@ -218,6 +218,7 @@ Remove your marker when you are ready to resume project cleanup.
 
 `devtrim explain <PATH>` and MCP `explain_path` report the checkout marker
 under `protected.project_keep` (its path or `null`).
+
 `devtrim explain <PATH>` answers why a path is or is not offered: whether
 built-in protection or a `protect` entry refuses it (and which rule), and every
 finding from one fresh, read-only scan whose target is the path, holds it or
