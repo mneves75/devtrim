@@ -1420,8 +1420,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
-  "id": "fe8ec6501",
-  "text": "v0.25.0 Filter sections Theme: Dark",
+  "id": "f794a86c9",
+  "text": "v0.25.1 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1987,6 +1987,11 @@
  {
   "id": "fbace6bc5",
   "text": "purgenode_modules + build artifacts, by projectTRASH",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-purge"
+ },
+ {
+  "id": "fdb54fc4e",
+  "text": "Pause project cleanup by placing DISK_SPACE_KEEP at the Git checkout or linked worktree root. Its presence keeps that checkout’s node_modules and build artifacts. Use devtrim explain PATH to see the marker.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-purge"
  },
  {
@@ -2690,6 +2695,11 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
  },
  {
+  "id": "fdbdd196c",
+  "text": "Successful clean, purge and free JSON previews with actionable items include plan_digest. After reviewing the plan, repeat the command with --apply --expect-digest SHA256 and the digest you reviewed. A changed action list is refused. Confirmation still applies.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
+ },
+ {
   "id": "f121cc08d",
   "text": "devtrim history --json emits its own single document — {\"operation\":\"history\",\"entries\":[…],\"truncated\":false,\"errors\":[…]} — where each entry carries numeric ts, phase, op, action, and either target or the exact argv, and truncated is true when older entries lie beyond --limit. Agents can audit exactly what a previous apply attempted and what completed; an attempt without a result means the process was interrupted mid-apply.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
@@ -2877,6 +2887,11 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
+ },
+ {
+  "id": "fbb758ebe",
+  "text": "devtrim v0.25.1",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
