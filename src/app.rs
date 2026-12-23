@@ -670,7 +670,11 @@ fn run_op(operation: &dyn ops::Op, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<
 
     if !cli.apply {
         if ctx.json {
-            report::print_json(operation.name(), false, &findings, None, &scan_errors)?;
+            if operation.name() == "optimize" {
+                report::print_json(operation.name(), false, &findings, None, &scan_errors)?;
+            } else {
+                report::print_plan_json(operation.name(), &findings, &scan_errors)?;
+            }
         } else if findings.is_empty() {
             report::print_line(&format!(
                 "{} nothing to clean in '{}'",
@@ -823,7 +827,7 @@ where
     let actionable = findings.iter().any(|f| f.action.is_actionable());
     if !cli.apply {
         if ctx.json {
-            report::print_json(operation, false, findings, None, plan_errors)?;
+            report::print_plan_json(operation, findings, plan_errors)?;
         } else if findings.is_empty() {
             report::print_line(&format!("{} {empty_message}", "✓".green()))?;
             for error in plan_errors {

@@ -2080,6 +2080,10 @@ fn eval_optimize_runs_exactly_the_selected_fixed_argv() {
     // Previewing every task is allowed and runs nothing.
     let preview = run(&sandbox, &["optimize", "--json"]);
     let document = json(&preview);
+    assert!(
+        document.get("plan_digest").is_none(),
+        "optimize rejects --expect-digest, so its preview must omit plan_digest"
+    );
     assert_eq!(
         command_plan(&document),
         vec![

@@ -2,7 +2,12 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.25.1] - 2026-12-23
+
+### Added
+
+- Pause project cleanup with a `DISK_SPACE_KEEP` entry at the Git checkout or linked worktree root. Both project categories recheck the marker before removal. CLI and MCP explanations identify it.
+- Successful actionable `clean`, `purge` and `free` JSON previews expose the existing `plan_digest` for use with `--expect-digest`.
 
 ### Changed
 

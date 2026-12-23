@@ -1,6 +1,6 @@
 # devtrim
 
-> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.25.0`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
+> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.25.1`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
 
 - Website: https://mneves75.github.io/devtrim/
 - Full Manual: https://mneves75.github.io/devtrim/MANUAL.html
@@ -9,6 +9,8 @@
 - UI locales: `en-US` and `pt-BR` auto-detected on interactive surfaces (`DEVTRIM_LANG`, `AppleLanguages`, `navigator.languages`); `--json` schemas stay English and locale-invariant.
 
 ## Rules for AI Agents
+
+Keep paused work by placing an empty `DISK_SPACE_KEEP` at the Git checkout root. This protects only that checkout’s project outputs. Check `protected.project_keep` via `explain`. For complete, actionable `clean`, `purge` and `free` previews, use the reviewed JSON `plan_digest` with `--expect-digest` on apply.
 
 1. **Always preview first with `--json`.** Every `--json` invocation prints one JSON document to stdout and returns exit `0` on clean success, `1` on partial/scan/apply/runtime errors (including an unknown `optimize --task`), or `2` on invalid CLI flags or capability-scoped flag refusal.
 2. **Never invent flags.** Mutation flags (`--apply`, `-y`, `--yolo`, `--shred`, `--expect-digest`) are rejected with exit `2` on report-only commands (`worktrees`, `clean leftovers`, `app-storage`, `icloud`, `largest`, `explain`, `disk`, `history`, `status`, `analyze`, `dashboard`, `uninstall`, `growth`, `snapshots`, `suggest`, `mcp`, `skill`). `--expect-digest <sha256>` binds `--apply` on cleanup commands and `free` to an exact previewed `plan_digest` and fails closed on any drift.

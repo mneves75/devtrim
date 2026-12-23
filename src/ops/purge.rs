@@ -175,6 +175,48 @@ mod tests {
     }
 
     #[test]
+    fn a_keep_marker_added_after_preflight_spares_each_project_target() {
+        for name in ["node_modules", "target"] {
+            let fixture = crate::ops::TestFixture::new("devtrim-purge-keep");
+            let home = fixture.path().to_path_buf();
+            let repo = home.join("dev/project");
+            crate::ops::project::init_old_git_repo(&repo).unwrap();
+            crate::ops::remove_test_path(repo.join(".git/logs"));
+            std::fs::write(repo.join("package.json"), "{}").unwrap();
+            std::fs::write(repo.join("Cargo.toml"), "[package]").unwrap();
+            let target = repo.join(name);
+            std::fs::create_dir_all(&target).unwrap();
+            let ctx = Ctx {
+                roots: vec![home.join("dev")],
+                ..Ctx::for_test(home)
+            };
+            let mut plan = [finding(target.to_str().unwrap(), 1, repo.to_str().unwrap())];
+            crate::report::effective_actions(&mut plan, true);
+            let probes = std::cell::Cell::new(0usize);
+            let outcome = Purge
+                .apply_with_process_cwds(&plan, &ctx, || {
+                    probes.set(probes.get() + 1);
+                    if probes.get() == 2 {
+                        std::fs::write(repo.join("DISK_SPACE_KEEP"), "")?;
+                    }
+                    Ok(Vec::new())
+                })
+                .unwrap();
+            assert_eq!(probes.get(), 2, "{name}: {:?}", outcome.errors);
+            assert_eq!(outcome.summary.items_touched, 0);
+            assert!(
+                outcome
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("DISK_SPACE_KEEP")),
+                "{name}: {:?}",
+                outcome.errors
+            );
+            assert!(target.is_dir());
+        }
+    }
+
+    #[test]
     fn info_and_none_findings_do_not_trigger_spurious_artifacts_probe() {
         let fixture = crate::ops::TestFixture::new("devtrim-purge-info-filter");
         let root = fixture.path().to_path_buf();
