@@ -16,9 +16,8 @@ use super::{
     Action, ApplyOutcome, Finding, Op, apply_filesystem_finding, has_node_modules_ancestor,
     is_node_modules_name, removal_note,
 };
-use crate::safety::{
-    Ctx, ProcessCwd, Size, build_process_cwds, dir_measure_while, escalate, is_git_metadata_name,
-};
+use crate::liveness::{Held, build_folders};
+use crate::safety::{Ctx, Size, dir_measure_while, escalate, is_git_metadata_name};
 
 /// The fixed first line of a cache directory tag (<https://bford.info/cachedir/>).
 pub(crate) const CACHEDIR_SIGNATURE: &[u8; 43] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -327,7 +326,7 @@ impl Op for Artifacts {
     }
 
     fn apply(&self, findings: &[Finding], ctx: &Ctx) -> Result<ApplyOutcome> {
-        self.apply_with_process_probe(findings, ctx, build_process_cwds)
+        self.apply_with_process_probe(findings, ctx, build_folders)
     }
 }
 
@@ -339,8 +338,7 @@ impl Artifacts {
             &ScanObservations::with_process_cwds(
                 process_cwds
                     .iter()
-                    .cloned()
-                    .map(ProcessCwd::from_path)
+                    .map(|cwd| crate::liveness::held(cwd))
                     .collect(),
             ),
         )
@@ -355,8 +353,8 @@ impl Artifacts {
     ) -> Result<ApplyOutcome> {
         let shared = process_cwds
             .map(|cwds| {
-                cwds.into_iter()
-                    .map(ProcessCwd::from_path)
+                cwds.iter()
+                    .map(|cwd| crate::liveness::held(cwd))
                     .collect::<Vec<_>>()
             })
             .map_err(|error| format!("{error:#}"));
@@ -369,7 +367,7 @@ impl Artifacts {
         &self,
         findings: &[Finding],
         ctx: &Ctx,
-        process_cwds: impl Fn() -> Result<Vec<ProcessCwd>>,
+        process_cwds: impl Fn() -> Result<Vec<Held>>,
     ) -> Result<ApplyOutcome> {
         let cutoff = iso_days_ago(ctx.active_days);
         let mut outcome = ApplyOutcome::new(self.name());
@@ -383,7 +381,7 @@ impl Artifacts {
         // Everything a finding must still satisfy, judged in the preflight
         // for the whole plan and again just before its own removal with a
         // fresh build-process probe.
-        let check_with = |path: &Path, active_cwds: &[ProcessCwd]| -> Result<()> {
+        let check_with = |path: &Path, active_cwds: &[Held]| -> Result<()> {
             super::reject_non_normal_raw_path(path, "artifact")?;
             if has_git_marker(path)? {
                 anyhow::bail!(
@@ -1474,6 +1472,7 @@ mod tests {
         std::fs::write(&sentinel, "keep").unwrap();
         let ctx = context(home.clone());
         let process_cwds = vec![repo.join("src")];
+        std::fs::create_dir_all(&process_cwds[0]).unwrap();
 
         assert!(
             Artifacts
@@ -2246,7 +2245,7 @@ mod tests {
                 let call = calls.get();
                 calls.set(call + 1);
                 if call >= 2 {
-                    Ok(vec![ProcessCwd::from_path(second_repo.clone())])
+                    Ok(vec![crate::liveness::held(&second_repo)])
                 } else {
                     Ok(Vec::new())
                 }

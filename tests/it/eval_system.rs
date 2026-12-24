@@ -12,23 +12,15 @@
 //!
 //! Assertion order matters to the planted-violation gate: every `PV eval/...`
 //! assertion that a mutant must trip comes before any untagged one.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{
+    self, Allowed, Interactive, ModeGuard, Sandbox, StandIn, Tree, actionable_targets,
+    assert_journaled, journal_lines, json, run, write,
+};
 use serde_json::Value;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use support::{
-    Allowed, Interactive, ModeGuard, Sandbox, Tree, actionable_targets, assert_journaled,
-    journal_lines, json, run, write,
-};
 
 const DAY: u64 = 60 * 60 * 24;
 
@@ -207,7 +199,6 @@ fn build_cwd_fixture(name: &str) -> (Sandbox, PathBuf) {
     write(&project.join("node_modules/pkg/file"), "dependency");
     write(&project.join(".next/cache/file"), "build output");
     sandbox.script("git", &support::git_activity("2000-01-01", "2000-01-01"));
-    sandbox.script("pgrep", "printf '42\\n'");
     let project = project.canonicalize().unwrap();
     (sandbox, project)
 }
@@ -225,113 +216,90 @@ fn project_args<'a>(category: &'a str, root: &'a str, apply: bool) -> Vec<&'a st
     args
 }
 
-/// Only the current user's build processes are judged: another user's (a
-/// root-owned `node` a system service runs) has a working directory `lsof`
-/// cannot read, and counting it refused every project cleanup on the machine.
-/// `pgrep` is asked for this user's processes alone; the stub lists the root
-/// process to any other question, and `lsof` cannot read it.
+/// A build working in the project keeps it, even once the folder it works in is
+/// deleted. One the kernel will not describe may work anywhere: that refuses,
+/// and says so.
 #[test]
-fn eval_another_users_build_process_does_not_refuse_project_cleanup() {
-    let uid = rustix::process::getuid().as_raw();
+fn eval_a_build_whose_folder_is_unknown_refuses_project_cleanup() {
     for category in ["node-modules", "artifacts", "purge"] {
-        let (sandbox, project) = build_cwd_fixture("eval-foreign-build-process");
-        sandbox.script(
-            "pgrep",
-            &format!("case \" $* \" in *\" -U {uid} \"*) exit 1;; esac\nprintf '618\\n'"),
-        );
-        sandbox.script("lsof", "exit 1");
-        let root = project.to_str().unwrap();
-        let preview = run(&sandbox, &project_args(category, root, false));
-        assert!(
-            preview.status.success(),
-            "PV liveness/current-user-only: {category}: {}",
-            json(&preview)
-        );
-        assert_eq!(
-            actionable_targets(&json(&preview)).len(),
-            if category == "purge" { 2 } else { 1 },
-            "{category}: {}",
-            json(&preview)
-        );
-        let mut apply = project_args(category, root, true);
-        apply.push("--yolo");
-        let applied = run(&sandbox, &apply);
-        assert!(applied.status.success(), "{category}: {}", json(&applied));
-    }
-}
-
-#[test]
-fn eval_unreadable_build_cwd_refuses_project_cleanup() {
-    for category in ["node-modules", "artifacts", "purge"] {
-        let (sandbox, project) = build_cwd_fixture("eval-unreadable-build-cwd");
+        let (sandbox, project) = build_cwd_fixture("eval-unknown-build-cwd");
         let root = project.to_str().unwrap();
         let args = project_args(category, root, false);
-        let project_dev =
-            std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(&project).unwrap());
-        sandbox.script("lsof", "printf 'p42\\nfcwd\\nD0x1\\nn/elsewhere\\n'");
+        let offered = if category == "purge" { 2 } else { 1 };
+
+        let elsewhere = sandbox.build_in(sandbox.path());
         let eligible = run(&sandbox, &args);
         assert!(eligible.status.success(), "{}", json(&eligible));
         assert_eq!(
             actionable_targets(&json(&eligible)).len(),
-            if category == "purge" { 2 } else { 1 },
-            "inactive absolute cwd control must reach cleanup eligibility"
+            offered,
+            "control: a build elsewhere keeps nothing here"
         );
-        sandbox.script(
-            "lsof",
-            &format!(
-                "printf 'p42\\nfcwd\\nD0x{project_dev:x}\\nn{}\\n'",
-                project.display()
-            ),
-        );
+        drop(elsewhere);
+
+        let folder = project.join("src");
+        std::fs::create_dir(&folder).unwrap();
+        let inside = sandbox.build_in(&folder);
+        std::fs::remove_dir(&folder).unwrap();
         let busy = run(&sandbox, &args);
         assert!(busy.status.success(), "{}", json(&busy));
         assert!(actionable_targets(&json(&busy)).is_empty());
+        drop(inside);
 
-        for name in [
-            "cwd|rtd info error: Operation not permitted",
-            "relative/project",
-            "no more information",
-        ] {
-            sandbox.script(
-                "lsof",
-                &format!("printf 'p42\\nfcwd\\nD0x{project_dev:x}\\nn{name}\\n'"),
-            );
-            let pristine = Tree::snapshot(sandbox.path());
-            let result = run(&sandbox, &args);
-            let document = json(&result);
-            assert!(
-                !result.status.success() && actionable_targets(&document).is_empty(),
-                "PV eval/build-cwd-unreadable: {category} accepted {name:?}: {document}"
-            );
-            assert!(!document["errors"].as_array().unwrap().is_empty());
-            pristine.assert_only(
-                &Tree::snapshot(sandbox.path()),
-                &Allowed::default(),
-                "unreadable build cwd preview",
-            );
-        }
+        let pristine = Tree::snapshot(sandbox.path());
+        let blind = support::run_blind(&sandbox, &args);
+        let document = json(&blind);
+        assert!(
+            !blind.status.success()
+                && actionable_targets(&document).is_empty()
+                && document["errors"].to_string().contains("not permitted"),
+            "PV eval/build-cwd-unknown: {category}: {document}"
+        );
+        pristine.assert_only(
+            &Tree::snapshot(sandbox.path()),
+            &Allowed::default(),
+            "unknown build cwd preview",
+        );
     }
 }
 
 #[test]
-fn eval_build_cwd_that_becomes_unreadable_after_preview_refuses_apply() {
+fn eval_a_build_that_starts_after_the_preview_refuses_apply() {
     for category in ["node-modules", "artifacts", "purge"] {
         let (sandbox, project) = build_cwd_fixture("eval-build-cwd-drift");
-        sandbox.script("lsof", "printf 'p42\\nfcwd\\nD0x1\\nn/elsewhere\\n'");
-        let root = project.to_str().unwrap();
-        let args = project_args(category, root, true);
+        let args = project_args(category, project.to_str().unwrap(), true);
+        let mut build = None;
         let (result, _) = drift_session(&sandbox, &args, || {
-            sandbox.script(
-                "lsof",
-                "printf 'p42\\nfcwd\\nD0x1\\nncwd|rtd info error: Operation not permitted\\n'",
-            );
+            build = Some(sandbox.build_in(&project));
         });
         assert!(
             !result.success()
                 && project.join("node_modules/pkg/file").exists()
                 && project.join(".next/cache/file").exists(),
-            "PV eval/build-cwd-drift: {category} removed output after its liveness probe became unreadable"
+            "PV eval/build-cwd-drift: {category} removed output under a build that started after its preview"
         );
+        assert_no_attempts(&sandbox);
+    }
+}
+
+/// The kernel gives no name to a folder whose path is too long, so a build that
+/// starts in one after the preview may work anywhere on the volume.
+#[test]
+fn eval_a_build_that_cannot_be_placed_after_the_preview_refuses_apply() {
+    for category in ["node-modules", "artifacts", "purge"] {
+        let (sandbox, project) = build_cwd_fixture("eval-build-cwd-lost");
+        let args = project_args(category, project.to_str().unwrap(), true);
+        let mut build = None;
+        let (result, shown) = drift_session(&sandbox, &args, || {
+            build = Some(sandbox.build_in_a_nameless_folder());
+        });
+        assert!(
+            !result.success()
+                && project.join("node_modules/pkg/file").exists()
+                && project.join(".next/cache/file").exists(),
+            "PV eval/build-cwd-lost: {category} removed output while a build could not be placed"
+        );
+        assert!(shown.contains("has no name"), "{category}: {shown}");
         assert_no_attempts(&sandbox);
     }
 }
@@ -926,7 +894,7 @@ fn codex_release(releases: &Path, version: &str) -> PathBuf {
 /// Regenerable caches, stale history at exactly its configured depth, and one
 /// older Codex release are the positives. The config sets a one-day project
 /// window: agent history follows `retain_days` (30 unset), never that window.
-fn agents_fixture(sandbox: &Sandbox) -> Vec<PathBuf> {
+fn agents_fixture(sandbox: &Sandbox) -> (Vec<PathBuf>, StandIn) {
     let home = sandbox.path();
     write(
         &home.join(".config/devtrim.toml"),
@@ -1046,24 +1014,19 @@ fn agents_fixture(sandbox: &Sandbox) -> Vec<PathBuf> {
     write(&personal.join("codex-resources/personal.txt"), "keep");
     write(&standalone.join("install.lock"), "");
     symlink(&current, standalone.join("current")).unwrap();
-    let running_canonical = running.canonicalize().unwrap();
-    let running_dev =
-        std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(&running_canonical).unwrap());
-    sandbox.script(
-        "lsof",
-        &format!(
-            "printf 'p1\\nftxt\\nD0x{running_dev:x}\\nn/usr/lib/dyld\\np77\\nftxt\\nD0x{running_dev:x}\\nn{}\\n'",
-            running_canonical.join("bin/codex").display()
-        ),
-    );
+    // `devtrim mcp` waits for its standard input; run from a release, it is a
+    // program that keeps executing there.
+    let program = running.join("codex-path/rg");
+    std::fs::copy(env!("CARGO_BIN_EXE_devtrim"), &program).unwrap();
+    let running = StandIn::start(sandbox.tool("rg", &program).arg("mcp"));
     targets.push(old);
-    sorted(targets)
+    (sorted(targets), running)
 }
 
 #[test]
 fn eval_clean_agents_removes_only_regenerable_caches_and_stale_history() {
     let sandbox = Sandbox::in_target("eval-agents");
-    let targets = agents_fixture(&sandbox);
+    let (targets, _running) = agents_fixture(&sandbox);
     let pristine = Tree::snapshot(sandbox.path());
 
     let preview = run(&sandbox, &["clean", "agents", "--shred", "--json"]);
@@ -1475,11 +1438,8 @@ fn eval_simulators_respect_configured_protect() {
 /// One `devtrim mcp --allow-apply` session answering a single tool call.
 fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
     use std::io::Write as _;
-    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let mut server = support::devtrim(sandbox)
         .args(["mcp", "--allow-apply"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1671,11 +1631,8 @@ fn docker_vm_images(sandbox: &Sandbox) -> Vec<PathBuf> {
 }
 
 fn docker_apply_with_external_settings(sandbox: &Sandbox) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    support::devtrim(sandbox)
         .args(["clean", "docker", "--apply", "--yolo", "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .env("DOCKER_CONTEXT", "prod-ctx")
         .env("BUILDX_CONFIG", "/nonexistent/hostile-buildx")
         .env("BUILDX_BUILDER", "prod-builder")
@@ -1913,11 +1870,8 @@ esac"#,
     );
 
     let started = std::time::Instant::now();
-    let apply = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let apply = support::devtrim(&sandbox)
         .args(["clean", "docker", "--apply", "--yolo", "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .env("DOCKER_CONFIG", &fifo_dir)
         .output()
         .unwrap();

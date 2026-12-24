@@ -1,0 +1,586 @@
+//! Whether a folder is in use, judged by what this user's running processes
+//! hold. [`processes`] asks the kernel; whatever it cannot tell refuses, so no
+//! caller can read a missing answer as "nothing is running".
+
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+pub(crate) use processes::Held;
+use processes::{CommandLine, Process};
+use rustix::fs::{Mode, OFlags};
+
+/// How long the kernel may take to answer one question. Every file mapped into
+/// 2,000 processes took 2 s to list at a load average of 700, and the folders
+/// of build tools 0.3 s. Only a folder on a dead network mount takes longer.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// How long to wait for one process that does not answer. It cannot while its
+/// program is being loaded: an Android emulator took 8 s at a load average of
+/// 700, and most programs under 0.3 s.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long to wait for a process to say how it was started. The kernel reads
+/// that from the process's own memory, and for one that was swapped out it can
+/// fail for longer than [`PATIENCE`]. What such a process holds is still told.
+const HESITATION: Duration = Duration::from_secs(1);
+
+/// Build tools and coding agents, by the names their processes go by. `swift
+/// build` runs as `swift-package` and compiles through `swift-frontend`;
+/// `rust-analyzer` keeps a workspace's `target` busy through its own checks.
+const BUILD_TOOLS: [&str; 24] = [
+    "Python",
+    "bun",
+    "cargo",
+    "claude",
+    "cmake",
+    "codex",
+    "deno",
+    "go",
+    "gradle",
+    "java",
+    "make",
+    "ninja",
+    "node",
+    "npm",
+    "pnpm",
+    "rust-analyzer",
+    "rustc",
+    "swift",
+    "swift-build",
+    "swift-frontend",
+    "swift-package",
+    "swiftc",
+    "xcodebuild",
+    "yarn",
+];
+
+/// Processes that write DerivedData: command-line builds, the two services
+/// Xcode builds through, and Xcode itself, whose indexer writes there.
+const XCODE: [&str; 4] = ["SWBBuildService", "XCBBuildService", "Xcode", "xcodebuild"];
+
+/// The folders this user's build tools and coding agents work in. A build
+/// another user runs is not seen: the kernel describes it to that user alone.
+pub(crate) fn build_folders() -> Result<Vec<Held>> {
+    let held = held_by(
+        |program, started| names(program, started).any(is_build_tool),
+        |process| Ok(vec![process.folder()?]),
+    )?;
+    Ok(held.unwrap_or_default())
+}
+
+/// What Xcode's processes hold, or `None` when none runs.
+pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
+    held_by(
+        |program, started| names(program, started).any(|name| XCODE.contains(&name)),
+        Process::files,
+    )
+}
+
+/// Whether a Gradle daemon, client or wrapper runs. Its start scripts pass
+/// `-Dorg.gradle.appname`, and a daemon's main class is in `org.gradle`; since
+/// Gradle 8.14 the wrapper is started as a jar and names no class.
+pub(crate) fn gradle_runs() -> Result<bool> {
+    let held = held_by(
+        |_, started| {
+            let mut arguments = started.arguments.iter();
+            arguments.any(|argument| argument.to_string_lossy().contains("org.gradle."))
+        },
+        // One that does not say how it was started may be Gradle.
+        |process| process.command_line().map(|_| Vec::new()),
+    );
+    Ok(held
+        .context("cannot tell whether Gradle is running")?
+        .is_some())
+}
+
+/// Every file mapped into a process of this user: the program each runs and
+/// the libraries it loaded.
+pub(crate) fn mapped_files() -> Result<Vec<Held>> {
+    let held = held_by(|_, _| true, Process::mapped)?;
+    Ok(held.unwrap_or_default())
+}
+
+/// Where in `folder` each of `held` lies, an empty path for `folder` itself.
+///
+/// The kernel gives an open folder the name it gives what a process holds,
+/// whichever way either was reached: through a link, in another case or through
+/// the `/System/Volumes/Data` firmlink. What it cannot name may lie anywhere on
+/// its volume, so on `folder`'s it refuses.
+pub(crate) fn inside<'a>(held: &'a [Held], folder: &Path) -> Result<Vec<&'a Path>> {
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (name, volume) = kernel_name(folder).with_context(|| {
+        format!(
+            "cannot read {} to compare it with running processes",
+            folder.display()
+        )
+    })?;
+    let mut inside = Vec::new();
+    for held in held {
+        match held {
+            Held::Named(path) => inside.extend(path.strip_prefix(&name)),
+            Held::Unnamed { device } if *device == volume => bail!(
+                "a running process holds a file on this volume that has no name, so whether it lies in {} is unknown",
+                folder.display()
+            ),
+            Held::Unnamed { .. } => {}
+        }
+    }
+    Ok(inside)
+}
+
+/// The name the kernel gives `folder` now, and the device it lies on.
+fn kernel_name(folder: &Path) -> io::Result<(PathBuf, u64)> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let opened = File::from(rustix::fs::open(folder, flags, Mode::empty())?);
+    let device = opened.metadata()?.dev();
+    let name = rustix::fs::getpath(&opened)?.into_bytes();
+    Ok((OsString::from_vec(name).into(), device))
+}
+
+/// The names a process goes by: its program's own, and the last part of the
+/// path and of the name it was started with. A link starts `python3.13` as
+/// `python`, and a running `node` can call itself `next-server`, so all count.
+fn names<'a>(program: &'a OsStr, started: &'a CommandLine) -> impl Iterator<Item = &'a str> {
+    let called = started.arguments.first().map(Path::new);
+    let given = [Some(started.path.as_path()), called];
+    let given = given.into_iter().flatten().filter_map(Path::file_name);
+    given.chain([program]).filter_map(OsStr::to_str)
+}
+
+fn is_build_tool(name: &str) -> bool {
+    BUILD_TOOLS.contains(&name) || name.starts_with("python") || is_version(name)
+}
+
+/// Claude Code's program is named by its version, such as `2.1.294` or
+/// `2.2.0-beta.1`.
+fn is_version(name: &str) -> bool {
+    let numbers = name.split_once('-').map_or(name, |(numbers, _)| numbers);
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    numbers.split('.').count() == 3 && numbers.split('.').all(is_number)
+}
+
+/// What the processes `picks` chooses hold, as `question` asks each, or `None`
+/// when it chooses none.
+fn held_by(
+    picks: fn(&OsStr, &CommandLine) -> bool,
+    question: fn(&Process) -> io::Result<Vec<Held>>,
+) -> Result<Option<Vec<Held>>> {
+    let user = rustix::process::geteuid().as_raw();
+    let ask = move |id, waited| {
+        let Some(process) = Process::read(id)? else {
+            return Ok(Answer::Exited);
+        };
+        let picks = |started: &CommandLine| picks(&process.name, started);
+        judged(process.command_line(), waited, picks, || question(&process))
+    };
+    within(LIMIT, move || {
+        gather(PATIENCE, || processes::running_as(user), ask)
+    })
+}
+
+/// What one process on the list turned out to be.
+#[derive(Debug)]
+enum Answer {
+    Exited,
+    Other,
+    Holds(Vec<Held>),
+}
+
+/// What a process counts as, given how it was `started`. One that has not said
+/// so after [`HESITATION`] may be what is looked for, so it counts as that.
+fn judged(
+    started: io::Result<CommandLine>,
+    waited: Duration,
+    picks: impl Fn(&CommandLine) -> bool,
+    question: impl Fn() -> io::Result<Vec<Held>>,
+) -> io::Result<Answer> {
+    let started = match started {
+        Err(error) if waited < HESITATION => return Err(error),
+        started => started.ok(),
+    };
+    if counts(started.as_ref()) && started.as_ref().is_none_or(picks) {
+        question().map(Answer::Holds)
+    } else {
+        Ok(Answer::Other)
+    }
+}
+
+/// Asks every process on the list and collects what they hold.
+///
+/// A build moves on by starting its next step and exiting, and a list read
+/// before that lacks the step. So a process found gone makes the list be read
+/// again, until a reading finds none newly gone. Each reading asks only about
+/// ids that have not answered, so that new ones are asked at once. One that was
+/// gone and is listed again waits for its parent to collect it, or is a new
+/// process given the same id, so it is asked once more.
+fn gather(
+    patience: Duration,
+    list: impl Fn() -> io::Result<Vec<i32>>,
+    ask: impl Fn(i32, Duration) -> io::Result<Answer>,
+) -> Result<Option<Vec<Held>>> {
+    let mut answered = HashSet::new();
+    let mut gone = HashSet::new();
+    let mut held: Option<Vec<Held>> = None;
+    loop {
+        let mut moved_on = false;
+        for id in list()? {
+            if answered.contains(&id) {
+                continue;
+            }
+            match settled(id, patience, &list, &ask)? {
+                Answer::Exited => {
+                    moved_on |= gone.insert(id);
+                    continue;
+                }
+                Answer::Other => {}
+                Answer::Holds(files) => held.get_or_insert_default().extend(files),
+            }
+            answered.insert(id);
+        }
+        if !moved_on {
+            return Ok(held);
+        }
+    }
+}
+
+/// The answer of process `id` once it gives one. It gives none while it starts
+/// a program or exits, which is soon over, nor once it runs as another user, as
+/// `sudo` and `ps` do from their start: that one has left the list. A sandbox
+/// that forbids the question forbids it for good.
+fn settled(
+    id: i32,
+    patience: Duration,
+    list: impl Fn() -> io::Result<Vec<i32>>,
+    ask: impl Fn(i32, Duration) -> io::Result<Answer>,
+) -> Result<Answer> {
+    let asked = Instant::now();
+    loop {
+        let error = match ask(id, asked.elapsed()) {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
+        };
+        if !list()?.contains(&id) {
+            return Ok(Answer::Exited);
+        }
+        if error.kind() == io::ErrorKind::PermissionDenied || asked.elapsed() >= patience {
+            bail!("cannot read process {id}: {error}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A test names the folder it starts its stand-ins for build tools from, and
+/// only those count, so what else the machine runs cannot decide its outcome.
+/// A release build has no such switch.
+#[cfg(debug_assertions)]
+fn counts(started: Option<&CommandLine>) -> bool {
+    std::env::var_os("DEVTRIM_TEST_TOOLS")
+        .is_none_or(|tools| started.is_some_and(|started| started.path.starts_with(tools)))
+}
+
+#[cfg(not(debug_assertions))]
+fn counts(_: Option<&CommandLine>) -> bool {
+    true
+}
+
+/// Runs `ask` on a thread of its own and stops waiting for it after `limit`:
+/// nothing can call back a thread the kernel holds for a dead network mount.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    ask: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (sender, answer) = mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || sender.send(ask()))
+        .context("cannot start reading the running processes")?;
+    let Ok(answer) = answer.recv_timeout(limit) else {
+        bail!("the running processes were not read within {limit:?}");
+    };
+    answer
+}
+
+/// What a process holds when it works in, or has open, `path`.
+#[cfg(test)]
+pub(crate) fn held(path: &Path) -> Held {
+    Held::Named(path.canonicalize().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::io::Read as _;
+    use std::os::unix::fs::symlink;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Child, Command, Stdio};
+
+    use crate::ops::TestFixture;
+
+    /// `cat` under another name, running until this test drops it or dies:
+    /// either closes its standard input.
+    struct StandIn(Child);
+
+    impl StandIn {
+        fn start(command: &mut Command) -> Self {
+            Self(command.stdin(Stdio::piped()).spawn().unwrap())
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            self.0.kill().ok();
+            self.0.wait().ok();
+        }
+    }
+
+    /// An empty folder to work in, and one where `cat` goes by any name.
+    fn folders(name: &str) -> (TestFixture, PathBuf, PathBuf) {
+        let fixture = TestFixture::new(name);
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let tools = root.join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        (fixture, root, tools)
+    }
+
+    /// These tests see every process on the machine. One in a folder without a
+    /// name, as another test may start, says nothing about theirs.
+    fn named_build_folders() -> Vec<Held> {
+        let mut held = build_folders().unwrap();
+        held.retain(|held| matches!(held, Held::Named(_)));
+        held
+    }
+
+    #[test]
+    fn the_folder_of_each_build_tool_is_found_and_of_no_other_program() {
+        let (_fixture, root, tools) = folders("liveness-names");
+        let names = [
+            ("cargo", true),
+            ("rust-analyzer", true),
+            ("swift-package", true),
+            ("python3.13", true),
+            ("claude", true),
+            ("2.1.999", true),
+            ("2.2.0-beta.1", true),
+            ("codex", true),
+            ("claudette", false),
+            ("codex-code-mode", false),
+            ("swift-format", false),
+            ("1.2.3.4", false),
+            ("2.1", false),
+        ];
+        let mut running = Vec::new();
+        for (name, _) in names {
+            let folder = root.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            symlink("/bin/cat", tools.join(name)).unwrap();
+            running.push(StandIn::start(
+                Command::new(tools.join(name)).current_dir(folder),
+            ));
+        }
+        // A program can call itself something else than its file is called.
+        let renamed = root.join("renamed");
+        std::fs::create_dir(&renamed).unwrap();
+        running.push(StandIn::start(
+            Command::new("/bin/cat").arg0("node").current_dir(&renamed),
+        ));
+
+        let held = named_build_folders();
+
+        let in_use = |name: &str| !inside(&held, &root.join(name)).unwrap().is_empty();
+        for (name, expected) in names {
+            assert_eq!(in_use(name), expected, "PV liveness/build-tools: {name}");
+        }
+        assert!(in_use("renamed"), "PV liveness/build-tools: a renamed node");
+    }
+
+    #[test]
+    fn a_folder_in_use_is_found_under_every_spelling() {
+        let (_fixture, root, tools) = folders("liveness-spelling");
+        let project = root.join("Project");
+        std::fs::create_dir(&project).unwrap();
+        let link = root.join("link");
+        symlink(&project, &link).unwrap();
+        symlink("/bin/cat", tools.join("cargo")).unwrap();
+        let _running = StandIn::start(Command::new(tools.join("cargo")).current_dir(&link));
+        let in_use = |folder: &Path| !inside(&named_build_folders(), folder).unwrap().is_empty();
+
+        let firmlink = Path::new("/System/Volumes/Data").join(project.strip_prefix("/").unwrap());
+        for spelling in [&project, &link, &root.join("pROJECT"), &firmlink] {
+            // Another case or the firmlink names nothing on some volumes.
+            if spelling.exists() {
+                assert!(
+                    in_use(spelling),
+                    "PV liveness/spelling: {}",
+                    spelling.display()
+                );
+            }
+        }
+        let moved = root.join("moved");
+        std::fs::rename(&project, &moved).unwrap();
+        assert!(
+            in_use(&moved),
+            "PV liveness/spelling: a folder moved while in use"
+        );
+        assert!(
+            !in_use(&tools),
+            "control: nothing works in the folder beside it"
+        );
+    }
+
+    /// Each step of this build starts the next and exits. It may move on before
+    /// any look at the list or at a process, and every way it can is tried.
+    #[test]
+    fn a_build_that_moves_from_process_to_process_is_never_missed() {
+        const LOOKS: u32 = 12;
+        for moves in 0_u32..1 << LOOKS {
+            let (step, look) = (Cell::new(100), Cell::new(0));
+            let pass = || {
+                let now = moves.checked_shr(look.get()).unwrap_or(0) & 1;
+                step.set(step.get() + now.cast_signed());
+                look.set(look.get() + 1);
+            };
+            let list = || {
+                pass();
+                Ok(vec![step.get(), 1])
+            };
+            let ask = |id, _| {
+                pass();
+                Ok(match id {
+                    1 => Answer::Other,
+                    id if id == step.get() => Answer::Holds(vec![Held::Named("/build".into())]),
+                    _ => Answer::Exited,
+                })
+            };
+            assert!(
+                gather(PATIENCE, list, ask).unwrap().is_some(),
+                "PV liveness/moving-build: missed when it moves as {moves:b}, last bit first"
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_given_the_id_of_a_process_that_exited_is_asked() {
+        let asked = Cell::new(0);
+        let reused = gather(
+            PATIENCE,
+            || Ok(vec![7]),
+            |_, _| {
+                Ok(match asked.replace(asked.get() + 1) {
+                    0 => Answer::Exited,
+                    _ => Answer::Holds(vec![Held::Named("/build".into())]),
+                })
+            },
+        );
+        assert!(matches!(reused, Ok(Some(_))), "PV liveness/reused-id");
+    }
+
+    #[test]
+    fn a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in() {
+        let silent = || Err(io::Error::from_raw_os_error(5));
+        let folder = || Ok(vec![Held::Named("/project".into())]);
+        let late = judged(silent(), HESITATION, |_| false, folder);
+        assert!(
+            matches!(&late, Ok(Answer::Holds(held)) if held.len() == 1),
+            "PV liveness/silent-process: {late:?}"
+        );
+        assert!(
+            judged(silent(), Duration::ZERO, |_| false, folder).is_err(),
+            "it may only be starting, so it is asked again first"
+        );
+        assert!(
+            judged(
+                silent(),
+                HESITATION,
+                |_| false,
+                || silent().map(|_: CommandLine| vec![])
+            )
+            .is_err(),
+            "what it holds is unknown too"
+        );
+    }
+
+    #[test]
+    fn a_reading_that_never_ends_refuses() {
+        let stuck = within(Duration::from_millis(30), || {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(())
+        });
+        let error = stuck.expect_err("PV liveness/probe-timeout");
+        assert!(error.to_string().contains("were not read within"));
+    }
+
+    #[test]
+    fn a_process_that_does_not_answer_is_waited_for_while_it_is_this_users() {
+        let loading = || Err(io::ErrorKind::InvalidInput.into());
+        let refused = || Err(io::ErrorKind::PermissionDenied.into());
+        let build = || Ok(Answer::Holds(vec![Held::Named("/build".into())]));
+        let asked = Cell::new(0);
+
+        let late = gather(
+            PATIENCE,
+            || Ok(vec![7]),
+            |_, _| match asked.replace(asked.get() + 1) {
+                0..3 => loading(),
+                _ => build(),
+            },
+        );
+        assert!(
+            matches!(late, Ok(Some(_))),
+            "PV liveness/late-answer: a build that was still starting: {late:?}"
+        );
+
+        // As `sudo` does, this one is root's by the time it is asked.
+        let listed = Cell::new(vec![7]);
+        let left = gather(PATIENCE, || Ok(listed.take()), |_, _| refused());
+        assert!(
+            matches!(left, Ok(None)),
+            "PV liveness/another-users: it is not this user's to ask"
+        );
+
+        let never = gather(Duration::from_millis(30), || Ok(vec![7]), |_, _| loading());
+        assert!(
+            never.is_err(),
+            "PV liveness/never-answers: what it holds is unknown"
+        );
+
+        asked.set(0);
+        let forbidden = gather(
+            Duration::from_millis(30),
+            || Ok(vec![7]),
+            |_, _| {
+                asked.set(asked.get() + 1);
+                refused()
+            },
+        );
+        assert!(
+            forbidden.is_err() && asked.get() == 1,
+            "PV liveness/refused-answer: waiting changes nothing in a sandbox"
+        );
+    }
+
+    #[test]
+    fn an_exited_process_nobody_collects_does_not_refuse() {
+        let mut exited = Command::new("/usr/bin/true")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = exited.stdout.take().unwrap();
+        output.read_to_end(&mut Vec::new()).unwrap();
+
+        let answer = build_folders();
+
+        exited.wait().unwrap();
+        assert!(answer.is_ok(), "PV liveness/uncollected: {answer:?}");
+    }
+}

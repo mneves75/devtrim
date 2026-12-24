@@ -68,7 +68,7 @@ no test: it reports coverage it does not have.
 
 Fix: assert the observable outcome, and pair every negative assertion with a
 positive control. Precedent, by searchable phrase: a surviving sentinel in
-`src/ops/mod.rs` (`"keep"`), proof the stub actually ran in `tests/cli.rs`
+`src/ops/mod.rs` (`"keep"`), proof the stub actually ran in `tests/it/cli.rs`
 (`the fake npm owner command was not exercised`), and a real existing parent so
 the fuzz oracle is not vacuously false in `fuzz/fuzz_targets/validate_path.rs`
 (`A real existing-parent control`).
@@ -185,13 +185,13 @@ Fix: `pub(crate)`. A fuzz target gets a thin bool-returning re-export in
 **Hard.** An integration test touching the developer's real `HOME`, real
 `PATH`, or the network.
 
-Fix: use the `Sandbox` harness (`tests/support/mod.rs`): a unique temp directory,
+Fix: use the `Sandbox` harness (`tests/it/support.rs`): a unique temp directory,
 `env!("CARGO_BIN_EXE_devtrim")`, `HOME` and `PATH` pinned to the sandbox,
 `XDG_STATE_HOME` removed, and every external binary stubbed with
 `sandbox.script(…)` — or, where only the real tool can prove the claim (Git
 activity, tracked files, hostile configuration), a stub that execs it by
 absolute path with the sandbox `HOME`, as the project evals in
-`tests/evals.rs` do. A new `proptest!` block pins `rng_seed` and sets
+`tests/it/evals.rs` do. A new `proptest!` block pins `rng_seed` and sets
 `failure_persistence: None`, as the block in `src/safety.rs` does.
 
 ### S11 — A change lands with its docs and its justification
@@ -235,10 +235,9 @@ exactly four:
 
 The only other variable programs in the tree are inside `#[cfg(test)] mod
 tests`: `std::env::current_exe()` re-invoking the test binary in
-`src/journal.rs`, and a uniquely named symlink to `/usr/bin/time` that makes a
-known ancestor of `pgrep` in `src/safety.rs`. Neither takes a shell or a script.
-The bounded-subprocess tests add uniquely named symlinks to `/bin/sleep` in
-`src/safety.rs`, which stand in for the coding agents' process names, and run
+`src/journal.rs`, and links to `/bin/cat` in `src/liveness.rs` and
+`crates/processes`, which stand in for build tools and wait for input that never
+comes. Neither takes a shell or a script. The bounded-subprocess tests run
 literal system programs (`/bin/sleep`, `/usr/bin/seq`, `/bin/cat`,
 `/usr/bin/false`, `/bin/kill`). A shell appears only where it is the thing
 under test: four kinds of script in `src/process.rs` (one records its pid and waits, with

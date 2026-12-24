@@ -2,18 +2,10 @@
 //! D-21 (MCP `apply` runs only Trash-only plans, `free_plan` reports the same
 //! rule, a missing or stale digest gets no fresh one) and D-20 (a config is
 //! refused when another account may write it; a deny-only ACL grants nothing).
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{self, ModeGuard, Sandbox, json, run, write};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
-use support::{ModeGuard, Sandbox, json, run, write};
 
 const GONE: &str = "11111111-1111-1111-1111-111111111111";
 
@@ -23,11 +15,8 @@ fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
 
 fn mcp_call_on(server: &[&str], sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
     use std::io::Write as _;
-    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let mut server = support::devtrim(sandbox)
         .args(server)
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -134,6 +123,64 @@ fn list_findings_scans_only_the_selected_category() {
     let all = list(serde_json::json!({}));
     assert_eq!(all["isError"], false);
     assert!(sandbox.path().join("npm.log").exists());
+}
+
+/// Whichever tool asked, a folder nobody could look into is an error, or the
+/// host reads a short list as a complete one.
+#[test]
+fn every_scan_tool_reports_what_it_could_not_read() {
+    let sandbox = Sandbox::in_target("mcp-scan-errors");
+    let sealed = sandbox.path().join("dev/sealed");
+    std::fs::create_dir_all(&sealed).unwrap();
+    let _sealed = ModeGuard::unreadable(sealed);
+    for tool in ["list_findings", "scan"] {
+        for arguments in [
+            serde_json::json!({}),
+            serde_json::json!({"category": "node-modules"}),
+        ] {
+            let reply = mcp_call_on(&["mcp"], &sandbox, tool, arguments.clone());
+            assert!(
+                reply["structuredContent"]["errors"]
+                    .to_string()
+                    .contains("dev/sealed"),
+                "PV mcp/scan-errors: {tool} {arguments}: {reply}"
+            );
+        }
+    }
+}
+
+/// The command a refusal hands over has to scan the folders the refused plan
+/// came from, or its digest can never match.
+#[test]
+fn a_refusal_names_the_command_for_the_same_roots() {
+    let sandbox = Sandbox::in_target("mcp-hint-roots");
+    let root = sandbox.path().canonicalize().unwrap().join("it's work");
+    std::fs::create_dir_all(&root).unwrap();
+    let quoted = format!("'{}'", root.to_str().unwrap().replace('\'', r"'\''"));
+    let server = ["mcp", "--root", root.to_str().unwrap()];
+    for (arguments, command) in [
+        (
+            serde_json::json!({"operation": "purge"}),
+            format!("`devtrim purge --root {quoted} --apply --expect-digest "),
+        ),
+        (
+            serde_json::json!({"operation": "free", "size": "1GiB"}),
+            format!("`devtrim free 1GiB --root {quoted} --apply --expect-digest "),
+        ),
+        (
+            serde_json::json!({"operation": "agents"}),
+            "`devtrim clean agents --apply --expect-digest ".to_owned(),
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["dry_run"] = false.into();
+        let reply = mcp_call_on(&server, &sandbox, "apply", arguments);
+        let refusal = reply["content"][0]["text"].as_str().unwrap();
+        assert!(
+            refusal.contains(&command),
+            "PV commands/same-roots: {command}: {refusal}"
+        );
+    }
 }
 
 /// A home whose only reclaimable item is one unavailable simulator, deleted by

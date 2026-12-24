@@ -18,20 +18,21 @@ reports a mutant as caught when *a* test fails, which is exactly the confusion
 this exists to remove, and its cost is unbounded. Review still owns every
 assertion these cases do not name.
 
-The mutation stage runs on isolated workers: each further worker starts from
-a clone of the built baseline, holds its own source copy and cargo target
-directory, and restores the file it mutated before its next case, because
-several cases share one replacement site. A worker exception or a case left
-without a result is a reported failure, never a pass, and the run finishes
-every case before it reports.
+One build holds every mutant. In the copy, each function the table edits
+becomes a choice between its edited versions and its original body, and every
+test runs in a process told which case it proves, so compiling is paid once
+and not once per case. A few cases edit something other than a function's body
+and get a build of their own. Whatever goes wrong with a case is a reported
+failure, never a pass, and the run finishes every case before it reports.
 
 Marker names must stay mutually non-prefixing: the check is a substring match,
-so `PV evidence/agents` would also accept a failure tagged
-`PV evidence/agents-history` and attribute it to the wrong guard.
+so `PV eval/apply` would also accept a failure tagged
+`PV eval/apply-preview` and attribute it to the wrong guard.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -41,30 +42,25 @@ import subprocess
 import sys
 import threading
 import time
-from collections import deque
+from multiprocessing.pool import ThreadPool
 from pathlib import Path
+from typing import NamedTuple
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 TOOLCHAIN = re.search(
     r'^channel = "([^"]+)"$', (REPOSITORY / "rust-toolchain.toml").read_text(), re.MULTILINE
 ).group(1)
-# Every mutant recompiles the devtrim crate; a feature-eval mutant also relinks
-# the binary and runs it against real fixtures. A case takes about 5 s of a
-# hosted arm64 runner and took 18 s of a slow Intel one, so each selected case
-# is allowed 25 s. workflow-policy.rb holds the CI job's limit to these two
-# numbers, so the table cannot outgrow the job unnoticed.
-SECONDS_PER_CASE = 25
-# The unmutated build and the baseline tests, paid once however few cases run.
+# What a slow runner may take. workflow-policy.rb holds the CI job's limit to
+# these two numbers, so the table cannot outgrow the job unnoticed. First, the
+# shared build and the baseline tests, paid once however few cases run; then
+# each case's own tests, and the build a few cases need.
 BASELINE_SECONDS = 600
+SECONDS_PER_CASE = 4
 # Unit fixtures can also build and query many real Git repositories. Give
 # them the same bounded budget as feature evals; a timeout is never proof.
 TEST_TIMEOUT_SECONDS = 120
-# Isolated workers in the mutation stage. Each holds its own source copy and
-# cargo target directory, so memory and disk, not cores, set the ceiling.
-JOBS_CAP = 6
-
-# `crates` holds the workspace member devtrim depends on (`apfs-size`).
-# `desktop/src` is here for `tests/desktop_text.rs`, which reads the companion's
+# `crates` holds the workspace members devtrim depends on.
+# `desktop/src` is here for `tests/it/desktop_text.rs`, which reads the companion's
 # views as text; the companion itself is never built in the copy.
 SOURCE_INPUTS = ("src", "tests", "crates", "desktop/src", "Cargo.toml", "Cargo.lock")
 
@@ -90,31 +86,24 @@ JOURNAL_OWNER_GUARD = '''    if metadata.uid() != rustix::process::geteuid().as_
 
 # Both guards must permit an existing leaf: disabling only the preflight would
 # leave exclusive creation refusing it, hiding whether data preservation holds.
-DASHBOARD_OUTPUT_GUARDS = '''    match fs::symlink_metadata(&path) {
-        Ok(_) => bail!(
-            "output already exists (never overwritten): {}",
-            path.display()
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
-        Err(error) => {
-            Err(error).with_context(|| format!("cannot inspect output {}", path.display()))
-        }
-    }
-}
-
-fn create_output(explicit: Option<&Path>) -> Result<(File, PathBuf)> {
-    if let Some(path) = explicit {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-'''
-DASHBOARD_OUTPUT_OVERWRITE = DASHBOARD_OUTPUT_GUARDS.replace(
+DASHBOARD_PREFLIGHT = (
     '''        Ok(_) => bail!(
             "output already exists (never overwritten): {}",
             path.display()
         ),''',
     "        Ok(_) => Ok(path),",
-).replace(".create_new(true)", ".create(true).truncate(true)")
+)
+DASHBOARD_EXCLUSIVE_CREATE = (
+    '''            .create_new(true)
+            .mode(0o600)
+            .open(path)
+''',
+    '''            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+''',
+)
 
 
 class Case:
@@ -127,48 +116,59 @@ class Case:
         before: str,
         after: str,
         tests: tuple[str, ...],
-        marker: str,
+        marker: str | None = None,
         target: str = "lib",
         package: str = "devtrim",
+        also: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.name = name
         self.relative_path = relative_path
-        self.before = before
-        self.after = after
+        # `also` holds further edits a branch needs disabled at the same time.
+        self.edits = ((before, after), *also)
         self.tests = tests
-        self.marker = marker
-        # "lib" selects a unit test; any other value names an integration test
-        # file in tests/, whose binary runs the freshly rebuilt devtrim.
+        # The tag the assertion prints. One assertion may prove several cases.
+        self.marker = marker or f"PV {name}"
+        # "lib" selects a unit test; any other value names a file of tests/it,
+        # whose tests run the freshly rebuilt devtrim.
         self.target = target
         self.package = package
+
+    @property
+    def program(self) -> tuple[str, str]:
+        """The package, and which of its test programs holds the proof."""
+        return self.package, "lib" if self.target == "lib" else "it"
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        """Each test as that program names it."""
+        return self.tests if self.target == "lib" else tuple(f"{self.target}::{test}" for test in self.tests)
 
 
 CASES = (
     Case(
         name="dashboard-preview/inert-roots",
-        relative_path="src/dashboard.rs",
+        relative_path="src/command_text.rs",
         before=r'''        return format!("'{}'", value.replace('\'', "'\\''"));''',
         after=r'''        return format!("\"{value}\"");''',
         tests=("copied_project_preview_preserves_explicit_roots_and_inert_shell_data",),
-        marker="PV dashboard-preview/inert-roots",
         target="dashboard",
     ),
     Case(
         name="dashboard/existing-output",
         relative_path="src/dashboard.rs",
-        before=DASHBOARD_OUTPUT_GUARDS,
-        after=DASHBOARD_OUTPUT_OVERWRITE,
+        before=DASHBOARD_PREFLIGHT[0],
+        after=DASHBOARD_PREFLIGHT[1],
+        also=(DASHBOARD_EXCLUSIVE_CREATE,),
         tests=("existing_output_is_preserved_without_scanning",),
-        marker="PV dashboard/existing-output",
         target="dashboard",
     ),
     Case(
         name="dashboard/symlink-output",
         relative_path="src/dashboard.rs",
-        before=DASHBOARD_OUTPUT_GUARDS,
-        after=DASHBOARD_OUTPUT_OVERWRITE,
+        before=DASHBOARD_PREFLIGHT[0],
+        after=DASHBOARD_PREFLIGHT[1],
+        also=(DASHBOARD_EXCLUSIVE_CREATE,),
         tests=("symlink_output_is_preserved_without_scanning",),
-        marker="PV dashboard/symlink-output",
         target="dashboard",
     ),
     Case(
@@ -208,13 +208,60 @@ CASES = (
         target="dashboard",
     ),
     Case(
-        name="liveness/lsof-silent-omission",
-        relative_path="src/safety.rs",
-        # An lsof exit 0 that leaves a running PID out is trusted again.
-        before="        if unreported.is_empty() {\n",
-        after="        if unreported.is_empty() || answer.complete {\n",
-        tests=("safety::tests::lsof_exit_one_passes_only_when_every_unreported_process_is_gone",),
-        marker="PV liveness/lsof-silent-omission",
+        name="liveness/moving-build",
+        relative_path="src/liveness.rs",
+        # The list is read only once, so a build's next step goes unseen.
+        before="                    moved_on |= gone.insert(id);\n",
+        after="                    gone.insert(id);\n",
+        tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
+    ),
+    Case(
+        name="liveness/reused-id",
+        relative_path="src/liveness.rs",
+        # A build given the id of a process that exited meanwhile is never asked.
+        before="            if answered.contains(&id) {\n",
+        after="            if answered.contains(&id) || gone.contains(&id) {\n",
+        tests=("liveness::tests::a_build_given_the_id_of_a_process_that_exited_is_asked",),
+    ),
+    Case(
+        name="liveness/silent-process",
+        relative_path="src/liveness.rs",
+        # A swapped-out build that cannot say what it is counts as no build.
+        before="    if counts(started.as_ref()) && started.as_ref().is_none_or(picks) {\n",
+        after="    if counts(started.as_ref()) && started.as_ref().is_some_and(picks) {\n",
+        tests=("liveness::tests::a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in",),
+    ),
+    Case(
+        name="liveness/probe-timeout",
+        relative_path="src/liveness.rs",
+        # A reading stuck on a dead mount is waited for without a limit.
+        before="    let Ok(answer) = answer.recv_timeout(limit) else {\n",
+        after="    let Ok(answer) = answer.recv() else {\n",
+        tests=("liveness::tests::a_reading_that_never_ends_refuses",),
+    ),
+    Case(
+        name="liveness/never-answers",
+        relative_path="src/liveness.rs",
+        # A process the kernel will not describe counts as no build.
+        before='            bail!("cannot read process {id}: {error}");\n',
+        after="            return Ok(Answer::Other);\n",
+        tests=("liveness::tests::a_process_that_does_not_answer_is_waited_for_while_it_is_this_users",),
+    ),
+    Case(
+        name="liveness/another-users",
+        relative_path="src/liveness.rs",
+        # `sudo` or `ps`, root's from their start, refuse every cleanup.
+        before="        if !list()?.contains(&id) {\n",
+        after="        if false && !list()?.contains(&id) {\n",
+        tests=("liveness::tests::a_process_that_does_not_answer_is_waited_for_while_it_is_this_users",),
+    ),
+    Case(
+        name="liveness/late-answer",
+        relative_path="src/liveness.rs",
+        # A program that is still being loaded refuses every cleanup.
+        before="        if error.kind() == io::ErrorKind::PermissionDenied || asked.elapsed() >= patience {\n",
+        after="        if error.kind() != io::ErrorKind::NotFound || asked.elapsed() >= patience {\n",
+        tests=("liveness::tests::a_process_that_does_not_answer_is_waited_for_while_it_is_this_users",),
     ),
     Case(
         name="caches/gradle-repository",
@@ -243,7 +290,6 @@ CASES = (
         before="    if let Some(install) = installs.reached_by(target, finding.authority())? {\n",
         after="    if let Some(install) = installs.reached_by(target, finding.authority())?.filter(|_| false) {\n",
         tests=("ops::caches::tests::a_target_holding_an_install_cache_is_refused_at_apply",),
-        marker="PV caches/install-cache-apply",
     ),
     Case(
         name="caches/install-cache-holder",
@@ -335,42 +381,80 @@ CASES = (
         marker="PV eval/trash-empty-read-only", target="eval_system",
     ),
     Case(
-        name="liveness/current-user-only",
-        relative_path="src/safety.rs",
-        # The probe counts every user's build processes again, so a root-owned
-        # `node` whose directory lsof cannot read refuses every project cleanup.
-        before='            .args(["-U", &uid])\n',
-        after="",
-        tests=("eval_another_users_build_process_does_not_refuse_project_cleanup",),
-        marker="PV liveness/current-user-only", target="eval_system",
+        name="processes/this-user-only",
+        relative_path="crates/processes/src/lib.rs",
+        # Every user's processes are listed again, and the kernel describes no
+        # other user's, so any of them refuses every project cleanup.
+        before="        libc::proc_listpids(PROC_UID_ONLY, user, buffer, size)\n",
+        after="        libc::proc_listpids(1, user & 0, buffer, size)\n",
+        tests=("tests::a_process_is_listed_with_its_name_folder_arguments_and_program",),
+        package="processes",
+    ),
+    Case(
+        name="processes/reused-id",
+        relative_path="crates/processes/src/lib.rs",
+        # An answer about the process that took over an id counts as the first's.
+        before="            Some(now) if now.started == self.started => Ok(answer),\n",
+        after="            Some(_) => Ok(answer),\n",
+        tests=("tests::an_exited_process_answers_nothing_even_when_its_id_is_reused",),
+        package="processes",
+    ),
+    Case(
+        name="processes/cut-list",
+        relative_path="crates/processes/src/lib.rs",
+        # A list the kernel cut short is taken for the whole.
+        before="        if written < size_of_val(items.as_slice()) {\n",
+        after="        if written <= size_of_val(items.as_slice()) {\n",
+        tests=("tests::a_list_that_fills_its_room_is_asked_for_again",),
+        package="processes",
+    ),
+    Case(
+        name="processes/deleted-file",
+        relative_path="crates/processes/src/lib.rs",
+        # A deleted file with a long name refuses every cleanup on its volume.
+        before="        _ if status.vst_ino == 0 || status.vst_nlink == 0 => None,\n",
+        after="        _ if status.vst_ino == 0 => None,\n",
+        tests=("tests::a_deleted_file_without_a_whole_name_is_left_out",),
+        package="processes",
+    ),
+    Case(
+        name="processes/cut-name",
+        relative_path="crates/processes/src/lib.rs",
+        # What the kernel left of a path too long for it names another place.
+        before="        1..MAY_BE_CUT => Some(Held::Named(path)),\n",
+        after="        1.. => Some(Held::Named(path)),\n",
+        tests=("tests::a_folder_too_deep_to_name_has_no_name",),
+        package="processes",
     ),
     Case(
         name="liveness/repository-identity",
-        relative_path="src/ops/project.rs",
-        # Liveness compares spellings only, so a root typed through the
-        # data-volume firmlink or in another case offers a busy repository.
-        before="        cwd.ancestors()\n            .any(|folder| identity_of(folder) == Some(identity))\n",
-        after="        cwd.ancestors()\n            .take(0)\n            .any(|folder| identity_of(folder) == Some(identity))\n",
-        tests=("eval_build_liveness_matches_the_repository_under_any_spelling",),
-        marker="PV eval/busy-repository-spelling", target="eval_safety",
+        relative_path="src/liveness.rs",
+        # Liveness compares spellings only, so a folder reached through a link,
+        # in another case or through the data-volume firmlink reads as idle.
+        before="            Held::Named(path) => inside.extend(path.strip_prefix(&name)),\n",
+        after="            Held::Named(path) => inside.extend(path.strip_prefix(folder).ok().filter(|_| name.is_absolute())),\n",
+        tests=("liveness::tests::a_folder_in_use_is_found_under_every_spelling",),
+        marker="PV liveness/spelling",
     ),
     Case(
         name="liveness/superproject-build",
         relative_path="src/ops/project.rs",
         # A build working in a superproject no longer keeps its submodules.
-        before="                if folder == superproject || identity_of(folder) == Some(identity) {\n                    return true;\n",
-        after="                if folder == superproject || identity_of(folder) == Some(identity) {\n                    return false;\n",
+        before="        if !places.into_iter().all(nested) {\n            return Ok(true);\n",
+        after="        if !places.into_iter().all(nested) {\n            return Ok(false);\n",
         tests=("eval_a_build_in_the_superproject_keeps_its_submodules",),
-        marker="PV eval/superproject-build", target="eval_safety",
+        marker="PV eval/superproject-build",
+        target="eval_safety",
     ),
     Case(
         name="liveness/superproject-nested-repository",
         relative_path="src/ops/project.rs",
         # A build in a worktree nested in the superproject keeps its submodules.
-        before="                if matches!(has_git_marker(folder), Ok(true)) {\n",
-        after="                if matches!(has_git_marker(folder), Ok(false)) {\n",
+        before="            below.any(|folder| matches!(has_git_marker(&folder), Ok(true)))\n",
+        after="            below.any(|folder| matches!(has_git_marker(&folder), Ok(false)))\n",
         tests=("eval_a_build_in_the_superproject_keeps_its_submodules",),
-        marker="PV eval/superproject-build", target="eval_safety",
+        marker="PV eval/superproject-build",
+        target="eval_safety",
     ),
     Case(
         name="protect/built-in-preview",
@@ -380,7 +464,6 @@ CASES = (
         before="            crate::safety::is_protected(target, &ctx.home)\n                || crate::safety::is_config_protected(target, &ctx.protect)\n",
         after="            crate::safety::is_config_protected(target, &ctx.protect)\n",
         tests=("ops::tests::a_built_in_protected_target_is_never_previewed",),
-        marker="PV protect/built-in-preview",
     ),
     Case(
         name="protect/home-ancestors",
@@ -389,7 +472,6 @@ CASES = (
         before="    if path_starts_with_ignore_ascii_case(home, path)\n",
         after="    if path_eq_ignore_ascii_case(path, home)\n",
         tests=("safety::tests::folders_above_the_home_folder_are_protected",),
-        marker="PV protect/home-ancestors",
     ),
     Case(
         name="protect/unicode-casefold",
@@ -399,7 +481,6 @@ CASES = (
         before="        (Some(actual), Some(expected)) => {\n            fold_protect_component(actual) == fold_protect_component(expected)\n        }\n",
         after="        (Some(actual), Some(expected)) => {\n            use unicode_normalization::UnicodeNormalization;\n            let actual: String = actual.nfc().collect();\n            let expected: String = expected.nfc().collect();\n            actual.as_bytes().eq_ignore_ascii_case(expected.as_bytes())\n        }\n",
         tests=("safety::tests::configured_protect_matches_across_unicode_normalization_forms",),
-        marker="PV protect/unicode-casefold",
     ),
     Case(
         name="journal/bounded-error",
@@ -409,7 +490,6 @@ CASES = (
         before="                record.error = Some(error_excerpt(format!(\"{error:#}\")));\n",
         after="                record.error = Some(format!(\"{error:#}\"));\n",
         tests=("journal::tests::a_long_failure_message_is_journaled_as_an_excerpt",),
-        marker="PV journal/bounded-error",
     ),
     Case(
         name="tui/modified-key-approval",
@@ -419,7 +499,6 @@ CASES = (
         before="        if !modified.is_empty() {\n",
         after="        if false {\n",
         tests=("tui::tests::modified_keys_never_approve_a_plan",),
-        marker="PV tui/modified-key-approval",
     ),
     Case(
         name="tui/confirmation-feedback",
@@ -429,7 +508,6 @@ CASES = (
         before="        Line::styled(app.status.as_str(), app.theme.style(Token::Warning)),\n    ]);\n",
         after="    ]);\n",
         tests=("tui::tests::a_mismatch_is_reported_on_the_confirmation_at_the_minimum_size",),
-        marker="PV tui/confirmation-feedback",
     ),
     Case(
         name="tui/input-limit",
@@ -437,7 +515,6 @@ CASES = (
         before="        if self.input.len() < MAX_CONFIRMATION_INPUT {\n",
         after="        if true {\n",
         tests=("tui::tests::a_typed_answer_stops_at_its_length_limit",),
-        marker="PV tui/input-limit",
     ),
     Case(
         name="tui/small-esc",
@@ -445,7 +522,6 @@ CASES = (
         before="        KeyCode::Char('q') => Intent::Quit,\n        _ => Intent::None,\n",
         after="        KeyCode::Char('q') | KeyCode::Esc => Intent::Quit,\n        _ => Intent::None,\n",
         tests=("tui::tests::small_terminal_blocks_hidden_confirmation_input",),
-        marker="PV tui/small-esc",
     ),
     Case(
         name="tui/outcome-rescan",
@@ -453,13 +529,20 @@ CASES = (
         before="                KeyCode::Char('r') => self.operation.map_or(Intent::None, Intent::Load),\n",
         after="                KeyCode::Char('r') if self.screen == Screen::Error => {\n                    self.operation.map_or(Intent::None, Intent::Load)\n                }\n",
         tests=("tui::tests::r_on_the_outcome_scans_again",),
-        marker="PV tui/outcome-rescan",
     ),
     Case(
         name="process/hangup",
         relative_path="src/process.rs",
-        before="    signal_hook::consts::SIGHUP,\n];\n",
-        after="    signal_hook::consts::SIGUSR2,\n];\n",
+        before='''Signals::new(STOP_SIGNALS)?;
+    thread::Builder::new()
+        .name("devtrim-interrupt".into())
+        .spawn(move || {
+            let mut stopping = false;''',
+        after='''Signals::new(&STOP_SIGNALS[..2])?;
+    thread::Builder::new()
+        .name("devtrim-interrupt".into())
+        .spawn(move || {
+            let mut stopping = false;''',
         tests=("sighup_kills_every_command_a_scan_started_and_exits_129",),
         marker="PV process/interrupt-status", target="cli",
     ),
@@ -469,7 +552,6 @@ CASES = (
         before="    escape_for_terminal(value, |character| matches!(character, '\\'' | '\"'))\n",
         after="    escape_for_terminal(value, |_| false)\n",
         tests=("report::tests::finding_preserves_json_text_and_escapes_only_for_terminals",),
-        marker="PV report/quotes-literal",
     ),
     Case(
         name="tui/row-keeps-effect",
@@ -477,7 +559,6 @@ CASES = (
         before="    let room = width.saturating_sub(used + tail_width);\n",
         after="    let room = width.saturating_sub(used);\n",
         tests=("tui::tests::every_result_row_ends_with_its_danger_and_effect_whole",),
-        marker="PV tui/row-keeps-effect",
     ),
     Case(
         name="status/health-missing",
@@ -485,7 +566,6 @@ CASES = (
         before="    if health.missing_inputs.is_empty() {\n",
         after="    if true {\n",
         tests=("status::tests::a_score_never_claims_a_band_over_signals_it_could_not_read",),
-        marker="PV status/health-missing",
     ),
     Case(
         name="liveness/no-process-asks-nothing",
@@ -513,7 +593,6 @@ CASES = (
         before="            .filter(|(dir, _, mode)| rustix::fs::fchmod(dir, *mode).is_err())\n",
         after="            .filter(|(_, _, _)| false)\n",
         tests=("ops::tests::a_refused_removal_restores_the_permissions_it_repaired",),
-        marker="PV sink/restored-modes",
     ),
     Case(
         name="trash/unmeasurable-item",
@@ -540,20 +619,30 @@ CASES = (
         marker="PV eval/leftovers-scratch", target="evals",
     ),
     Case(
-        name="review013/build-cwd-preview",
-        relative_path="src/safety.rs",
-        before="        if !path.is_absolute() {\n",
-        after="        if path.as_os_str().is_empty() {\n",
-        tests=("eval_unreadable_build_cwd_refuses_project_cleanup",),
-        marker="PV eval/build-cwd-unreadable", target="eval_system",
+        name="eval/build-cwd-unknown",
+        relative_path="src/liveness.rs",
+        before='            bail!("cannot read process {id}: {error}");\n',
+        after="            return Ok(Answer::Other);\n",
+        tests=("eval_a_build_whose_folder_is_unknown_refuses_project_cleanup",),
+        target="eval_system",
     ),
     Case(
-        name="review013/build-cwd-apply",
-        relative_path="src/safety.rs",
-        before="        if !path.is_absolute() {\n",
-        after="        if path.as_os_str().is_empty() {\n",
-        tests=("eval_build_cwd_that_becomes_unreadable_after_preview_refuses_apply",),
-        marker="PV eval/build-cwd-drift", target="eval_system",
+        name="eval/build-cwd-drift",
+        relative_path="src/ops/node_modules.rs",
+        # Apply no longer asks whether a build started after the preview.
+        before="            if repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
+        after="            if false && repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
+        tests=("eval_a_build_that_starts_after_the_preview_refuses_apply",),
+        target="eval_system",
+    ),
+    Case(
+        name="eval/build-cwd-lost",
+        relative_path="src/ops/node_modules.rs",
+        # Apply takes a build it cannot place for one that works elsewhere.
+        before="            if repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
+        after="            if repo_has_active_build(&owner, active_cwds, &ctx.home).unwrap_or(false) {\n",
+        tests=("eval_a_build_that_cannot_be_placed_after_the_preview_refuses_apply",),
+        target="eval_system",
     ),
     Case(
         name="review013/trash-complete-owned",
@@ -710,8 +799,8 @@ CASES = (
     Case(
         name="eval/report-scan-summary",
         relative_path="src/report.rs",
-        before="const SCAN_LARGEST: usize = 5;",
-        after="const SCAN_LARGEST: usize = 6;",
+        before="split_off(SCAN_LARGEST)",
+        after="split_off(SCAN_LARGEST + 1)",
         tests=("eval_scan_human_summarizes_large_categories_and_all_lists_every_target",),
         marker="PV eval/scan-summary", target="eval_reports",
     ),
@@ -768,8 +857,8 @@ CASES = (
         relative_path="src/app.rs",
         # The journal is first opened by the sink, after the apply has begun,
         # so a refused journal reports `applied: true`.
-        before="    if let Err(error) = crate::journal::check_writable(ctx) {\n",
-        after="    if let Err(error) = Ok::<(), anyhow::Error>(()) {\n",
+        before="        if let Err(error) = journal::check_writable(ctx) {\n",
+        after="        if let Err(error) = Ok::<(), anyhow::Error>(()) {\n",
         tests=("eval_an_unwritable_journal_refuses_before_the_apply_starts",),
         marker="PV eval/journal-preflight", target="eval_safety",
     ),
@@ -777,10 +866,10 @@ CASES = (
         name="eval/unconfirmed-journal-preflight",
         relative_path="src/app.rs",
         # An empty or report-only plan has no confirmation to come after.
-        before="    if !actionable && let Err(error) = crate::journal::check_writable(ctx) {\n",
+        before="    if !actionable && let Err(error) = journal::check_writable(ctx) {\n",
         after="    if !actionable && let Err(error) = Ok::<(), anyhow::Error>(()) {\n",
         tests=("eval_an_unwritable_journal_refuses_a_plan_with_nothing_to_confirm",),
-        marker="PV eval/unconfirmed-journal-preflight", target="eval_safety",
+        target="eval_safety",
     ),
     Case(
         name="eval/trash-journal-preflight",
@@ -788,7 +877,6 @@ CASES = (
         before="            if let Err(error) = crate::journal::check_writable(&ctx) {\n",
         after="            if let Err(error) = Ok::<(), anyhow::Error>(()) {\n",
         tests=("eval_trash_empty_refuses_an_unwritable_journal_before_the_purge",),
-        marker="PV eval/trash-journal-preflight",
         target="eval_safety",
     ),
     Case(
@@ -798,7 +886,7 @@ CASES = (
         before='    if value == "~" {\n',
         after="    if false {\n",
         tests=("eval_a_bare_tilde_root_is_the_home_folder_and_is_disclosed",),
-        marker="PV eval/tilde-root", target="evals",
+        target="evals",
     ),
     Case(
         name="eval/home-root-warning",
@@ -807,7 +895,7 @@ CASES = (
         before="                if holds_home(&resolved, home) {\n",
         after="                if false {\n",
         tests=("eval_a_bare_tilde_root_is_the_home_folder_and_is_disclosed",),
-        marker="PV eval/home-root-warning", target="evals",
+        target="evals",
     ),
     Case(
         name="eval/safety-journal-symlink",
@@ -839,7 +927,6 @@ CASES = (
         before=JOURNAL_OWNER_GUARD,
         after="",
         tests=("journal::tests::the_shared_opener_refuses_a_leaf_another_user_owns",),
-        marker="PV journal/foreign-owner",
     ),
     Case(
         name="eval/safety-noninteractive",
@@ -863,7 +950,6 @@ CASES = (
         before="    ensure_same_device(actual, parent_device, path)?;\n",
         after="    let _ = (actual, path);\n",
         tests=("ops::tests::both_removal_modes_refuse_a_root_on_a_foreign_parent_device",),
-        marker="PV sink/removal-root-device",
     ),
     Case(
         name="agents/history-symlink",
@@ -874,7 +960,6 @@ CASES = (
         before="    if file_type.is_symlink() {\n        return Ok(None);\n    }",
         after="    if file_type.is_symlink() {\n        return Ok(Some((400, 4.into())));\n    }",
         tests=("ops::agents::tests::a_symlinked_history_child_is_refused",),
-        marker="PV agents/history-symlink",
     ),
     # The const assertion rejects empty and ASCII-whitespace evidence while
     # compiling, so the only thing the runtime loops can catch is a non-ASCII
@@ -883,38 +968,6 @@ CASES = (
     # entry is replaced, because splicing into a multi-line evidence string
     # leaves a dangling literal and the mutant fails to compile.
     Case(
-        name='evidence/library-caches',
-        relative_path='src/safety.rs',
-        before='DeletionEntry {\n        label: "Playwright browser cache",\n        relative: "ms-playwright",\n        evidence: "Playwright\'s own docs describe this as the downloaded browser \\\n                   location, re-created by `npx playwright install`.",\n    },\n',
-        after='DeletionEntry {\n        label: "Playwright browser cache",\n        relative: "ms-playwright",\n        evidence: "\\u{a0}",\n    },\n',
-        tests=('safety::tests::every_managed_library_cache_carries_evidence',),
-        marker="PV evidence/library-caches",
-    ),
-    Case(
-        name='evidence/built-in-caches',
-        relative_path='src/ops/caches.rs',
-        before='DeletionEntry {\n        label: "huggingface model cache",\n        relative: ".cache/huggingface/hub",\n        evidence: "Model snapshots re-downloaded on next use. Scoped to `hub` \\\n                   so the sibling tokens and settings are never authority.",\n    },\n',
-        after='DeletionEntry {\n        label: "huggingface model cache",\n        relative: ".cache/huggingface/hub",\n        evidence: "\\u{a0}",\n    },\n',
-        tests=('ops::caches::tests::every_built_in_cache_carries_evidence',),
-        marker="PV evidence/built-in-caches",
-    ),
-    Case(
-        name='evidence/agents-regenerable',
-        relative_path='src/ops/agents.rs',
-        before='DeletionEntry {\n        label: "Claude Code metadata cache",\n        relative: ".claude/cache",\n        evidence: "Vendor-documented: the `.claude` directory reference lists \\\n                   `cache/changelog.md` as refreshed in the background. The \\\n                   observed siblings (`model-catalog/`, `my-closed-issues.json`) \\\n                   are re-fetched the same way.",\n    },\n',
-        after='DeletionEntry {\n        label: "Claude Code metadata cache",\n        relative: ".claude/cache",\n        evidence: "\\u{a0}",\n    },\n',
-        tests=('ops::agents::tests::every_agent_entry_carries_evidence',),
-        marker="PV evidence/agents-regenerable",
-    ),
-    Case(
-        name='evidence/agents-history',
-        relative_path='src/ops/agents.rs',
-        before='HistoryRoot {\n        label: "Claude Code shell snapshots",\n        relative: ".claude/shell-snapshots",\n        depth: 1,\n        evidence: "Vendor-documented: one snapshot per session, applied by the \\\n                   Bash tool to each command, and swept by Claude Code\'s own \\\n                   `cleanupPeriodDays` retention since v2.1.117 — so age is the \\\n                   vendor\'s own criterion here. Not rewritten if removed \\\n                   mid-session.",\n    },\n',
-        after='HistoryRoot {\n        label: "Claude Code shell snapshots",\n        relative: ".claude/shell-snapshots",\n        depth: 1,\n        evidence: "\\u{a0}",\n    },\n',
-        tests=('ops::agents::tests::every_agent_entry_carries_evidence',),
-        marker="PV evidence/agents-history",
-    ),
-    Case(
         name="agents/apply-namespace",
         relative_path="src/ops/agents.rs",
         before="                authorize(target, ctx, &extra, release_context, mappings)?;\n",
@@ -922,7 +975,6 @@ CASES = (
         tests=(
             "ops::agents::tests::the_retired_claude_trees_can_never_become_roots_again",
         ),
-        marker="PV agents/apply-namespace",
     ),
     Case(
         name="agents/codex-current-executable",
@@ -932,7 +984,6 @@ CASES = (
         tests=(
             "ops::agents::tests::codex_releases_fail_closed_without_a_valid_current_link_or_install_lock",
         ),
-        marker="PV agents/codex-current-executable",
     ),
     # Preview reads each owning repository's activity with git, and git will
     # run programs a hostile `.git/config` names. Each hardening flag closes one
@@ -944,7 +995,6 @@ CASES = (
         before='        .args([\n            "-c",\n            "log.showSignature=false",\n            "log",\n            "--no-show-signature",\n            "-1",\n        ])\n',
         after='        .args(["log", "-1"])\n',
         tests=("ops::project::tests::activity_probe_never_runs_a_repository_configured_signature_program",),
-        marker="PV git/signature-program",
     ),
     Case(
         name="git/lazy-fetch-transport",
@@ -952,7 +1002,6 @@ CASES = (
         before='            "--no-lazy-fetch",\n',
         after="",
         tests=("ops::project::tests::activity_probe_never_lazily_fetches_through_a_repository_configured_transport",),
-        marker="PV git/lazy-fetch-transport",
     ),
     Case(
         name="git/reflog-activity",
@@ -960,7 +1009,6 @@ CASES = (
         before="    if reflog.is_empty() {\n",
         after="    if !reflog.is_empty() || reflog.is_empty() {\n",
         tests=("ops::project::tests::a_fresh_checkout_of_an_old_commit_is_active_not_stale",),
-        marker="PV git/reflog-activity",
     ),
     Case(
         name="git/head-commit",
@@ -968,7 +1016,6 @@ CASES = (
         before="        Some(entry) => commit.max(entry),\n",
         after="        Some(entry) => {\n            let _ = commit;\n            entry\n        }\n",
         tests=("ops::project::tests::a_recent_head_commit_counts_even_when_the_reflog_does_not_name_it",),
-        marker="PV git/head-commit",
     ),
     Case(
         name="sink/rename-no-replace",
@@ -976,7 +1023,6 @@ CASES = (
         before="    rustix::fs::renameat_with(dir, from, dir, to, rustix::fs::RenameFlags::NOREPLACE)\n",
         after="    dir.rename(from, dir, to)\n",
         tests=("ops::tests::quarantine_rename_never_replaces_an_occupied_name",),
-        marker="PV sink/rename-no-replace",
     ),
     Case(
         name="sink/refused-removal-restored",
@@ -986,57 +1032,21 @@ CASES = (
         before="        let mut cleanup = QuarantineCleanup::new();\n",
         after="        let mut cleanup = QuarantineCleanup::Removing;\n",
         tests=("ops::tests::a_removal_refused_before_anything_is_deleted_is_restored",),
-        marker="PV sink/refused-removal-restored",
-    ),
-    Case(
-        name="liveness/lsof-escape",
-        relative_path="src/safety.rs",
-        before="decode_lsof_name(path)?",
-        after="path.to_vec()",
-        tests=("safety::tests::lsof_cwd_names_are_decoded_or_refused_never_taken_literally",),
-        marker="PV liveness/lsof-escape",
-    ),
-    Case(
-        name="liveness/lsof-unreported-running",
-        relative_path="src/safety.rs",
-        before="unreported.intersection(&running).next()",
-        after="None::<&u32>",
-        tests=("safety::tests::lsof_exit_one_passes_only_when_every_unreported_process_is_gone",),
-        marker="PV liveness/lsof-unreported-running",
-    ),
-    Case(
-        name="liveness/lsof-successor",
-        relative_path="src/safety.rs",
-        before="    if !answer.complete {\n",
-        after="    if false {\n",
-        tests=("safety::tests::build_processes_started_during_the_probe_are_judged_until_the_list_settles",),
-        marker="PV liveness/lsof-successor",
-    ),
-    Case(
-        name="evidence/agents-codex-releases",
-        relative_path="src/ops/agents.rs",
-        before='const CODEX_RELEASES: DeletionEntry = DeletionEntry {\n    label: "Codex standalone release",\n    relative: ".codex/packages/standalone/releases",\n    evidence: "Owner source: OpenAI\'s standalone installer at commit \\\n               0a2eb4696c26ac33204bcd255721ab30220a4774 \\\n               (`scripts/install/install.sh`) writes each release to \\\n               `releases/<version>-<target>`, points `current` at one, and \\\n               serializes itself on `install.lock` with macOS `lockf(1)`, \\\n               which is BSD `flock(2)`. It removes only its own `.staging.*` \\\n               directories, never an older release. Observed 2026-09-23: six \\\n               old releases (1.68 GiB) beside `current`; moving them to Trash \\\n               left the current release, sessions, auth and configuration \\\n               working. The vendor does not promise removal is safe while an \\\n               older binary still runs, so a release any process is executing \\\n               is refused.",\n};\n',
-        after='const CODEX_RELEASES: DeletionEntry = DeletionEntry {\n    label: "Codex standalone release",\n    relative: ".codex/packages/standalone/releases",\n    evidence: "\\u{a0}",\n};\n',
-        tests=("ops::agents::tests::every_agent_entry_carries_evidence",),
-        marker="PV evidence/agents-codex-releases",
     ),
     Case(
         name="agents/codex-running-release",
         relative_path="src/ops/agents.rs",
-        before="        if executes(&mappings, target)? {\n",
-        after="        if false {\n",
-        tests=(
-            "ops::agents::tests::a_release_a_process_still_executes_is_neither_offered_nor_removed",
-        ),
-        marker="PV agents/codex-running-release",
+        before="        if !inside(&running, target)?.is_empty() {\n",
+        after="        if false && !inside(&running, target)?.is_empty() {\n",
+        tests=("ops::agents::tests::a_release_a_process_still_executes_is_neither_offered_nor_removed",),
     ),
     Case(
-        name="liveness/lsof-mapping-names",
-        relative_path="src/safety.rs",
-        before='    }\n    if awaiting_name {\n        bail!("lsof reported an executable mapping without a name");',
-        after='    }\n    if false {\n        bail!("lsof reported an executable mapping without a name");',
-        tests=("safety::tests::executable_mappings_refuse_any_mapping_they_cannot_name",),
-        marker="PV liveness/lsof-mapping-names",
+        name="liveness/unnamed-folder",
+        relative_path="src/liveness.rs",
+        # A build whose folder has no name counts as working elsewhere.
+        before="            Held::Unnamed { device } if *device == volume => bail!(\n",
+        after="            Held::Unnamed { device } if false && *device == volume => bail!(\n",
+        tests=("ops::project::tests::a_build_in_an_unnamed_folder_refuses_its_whole_volume",),
     ),
     Case(
         name="xcode/non-directory-target",
@@ -1044,7 +1054,6 @@ CASES = (
         before="if !metadata.file_type().is_dir() {",
         after="if false {",
         tests=("ops::xcode::tests::apply_refuses_a_non_directory_xcode_support_child",),
-        marker="PV xcode/non-directory-target",
     ),
     # uv's own empty `.git` is the one nested Git marker the sink tolerates.
     # Each condition of that exception is broken on its own, and the matching
@@ -1062,8 +1071,8 @@ CASES = (
     Case(
         name="sink/uv-marker-spelling",
         relative_path="src/ops/mod.rs",
-        before='fn is_uv_source_distribution_marker(dir: &cap_std::fs::Dir, name: &OsStr) -> Result<bool> {\n    if name.as_bytes() != b".git" {\n',
-        after='fn is_uv_source_distribution_marker(dir: &cap_std::fs::Dir, name: &OsStr) -> Result<bool> {\n    if !is_git_metadata_name(name) {\n',
+        before='    if name.as_bytes() != b".git" {\n        return Ok(false);\n    }\n    let metadata',
+        after='    if !is_git_metadata_name(name) {\n        return Ok(false);\n    }\n    let metadata',
         tests=("ops::tests::only_the_exact_uv_marker_shape_is_tolerated",),
         marker="PV sink/uv-marker-case",
     ),
@@ -1093,7 +1102,6 @@ CASES = (
         before="    if rules.uv_exception && depth == 1 && uv_bucket {\n",
         after="    if rules.uv_exception && depth >= 1 && uv_bucket {\n",
         tests=("ops::tests::only_the_exact_uv_marker_shape_is_tolerated",),
-        marker="PV sink/uv-marker-depth",
     ),
     Case(
         name="sink/uv-marker-bucket",
@@ -1109,7 +1117,6 @@ CASES = (
         before="            uv_exception: markers.uv() && has_cachedir_tag(dir),\n",
         after="            uv_exception: has_cachedir_tag(dir),\n",
         tests=("ops::tests::a_uv_cache_without_uv_s_lock_keeps_its_marker_refused",),
-        marker="PV sink/uv-marker-grant",
     ),
     Case(
         name="sink/uv-grant-root",
@@ -1117,7 +1124,6 @@ CASES = (
         before="        if lock.root != self.path {\n",
         after="        if false {\n",
         tests=("ops::tests::a_uv_lock_grants_only_its_own_root",),
-        marker="PV sink/uv-grant-root",
     ),
     Case(
         name="caches/uv-lock",
@@ -1125,7 +1131,6 @@ CASES = (
         before="        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {\n",
         after="        match Ok::<(), rustix::io::Errno>(()) {\n",
         tests=("ops::caches::tests::uv_cache_is_refused_while_a_uv_process_holds_its_lock",),
-        marker="PV caches/uv-lock",
     ),
     Case(
         name="caches/uv-lock-ancestor",
@@ -1188,7 +1193,6 @@ CASES = (
         before="            outcome.fail(error);\n            continue;\n        }\n        outcome.record(finding, format!(\"permanently deleted {}\", finding.label));\n",
         after="            outcome.fail(error);\n            break;\n        }\n        outcome.record(finding, format!(\"permanently deleted {}\", finding.label));\n",
         tests=("ops::tests::a_refused_trash_item_does_not_block_the_rest_of_the_purge",),
-        marker="PV trash/continue-past-refusal",
     ),
     Case(
         name="xcode/continue-past-refusal",
@@ -1196,7 +1200,6 @@ CASES = (
         before="                Err(error) => outcome.fail(error),\n",
         after="                Err(error) => {\n                    outcome.fail(error);\n                    break;\n                }\n",
         tests=("ops::xcode::tests::a_refused_derived_data_folder_does_not_block_the_rest_of_the_plan",),
-        marker="PV xcode/continue-past-refusal",
     ),
     Case(
         name="xcode/unreadable-folder",
@@ -1211,10 +1214,9 @@ CASES = (
     Case(
         name="tui/selection-plan",
         relative_path="src/tui.rs",
-        before="            .filter(|(index, _)| !self.excluded.contains(index))\n",
-        after="            .filter(|(index, _)| !self.excluded.contains(index) || true)\n",
+        before="self.in_plan().cloned().collect()",
+        after="self.findings.clone()",
         tests=("tui::tests::deselected_findings_never_reach_the_approved_plan",),
-        marker="PV tui/selection-plan",
     ),
     Case(
         name="tui/shred-off",
@@ -1222,7 +1224,6 @@ CASES = (
         before="        self.shred\n            || matches!(self.operation, Some(Operation::Clean(_) | Operation::Purge))\n",
         after="        matches!(self.operation, Some(Operation::Clean(_) | Operation::Purge))\n",
         tests=("tui::tests::every_results_footer_fits_the_minimum_width",),
-        marker="PV tui/shred-off",
     ),
     # CORE-GIT-1: the dirty count's `git status` reads no repository config,
     # so a filter added while devtrim reads the repository can never run.
@@ -1232,7 +1233,7 @@ CASES = (
         before="        .arg(isolated_git_dir(&std::env::temp_dir(), sha256)?)\n",
         after="        .arg(&dot_git)\n",
         tests=("eval_worktrees_dirty_count_never_runs_a_filter_added_during_the_probe",),
-        marker="PV git/isolated-status", target="evals",
+        target="evals",
     ),
     Case(
         name="git/probe-parent",
@@ -1240,7 +1241,6 @@ CASES = (
         before="            metadata.is_dir() && metadata.uid() == uid && !others_write\n",
         after="            metadata.is_dir() && metadata.uid() == uid\n",
         tests=("ops::project::tests::the_isolated_git_dir_refuses_anything_it_did_not_write_alone",),
-        marker="PV git/probe-parent",
     ),
     Case(
         name="process/output-limit",
@@ -1248,7 +1248,6 @@ CASES = (
         before="        Ok(_) if bytes.len() as u64 > limit => {\n",
         after="        Ok(_) if false => {\n",
         tests=("process::tests::a_stream_past_its_limit_fails_and_one_at_it_passes",),
-        marker="PV process/output-limit",
     ),
     Case(
         name="git/probe-acl",
@@ -1256,7 +1255,6 @@ CASES = (
         before="    if listed.stdout.split(|byte| *byte == b'\\n').any(acl_allows) {\n",
         after="    if false {\n",
         tests=("ops::project::tests::the_isolated_git_dir_refuses_anything_it_did_not_write_alone",),
-        marker="PV git/probe-acl",
     ),
     Case(
         name="trash/ancestor-mode",
@@ -1266,7 +1264,6 @@ CASES = (
         before="        && (!others_write || (!is_parent && sticky));\n",
         after="        && (others_write || !others_write);\n",
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
-        marker="PV trash/ancestor-mode",
     ),
     Case(
         name="trash/ancestor-acl",
@@ -1283,7 +1280,6 @@ CASES = (
             "    {\n"
         ),
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
-        marker="PV trash/ancestor-acl",
     ),
     Case(
         name="trash/parent-sticky",
@@ -1293,7 +1289,6 @@ CASES = (
         before="        && (!others_write || (!is_parent && sticky));\n",
         after="        && (!others_write || sticky);\n",
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
-        marker="PV trash/parent-sticky",
     ),
     Case(
         name="trash/parent-identity",
@@ -1303,7 +1298,6 @@ CASES = (
         before="    if current_identity != expected_parent {\n",
         after="    if false {\n",
         tests=("ops::tests::trash_refuses_a_folder_above_another_account_could_change",),
-        marker="PV trash/parent-identity",
     ),
     Case(
         name="git/reused-acl-before-write",
@@ -1313,7 +1307,6 @@ CASES = (
         before="        refuse_acl_grants([part.as_path()], &dir)?;\n",
         after="",
         tests=("ops::project::tests::the_isolated_git_dir_refuses_anything_it_did_not_write_alone",),
-        marker="PV git/reused-acl-before-write",
     ),
     Case(
         name="git/acl-before-create",
@@ -1323,7 +1316,6 @@ CASES = (
         before="    refuse_acl_grants(base.ancestors(), &base)?;\n",
         after="",
         tests=("ops::project::tests::the_isolated_git_dir_refuses_anything_it_did_not_write_alone",),
-        marker="PV git/acl-before-create",
     ),
     Case(
         name="git/probe-ownership",
@@ -1331,7 +1323,6 @@ CASES = (
         before="        if ignores_ownership(folder)? {\n",
         after="        if false {\n",
         tests=("ops::project::tests::the_isolated_git_dir_refuses_a_volume_that_ignores_ownership",),
-        marker="PV git/probe-ownership",
     ),
     Case(
         name="git/damaged-head",
@@ -1339,7 +1330,6 @@ CASES = (
         before=" && unborn_branch(worktree)",
         after="",
         tests=("ops::project::tests::worktree_dirty_count_counts_each_path_once_and_refuses_a_damaged_head",),
-        marker="PV git/damaged-head",
     ),
     Case(
         name="git/utc-dates",
@@ -1347,7 +1337,6 @@ CASES = (
         before='        .env("TZ", "UTC0")\n',
         after="",
         tests=("ops::project::tests::activity_dates_are_read_in_utc_like_the_cutoff",),
-        marker="PV git/utc-dates",
     ),
     # Mole V1.56.0 refuses a purge target holding files Git tracks or a
     # `*-keypair.json` (`lib/clean/project.sh`). Scan and apply each check on
@@ -1361,7 +1350,6 @@ CASES = (
             "ops::artifacts::tests::a_tree_its_repository_tracks_is_never_offered_or_removed",
             "ops::node_modules::tests::a_committed_node_modules_is_never_offered_or_removed",
         ),
-        marker="PV project/tracked-files",
     ),
     # Trackedness is decided by the volume's identity of each tracked path's
     # ancestor, not by its spelling: comparing spellings instead must lose a
@@ -1396,7 +1384,6 @@ CASES = (
         before="            if tracks_files_under(&owner, path)? {\n",
         after="            if false && tracks_files_under(&owner, path)? {\n",
         tests=("ops::artifacts::tests::a_tree_its_repository_tracks_is_never_offered_or_removed",),
-        marker="PV artifacts/tracked-apply",
     ),
     Case(
         name="node_modules/tracked-apply",
@@ -1404,7 +1391,6 @@ CASES = (
         before="            if tracks_files_under(&owner, path)? {\n",
         after="            if false && tracks_files_under(&owner, path)? {\n",
         tests=("ops::node_modules::tests::a_committed_node_modules_is_never_offered_or_removed",),
-        marker="PV node_modules/tracked-apply",
     ),
     Case(
         name="artifacts/keypair-scan",
@@ -1412,7 +1398,6 @@ CASES = (
         before="                            keypairs_here += 1;\n                            continue;\n",
         after="                            keypairs_here += 1;\n",
         tests=("ops::artifacts::tests::a_tree_holding_a_program_keypair_is_never_offered_or_removed",),
-        marker="PV artifacts/keypair-scan",
     ),
     Case(
         name="artifacts/keypair-apply",
@@ -1420,7 +1405,6 @@ CASES = (
         before="                Some(Authored::ProgramKeypair(keypair)) => anyhow::bail!(\n",
         after="                Some(Authored::ProgramKeypair(keypair)) if false => anyhow::bail!(\n",
         tests=("ops::artifacts::tests::a_tree_holding_a_program_keypair_is_never_offered_or_removed",),
-        marker="PV artifacts/keypair-apply",
     ),
     # The keypair name matches as APFS folds it: a key under a spelling with
     # the Kelvin sign or the long s still opens by its usual name.
@@ -1448,7 +1432,6 @@ CASES = (
         before="                            repositories_here += 1;\n                            continue;\n",
         after="                            repositories_here += 1;\n",
         tests=("ops::artifacts::tests::a_tree_holding_a_git_repository_is_never_offered_or_removed",),
-        marker="PV artifacts/nested-repository-scan",
     ),
     Case(
         name="artifacts/nested-repository-apply",
@@ -1456,7 +1439,6 @@ CASES = (
         before="                Some(Authored::Repository(marker)) => anyhow::bail!(\n",
         after="                Some(Authored::Repository(marker)) if false => anyhow::bail!(\n",
         tests=("ops::artifacts::tests::a_tree_holding_a_git_repository_is_never_offered_or_removed",),
-        marker="PV artifacts/nested-repository-apply",
     ),
     # A finding the sink refuses after preflight costs only itself.
     Case(
@@ -1465,7 +1447,6 @@ CASES = (
         before="                Err(error) => outcome.fail(error),\n",
         after="                Err(error) => {\n                    outcome.fail(error);\n                    break;\n                }\n",
         tests=("ops::artifacts::tests::a_refused_artifact_does_not_block_the_rest_of_the_plan",),
-        marker="PV artifacts/continue-past-refusal",
     ),
     Case(
         name="node_modules/continue-past-refusal",
@@ -1473,7 +1454,6 @@ CASES = (
         before="                Err(error) => outcome.fail(error),\n",
         after="                Err(error) => {\n                    outcome.fail(error);\n                    break;\n                }\n",
         tests=("ops::node_modules::tests::a_refused_node_modules_does_not_block_the_rest_of_the_plan",),
-        marker="PV node_modules/continue-past-refusal",
     ),
     # A node_modules inside build output (`.next/standalone`, a repository
     # left in a Cargo `target`) belongs to that output: the walk never enters
@@ -1484,7 +1464,6 @@ CASES = (
         before="            Ok(true) => entries.skip_current_dir(),\n",
         after="            Ok(true) => {}\n",
         tests=("ops::node_modules::tests::a_node_modules_inside_build_output_belongs_to_that_output",),
-        marker="PV node_modules/build-output-walk",
     ),
     Case(
         name="node_modules/build-output-scan",
@@ -1492,7 +1471,6 @@ CASES = (
         before="                    if build_output_between(&owner, &path)?.is_some() {\n",
         after="                    if false && build_output_between(&owner, &path)?.is_some() {\n",
         tests=("ops::node_modules::tests::a_node_modules_inside_build_output_belongs_to_that_output",),
-        marker="PV node_modules/build-output-scan",
     ),
     Case(
         name="node_modules/build-output-apply",
@@ -1500,7 +1478,6 @@ CASES = (
         before="            if let Some(output) = build_output_between(&owner, path)? {\n",
         after="            if let Some(output) = build_output_between(&owner, path)?.filter(|_| false) {\n",
         tests=("ops::node_modules::tests::a_node_modules_inside_build_output_belongs_to_that_output",),
-        marker="PV node_modules/build-output-apply",
     ),
     # A node_modules is an install only beside the package.json it was
     # installed from: an app bundle's `assets/node_modules` and a packaged
@@ -1511,7 +1488,6 @@ CASES = (
         before="                    if !has_manifest(&path)? {\n",
         after="                    if false && !has_manifest(&path)? {\n",
         tests=("ops::node_modules::tests::a_node_modules_without_a_manifest_beside_it_is_not_an_install",),
-        marker="PV node_modules/manifest-scan",
     ),
     Case(
         name="node_modules/manifest-apply",
@@ -1519,7 +1495,6 @@ CASES = (
         before="            if !has_manifest(path)? {\n",
         after="            if false && !has_manifest(path)? {\n",
         tests=("ops::node_modules::tests::a_node_modules_without_a_manifest_beside_it_is_not_an_install",),
-        marker="PV node_modules/manifest-apply",
     ),
     # A repository whose checks fail offers nothing, not even a finding judged
     # before the failure; only the repository's error is reported.
@@ -1529,7 +1504,6 @@ CASES = (
         before="                Err(error) => findings.push(unjudged_finding(\"node_modules\", &owner, &error)),\n",
         after="                Err(error) => {\n                    findings.append(&mut judged);\n                    findings.push(unjudged_finding(\"node_modules\", &owner, &error));\n                }\n",
         tests=("ops::node_modules::tests::a_failing_repository_blocks_only_its_own_findings",),
-        marker="PV node_modules/repository-contained",
     ),
     Case(
         name="artifacts/repository-contained",
@@ -1537,7 +1511,6 @@ CASES = (
         before="                Err(error) => findings.push(unjudged_finding(\"artifacts\", &owner, &error)),\n",
         after="                Err(error) => {\n                    findings.append(&mut judged);\n                    findings.push(unjudged_finding(\"artifacts\", &owner, &error));\n                }\n",
         tests=("ops::artifacts::tests::an_unreadable_tree_refuses_its_repository_rather_than_offers",),
-        marker="PV artifacts/repository-contained",
     ),
     # A folder the walk cannot read is reported, never silently dropped from
     # the plan (CODING_STANDARDS.md S8).
@@ -1547,7 +1520,6 @@ CASES = (
         before="            findings.push(unread_folders_finding(\"node_modules\", &unread));\n",
         after="            let _ = &unread;\n",
         tests=("ops::node_modules::tests::an_unreadable_folder_is_reported_and_blocks_only_itself",),
-        marker="PV node_modules/unread-folders-reported",
     ),
     Case(
         name="artifacts/unread-folders-reported",
@@ -1555,7 +1527,6 @@ CASES = (
         before="            findings.push(unread_folders_finding(\"artifacts\", &unread));\n",
         after="            let _ = &unread;\n",
         tests=("ops::artifacts::tests::an_unreadable_folder_is_reported_and_blocks_only_itself",),
-        marker="PV artifacts/unread-folders-reported",
     ),
     # Only Git's own unborn state is skipped: HEAD symbolic and resolving to
     # nothing. A HEAD naming a missing commit must keep its error.
@@ -1565,7 +1536,6 @@ CASES = (
         before="    git_output(&[\"symbolic-ref\", \"-q\", \"HEAD\"]).is_some_and(|symbolic| symbolic.status.success())\n",
         after="    git_output(&[\"symbolic-ref\", \"-q\", \"HEAD\"]).is_some_and(|symbolic| !symbolic.status.success())\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
-        marker="PV project/unborn-branch",
     ),
     Case(
         name="project/unborn-dangling",
@@ -1573,7 +1543,6 @@ CASES = (
         before="            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
         after="            .is_some_and(|_| true)\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
-        marker="PV project/unborn-dangling",
     ),
     Case(
         name="project/unborn-every-ref",
@@ -1581,7 +1550,6 @@ CASES = (
         before="        && git_output(&[\"for-each-ref\"])\n            .is_some_and(|references| references.status.success() && references.stdout.is_empty())\n",
         after="        && git_output(&[\"for-each-ref\", \"--count=1\"]).is_some_and(|references| references.status.success())\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
-        marker="PV project/unborn-every-ref",
     ),
     Case(
         name="project/unborn-broken-refs",
@@ -1589,7 +1557,6 @@ CASES = (
         before="        && git_output(&[\"refs\", \"verify\"]).is_some_and(|verified| verified.status.success())\n",
         after="        && git_output(&[\"refs\", \"verify\"]).is_some()\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
-        marker="PV project/unborn-broken-refs",
     ),
     Case(
         name="node_modules/owner-veto",
@@ -1597,7 +1564,6 @@ CASES = (
         before="            groups.remove(&owner);\n",
         after="            let _ = &owner;\n",
         tests=("ops::node_modules::tests::a_failure_after_the_owner_is_known_blocks_the_whole_repository",),
-        marker="PV node_modules/owner-veto",
     ),
     Case(
         name="project/unborn-no-commit",
@@ -1605,7 +1571,6 @@ CASES = (
         before="            listed.status.success() && listed.stderr.is_empty() && holds_no_commit(&listed.stdout)\n",
         after="            listed.status.success() && listed.stderr.is_empty()\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
-        marker="PV project/unborn-no-commit",
     ),
     Case(
         name="project/unborn-complete-listing",
@@ -1613,7 +1578,6 @@ CASES = (
         before="            listed.status.success() && listed.stderr.is_empty() && holds_no_commit(&listed.stdout)\n",
         after="            listed.status.success() && holds_no_commit(&listed.stdout)\n",
         tests=("ops::project::tests::an_unborn_branch_is_recognized_and_a_dangling_head_is_not",),
-        marker="PV project/unborn-complete-listing",
     ),
     # 0.10.6: the Homebrew split, the three newer names, the Trash identity
     # selection and per-folder DerivedData liveness.
@@ -1623,7 +1587,6 @@ CASES = (
         before="        if file_type.is_dir() && has_git_marker(&entry.path())? {\n",
         after="        if false && file_type.is_dir() && has_git_marker(&entry.path())? {\n",
         tests=("ops::caches::tests::a_homebrew_cache_holding_a_git_clone_is_offered_around_it",),
-        marker="PV caches/brew-clone-scan",
     ),
     Case(
         name="caches/brew-entry-apply",
@@ -1631,7 +1594,6 @@ CASES = (
         before="    if metadata.file_type().is_symlink() {\n        return Ok(false);\n    }\n    Ok(!(metadata.is_dir()",
         after="    if false {\n        return Ok(false);\n    }\n    Ok(!(metadata.is_dir()",
         tests=("ops::caches::tests::a_homebrew_cache_holding_a_git_clone_is_offered_around_it",),
-        marker="PV caches/brew-entry-apply",
     ),
     Case(
         name="artifacts/newer-names",
@@ -1639,7 +1601,6 @@ CASES = (
         before="        Some(\".cxx\") => sibling_evidence(path, &[\"build.gradle\", \"build.gradle.kts\"]),\n",
         after="        Some(\".cxx\") => Ok(Some(\"directory name .cxx\".into())),\n",
         tests=("ops::artifacts::tests::newer_names_are_offered_only_beside_their_owners_file",),
-        marker="PV artifacts/newer-names",
     ),
     Case(
         name="trash/only-devtrim-identity",
@@ -1647,7 +1608,6 @@ CASES = (
         before="        let ours = TrashedIdentity::from_metadata(metadata)\n            .zip(crate::journal::EntryChanged::of(metadata))\n            .is_some_and(|entry| moved.contains(&entry));\n",
         after="        let ours = TrashedIdentity::from_metadata(metadata).is_some() || moved.is_empty();\n",
         tests=("ops::tests::only_items_devtrim_moved_to_the_trash_are_offered",),
-        marker="PV trash/only-devtrim-identity",
     ),
     Case(
         name="trash/move-provenance",
@@ -1657,7 +1617,6 @@ CASES = (
         before="            .is_some_and(|entry| moved.contains(&entry));\n",
         after="            .is_some_and(|entry| moved.iter().any(|known| known.0 == entry.0));\n",
         tests=("ops::tests::only_items_devtrim_moved_to_the_trash_are_offered",),
-        marker="PV trash/move-provenance",
     ),
     Case(
         name="trash/single-link",
@@ -1666,7 +1625,6 @@ CASES = (
         before="        (metadata.is_dir() || metadata.nlink() == 1).then(|| Self {\n",
         after="        true.then(|| Self {\n",
         tests=("ops::tests::only_items_devtrim_moved_to_the_trash_are_offered",),
-        marker="PV trash/single-link",
     ),
     Case(
         name="trash/entry-time-record",
@@ -1675,7 +1633,6 @@ CASES = (
         before="            changed.filter(|_| result.is_ok() && attempt.identity.is_some());\n",
         after="            changed;\n",
         tests=("ops::tests::only_items_devtrim_moved_to_the_trash_are_offered",),
-        marker="PV trash/entry-time-record",
     ),
     Case(
         name="trash/apply-entry",
@@ -1685,7 +1642,6 @@ CASES = (
         before="        if found != Some(required) {\n",
         after="        if found.is_none() && found == Some(required) {\n",
         tests=("ops::tests::a_trash_entry_moved_again_after_the_preview_is_refused_at_apply",),
-        marker="PV trash/apply-entry",
     ),
     Case(
         name="trash/held-single-link",
@@ -1693,7 +1649,6 @@ CASES = (
         before="        || (kind == rustix::fs::FileType::RegularFile && stat.st_nlink == 1);\n",
         after="        || kind == rustix::fs::FileType::RegularFile;\n",
         tests=("ops::tests::the_held_entry_time_is_kept_only_for_a_folder_or_a_single_link",),
-        marker="PV trash/held-single-link",
     ),
     Case(
         name="trash/judged-identity",
@@ -1703,7 +1658,6 @@ CASES = (
         before="        )\n        .with_identity(FileIdentity::from_std_metadata(&metadata));\n",
         after="        );\n",
         tests=("ops::tests::a_trash_item_replaced_after_it_was_judged_is_never_purged",),
-        marker="PV trash/judged-identity",
     ),
     Case(
         name="trash/journal-approved-identity",
@@ -1711,7 +1665,6 @@ CASES = (
         before="        .filter(|metadata| finding.identity() == Some(FileIdentity::from_std_metadata(metadata)))\n",
         after="        .filter(|metadata| finding.identity().is_some() || metadata.is_dir())\n",
         tests=("ops::tests::the_sink_journals_no_identity_for_an_item_swapped_in_after_preview",),
-        marker="PV trash/journal-approved-identity",
     ),
     Case(
         name="trash/journal-identity",
@@ -1719,7 +1672,6 @@ CASES = (
         before="        .with_trashed_identity(trashed),\n",
         after="        .with_trashed_identity(None.or(trashed.filter(|_| false))),\n",
         tests=("ops::tests::the_sink_journals_the_identity_of_what_it_moves_to_the_trash",),
-        marker="PV trash/journal-identity",
     ),
     Case(
         name="xcode/active-open",
@@ -1740,10 +1692,18 @@ CASES = (
     Case(
         name="xcode/active-apply",
         relative_path="src/ops/xcode.rs",
-        before="                            match derived_data_in_use(folder, activity, ctx.active_days)? {\n",
-        after="                            match derived_data_in_use(folder, activity, ctx.active_days)?.filter(|_| false) {\n",
+        before="                    match derived_data_in_use(folder, &held, ctx.active_days)? {\n",
+        after="                    match derived_data_in_use(folder, &held, ctx.active_days)?.filter(|_| false) {\n",
         tests=("ops::xcode::tests::while_xcode_runs_only_old_closed_derived_data_is_offered",),
-        marker="PV xcode/active-apply",
+    ),
+    Case(
+        name="xcode/apply-asks-each-time",
+        relative_path="src/ops/xcode.rs",
+        # Xcode is asked once for a whole apply, so a project opened meanwhile
+        # loses its folder.
+        before="                    && let Some(held) = xcode().with_context(|| {\n",
+        after="                    && let Some(held) = (if outcome.summary.items_touched > 0 { Ok(None) } else { xcode() }).with_context(|| {\n",
+        tests=("ops::xcode::tests::while_xcode_runs_only_old_closed_derived_data_is_offered",),
     ),
     Case(
         name="xcode/active-empty-folder",
@@ -1751,10 +1711,8 @@ CASES = (
         before="    if newest == std::time::UNIX_EPOCH {\n",
         after="    if false && newest == std::time::UNIX_EPOCH {\n",
         tests=("ops::xcode::tests::scan_skips_derived_data_when_an_xcode_build_is_running_or_unknown",),
-        marker="PV xcode/active-empty-folder",
     ),
-    # 0.10.6 review round: incomplete history, typed lsof names, the brew
-    # entry's two halves and the canonical open-file match.
+    # 0.10.6 review round: incomplete history and the brew entry's two halves.
     Case(
         name="trash/incomplete-history",
         relative_path="src/ops/mod.rs",
@@ -1763,15 +1721,6 @@ CASES = (
         before="crate::journal::read_complete_history(&ctx.journal_path)",
         after="crate::journal::read_complete_history(&ctx.journal_path).or_else(|_| Ok::<_, anyhow::Error>(crate::journal::History { entries: Vec::new(), errors: Vec::new(), truncated: false }))",
         tests=("ops::tests::only_items_devtrim_moved_to_the_trash_are_offered",),
-        marker="PV trash/incomplete-history",
-    ),
-    Case(
-        name="liveness/xcode-open-files",
-        relative_path="src/safety.rs",
-        before="                if !name.starts_with(b\"/\") {\n                    bail!(\n                        \"lsof could not name an open {} file (`{}`), so whether it lies under DerivedData is unknown\",\n",
-        after="                if false && !name.starts_with(b\"/\") {\n                    bail!(\n                        \"lsof could not name an open {} file (`{}`), so whether it lies under DerivedData is unknown\",\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
-        marker="PV liveness/xcode-open-files",
     ),
     Case(
         name="caches/brew-entry-repository",
@@ -1779,7 +1728,6 @@ CASES = (
         before="    Ok(!(metadata.is_dir() && has_git_marker(target)?))\n",
         after="    Ok(true)\n",
         tests=("ops::caches::tests::a_homebrew_cache_holding_a_git_clone_is_offered_around_it",),
-        marker="PV caches/brew-entry-repository",
     ),
     Case(
         name="caches/brew-entry-direct-child",
@@ -1787,25 +1735,14 @@ CASES = (
         before="    if !is_standard_brew_cache(parent, home) {\n",
         after="    if !is_eligible_owner_cache(\"brew\", parent, home) {\n",
         tests=("ops::caches::tests::a_homebrew_cache_holding_a_git_clone_is_offered_around_it",),
-        marker="PV caches/brew-entry-direct-child",
     ),
-    Case(
-        name="xcode/active-canonical",
-        relative_path="src/ops/xcode.rs",
-        before="        .any(|file| file.path.starts_with(folder) || file.path.starts_with(&canonical))\n",
-        after="        .any(|file| file.path.starts_with(folder) || canonical.as_os_str().is_empty())\n",
-        tests=("ops::xcode::tests::an_open_file_is_matched_under_the_folders_real_path",),
-        marker="PV xcode/active-canonical",
-    ),
-    # 0.10.6 final review: Terraform state, lsof's mount fallback, and the
-    # open-file match by identity.
+    # 0.10.6 final review: Terraform state.
     Case(
         name="artifacts/terraform-state-scan",
         relative_path="src/ops/artifacts.rs",
         before="        if is_terraform_state_name(entry.file_name()) {\n",
         after="        if false && is_terraform_state_name(entry.file_name()) {\n",
         tests=("ops::artifacts::tests::a_tree_holding_terraform_state_is_never_offered_or_removed",),
-        marker="PV artifacts/terraform-state-scan",
     ),
     Case(
         name="artifacts/terraform-state-apply",
@@ -1813,39 +1750,6 @@ CASES = (
         before="                Some(Authored::TerraformState(state)) => anyhow::bail!(\n                    \"refusing {}: it holds the Terraform state {}\",\n                    path.display(),\n                    state.display()\n                ),\n",
         after="                Some(Authored::TerraformState(_)) => {}\n",
         tests=("ops::artifacts::tests::a_tree_holding_terraform_state_is_never_offered_or_removed",),
-        marker="PV artifacts/terraform-state-apply",
-    ),
-    Case(
-        name="xcode/active-identity",
-        relative_path="src/ops/xcode.rs",
-        before="        || held_open_by_identity(folder, &same_volume)?\n",
-        after="        || (held_open_by_identity(folder, &same_volume)? && false)\n",
-        tests=("ops::xcode::tests::an_open_file_is_matched_by_the_folders_identity",),
-        marker="PV xcode/active-identity-spelling",
-    ),
-    Case(
-        name="xcode/active-identity-every-component",
-        relative_path="src/ops/xcode.rs",
-        before="                Ok(_) => {}\n                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}\n",
-        after="                Ok(_) => break,\n                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}\n",
-        tests=("ops::xcode::tests::the_identity_match_looks_past_an_earlier_derived_data_component",),
-        marker="PV xcode/active-identity-every-component",
-    ),
-    Case(
-        name="xcode/active-mount-fallback",
-        relative_path="src/ops/xcode.rs",
-        before="                .ends_with(fallback.as_bytes())\n",
-        after="                .ends_with(b\"\\0never\")\n",
-        tests=("ops::xcode::tests::a_mount_fallback_name_on_the_folders_volume_refuses_the_folder",),
-        marker="PV xcode/active-mount-fallback",
-    ),
-    Case(
-        name="liveness/xcode-open-file-device",
-        relative_path="src/safety.rs",
-        before="                    .and_then(|dev| u64::from_str_radix(dev, 16).ok())\n",
-        after="                    .and_then(|dev| u64::from_str_radix(dev, 16).ok())\n                    .or(Some(0))\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
-        marker="PV liveness/xcode-open-files",
     ),
     # A default project folder linked to the home folder or above it would make
     # the whole home or disk a scan root nobody named.
@@ -1855,7 +1759,6 @@ CASES = (
         before="                if holds_home(&root, home) {\n",
         after="                if false && holds_home(&root, home) {\n",
         tests=("safety::tests::default_roots_are_the_conventional_project_folders_that_exist",),
-        marker="PV roots/default-home-link",
     ),
     Case(
         name="roots/default-home-identity",
@@ -1863,7 +1766,6 @@ CASES = (
         before="            .is_ok_and(|candidate| (candidate.dev(), candidate.ino()) == identity)\n",
         after="            .is_ok_and(|candidate| false && (candidate.dev(), candidate.ino()) == identity)\n",
         tests=("safety::tests::the_home_folder_is_recognized_under_any_spelling",),
-        marker="PV roots/default-home-identity",
     ),
     # Irreplaceable files follow `retain_days`, never the project window, so
     # lowering `active_days` to free build output cannot expose them.
@@ -1873,7 +1775,6 @@ CASES = (
         before="history_details(&path, &ctx.home, &extra, ctx.retain_days)",
         after="history_details(&path, &ctx.home, &extra, ctx.active_days)",
         tests=("ops::agents::tests::history_follows_the_retention_window_not_the_project_window",),
-        marker="PV agents/retention-window",
     ),
     Case(
         name="installers/retention-window",
@@ -1881,7 +1782,6 @@ CASES = (
         before="installer_details(&path, &ctx.home, ctx.retain_days)",
         after="installer_details(&path, &ctx.home, ctx.active_days)",
         tests=("ops::installers::tests::installers_follow_the_retention_window_not_the_project_window",),
-        marker="PV installers/retention-window",
     ),
     Case(
         name="sink/trash-grant-root",
@@ -1889,7 +1789,6 @@ CASES = (
         before="        if self.path.parent() != Some(trash) {\n",
         after="        if false && self.path.parent() != Some(trash) {\n",
         tests=("ops::tests::the_trash_grant_covers_only_items_directly_in_the_trash",),
-        marker="PV sink/trash-grant-root",
     ),
     # DerivedData holding SwiftPM package checkouts is cleaned around them:
     # they are Git clones, never offered by the scan nor removed by apply.
@@ -1899,7 +1798,6 @@ CASES = (
         before="        if file_type.is_dir() && !is_source_packages(&entry.file_name()) {\n",
         after="        if file_type.is_dir() {\n",
         tests=("ops::xcode::tests::a_derived_data_folder_holding_package_checkouts_is_cleaned_around_them",),
-        marker="PV xcode/package-checkouts-offered",
     ),
     Case(
         name="xcode/package-checkouts-kept",
@@ -1907,7 +1805,6 @@ CASES = (
         before="    if in_folder && path.file_name().is_some_and(is_source_packages) {\n",
         after="    if false && in_folder && path.file_name().is_some_and(is_source_packages) {\n",
         tests=("ops::xcode::tests::apply_never_removes_the_package_checkouts",),
-        marker="PV xcode/package-checkouts-kept",
     ),
     # A DerivedData folder that is itself a repository is never split: its
     # directories are that repository's worktree.
@@ -1917,7 +1814,6 @@ CASES = (
         before="    Ok(holds_package_checkouts(folder)? && !has_git_marker(folder)?)\n",
         after="    Ok(holds_package_checkouts(folder)?)\n",
         tests=("ops::xcode::tests::a_derived_data_folder_that_is_a_repository_is_never_split",),
-        marker="PV xcode/repository-folder-scan",
     ),
     Case(
         name="xcode/repository-folder-apply",
@@ -1925,9 +1821,8 @@ CASES = (
         before="    Ok(folder_is_directory && is_package_folder(folder)?)\n",
         after="    Ok(folder_is_directory && holds_package_checkouts(folder)?)\n",
         tests=("ops::xcode::tests::a_derived_data_folder_that_is_a_repository_is_never_split",),
-        marker="PV xcode/repository-folder-apply",
     ),
-    # Feature evals (tests/evals.rs): each runs the rebuilt binary against a
+    # Feature evals (tests/it/evals.rs): each runs the rebuilt binary against a
     # planted fixture, so these prove the black-box assertions can fail.
     Case(
         name="eval/caches-plan",
@@ -1936,7 +1831,6 @@ CASES = (
         before="        if file_type.is_dir() && has_git_marker(&entry.path())? {\n",
         after="        if file_type.is_dir() && false && has_git_marker(&entry.path())? {\n",
         tests=("eval_clean_caches_removes_every_listed_cache_and_nothing_else",),
-        marker="PV eval/caches-plan",
         target="evals",
     ),
     Case(
@@ -1946,7 +1840,6 @@ CASES = (
         before="                apply_filesystem_finding(self.name(), finding, ctx)\n            })()",
         after="                Ok(())\n            })()",
         tests=("eval_clean_caches_removes_every_listed_cache_and_nothing_else",),
-        marker="PV eval/caches-apply",
         target="evals",
     ),
     Case(
@@ -1954,10 +1847,9 @@ CASES = (
         relative_path="src/app.rs",
         # Apply rescans after consent (same permanent mode, so the mutant can
         # never reach Finder's Trash) instead of consuming the previewed plan.
-        before="    let danger = safety::plan_danger(&findings);\n    if let Err(error) = safety::gate(danger, ctx, &findings) {\n        return command_error(operation.name(), false, &findings, ctx, error);\n    }\n",
-        after="    let danger = safety::plan_danger(&findings);\n    if let Err(error) = safety::gate(danger, ctx, &findings) {\n        return command_error(operation.name(), false, &findings, ctx, error);\n    }\n    let mut findings = operation.scan(ctx, &ops::project::ScanObservations::default())?;\n    report::effective_actions(&mut findings, cli.shred);\n",
+        before="    run_plan(&plan, cli, ctx, || operation.apply(&findings, ctx))\n",
+        after="    run_plan(&plan, cli, ctx, || {\n        let mut findings = operation.scan(ctx, &ops::project::ScanObservations::default())?;\n        report::effective_actions(&mut findings, cli.shred);\n        operation.apply(&findings, ctx)\n    })\n",
         tests=("eval_apply_ignores_new_targets_and_refuses_swapped_ones_after_preview",),
-        marker="PV eval/drift-new-target",
         target="evals",
     ),
     Case(
@@ -1969,7 +1861,6 @@ CASES = (
         before="    let deletion_device = checked_removal_root(actual, expected, parent_identity.dev, &path)?;",
         after="    let expected = actual;\n    let deletion_device = checked_removal_root(actual, expected, parent_identity.dev, &path)?;",
         tests=("eval_apply_ignores_new_targets_and_refuses_swapped_ones_after_preview",),
-        marker="PV eval/drift-swapped-target",
         target="evals",
     ),
     Case(
@@ -1979,7 +1870,6 @@ CASES = (
         before="                        Some(Authored::TerraformState(_)) => {\n                            states_here += 1;\n                            continue;\n",
         after="                        Some(Authored::TerraformState(_)) => {\n                            states_here += 1;\n",
         tests=("eval_clean_artifacts_removes_only_corroborated_stale_output",),
-        marker="PV eval/projects-plan",
         target="evals",
     ),
     Case(
@@ -1989,7 +1879,6 @@ CASES = (
         before="            match recheck(path).and_then(|()| apply_filesystem_finding(self.name(), finding, ctx)) {",
         after="            match recheck(path) {",
         tests=("eval_clean_node_modules_removes_only_stale_installs",),
-        marker="PV eval/projects-apply",
         target="evals",
     ),
     Case(
@@ -1999,7 +1888,6 @@ CASES = (
         before="            \"core.fsmonitor=false\",\n",
         after="            \"devtrim.eval-mutant=false\",\n",
         tests=("eval_clean_node_modules_removes_only_stale_installs",),
-        marker="PV eval/hostile-repo",
         target="evals",
     ),
     Case(
@@ -2009,7 +1897,6 @@ CASES = (
         before="    let Some(location) = JournalLocation::open(path, ParentMode::Existing)? else {\n        return Ok(History {",
         after="    let Some(location) = JournalLocation::open(path, ParentMode::Create)? else {\n        return Ok(History {",
         tests=("eval_read_only_commands_and_previews_change_nothing",),
-        marker="PV eval/read-only",
         target="evals",
     ),
     Case(
@@ -2025,10 +1912,9 @@ CASES = (
     Case(
         name="eval/xcode-open-file",
         relative_path="src/ops/xcode.rs",
-        # A file Xcode holds open no longer keeps its folder. Both checks go:
-        # the by-identity one alone would still keep it, masking the mutant.
-        before="        .any(|file| file.path.starts_with(folder) || file.path.starts_with(&canonical))\n        || held_open_by_identity(folder, &same_volume)?\n",
-        after="        .any(|file| false && (file.path.starts_with(folder) || file.path.starts_with(&canonical)))\n        || (false && held_open_by_identity(folder, &same_volume)?)\n",
+        # A file Xcode holds open no longer keeps its folder.
+        before="        return Ok(Some(InUse::Open));\n",
+        after="        return Ok(None);\n",
         tests=("eval_clean_xcode_removes_only_idle_build_trees_while_xcode_runs",),
         marker="PV eval/xcode-plan",
         target="evals",
@@ -2040,7 +1926,6 @@ CASES = (
         before="    let retain = retain.map_or(active.max(30), |days| days.max(1));",
         after="    let retain = retain.map_or(active, |days| days.max(1));",
         tests=("eval_the_project_window_never_shortens_retention",),
-        marker="PV eval/windows",
         target="evals",
     ),
     Case(
@@ -2050,7 +1935,6 @@ CASES = (
         before="    if references.linked.contains(&canonical) {\n        anyhow::bail!(\n            \"toolchain became referenced after preview: {}\",",
         after="    if references.linked.is_empty() {\n        anyhow::bail!(\n            \"toolchain became referenced after preview: {}\",",
         tests=("eval_toolchains_apply_refuses_a_toolchain_referenced_after_preview",),
-        marker="PV eval/toolchains-drift",
         target="eval_system",
     ),
     Case(
@@ -2100,7 +1984,6 @@ CASES = (
         before="if installer_details(target, &ctx.home, ctx.retain_days)?.is_none() {",
         after="if false {",
         tests=("eval_installers_apply_refuses_an_archive_modified_after_preview",),
-        marker="PV eval/installers-drift",
         target="eval_system",
     ),
     Case(
@@ -2110,7 +1993,6 @@ CASES = (
         before="match current.get(udid) {",
         after="match current.get(udid).map(|_| &false) {",
         tests=("eval_simulators_apply_refuses_a_device_that_changed_after_preview",),
-        marker="PV eval/simulators-recheck",
         target="eval_system",
     ),
     Case(
@@ -2147,8 +2029,8 @@ CASES = (
         name="caches/gradle-running-scan",
         relative_path="src/ops/caches.rs",
         # A running Gradle no longer keeps its caches out of the preview.
-        before="        Ok(running) if running.is_empty() => {}\n",
-        after="        Ok(_) => {}\n",
+        before="    match gradle_runs() {\n        Ok(false) => {}\n",
+        after="    match gradle_runs().map(|_| false) {\n        Ok(false) => {}\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-running-scan",
         target="eval_safety",
@@ -2157,8 +2039,8 @@ CASES = (
         name="caches/gradle-running-apply",
         relative_path="src/ops/caches.rs",
         # Apply no longer asks whether Gradle started after the preview.
-        before="                        if !running.is_empty() {\n",
-        after="                        if running.is_empty() && !running.is_empty() {\n",
+        before="                    if guards.gradle && gradle_runs()? {\n",
+        after="                    if guards.gradle && gradle_runs()? && false {\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-running-apply",
         target="eval_safety",
@@ -2208,10 +2090,9 @@ CASES = (
         name="eval/docker-buildx",
         relative_path="src/ops/docker.rs",
         # Non-local buildx endpoints are no longer filtered out.
-        before="    let endpoint = node.endpoint.trim();\n    is_local_docker_host(endpoint) || local_contexts.contains_key(endpoint)\n}",
-        after="    let _ = (node, local_contexts);\n    true\n}",
+        before="    let endpoint = node.endpoint.trim();\n    is_local_docker_host(endpoint) || local_contexts.contains_key(endpoint)\n",
+        after="    let _ = (node, local_contexts);\n    true\n",
         tests=("eval_clean_docker_buildx_prunes_deduplicated_local_builder_and_skips_remote",),
-        marker="PV eval/docker-buildx",
         target="eval_system",
     ),
     Case(
@@ -2221,7 +2102,6 @@ CASES = (
         before="produced{disclosed}\"",
         after="produced\"",
         tests=("eval_docker_daemon_down_names_the_vm_image_and_runs_no_prune",),
-        marker="PV eval/docker-down",
         target="eval_system",
     ),
     Case(
@@ -2231,7 +2111,6 @@ CASES = (
         before="            if apply {",
         after="            if apply && false {",
         tests=("eval_optimize_runs_exactly_the_selected_fixed_argv",),
-        marker="PV eval/optimize-refusal",
         target="eval_system",
     ),
     Case(
@@ -2275,7 +2154,6 @@ CASES = (
         before="            if only_devtrim {\n                return command_error(\n",
         after="            if false {\n                return command_error(\n",
         tests=("eval_trash_empty_only_devtrim_selects_only_journaled_identities",),
-        marker="PV eval/trash-only-apply",
         target="eval_system",
     ),
     Case(
@@ -2295,7 +2173,6 @@ CASES = (
         before="    nearest.filter(|repo| !crate::safety::holds_home(repo, home))\n",
         after="    let _ = home;\n    nearest\n",
         tests=("eval_a_home_folder_repository_never_owns_the_projects_under_it",),
-        marker="PV eval/home-repo",
         target="evals",
     ),
     Case(
@@ -2329,7 +2206,6 @@ CASES = (
         # The apply's journal preflight refuses an unwritable journal first,
         # so the attempt record's own refusal is reached by its unit test.
         tests=("journal::tests::an_attempt_that_cannot_be_journaled_is_an_error",),
-        marker="PV eval/write-ahead",
     ),
     # A command that never answers must be killed and reported as a timeout,
     # and a liveness probe that never answers must refuse, not read as exit 1.
@@ -2347,7 +2223,6 @@ CASES = (
         before="    context.set_delete_method(DeleteMethod::NsFileManager);\n",
         after="    context.set_delete_method(DeleteMethod::Finder);\n",
         tests=("ops::tests::the_trash_move_uses_nsfilemanager_never_finder",),
-        marker="PV sink/trash-no-finder",
     ),
     Case(
         name="caches/unreadable-cache",
@@ -2355,7 +2230,6 @@ CASES = (
         before='        if !unread.is_empty() {\n            findings.push(unread_folders_finding("caches", &unread));\n        }\n        Ok(findings)',
         after='        if !unread.is_empty() {\n            anyhow::bail!("unreadable cache");\n        }\n        Ok(findings)',
         tests=("one_unreadable_cache_does_not_fail_the_caches_category",),
-        marker="PV caches/unreadable-cache",
         target="cli",
     ),
     # 0.18.0: npm and pnpm offer only what their own clean commands remove
@@ -2366,7 +2240,6 @@ CASES = (
         before="    target.file_name() == Some(OsStr::new(NPM_STORE)) && target.parent() == Some(root)\n",
         after="    target.parent() == Some(root)\n",
         tests=("ops::caches::tests::the_npm_store_is_only_the_reported_roots_cacache",),
-        marker="PV caches/npm-store-name",
     ),
     Case(
         name="caches/npm-store-root",
@@ -2374,7 +2247,6 @@ CASES = (
         before="    target.file_name() == Some(OsStr::new(NPM_STORE)) && target.parent() == Some(root)\n",
         after="    target.file_name() == Some(OsStr::new(NPM_STORE)) && !root.as_os_str().is_empty()\n",
         tests=("ops::caches::tests::the_npm_store_is_only_the_reported_roots_cacache",),
-        marker="PV caches/npm-store-root",
     ),
     Case(
         name="eval/caches-npm-root",
@@ -2383,7 +2255,6 @@ CASES = (
         before="                .is_some_and(|root| is_npm_store(target, &root))\n",
         after="                .is_some_and(|_| target.parent().is_some_and(|root| is_npm_store(target, root)))\n",
         tests=("eval_clean_caches_refuses_a_store_npm_no_longer_reports",),
-        marker="PV eval/caches-npm-root",
         target="evals",
     ),
     Case(
@@ -2402,31 +2273,39 @@ CASES = (
         before="    let shaped = if parent == cache {\n        is_pnpm_metadata_name(name, false)\n",
         after="    let shaped = if parent == cache {\n        true\n",
         tests=("ops::caches::tests::dlx_installs_are_refused_at_apply",),
-        marker="PV caches/pnpm-metadata-name",
     ),
     Case(
         name="caches/pnpm-whole",
         relative_path="src/ops/caches.rs",
-        before="        .filter(|entry| entry.relative != crate::safety::PNPM_CACHE)\n",
-        after="",
+        before="|| library_caches(home).any(|(_, candidate)| path == candidate)",
+        after='|| library_caches(home).any(|(_, candidate)| path == candidate) || path == home.join("Library/Caches/pnpm")',
         tests=("ops::caches::tests::dlx_installs_are_refused_at_apply",),
-        marker="PV caches/pnpm-whole",
     ),
     Case(
         name="liveness/agent-processes",
-        relative_path="src/safety.rs",
-        before='const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|ninja|cmake|codex|claude|rust-analyzer|[0-9]+\\\\.[0-9]+\\\\.[0-9]+(-[0-9A-Za-z-]+(\\\\.[0-9A-Za-z-]+)*)?";' + "\n",
-        after='const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|ninja|cmake";' + "\n",
-        tests=("safety::tests::coding_agents_protect_the_repository_holding_their_working_directory",),
-        marker="PV liveness/agent-processes",
+        relative_path="src/liveness.rs",
+        # Claude Code runs under its version and is no longer recognized.
+        before='    BUILD_TOOLS.contains(&name) || name.starts_with("python") || is_version(name)\n',
+        after='    BUILD_TOOLS.contains(&name) || name.starts_with("python")\n',
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
     ),
     Case(
         name="liveness/agent-prerelease",
-        relative_path="src/safety.rs",
-        before='const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|ninja|cmake|codex|claude|rust-analyzer|[0-9]+\\\\.[0-9]+\\\\.[0-9]+(-[0-9A-Za-z-]+(\\\\.[0-9A-Za-z-]+)*)?";' + "\n",
-        after='const BUILD_PROCESS_PATTERN: &str = "node|npm|pnpm|yarn|bun|deno|cargo|rustc|go|python|python3|Python|gradle|java|xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|ninja|cmake|codex|claude|rust-analyzer|[0-9]+\\\\.[0-9]+\\\\.[0-9]+";' + "\n",
-        tests=("safety::tests::coding_agents_protect_the_repository_holding_their_working_directory",),
-        marker="PV liveness/agent-prerelease",
+        relative_path="src/liveness.rs",
+        before="    let numbers = name.split_once('-').map_or(name, |(numbers, _)| numbers);\n",
+        after="    let numbers = name;\n",
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
+    ),
+    Case(
+        name="liveness/renamed-process",
+        relative_path="src/liveness.rs",
+        # A `node` that calls itself something else, or the reverse, is missed.
+        before="    let called = started.arguments.first().map(Path::new);\n",
+        after="    let called = None::<&Path>;\n",
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
     ),
     Case(
         name="process/descendants",
@@ -2434,7 +2313,6 @@ CASES = (
         before="    if let Some(group) = group {\n        rustix::process::kill_process_group(group, rustix::process::Signal::KILL).ok();\n    }\n",
         after="    if let Some(group) = group {\n        let _ = group;\n    }\n",
         tests=("process::tests::a_timed_out_command_takes_its_descendants_with_it",),
-        marker="PV process/descendants",
     ),
     # The interrupt must exit without waiting on anything outside devtrim: a
     # message written to a full, unread stderr stalled it while the run went on.
@@ -2444,7 +2322,6 @@ CASES = (
         before="    registry.kill_all();\n    // The lock stays held",
         after="    registry.kill_all();\n    io::Write::write_all(&mut io::stderr(), b\"interrupted\\n\").ok();\n    // The lock stays held",
         tests=("an_interrupt_with_a_full_unread_stderr_still_exits_promptly_and_stops_deleting",),
-        marker="PV process/interrupt-prompt",
         target="cli",
     ),
     # An interrupted devtrim must kill every command it started, and must
@@ -2459,7 +2336,6 @@ CASES = (
             "sigterm_kills_every_command_a_scan_started_and_exits_143",
             "an_interrupted_apply_kills_the_prune_and_leaves_an_interrupted_journal_entry",
         ),
-        marker="PV process/interrupt-kill",
         target="cli",
     ),
     Case(
@@ -2468,15 +2344,6 @@ CASES = (
         before="        let _ = registry.unregister(group);\n",
         after="        let _ = group;\n",
         tests=("process::tests::a_command_is_registered_while_it_runs_and_unregistered_once_reaped",),
-        marker="PV process/unregister",
-    ),
-    Case(
-        name="liveness/probe-timeout",
-        relative_path="src/safety.rs",
-        before="    let output = probe_output(command, limit, probe)?;\n    parse_pgrep_pids(&output.stdout, output.status.code())\n",
-        after="    let Ok(output) = probe_output(command, limit, probe) else {\n        return Ok(Vec::new());\n    };\n    parse_pgrep_pids(&output.stdout, output.status.code())\n",
-        tests=("safety::tests::a_probe_that_cannot_finish_refuses_instead_of_reporting_nothing_running",),
-        marker="PV liveness/probe-timeout",
     ),
     # A pnpm install is APFS clones of a store outside it: its lower bound is
     # the clones' private bytes, not the allocated blocks the size counts. A
@@ -2488,7 +2355,6 @@ CASES = (
         before="                    usage.add_private(entry.private);",
         after="                    usage.add_private(Some(entry.allocated));",
         tests=("safety::tests::a_clone_of_a_file_outside_the_tree_frees_at_least_its_private_bytes",),
-        marker="PV size/clone-private",
     ),
     # A snapshot keeps every block older than it, which the private size
     # leaves out: trusting it there would report a lower bound that is not one.
@@ -2498,7 +2364,6 @@ CASES = (
         before="            .or_insert_with(|| private_size_trusted(path, dev))",
         after="            .or_insert_with(|| { let _ = (path, dev); true })",
         tests=("safety::tests::a_volume_with_a_snapshot_counts_allocated_blocks",),
-        marker="PV size/snapshot-fallback",
     ),
     # The stop flag is ignored at the journal's begin, the one check every
     # attempt in every category passes: later targets are attempted again.
@@ -2508,7 +2373,6 @@ CASES = (
         before="        && monitor.stop_requested()\n    {\n        monitor.stopped",
         after="        && false\n    {\n        monitor.stopped",
         tests=("ops::tests::a_stop_between_targets_removes_only_the_finished_one",),
-        marker="PV journal-stop/begin",
     ),
     Case(
         name="journal-stop/command",
@@ -2516,7 +2380,6 @@ CASES = (
         before="        && monitor.stop_requested()\n    {\n        monitor.stopped",
         after="        && false\n    {\n        monitor.stopped",
         tests=("ops::tests::a_stop_between_typed_commands_runs_only_the_finished_one",),
-        marker="PV journal-stop/command",
     ),
     Case(
         name="journal-stop/before-open",
@@ -2524,7 +2387,6 @@ CASES = (
         before="        && monitor.stop_requested()\n    {\n        monitor.stopped",
         after="        && false\n    {\n        monitor.stopped",
         tests=("journal::tests::a_stopped_apply_refuses_an_attempt_before_touching_the_journal",),
-        marker="PV journal-stop/before-open",
     ),
     # uv's cache lock creates <cache>/.lock, so a stopped apply must refuse
     # before taking it, not only at journal::begin.
@@ -2534,7 +2396,6 @@ CASES = (
         before="                    let _admission = crate::journal::admit(ctx)?;\n",
         after="",
         tests=("ops::caches::tests::a_stopped_apply_creates_nothing_in_the_uv_cache",),
-        marker="PV journal-stop/uv-lock",
     ),
     # An admission dropped before begin keeps admitting: an attempt after a
     # failed uv preparation would pass a stop.
@@ -2554,7 +2415,6 @@ CASES = (
         before="monitor.admitted.swap(false, Ordering::SeqCst)",
         after="monitor.admitted.load(Ordering::SeqCst)",
         tests=("journal::tests::one_admission_lets_one_attempt_past_a_stop",),
-        marker="PV journal-stop/one-admission",
     ),
     # The bounded stop model replays D-07: cf7962b's mutation must break it.
     Case(
@@ -2563,7 +2423,6 @@ CASES = (
         before="    if !admitted {\n        refuse_if_stopped(ctx)?;\n    }\n",
         after="    let _ = admitted;\n    refuse_if_stopped(ctx)?;\n",
         tests=("journal::tests::stop_model::the_stop_protocol_holds_in_every_bounded_interleaving",),
-        marker="PV journal-stop/model",
     ),
     # An admission granted after the stop lets uv's lock and its attempt past it.
     Case(
@@ -2582,7 +2441,6 @@ CASES = (
         before='        .env("GIT_CEILING_DIRECTORIES", ceiling)\n',
         after='        .env_remove("GIT_CEILING_DIRECTORIES")\n',
         tests=("ops::project::tests::invalid_git_marker_never_escapes_to_ancestor_repo",),
-        marker="PV git/discovery-ceiling",
     ),
     # Skipping the configured protect check in simulator scanning offers a
     # simulator device the operator explicitly protected.
@@ -2592,7 +2450,6 @@ CASES = (
         before="        if protected {\n",
         after="        if false {\n",
         tests=("ops::simulators::tests::configured_protect_skips_preview_and_refuses_apply_for_simulator_device",),
-        marker="PV simulators/protect-scan",
     ),
     # Skipping the configured protect recheck in Simulators::apply lets a
     # protected device reach `xcrun simctl delete`.
@@ -2602,7 +2459,6 @@ CASES = (
         before="                crate::safety::validate_config_protect_for_command(&device, &ctx.protect)?;\n",
         after="                let _ = (&device, &ctx.protect);\n",
         tests=("ops::simulators::tests::configured_protect_skips_preview_and_refuses_apply_for_simulator_device",),
-        marker="PV simulators/protect-apply",
     ),
     # Dropping the alias revalidation in validate_config_protect_for_command
     # lets a changed protect symlink alias pass simulator apply.
@@ -2612,7 +2468,6 @@ CASES = (
         before="    if configured_protect_values(protect).is_empty() {\n        return Ok(());\n    }\n    revalidate_configured_protect_aliases(protect)?;\n",
         after="    if configured_protect_values(protect).is_empty() {\n        return Ok(());\n    }\n",
         tests=("safety::tests::validate_config_protect_for_command_rejects_protected_and_changed_alias",),
-        marker="PV safety/cmd-protect",
     ),
     # Dropping the non-UTF-8 guard in remove_path lets a non-UTF-8 target reach
     # the macOS Trash crate, which percent-encodes invalid bytes into a literal path.
@@ -2622,7 +2477,6 @@ CASES = (
         before="    if !permanent && path.to_str().is_none() {\n",
         after="    if false {\n",
         tests=("ops::tests::trash_refuses_non_utf8_target_before_calling_trash_crate",),
-        marker="PV trash/non-utf8-refused",
     ),
     # Dropping the HOME-owner check lets execution under a mismatched euid
     # (such as sudo preserving HOME) act as a confused deputy.
@@ -2632,7 +2486,6 @@ CASES = (
         before="    if home_uid != euid {\n",
         after="    if false {\n",
         tests=("safety::tests::verify_execution_identity_rejects_euid_or_home_owner_mismatch",),
-        marker="PV safety/exec-context",
     ),
     # Dropping --git-dir/--work-tree pinning lets a repository-controlled
     # core.worktree redirect TrackedIndex and records_submodule away from root.
@@ -2642,7 +2495,6 @@ CASES = (
         before='    command\n        .arg("--git-dir")\n        .arg(&dot_git)\n        .arg("--work-tree")\n        .arg(&canonical);\n',
         after='    let _ = (command, &dot_git, &canonical);\n',
         tests=("ops::project::tests::hostile_core_worktree_cannot_bypass_tracked_index_or_submodule_checks",),
-        marker="PV git/core-worktree-pin",
     ),
     # Without the command-line override, Git before 2.46 (no `refs`
     # builtin) expands a scanned repository's `alias.refs`, and a `!` alias
@@ -2653,7 +2505,7 @@ CASES = (
         before='            "-c",\n            "alias.refs=",\n',
         after='',
         tests=("eval_a_repository_alias_never_runs_where_git_lacks_refs",),
-        marker="PV git/alias-refs-override", target="eval_safety",
+        target="eval_safety",
     ),
     # Passing the ambient PATH whole lets Git 2.44-2.45 run `git-refs` from a
     # relative entry, which `-C` resolves inside the scanned repository.
@@ -2663,7 +2515,7 @@ CASES = (
         before="    let absolute: Vec<PathBuf> = std::env::split_paths(path)\n        .filter(|entry| entry.is_absolute())\n        .collect();\n",
         after="    let absolute: Vec<PathBuf> = std::env::split_paths(path).collect();\n",
         tests=("eval_a_repository_program_never_runs_through_a_relative_path_entry",),
-        marker="PV git/absolute-path", target="eval_safety",
+        target="eval_safety",
     ),
     # An empty PATH is no refusal: Git puts its exec path in front of it, and
     # the empty entry left at the end is the scanned repository again.
@@ -2673,7 +2525,6 @@ CASES = (
         before="        command.env_remove(\"PATH\");\n",
         after="        command.env(\"PATH\", \"\");\n",
         tests=("ops::project::tests::git_never_gets_a_path_entry_naming_the_scanned_repository",),
-        marker="PV git/no-absolute-path",
     ),
     # A relative GIT_EXEC_PATH resolves inside the scanned repository, where
     # Git 2.44-2.45 look for `git-refs`.
@@ -2683,7 +2534,6 @@ CASES = (
         before="        .env_remove(\"GIT_EXEC_PATH\")\n",
         after="",
         tests=("ops::project::tests::git_never_inherits_an_exec_path_the_scanned_repository_could_hold",),
-        marker="PV git/exec-path",
     ),
     # A relative GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, XDG_CONFIG_HOME or HOME
     # names a configuration file inside the scanned repository.
@@ -2693,7 +2543,6 @@ CASES = (
         before="            match neutralize {\n                Some(path) => command.env(name, path),\n                None => command.env_remove(name),\n            };\n",
         after="            let _ = (&mut *command, name, neutralize);\n",
         tests=("ops::project::tests::git_never_reads_configuration_a_relative_setting_names",),
-        marker="PV git/relative-config",
     ),
     # Removing an empty or relative GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM
     # instead of pointing it at /dev/null lets Git fall back to the caller's
@@ -2715,7 +2564,6 @@ CASES = (
         before="    for var in LOCAL_GIT_ENV_VARS {\n        command.env_remove(var);\n    }\n",
         after="    let _ = LOCAL_GIT_ENV_VARS;\n",
         tests=("ops::project::tests::hardened_git_removes_every_git_local_env_var",),
-        marker="PV git/local-env-vars",
     ),
     # Reading `commondir` through `metadata` instead of `symlink_metadata`
     # accepts a symlinked `commondir` target in `worktrees`.
@@ -2725,7 +2573,6 @@ CASES = (
         before="    if symlink_dir_identity(&resolved_common) != Some(parent_identity) {\n",
         after="    if identity(&resolved_common) != Some(parent_identity) {\n",
         tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
-        marker="PV worktrees/commondir-symlink",
     ),
     # Accepting a trailing slash, `/.` or `/..` on `gitdir:` lets POSIX
     # `open(..., O_NOFOLLOW)` traverse a symlinked worktree gitdir, or opens the
@@ -2736,7 +2583,6 @@ CASES = (
         before="    if ends_with_non_normal_component(&gitdir) {\n        return Err(not_ours);\n    }\n",
         after="",
         tests=("worktrees::tests::leads_back_refuses_trailing_slash_symlink_gitdir_and_symlinked_commondir",),
-        marker="PV worktrees/gitdir-trailing-slash",
     ),
     # A second CLI stop signal that skips the non-blocking registered-group
     # kill leaves already-registered commands alive when arriving during
@@ -2747,7 +2593,6 @@ CASES = (
         before="    registry.kill_all();\n    Some(registry)\n",
         after="    Some(registry)\n",
         tests=("process::tests::second_signal_try_kill_kills_registered_groups_and_never_blocks_when_locked",),
-        marker="PV process/second-signal-kill",
     ),
     # Accepting a non-normal `..` path in `authorize_xcode_target` lets
     # `DerivedData/<pkg>/..` resolve to the DerivedData root itself.
@@ -2757,7 +2602,6 @@ CASES = (
         before='    super::reject_non_normal_raw_path(path, "Xcode")?;\n',
         after="",
         tests=("ops::xcode::tests::xcode_apply_refuses_non_normal_paths_and_apfs_folded_source_packages",),
-        marker="PV xcode/non-normal-target",
     ),
     # Matching `SourcePackages` with ASCII case-folding alone lets APFS Unicode
     # full-casefold spellings (`ſourcePackages`) slip past scan and apply.
@@ -2767,7 +2611,6 @@ CASES = (
         before='        Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "sourcepackages",\n',
         after='        Some(text) => text.eq_ignore_ascii_case("SourcePackages"),\n',
         tests=("ops::xcode::tests::xcode_apply_refuses_non_normal_paths_and_apfs_folded_source_packages",),
-        marker="PV xcode/apfs-source-packages-fold",
     ),
     # Accepting a non-normal `..` path in `Artifacts::apply` lets a target path
     # be judged against one repository while deleting a target in another.
@@ -2777,38 +2620,16 @@ CASES = (
         before='            super::reject_non_normal_raw_path(path, "artifact")?;\n',
         after="",
         tests=("ops::artifacts::tests::artifacts_apply_refuses_non_normal_dotdot_target_from_stale_to_active_repo",),
-        marker="PV artifacts/non-normal-target",
     ),
     # Without SwiftPM's own process names, a `swift build` working in a
     # repository is not a running build, and its output reads as idle.
     Case(
         name="liveness/swift-package",
-        relative_path="src/safety.rs",
-        before="xcodebuild|swift|swiftc|swift-package|swift-build|swift-frontend|make|",
-        after="xcodebuild|swift|swiftc|make|",
-        tests=("safety::tests::swift_package_builds_protect_the_repository_they_build",),
-        marker="PV liveness/swift-package",
-    ),
-    # Without the reset at each file set, a set lsof gave a device but no type
-    # lends that device to the next, which can then be set aside as another
-    # volume's.
-    Case(
-        name="liveness/lsof-file-set-reset",
-        relative_path="src/safety.rs",
-        before="                in_process |= line[0] == b'p';\n                file_type = None;\n                device = None;\n",
-        after="                in_process |= line[0] == b'p';\n                file_type = None;\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
-        marker="PV liveness/xcode-open-files",
-    ),
-    # A file set listed without its name is an open file whose path is
-    # unknown; dropping it would judge DerivedData without that file.
-    Case(
-        name="liveness/lsof-unnamed-file",
-        relative_path="src/safety.rs",
-        before="                refuse_unnamed(file_type)?;\n                in_process |= line[0] == b'p';\n",
-        after="                in_process |= line[0] == b'p';\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
-        marker="PV liveness/xcode-open-files",
+        relative_path="src/liveness.rs",
+        before='    BUILD_TOOLS.contains(&name) || name.starts_with("python") || is_version(name)\n',
+        after='    BUILD_TOOLS.contains(&name) && name != "swift-package" || name.starts_with("python") || is_version(name)\n',
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
     ),
     # Replacing APFS full Unicode folding with ASCII lowercasing lets folded
     # Terraform state names (`tfſtate`, `tfﬅate`, `bacKup`) slip past scan/apply.
@@ -2818,7 +2639,6 @@ CASES = (
         before="        Some(name) => {\n            let folded = fold_apfs_ascii(name);\n            SUFFIXES.iter().any(|suffix| folded.ends_with(suffix))\n        }\n",
         after="        Some(name) => {\n            let folded = name.to_ascii_lowercase();\n            SUFFIXES.iter().any(|suffix| folded.ends_with(suffix))\n        }\n",
         tests=("ops::artifacts::tests::apfs_unicode_casefold_protects_terraform_state_and_excluded_names_at_scan_and_apply",),
-        marker="PV artifacts/apfs-tfstate-fold",
     ),
     # Skipping the Git-repository ownership check lets GOMODCACHE inside a
     # repository be offered and deleted as a cache.
@@ -2861,24 +2681,13 @@ CASES = (
         ),
         after="",
         tests=("eval_clean_docker_prunes_images_and_build_cache_never_volumes",),
-        marker="PV docker/builder-prune-isolation",
         target="eval_system",
-    ),
-    # Skipping the same-volume lsof mount-fallback guard lets a Codex release
-    # be offered while an unresolvable executable mapping exists on its volume.
-    Case(
-        name="agents/lsof-mount-fallback",
-        relative_path="src/ops/agents.rs",
-        before="    if !same_volume.is_empty() {\n        let fallback = format!(\n",
-        after="    if false && !same_volume.is_empty() {\n        let fallback = format!(\n",
-        tests=("ops::agents::tests::a_mount_fallback_mapping_refuses_on_same_volume_and_ignores_other_volumes",),
-        marker="mount fallback on target volume offered the release",
     ),
     # Dropping octal escapes for `'` and `!` inside `$'...'` re-exposes copied
     # dashboard preview commands to GNU Bash 3.2 interactive history expansion.
     Case(
         name="dashboard/bash32-histexpand",
-        relative_path="src/dashboard.rs",
+        relative_path="src/command_text.rs",
         before=r'''            '\'' => quoted.push_str("\\047"),
             '!' => quoted.push_str("\\041"),
 ''',
@@ -2909,7 +2718,6 @@ CASES = (
         before="                    size_at(record, data_offset).filter(|&value| value <= allocated)\n",
         after="                    Some(allocated)\n",
         tests=("tests::unshared_agrees_with_the_private_size_on_real_files",),
-        marker="PV apfs/unshared-data-fork",
         target="lib",
         package="apfs-size",
     ),
@@ -2942,7 +2750,6 @@ CASES = (
         before="    if expected_digest != fresh_digest {\n",
         after="    if false && expected_digest != fresh_digest {\n",
         tests=("mcp::tests::mcp_apply_refuses_without_approval_and_refuses_drifted_digest",),
-        marker="PV mcp/digest-drift",
     ),
     # MCP server runs strictly read-only by default unless launched with
     # `--allow-apply`, refusing live apply even when a caller supplies
@@ -2953,7 +2760,6 @@ CASES = (
         before="    if !allow_apply {\n",
         after="    if false && !allow_apply {\n",
         tests=("mcp_stdio_binary_handles_handshake_plan_and_refuses_unapproved_apply",),
-        marker="PV mcp/read-only-default",
         target="eval_poo_features",
     ),
     # MCP apply runs on the caller's own `approved_by_user`, so it may only move
@@ -2965,7 +2771,7 @@ CASES = (
         before="        .all(|finding| finding.action == report::Action::Trash)\n",
         after="        .all(|finding| finding.action != report::Action::Shred)\n",
         tests=("eval_mcp_apply_refuses_a_plan_holding_a_permanent_command",),
-        marker="PV mcp/trash-only", target="eval_system",
+        target="eval_system",
     ),
     # The Desktop companion draws scanned names, and its toolkit reorders after
     # a bidirectional override and breaks at a newline. No hosted job builds the
@@ -2977,7 +2783,7 @@ CASES = (
         before="fn shown(value: &str) -> String {\n    devtrim::engine::display_text(value)\n}",
         after="fn shown(value: &str) -> String {\n    value.to_owned()\n}",
         tests=("desktop_views_draw_text_only_through_the_escape",),
-        marker="PV desktop/escape-shown", target="desktop_text",
+        target="desktop_text",
     ),
     Case(
         name="desktop/escape-text",
@@ -2985,18 +2791,71 @@ CASES = (
         before="    rune::text(shown(&value.into()))\n",
         after="    rune::text(value.into())\n",
         tests=("desktop_views_draw_text_only_through_the_escape",),
-        marker="PV desktop/escape-text", target="desktop_text",
+        target="desktop_text",
     ),
     # CLI routed multi-category apply (`clean`, `free`) `--expect-digest` must
     # refuse a mismatched plan digest.
     Case(
         name="cli/expect-digest-drift",
         relative_path="src/app.rs",
-        before="        && expected_digest != report::plan_digest(operation, findings)\n",
-        after="        && false\n        && expected_digest != report::plan_digest(operation, findings)\n",
+        before="        && reviewed != report::plan_digest(operation, findings)\n",
+        after="        && false\n        && reviewed != report::plan_digest(operation, findings)\n",
         tests=("free_plans_least_regret_and_enforces_expect_digest",),
-        marker="PV cli/expect-digest-drift",
         target="eval_poo_features",
+    ),
+    Case(
+        name="commands/same-roots",
+        relative_path="src/command_text.rs",
+        # A command handed over scans the default folders, not the ones this
+        # run was given, so its digest can never match.
+        before="    if ctx.roots_origin != RootsOrigin::Flag {\n",
+        after="    if true || ctx.roots_origin != RootsOrigin::Flag {\n",
+        tests=("a_refusal_names_the_command_for_the_same_roots",),
+        target="eval_mcp_config",
+    ),
+    Case(
+        name="mcp/scan-errors",
+        relative_path="src/mcp.rs",
+        before='        "findings": scan.findings,\n        "errors": scan.errors,\n',
+        after='        "findings": scan.findings,\n        "errors": [],\n',
+        tests=("every_scan_tool_reports_what_it_could_not_read",),
+        target="eval_mcp_config",
+    ),
+    Case(
+        name="leftovers/unread-repository",
+        relative_path="src/ops/leftovers.rs",
+        before='                        unread_once(&mut unread, &repository.join(".git"), &error);\n',
+        after="                        let _ = error;\n",
+        tests=("eval_leftovers_names_a_repository_it_cannot_read",),
+        target="evals",
+    ),
+    Case(
+        name="tui/rescanned-row",
+        relative_path="src/tui.rs",
+        before="        self.applied.remove(name);\n",
+        after="",
+        tests=("tui::tests::an_applied_category_asks_for_a_rescan_instead_of_a_stale_size",),
+    ),
+    Case(
+        name="analyze/dead-walk",
+        relative_path="src/analyze.rs",
+        before='                    self.errors.push(format!(\n                        "the walk of',
+        after='                    let _ = (format!(\n                        "the walk of',
+        tests=("analyze::tests::a_walk_that_dies_is_reported",),
+    ),
+    Case(
+        name="analyze/lower-bound",
+        relative_path="src/analyze.rs",
+        before='                if entry.partial { "+ " } else { "  " },\n',
+        after='                "  ",\n',
+        tests=("analyze::tests::a_lower_bound_is_marked_beside_the_longest_name",),
+    ),
+    Case(
+        name="analyze/cursor-kept",
+        relative_path="src/analyze.rs",
+        before="        self.verdicts = state;\n        self.reposition(anchor);\n",
+        after="        self.verdicts = state;\n        let _ = anchor;\n",
+        tests=("analyze::tests::the_filter_keeps_only_offers_and_needs_verdicts",),
     ),
     # A-1: config ancestor directories writable by group or others must be refused.
     Case(
@@ -3005,7 +2864,6 @@ CASES = (
         before="        if mode & 0o022 != 0 && !(sticky_allowed && sticky) {\n",
         after="        if false && mode & 0o022 != 0 && !(sticky_allowed && sticky) {\n",
         tests=("safety::tests::load_config_refuses_writable_ancestor_directories",),
-        marker="PV safety/config-ancestor",
     ),
     # The owner, mode and ACL count only when nothing changed while they were read.
     Case(
@@ -3016,7 +2874,6 @@ CASES = (
         tests=(
             "safety::tests::a_permission_check_starts_over_when_its_folder_changes_and_refuses_one_that_never_settles",
         ),
-        marker="PV safety/config-one-state",
     ),
     # An exit-0 answer with nothing in it is no proof (agentrinse #229): Git
     # lists nothing for a missing index, so the last commit decides, an
@@ -3030,7 +2887,6 @@ CASES = (
             "ops::node_modules::tests::a_committed_node_modules_is_protected_when_the_index_lists_nothing",
             "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
         ),
-        marker="PV project/empty-index",
     ),
     Case(
         name="project/partial-index",
@@ -3041,7 +2897,6 @@ CASES = (
             "ops::artifacts::tests::a_committed_tree_is_protected_when_the_index_lists_only_a_new_file",
             "ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",
         ),
-        marker="PV project/partial-index",
     ),
     Case(
         name="project/unreadable-last-commit",
@@ -3049,7 +2904,6 @@ CASES = (
         before="            Err(_) if unborn_branch(root) => {}\n",
         after="            Err(_) => {}\n",
         tests=("ops::project::tests::the_last_commit_tracks_what_the_index_no_longer_lists",),
-        marker="PV project/unreadable-last-commit",
     ),
     Case(
         name="git/status-header",
@@ -3057,7 +2911,6 @@ CASES = (
         before='            .is_some_and(|branch| !branch.is_empty())\n',
         after="            .is_some()\n",
         tests=("ops::project::tests::porcelain_status_counts_renames_and_copies_once_and_refuses_truncation",),
-        marker="PV git/status-header",
     ),
     Case(
         name="worktrees/detached-commits",
@@ -3065,7 +2918,7 @@ CASES = (
         before="                let own_commits = if record.detached {\n",
         after="                let own_commits = if false && record.detached {\n",
         tests=("eval_worktrees_reports_dirty_clean_activity_and_in_use_state",),
-        marker="PV worktrees/detached-commits", target="evals",
+        target="evals",
     ),
     Case(
         name="worktrees/uncounted-commits",
@@ -3073,7 +2926,7 @@ CASES = (
         before='        (Some(false), Some(0)) if commits_counted => Some("clean".to_owned()),\n',
         after='        (Some(false), Some(0)) => Some("clean".to_owned()),\n',
         tests=("eval_worktrees_never_calls_uncounted_commits_clean",),
-        marker="PV worktrees/uncounted-commits", target="evals",
+        target="evals",
     ),
     Case(
         name="leftovers/temporary-packs",
@@ -3081,7 +2934,7 @@ CASES = (
         before="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n",
         after="    let pack_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;\n",
         tests=("eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only",),
-        marker="PV leftovers/temporary-packs", target="evals",
+        target="evals",
     ),
 )
 
@@ -3089,15 +2942,6 @@ CASES = (
 def fail(message: str) -> None:
     print(message, file=sys.stderr)
     sys.exit(1)
-
-
-def positive_integer_setting(name: str, default: int) -> int:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    if not (raw.isascii() and raw.isdigit() and int(raw) >= 1):
-        fail(f"usage: {name} must be an integer of at least 1, got {raw!r}")
-    return int(raw)
 
 
 USAGE = "usage: planted-violations.py [PREFIX] [--shard K/N]"
@@ -3150,54 +2994,50 @@ def select_cases(prefix: str, shard: tuple[int, int] | None) -> list:
 
 
 def job_count() -> int:
-    cpus = os.cpu_count() or 1
-    # Most of a mutant build is one thread, so a hosted runner's three cores take three.
-    default = 1 if cpus <= 2 else min(JOBS_CAP, max(3, cpus // 2))
-    return positive_integer_setting("DEVTRIM_PV_JOBS", default)
+    """How many tests run at once. Several of them wait on real timeouts."""
+    raw = os.environ.get("DEVTRIM_PV_JOBS", str(max(4, os.cpu_count() or 1)))
+    if not (raw.isascii() and raw.isdigit() and int(raw) >= 1):
+        fail(f"usage: DEVTRIM_PV_JOBS must be an integer of at least 1, got {raw!r}")
+    return int(raw)
 
 
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
+def stop_on_signal(signum: int, frame) -> None:
+    raise SystemExit(128 + signum)
+
+
+@functools.cache
+def toolchain() -> tuple[list[str], dict[str, str]]:
+    """The pinned cargo, and the environment that keeps it on its own rustc."""
+    try:
+        cargo, rustc, rustdoc = (
+            subprocess.check_output(["rustup", "which", tool, "--toolchain", TOOLCHAIN], text=True).strip()
+            for tool in ("cargo", "rustc", "rustdoc")
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return ["rustup", "run", TOOLCHAIN, "cargo"], {}
+    path = os.pathsep.join([str(Path(rustc).parent), os.environ.get("PATH", "")])
+    return [cargo], {"RUSTC": rustc, "RUSTDOC": rustdoc, "PATH": path}
+
+
 class Supervisor:
-    """Every child process and thread the harness starts, so a stop reaches all."""
+    """Every child process the harness starts, so a stop reaches all."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.stopping = False
         self.children: set[subprocess.Popen] = set()
-        self.threads: list[threading.Thread] = []
-        self.lib_incremental = False
-        self._toolchain: tuple[list[str], dict[str, str]] | None = None
 
-    def cargo_prefix(self) -> list[str]:
-        with self.lock:
-            if self._toolchain is None:
-                self._toolchain = resolve_toolchain()
-            return list(self._toolchain[0])
-
-    def run(
-        self,
-        command: list[str],
-        cwd: Path,
-        env_target: Path,
-        timeout: int,
-        extra_env: dict[str, str] | None = None,
-    ):
-        env = dict(os.environ)
-        with self.lock:
-            if self._toolchain is None:
-                self._toolchain = resolve_toolchain()
-            toolchain_env = self._toolchain[1]
-        env.update(toolchain_env)
-        env["CARGO_TARGET_DIR"] = str(env_target)
-        # Verdicts read panic text and its source location, which need no
-        # debug info; leaving it out cut mutant build time by a quarter.
-        env["CARGO_PROFILE_DEV_DEBUG"] = "0"
-        # Fewer codegen units keep baseline/incremental builds balanced across workers.
-        env["CARGO_PROFILE_DEV_CODEGEN_UNITS"] = "16"
-        if extra_env:
-            env.update(extra_env)
+    def run(self, command: list[str], cwd: Path, env_target: Path, timeout: float):
+        env = {
+            **os.environ,
+            **toolchain()[1],
+            "CARGO_TARGET_DIR": str(env_target),
+            # Verdicts read panic text and its source location, which need no debug info.
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+        }
         with self.lock:
             # Checked under the lock `stop` takes, so no child starts after it.
             if self.stopping:
@@ -3216,11 +3056,12 @@ class Supervisor:
             self.children.add(child)
         try:
             stdout, stderr = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as expired:
+            expired.pid = child.pid
             with self.lock:
                 self.kill(child)
             # Reap only the child: a process that left the group can hold the
-            # pipes open, and waiting for them would hang this worker.
+            # pipes open, and waiting for them would hang this thread.
             child.wait()
             child.stdout.close()
             child.stderr.close()
@@ -3230,7 +3071,9 @@ class Supervisor:
         # Any other exception leaves the child registered for `stop` to kill.
         with self.lock:
             self.children.discard(child)
-        return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+        finished = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+        finished.pid = child.pid
+        return finished
 
     @staticmethod
     def kill(child: subprocess.Popen) -> None:
@@ -3241,441 +3084,242 @@ class Supervisor:
             except (ProcessLookupError, PermissionError):
                 pass
 
-    def run_threads(self, count: int, function) -> None:
-        threads = [threading.Thread(target=function, daemon=True) for _ in range(count)]
-        with self.lock:
-            self.threads.extend(threads)
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            # A bounded wait keeps the main thread able to take a signal.
-            while thread.is_alive():
-                thread.join(0.5)
-
     def stop(self) -> None:
         with self.lock:
             self.stopping = True
             for child in self.children:
                 self.kill(child)
-            threads = list(self.threads)
-        finish_by = time.monotonic() + 30
-        for thread in threads:
-            thread.join(max(0, finish_by - time.monotonic()))
-
-
-def resolve_toolchain() -> tuple[list[str], dict[str, str]]:
-    try:
-        cargo = subprocess.check_output(
-            ["rustup", "which", "cargo", "--toolchain", TOOLCHAIN], text=True
-        ).strip()
-        rustc = subprocess.check_output(
-            ["rustup", "which", "rustc", "--toolchain", TOOLCHAIN], text=True
-        ).strip()
-        rustdoc = subprocess.check_output(
-            ["rustup", "which", "rustdoc", "--toolchain", TOOLCHAIN], text=True
-        ).strip()
-        if cargo and rustc and rustdoc:
-            bin_dir = str(Path(rustc).parent)
-            existing_path = os.environ.get("PATH", "")
-            path_value = f"{bin_dir}:{existing_path}" if existing_path else bin_dir
-            return [cargo], {"RUSTC": rustc, "RUSTDOC": rustdoc, "PATH": path_value}
-    except (OSError, subprocess.CalledProcessError):
-        pass
-    return ["rustup", "run", TOOLCHAIN, "cargo"], {}
 
 
 SUPERVISOR = Supervisor()
 
-
-def stop_on_signal(signum: int, frame) -> None:
-    raise SystemExit(128 + signum)
-
-
-def build_test_binaries(
-    workspace: Path,
-    target_dir: Path,
-    deadline: float,
-    targets: list[str],
-    package: str = "devtrim",
-) -> tuple[dict[str, Path], subprocess.CompletedProcess]:
-    """Compile multiple test targets of one package in one Cargo invocation."""
-    remaining = int(max(1, deadline - time.monotonic()))
-    selections: list[str] = []
-    for target in targets:
-        selections.extend(["--lib"] if target == "lib" else ["--test", target])
-    incremental = "1" if ("lib" not in targets or SUPERVISOR.lib_incremental) else "0"
-    result = SUPERVISOR.run(
-        [
-            *SUPERVISOR.cargo_prefix(),
-            "test",
-            "--locked",
-            "--offline",
-            "--package",
-            package,
-            *selections,
-            "--all-features",
-            "--no-run",
-            "--message-format=json",
-        ],
-        workspace,
-        target_dir,
-        remaining,
-        {"CARGO_INCREMENTAL": incremental},
-    )
-    if result.returncode != 0:
-        return {}, result
-    wanted = set(targets)
-    executables: dict[str, Path] = {}
-    for line in result.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if message.get("reason") == "compiler-artifact" and message.get("executable"):
-            built = message.get("target", {})
-            kind = built.get("kind")
-            name = built.get("name")
-            if kind == ["lib"] and "lib" in wanted:
-                executables["lib"] = Path(message["executable"])
-            elif kind == ["test"] and name in wanted:
-                executables[name] = Path(message["executable"])
-    return executables, result
+# One blank or comment, literal, name or sign of Rust: enough to pair the
+# braces that are code, not those inside a string, a character or a comment.
+LEXEME = re.compile(
+    r"""(?P<gap>\s+|//[^\n]*|/\*)"""
+    r"""|[bc]?r(?P<hashes>\#*)".*?"(?P=hashes)"""
+    r"""|(?P<string>[bc]?"(?:\\.|[^"\\])*")"""
+    r"""|b?'(?:\\(?:u\{[^}]*\}|x..|.)|[^'\\])'"""
+    r"""|'?\w+|.""",
+    re.DOTALL,
+)
 
 
-def build_test_binary(
-    workspace: Path,
-    target_dir: Path,
-    deadline: float,
-    target: str,
-    package: str = "devtrim",
-) -> tuple[Path | None, subprocess.CompletedProcess, bool]:
-    """Compile one test target and return `(executable, result, rebuilt_target)`.
-
-    An integration test target also rebuilds the `devtrim` binary it runs
-    (`CARGO_BIN_EXE_devtrim`), so a mutant is exercised through the real
-    entry point, not a stale build. `rebuilt_target` records whether Cargo
-    actually recompiled `target` in `target_dir` (needed before a cloned
-    worker may later reuse that test binary with `--bin devtrim` rebuilds).
-    """
-    remaining = int(max(1, deadline - time.monotonic()))
-    selection = ["--lib"] if target == "lib" else ["--test", target]
-    kind = ["lib"] if target == "lib" else ["test"]
-    incremental = "1" if (target != "lib" or SUPERVISOR.lib_incremental) else "0"
-    result = SUPERVISOR.run(
-        [
-            *SUPERVISOR.cargo_prefix(), "test",
-            # The workspace's other member has a lib test of its own.
-            "--locked", "--offline", "--package", package, *selection, "--all-features",
-            "--no-run", "--message-format=json",
-        ],
-        workspace,
-        target_dir,
-        remaining,
-        {"CARGO_INCREMENTAL": incremental},
-    )
-    if result.returncode != 0:
-        return None, result, False
-    executable = None
-    rebuilt_target = False
-    for line in result.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if message.get("reason") == "compiler-artifact" and message.get("executable"):
-            built = message.get("target", {})
-            if built.get("kind") == kind and (target == "lib" or built.get("name") == target):
-                executable = message["executable"]
-                rebuilt_target = message.get("fresh") is False
-    return (Path(executable) if executable else None), result, rebuilt_target
+def lex(text: str):
+    """Yield `(match, end)` for each lexeme; Rust's block comments nest."""
+    position = 0
+    while position < len(text):
+        lexeme = LEXEME.match(text, position)
+        position = lexeme.end()
+        depth = 1 if lexeme.group() == "/*" else 0
+        while depth:
+            bound = re.compile(r"/\*|\*/").search(text, position)
+            depth += 1 if bound.group() == "/*" else -1
+            position = bound.end()
+        yield lexeme, position
 
 
-def build_devtrim_binary(
-    workspace: Path,
-    target_dir: Path,
-    deadline: float,
-    cached_test_binary: Path,
-) -> tuple[Path | None, subprocess.CompletedProcess]:
-    """Rebuild only the `devtrim` binary when `cached_test_binary` already
-    bakes this worker's `CARGO_BIN_EXE_devtrim` path and imports no `devtrim::`
-    library symbols.
-    """
-    remaining = int(max(1, deadline - time.monotonic()))
-    result = SUPERVISOR.run(
-        [
-            *SUPERVISOR.cargo_prefix(), "build",
-            "--locked", "--offline", "--package", "devtrim", "--bin", "devtrim",
-            "--all-features", "--message-format=json",
-        ],
-        workspace,
-        target_dir,
-        remaining,
-        {"CARGO_INCREMENTAL": "1"},
-    )
-    if result.returncode != 0:
-        return None, result
-    expected_bin = (target_dir / "debug" / "devtrim").resolve()
-    built_bin = None
-    for line in result.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if message.get("reason") == "compiler-artifact" and message.get("executable"):
-            built = message.get("target", {})
-            if built.get("kind") == ["bin"] and built.get("name") == "devtrim":
-                built_bin = Path(message["executable"]).resolve()
-    if built_bin != expected_bin:
-        return None, result
-    return cached_test_binary, result
-
-
-def build_error_tail(result: subprocess.CompletedProcess) -> str:
-    return "\n".join(result.stderr.splitlines()[-20:])
-
-
-def run_one_test(binary: Path, test: str, target_dir: Path) -> subprocess.CompletedProcess:
-    return SUPERVISOR.run(
-        [str(binary), "--exact", "--nocapture", test],
-        REPOSITORY,
-        target_dir,
-        TEST_TIMEOUT_SECONDS,
-    )
-
-
-def selection_error(output: str) -> str | None:
-    """Why a test run did not select exactly one test, or None when it did."""
-    match = re.search(r"running (\d+) test", output)
-    if match is None:
-        return "no test count in its output"
-    if match.group(1) != "1":
-        return f"ran {match.group(1)}"
-    return None
-
-
-class Worker:
-    """One isolated source copy and cargo target directory."""
-
-    def __init__(
-        self,
-        index: int,
-        workspace: Path,
-        target_dir: Path,
-        last_target: tuple[str, str],
-        built_test_binaries: dict[tuple[str, str], Path] | None = None,
-    ) -> None:
-        self.index = index
-        self.workspace = workspace
-        self.target_dir = target_dir
-        self.last_target = last_target
-        # Integration test binaries compiled in this worker's own `target_dir`
-        # (whose baked `CARGO_BIN_EXE_devtrim` points at `target_dir/debug/devtrim`).
-        # Cloned workers start empty so they never execute worker 0's binary.
-        self.built_test_binaries: dict[tuple[str, str], Path] = (
-            dict(built_test_binaries) if built_test_binaries else {}
-        )
-        # Counted on a clone's first build: how much of the cloned cargo
-        # target directory cargo trusted.
-        self.rebuilt_dependencies: int | None = None
-
-
-class Outcome:
-    def __init__(self, failure: str | None = None) -> None:
-        self.observations: list[str] = []
-        self.failure = failure
-        self.build_seconds = 0.0
-        self.test_seconds = 0.0
-
-
-def can_rebuild_bin_only(case: Case, worker: Worker) -> bool:
-    return (
-        case.target != "lib"
-        and case.package == "devtrim"
-        and case.relative_path.startswith(("src/", "crates/"))
-        and (case.package, case.target) in worker.built_test_binaries
-    )
-
-
-def prove_case(
-    case: Case,
-    worker: Worker,
-    pristine: dict[str, str],
-    deadline: float,
-    test_slots: threading.Semaphore,
-) -> Outcome:
-    """Build one mutant in the worker's own copy and run its named tests."""
-    path = worker.workspace / case.relative_path
-    original = pristine[case.relative_path]
-    path.write_text(original.replace(case.before, case.after, 1))
-    started = time.monotonic()
-    target_key = (case.package, case.target)
-    try:
-        if can_rebuild_bin_only(case, worker):
-            mutant, build = build_devtrim_binary(
-                worker.workspace,
-                worker.target_dir,
-                deadline,
-                worker.built_test_binaries[target_key],
-            )
+def squeeze(code: str) -> str:
+    """`code` on one line, so a version placed above the original moves no
+    line below it and a failure still reports the source line people know."""
+    line = []
+    for lexeme, _ in lex(code):
+        if lexeme["gap"] is not None:
+            line.append(" ")
+        elif lexeme["string"] is not None:
+            line.append(re.sub(r"\\\n\s*", "", lexeme.group()).replace("\n", "\\n"))
         else:
-            mutant, build, rebuilt_target = build_test_binary(
-                worker.workspace, worker.target_dir, deadline, case.target, case.package
-            )
-            if mutant is not None and case.target != "lib" and (worker.index == 0 or rebuilt_target):
-                worker.built_test_binaries[target_key] = mutant
-    except subprocess.TimeoutExpired:
-        return Outcome(f"ERROR {case.name}: total deadline exceeded while building the mutant")
-    finally:
-        # Cases share replacement sites, so the next case must start pristine.
-        path.write_text(original)
-    outcome = Outcome()
-    outcome.build_seconds = time.monotonic() - started
-    worker.last_target = (case.package, case.target)
-    if worker.index > 0 and worker.rebuilt_dependencies is None:
-        worker.rebuilt_dependencies = 0
-        for line in build.stdout.splitlines():
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
-            if (
-                message.get("reason") == "compiler-artifact"
-                and not str(message.get("package_id", "")).startswith("path+")
-                and message.get("fresh") is False
-            ):
-                worker.rebuilt_dependencies += 1
-    if mutant is None:
-        outcome.failure = f"{build_error_tail(build)}\nERROR {case.name}: mutant did not compile"
-        return outcome
+            line.append(lexeme.group())
+    return "".join(line)
 
-    for test in case.tests:
-        with test_slots:
-            started = time.monotonic()
-            try:
-                result = run_one_test(mutant, test, worker.target_dir)
-            except subprocess.TimeoutExpired:
-                outcome.failure = f"ERROR {case.name}: mutant test timed out ({test})"
-                return outcome
-            finally:
-                outcome.test_seconds += time.monotonic() - started
-        if result.returncode == 0:
-            outcome.failure = f"MISSED {case.name}: boundary violation survived ({test})"
-            return outcome
-        combined = result.stdout + result.stderr
-        if case.marker not in combined:
-            outcome.failure = (
-                f"ERROR {case.name}: {test} failed, but not at the named "
-                f"assertion '{case.marker}' — a different check refused, so "
-                f"this is not proof the boundary is covered\n{combined}"
-            )
-            return outcome
-        location = re.search(r"((?:src|tests|crates)/[^\s:]+:\d+)", combined)
-        outcome.observations.append(
-            f"CAUGHT {case.name}: {test.rsplit('::', 1)[-1]}"
-            f" at {location.group(1) if location else 'unknown'}"
+
+def function_bodies(text: str) -> list[tuple[int, int]]:
+    """Where each outermost function's braces open and close, leaving out the
+    two kinds that cannot hold a second version of themselves: a `const fn`
+    cannot ask which case is running, and the versions of a function returning
+    `impl Trait` would have different types.
+    """
+    code = [(lexeme.group(), lexeme.start()) for lexeme, _ in lex(text) if lexeme["gap"] is None]
+    bodies, index = [], 0
+    while index + 1 < len(code):
+        if code[index][0] != "fn" or not code[index + 1][0].isidentifier():
+            index += 1
+            continue
+        plain = index == 0 or code[index - 1][0] != "const"
+        depth = 0
+        while depth or code[index][0] not in ("{", ";"):
+            depth += (code[index][0] in ("(", "[")) - (code[index][0] in (")", "]"))
+            plain = plain and (depth > 0 or code[index][0] != "impl")
+            index += 1
+        if code[index][0] == ";":
+            continue
+        opening = code[index][1]
+        depth = 1
+        while depth:
+            index += 1
+            depth += (code[index][0] == "{") - (code[index][0] == "}")
+        if plain:
+            bodies.append((opening, code[index][1] + 1))
+    return bodies
+
+
+def enclosing(bodies: list[tuple[int, int]], text: str, before: str) -> tuple[int, int] | None:
+    at = text.index(before)
+    return next((body for body in bodies if body[0] < at and at + len(before) < body[1]), None)
+
+
+# Added to each planted crate's root in the copy. A test's process is named by
+# its own id; the devtrim it starts, often with a cleared environment, by its
+# parent's; one it starts through `script`, for a terminal, by the process above
+# that. A process named by none runs the unedited code, so a switch that does
+# not reach a mutant reports it as MISSED, never as proof.
+SWITCH = """
+mod planted {
+    pub(crate) fn running() -> usize {
+        fn case(process: &str) -> Option<usize> {
+            std::fs::read_to_string(format!("@RUNNING@/{}", process.trim())).ok()?.parse().ok()
+        }
+        static RUNNING: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *RUNNING.get_or_init(|| {
+            let parent = std::os::unix::process::parent_id().to_string();
+            case(&std::process::id().to_string())
+                .or_else(|| case(&parent))
+                .or_else(|| {
+                    let ps = std::process::Command::new("/bin/ps").args(["-o", "ppid=", "-p", &parent]).output();
+                    case(&String::from_utf8(ps.ok()?.stdout).ok()?)
+                })
+                .unwrap_or(0)
+        })
+    }
+}
+"""
+# Writes the case number under the process id the test is about to have.
+LAUNCH = 'printf %s "$1" > "$0/$$" && shift && exec "$@"'
+
+
+def plant(text: str, numbered: list[tuple[int, Case]]) -> tuple[str, list[tuple[int, int, int]]]:
+    """`text` with every case compiled in, and the bytes each one occupies.
+
+    Each function the cases edit becomes a choice between its edited versions
+    and, when none of them is running, its original body.
+    """
+    bodies = function_bodies(text)
+    versions: dict[tuple[int, int], dict[int, str]] = {}
+    for number, case in numbered:
+        for before, after in case.edits:
+            body = enclosing(bodies, text, before)
+            edited = versions.setdefault(body, {})
+            edited[number] = edited.get(number, text[slice(*body)]).replace(before, after, 1)
+    planted, spans, position = b"", [], 0
+    for body in sorted(versions):
+        planted += (text[position : body[0]] + "{ match crate::planted::running() { ").encode()
+        for number, version in versions[body].items():
+            start = len(planted)
+            planted += f"{number} => {squeeze(version)} ".encode()
+            spans.append((start, len(planted), number))
+        planted += f"_ => {text[slice(*body)]} }} }}".encode()
+        position = body[1]
+    return (planted + text[position:].encode()).decode(), spans
+
+
+class Build(NamedTuple):
+    """The test binaries of one build, or what stopped it."""
+
+    binaries: dict[tuple[str, str], Path]
+    errors: list[dict]
+
+    def explain(self) -> str:
+        return "\n".join(error["rendered"] for error in self.errors[:3])
+
+
+def build(workspace: Path, target_dir: Path, deadline: float, programs: set[tuple[str, str]]) -> Build:
+    """Compile the named test programs, and the devtrim they run."""
+    binaries: dict[tuple[str, str], Path] = {}
+    errors: list[dict] = []
+    for package in sorted({package for package, _ in programs}):
+        wanted = sorted(name for owner, name in programs if owner == package)
+        selection = [word for name in wanted for word in (["--lib"] if name == "lib" else ["--test", name])]
+        result = SUPERVISOR.run(
+            [
+                *toolchain()[0], "test", "--locked", "--offline", "--package", package,
+                *selection, "--all-features", "--no-run", "--message-format=json",
+            ],
+            workspace,
+            target_dir,
+            max(1.0, deadline - time.monotonic()),
         )
-    return outcome
+        for line in result.stdout.splitlines():
+            if not line.startswith("{"):
+                continue
+            message = json.loads(line)
+            if message["reason"] == "compiler-message" and message["message"]["level"] == "error":
+                errors.append(message["message"])
+            elif message["reason"] == "compiler-artifact" and message["executable"]:
+                kind, name = message["target"]["kind"], message["target"]["name"]
+                name = "lib" if kind == ["lib"] else name if kind == ["test"] else None
+                if name in wanted:
+                    binaries[(package, name)] = Path(message["executable"])
+        if result.returncode != 0 and not errors:
+            errors.append({"rendered": "\n".join(result.stderr.splitlines()[-20:]), "spans": []})
+    return Build({} if errors else binaries, errors)
 
 
-class MutationStage:
-    """The shared case queue and the results, printed in `CASES` order."""
+class Run(NamedTuple):
+    """One test of one binary, with one case running, or 0 for none."""
 
-    def __init__(
-        self,
-        cases: list[Case],
-        pristine: dict[str, str],
-        deadline: float,
-        test_slots: threading.Semaphore,
-    ) -> None:
-        self.cases = cases
-        self.pristine = pristine
-        self.deadline = deadline
-        self.test_slots = test_slots
-        self.lock = threading.Lock()
-        self.remaining: dict[tuple[str, str], deque[int]] = {}
-        for index, case in enumerate(cases):
-            self.remaining.setdefault((case.package, case.target), deque()).append(index)
-        self.active_targets: dict[tuple[str, str], int] = {}
-        self.outcomes: list[Outcome | None] = [None] * len(cases)
-        self.printed = 0
-        self.fatal: list[str] = []
+    number: int
+    binary: Path
+    test: str
 
-    def take(self, worker: Worker, previous: tuple[str, str] | None) -> int | None:
-        with self.lock:
-            if previous is not None and self.active_targets.get(previous, 0) > 0:
-                self.active_targets[previous] -= 1
-            pending = [target for target in sorted(self.remaining) if self.remaining[target]]
-            if not pending:
-                return None
 
-            chosen: tuple[str, str]
-            if worker.index == 0:
-                # Worker 0 already holds every baseline integration test binary
-                # pointing at its own target dir, so drain integration targets
-                # before `lib` to avoid unnecessary test-binary recompiles on clones.
-                integration = [t for t in pending if t[1] != "lib"]
-                if worker.last_target in integration:
-                    chosen = worker.last_target
-                elif integration:
-                    chosen = max(integration, key=lambda name: len(self.remaining[name]))
-                elif self.remaining.get(worker.last_target):
-                    chosen = worker.last_target
-                else:
-                    chosen = max(pending, key=lambda name: len(self.remaining[name]))
-            else:
-                already_built = [t for t in pending if t in worker.built_test_binaries]
-                lib_targets = [t for t in pending if t[1] == "lib"]
-                if self.remaining.get(worker.last_target):
-                    chosen = worker.last_target
-                elif already_built:
-                    chosen = max(already_built, key=lambda name: len(self.remaining[name]))
-                elif lib_targets:
-                    chosen = max(lib_targets, key=lambda name: len(self.remaining[name]))
-                else:
-                    chosen = min(
-                        pending,
-                        key=lambda name: (
-                            self.active_targets.get(name, 0),
-                            -len(self.remaining[name]),
-                        ),
-                    )
-            self.active_targets[chosen] = self.active_targets.get(chosen, 0) + 1
-            return self.remaining[chosen].popleft()
+def execute(run: Run, scratch: Path) -> tuple[subprocess.CompletedProcess | None, float]:
+    """The finished test, or None when it ran out of time, and its seconds."""
+    started = time.monotonic()
+    running = scratch / "running"
+    command = [str(run.binary), "--exact", "--nocapture", run.test]
+    try:
+        result = SUPERVISOR.run(
+            ["/bin/sh", "-c", LAUNCH, str(running), str(run.number), *command],
+            REPOSITORY,
+            scratch / "cargo-target",
+            TEST_TIMEOUT_SECONDS,
+        )
+        process = result.pid
+    except subprocess.TimeoutExpired as expired:
+        result, process = None, expired.pid
+    # A later process may be given the same id.
+    (running / str(process)).unlink(missing_ok=True)
+    return result, time.monotonic() - started
 
-    def record(self, index: int, outcome: Outcome) -> None:
-        with self.lock:
-            self.outcomes[index] = outcome
-            while self.printed < len(self.outcomes) and self.outcomes[self.printed] is not None:
-                for observation in self.outcomes[self.printed].observations:
-                    print(observation, flush=True)
-                self.printed += 1
 
-    def work(self, worker: Worker) -> None:
-        current_target: tuple[str, str] | None = None
-        try:
-            while (index := self.take(worker, current_target)) is not None:
-                case = self.cases[index]
-                current_target = (case.package, case.target)
-                if time.monotonic() > self.deadline:
-                    self.record(index, Outcome(f"ERROR {case.name}: total deadline exceeded before mutation"))
-                    continue
-                try:
-                    outcome = prove_case(case, worker, self.pristine, self.deadline, self.test_slots)
-                except Exception as error:
-                    self.record(index, Outcome(f"ERROR {case.name}: worker failed: {error}"))
-                    # Its copy may still hold the mutant, which could prove a
-                    # later case; the other workers take the rest.
-                    return
-                self.record(index, outcome)
-        except Exception as error:
-            # Even a failure after every result was stored fails the run.
-            with self.lock:
-                self.fatal.append(f"ERROR: worker {worker.index} failed: {error}")
-        finally:
-            if current_target is not None:
-                with self.lock:
-                    if self.active_targets.get(current_target, 0) > 0:
-                        self.active_targets[current_target] -= 1
+def baseline_error(result: subprocess.CompletedProcess | None) -> str | None:
+    """Why a test proves nothing by failing later: it must pass alone now."""
+    if result is None:
+        return "baseline test timed out"
+    selected = re.search(r"running (\d+) test", result.stdout)
+    if selected is None or selected.group(1) != "1":
+        return f"expected exactly one test, ran {selected.group(1) if selected else 'none'}"
+    return "baseline test already fails" if result.returncode != 0 else None
+
+
+def verdict(case: Case, test: str, result: subprocess.CompletedProcess | None) -> tuple[bool, str]:
+    """Whether the named assertion caught the mutant, and the line that says so."""
+    if result is None:
+        return False, f"ERROR {case.name}: mutant test timed out ({test})"
+    if result.returncode == 0:
+        return False, f"MISSED {case.name}: boundary violation survived ({test})"
+    output = result.stdout + result.stderr
+    if case.marker not in output:
+        return False, (
+            f"ERROR {case.name}: {test} failed, but not at the named "
+            f"assertion '{case.marker}' — a different check refused, so "
+            f"this is not proof the boundary is covered\n{output}"
+        )
+    location = re.search(r"((?:src|tests|crates)/[^\s:]+:\d+)", output)
+    return True, (
+        f"CAUGHT {case.name}: {test.rsplit('::', 1)[-1]}"
+        f" at {location.group(1) if location else 'unknown'}"
+    )
 
 
 def main() -> int:
@@ -3684,8 +3328,8 @@ def main() -> int:
     `fail()` exits through `SystemExit`, a build can raise `TimeoutExpired`,
     and SIGTERM, SIGHUP and SIGINT raise `SystemExit` in the main thread, so
     cleanup cannot live at the end of the happy path: each early exit would
-    otherwise leave full source copies and `--all-features` debug builds under
-    `target/`. The likeliest failures — `--offline` without a fetched
+    otherwise leave a full source copy and an `--all-features` debug build
+    under `target/`. The likeliest failures — `--offline` without a fetched
     dependency, or the pinned toolchain missing — happen *after* the copy, in a
     gate developers run locally. A run killed outright cannot clean up, so its
     scratch tree carries its pid and a later run removes it once that pid is
@@ -3696,21 +3340,16 @@ def main() -> int:
     # one of N parallel jobs that together run every case.
     prefix, shard = parse_arguments(sys.argv[1:])
     jobs = job_count()
-    test_jobs = positive_integer_setting("DEVTRIM_PV_TEST_JOBS", jobs)
-
     previous = {signum: signal.signal(signum, stop_on_signal) for signum in STOP_SIGNALS}
     scratch = None
-    started = time.monotonic()
-    summary: dict = {"timings": {}, "jobs": 0, "test_jobs": 0, "notes": [], "selection": None}
     try:
         scratch = create_scratch()
-        return run_cases(scratch, prefix, shard, jobs, test_jobs, summary)
+        return run_cases(scratch, select_cases(prefix, shard), jobs)
     finally:
         # A second signal must not interrupt the cleanup it would ask for.
         for signum in previous:
             signal.signal(signum, signal.SIG_IGN)
         SUPERVISOR.stop()
-        print_timing(time.monotonic() - started, summary)
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors=True)
             if scratch.exists():
@@ -3754,216 +3393,140 @@ def create_scratch() -> Path:
         return scratch
 
 
-def print_timing(wall: float, summary: dict) -> None:
-    """Report where the time went on stderr, so stdout stays the proof record."""
-    timings: dict[str, tuple[float, float]] = summary["timings"]
-    build = sum(seconds for seconds, _ in timings.values())
-    tests = sum(seconds for _, seconds in timings.values())
-    lines = [
-        f"timing: {wall:.1f}s wall, {build:.1f}s building mutants, "
-        f"{tests:.1f}s running mutant tests, {len(timings)} case(s), "
-        f"{summary['jobs']} job(s), {summary['test_jobs']} test slot(s)"
-    ]
-    if summary["selection"]:
-        lines.append(f"timing: {summary['selection']}")
-    slowest = sorted(timings.items(), key=lambda item: -sum(item[1]))[:5]
-    for name, (build_seconds, test_seconds) in slowest:
-        lines.append(f"timing: slow {name}: {build_seconds:.1f}s build, {test_seconds:.1f}s tests")
-    lines.extend(f"timing: {note}" for note in summary["notes"])
-    print("\n".join(lines), file=sys.stderr)
-
-
-def run_cases(
-    scratch: Path,
-    prefix: str,
-    shard: tuple[int, int] | None,
-    jobs: int,
-    test_jobs: int,
-    summary: dict,
-) -> int:
-    # The marker check is a substring match, so one marker that prefixes
-    # another would let a failure tagged for one guard prove the other.
-    markers = sorted({case.marker for case in CASES})
-    for shorter in markers:
-        for longer in markers:
-            if longer != shorter and longer.startswith(shorter):
-                fail(f"ERROR: marker {shorter!r} is a prefix of {longer!r}")
-    # The same substring match lets any other `PV` tag that extends a marker
-    # (`PV eval/x-preview` beside `PV eval/x`) pass for that case's proof.
-    for source in sorted([*(REPOSITORY / "src").rglob("*.rs"), *(REPOSITORY / "tests").rglob("*.rs")]):
-        for match in set(re.findall(r"PV [A-Za-z0-9_./-]+", source.read_text())):
+def check_markers() -> None:
+    """The marker check is a substring match, so a marker or any other `PV` tag
+    that extends another marker would let one guard's failure prove the other.
+    """
+    markers = {case.marker for case in CASES}
+    tags = {marker: "the table" for marker in markers}
+    for source in sorted(source for folder in ("src", "tests", "crates") for source in (REPOSITORY / folder).rglob("*.rs")):
+        for tag in re.findall(r"PV [A-Za-z0-9_./-]+", source.read_text()):
             # A tag ending a sentence must not read as one with a longer name.
-            tag = match.rstrip(".-")
-            for marker in markers:
-                if tag != marker and tag.startswith(marker):
-                    fail(
-                        f"ERROR: tag {tag!r} in {source.relative_to(REPOSITORY)} "
-                        f"extends marker {marker!r}"
-                    )
+            tags.setdefault(tag.rstrip(".-"), str(source.relative_to(REPOSITORY)))
+    for tag, place in tags.items():
+        for marker in markers:
+            if tag != marker and tag.startswith(marker):
+                fail(f"ERROR: tag {tag!r} in {place} extends marker {marker!r}")
 
-    cases = select_cases(prefix, shard)
-    if shard is not None:
-        named = sum(1 for case in CASES if case.name.startswith(prefix))
-        scope = f" named by {prefix!r}" if prefix else ""
-        summary["selection"] = f"shard {shard[0]}/{shard[1]}: {len(cases)} of {named} case(s){scope}"
-    jobs = min(jobs, len(cases))
-    summary["jobs"], summary["test_jobs"] = jobs, test_jobs
-    # Amortize incremental cache creation/cloning only when workers compile multiple lib cases.
-    SUPERVISOR.lib_incremental = sum(1 for case in cases if case.target == "lib") >= max(6, jobs * 3)
-    deadline = time.monotonic() + BASELINE_SECONDS + SECONDS_PER_CASE * len(cases)
-    workspace = scratch / "src-copy"
-    target_dir = scratch / "cargo-target"
+
+def run_cases(scratch: Path, cases: list[Case], jobs: int) -> int:
+    check_markers()
+    started = time.monotonic()
+    deadline = started + BASELINE_SECONDS + SECONDS_PER_CASE * len(cases)
+    workspace, target_dir = scratch / "src-copy", scratch / "cargo-target"
     workspace.mkdir()
-
+    (scratch / "running").mkdir()
     for entry in SOURCE_INPUTS:
         source = REPOSITORY / entry
-        destination = workspace / entry
-        if source.is_dir():
-            shutil.copytree(source, destination)
-        else:
-            shutil.copy2(source, destination)
+        copy = shutil.copytree if source.is_dir() else shutil.copy2
+        copy(source, workspace / entry)
 
-    pristine = {
-        case.relative_path: (workspace / case.relative_path).read_text()
-        for case in cases
-    }
-
+    pristine = {case.relative_path: (workspace / case.relative_path).read_text() for case in cases}
     # Refactors can invalidate a binding without changing the guarded behavior.
-    # Detect every stale binding before paying for builds and baseline fixtures.
+    # Detect every stale binding before paying for a build.
     for case in cases:
-        occurrences = pristine[case.relative_path].count(case.before)
-        if occurrences != 1:
-            fail(
-                f"ERROR {case.name}: expected exactly one replacement site, "
-                f"found {occurrences} — the guarded code moved or changed shape"
-            )
+        for before, _ in case.edits:
+            occurrences = pristine[case.relative_path].count(before)
+            if occurrences != 1:
+                fail(
+                    f"ERROR {case.name}: expected exactly one replacement site, "
+                    f"found {occurrences} — the guarded code moved or changed shape"
+                )
 
-    # Binary-only rebuilds for integration tests are sound only when no
-    # integration test imports `devtrim` crate symbols directly.
-    for test_source in sorted((REPOSITORY / "tests").rglob("*.rs")):
-        test_text = test_source.read_text()
-        if re.search(r"\bdevtrim::|^\s*(?:use|extern\s+crate)\s+devtrim\b", test_text, re.MULTILINE):
-            fail(
-                f"ERROR: integration test {test_source.relative_to(REPOSITORY)} "
-                "imports `devtrim` symbols, violating binary-only rebuild isolation"
-            )
-
-    targets = sorted({(case.package, case.target) for case in cases})
-    by_package: dict[str, list[str]] = {}
-    for package, target in targets:
-        by_package.setdefault(package, []).append(target)
-    baselines = {}
-    for package, pkg_targets in by_package.items():
-        if len(pkg_targets) == 1:
-            target = pkg_targets[0]
-            baselines[(package, target)], build, _ = build_test_binary(
-                workspace, target_dir, deadline, target, package
-            )
-            if baselines[(package, target)] is None:
-                print(build_error_tail(build), file=sys.stderr)
-                fail(f"ERROR: the unmutated copy did not compile ({package}:{target}); gate cannot run")
-        else:
-            built, build = build_test_binaries(
-                workspace, target_dir, deadline, pkg_targets, package
-            )
-            for target in pkg_targets:
-                exe = built.get(target)
-                if exe is None:
-                    print(build_error_tail(build), file=sys.stderr)
-                    fail(f"ERROR: the unmutated copy did not compile ({package}:{target}); gate cannot run")
-                baselines[(package, target)] = exe
-
-    # Every named test must pass before it can prove anything by failing. Two
-    # cases naming the same test share one baseline run.
-    pending = list(
-        dict.fromkeys((case.package, case.target, test) for case in cases for test in case.tests)
-    )
-    baseline_results: dict[tuple[str, str, str], subprocess.CompletedProcess | None] = {}
-    pending_lock = threading.Lock()
-
-    def run_baseline_tests() -> None:
-        while True:
-            with pending_lock:
-                if not pending:
-                    return
-                package, target, test = pending.pop(0)
-            try:
-                result = run_one_test(baselines[(package, target)], test, target_dir)
-            except subprocess.TimeoutExpired:
-                result = None
-            baseline_results[(package, target, test)] = result
-
-    SUPERVISOR.run_threads(min(test_jobs, len(pending)), run_baseline_tests)
-    for case in cases:
-        for test in case.tests:
-            key = (case.package, case.target, test)
-            if key not in baseline_results:
-                fail(f"ERROR {case.name}: baseline test did not run ({test})")
-            result = baseline_results[key]
-            if result is None:
-                fail(f"ERROR {case.name}: baseline test timed out ({test})")
-            selection = selection_error(result.stdout)
-            if selection is not None:
-                fail(f"ERROR {case.name}: expected exactly one test, {selection} ({test})")
-            if result.returncode != 0:
-                fail(f"ERROR {case.name}: baseline test already fails ({test})")
-
-    # Each further worker starts from a clone of the built baseline, so only
-    # the mutated crate recompiles there. APFS clones share blocks until a file
-    # changes; `cp -c` copies where cloning is unsupported.
-    baseline_integration = {
-        key: path for key, path in baselines.items() if key[1] != "lib"
+    # A case edits functions, and is compiled into the shared build, or
+    # something with no body to choose between, and is then built on its own.
+    numbered = dict(enumerate(cases, 1))
+    bodies = {
+        path: function_bodies(text) if path.startswith(("src/", "crates/")) else []
+        for path, text in pristine.items()
     }
-    workers = [Worker(0, workspace, target_dir, targets[-1], baseline_integration)]
-    cloning_started = time.monotonic()
-    for index in range(1, jobs):
-        root = scratch / f"w{index}"
-        root.mkdir()
-        for name in ("src-copy", "cargo-target"):
-            if sys.platform == "darwin":
-                remaining = int(max(1, deadline - time.monotonic()))
-                copy = SUPERVISOR.run(["/bin/cp", "-cRp", str(scratch / name), str(root / name)], scratch, target_dir, remaining)
-                if copy.returncode != 0:
-                    fail(f"ERROR: cannot clone {name} for worker {index}: {copy.stderr.strip()}")
-            else:
-                shutil.copytree(scratch / name, root / name, symlinks=True)
-        workers.append(Worker(index, root / "src-copy", root / "cargo-target", targets[-1]))
+    shared = {
+        number
+        for number, case in numbered.items()
+        if all(enclosing(bodies[case.relative_path], pristine[case.relative_path], before) for before, _ in case.edits)
+    }
+    roots = {workspace / "src/lib.rs", *workspace.glob("crates/*/src/lib.rs")}
+    originals = {path: path.read_text() for path in roots | {workspace / path for path in pristine}}
+    switch = SWITCH.replace("@RUNNING@", str(scratch / "running"))
+    programs = {case.program for case in cases}
+    while True:
+        spans: dict[str, list[tuple[int, int, int]]] = {}
+        for path, original in originals.items():
+            relative = str(path.relative_to(workspace))
+            planted, spans[relative] = plant(
+                original, [(n, c) for n, c in numbered.items() if n in shared and c.relative_path == relative]
+            )
+            path.write_text(planted + (switch if path in roots else ""))
+        everything = build(workspace, target_dir, deadline, programs)
+        if everything.binaries:
+            break
+        # Rustc names the bytes it refused; those versions leave the shared
+        # build, and their own build below reports what is wrong with them.
+        refused = {
+            number
+            for error in everything.errors
+            for span in error["spans"]
+            for start, end, number in spans.get(span["file_name"], [])
+            if start <= span["byte_start"] < end
+        }
+        if not refused:
+            fail(f"{everything.explain()}\nERROR: the unmutated copy did not compile; gate cannot run")
+        shared -= refused
+    built = time.monotonic()
 
-    clone_note = f"{time.monotonic() - cloning_started:.1f}s cloning {jobs - 1} worker(s)"
-
-    stage = MutationStage(cases, pristine, deadline, threading.Semaphore(test_jobs))
-    worker_queue = list(workers)
-    SUPERVISOR.run_threads(jobs, lambda: stage.work(worker_queue.pop()))
-
-    caught = []
-    failures = []
-    for index, (case, outcome) in enumerate(zip(cases, stage.outcomes)):
-        if outcome is None:
-            failures.append(f"ERROR {case.name}: worker failed: no result recorded")
-            continue
-        summary["timings"][case.name] = (outcome.build_seconds, outcome.test_seconds)
-        caught.extend(outcome.observations)
-        if index >= stage.printed:
-            # A case without a result stopped the in-order flush; what was
-            # proven after it still belongs in the record.
-            for observation in outcome.observations:
-                print(observation, flush=True)
-        if outcome.failure:
-            failures.append(outcome.failure)
-    summary["notes"] = [clone_note] + [
-        f"worker {worker.index}: {worker.rebuilt_dependencies} dependency crates rebuilt after clone"
-        for worker in workers[1:]
-        if worker.rebuilt_dependencies is not None
+    # Every named test must pass before it can prove anything by failing.
+    baseline = list(dict.fromkeys((case.program, test) for case in cases for test in case.paths))
+    proofs = [(case, test, number) for number, case in numbered.items() if number in shared for test in case.paths]
+    runs = [Run(0, everything.binaries[program], test) for program, test in baseline] + [
+        Run(number, everything.binaries[case.program], test) for case, test, number in proofs
     ]
+    caught, failures, slowest = 0, [], []
+    with ThreadPool(jobs) as pool:
+        finished = pool.imap(lambda run: execute(run, scratch), runs)
+        for (_, test), (result, seconds) in zip(baseline, finished):
+            slowest.append((seconds, f"baseline {test}"))
+            if problem := baseline_error(result):
+                fail(f"ERROR {test}: {problem}\n{result.stdout + result.stderr if result else ''}")
+        for (case, test, _), (result, seconds) in zip(proofs, finished):
+            slowest.append((seconds, case.name))
+            proven, line = verdict(case, test, result)
+            caught += proven
+            print(line, flush=True) if proven else failures.append(line)
+    tested = time.monotonic()
 
-    failures.extend(stage.fatal)
+    alone = [case for number, case in numbered.items() if number not in shared]
+    for case in alone:
+        path = workspace / case.relative_path
+        planted = path.read_text()
+        edited = pristine[case.relative_path]
+        for before, after in case.edits:
+            edited = edited.replace(before, after, 1)
+        path.write_text(edited + (switch if path in roots else ""))
+        mutant = build(workspace, target_dir, deadline, {case.program})
+        path.write_text(planted)
+        if not mutant.binaries:
+            failures.append(f"{mutant.explain()}\nERROR {case.name}: mutant did not compile")
+            continue
+        for test in case.paths:
+            result, _ = execute(Run(0, mutant.binaries[case.program], test), scratch)
+            proven, line = verdict(case, test, result)
+            caught += proven
+            print(line, flush=True) if proven else failures.append(line)
+
+    # Where the time went goes to stderr, so stdout stays the proof record.
+    print(
+        f"timing: {time.monotonic() - started:.1f}s wall: {built - started:.1f}s building {len(shared)} case(s) "
+        f"together, {tested - built:.1f}s running {len(runs)} test(s) on {jobs} job(s), "
+        f"{time.monotonic() - tested:.1f}s on {len(alone)} case(s) built alone",
+        *(f"timing: slow {name}: {seconds:.1f}s" for seconds, name in sorted(slowest, reverse=True)[:5]),
+        sep="\n",
+        file=sys.stderr,
+    )
     expected = sum(len(case.tests) for case in cases)
-    if failures or len(caught) != expected:
-        for failure in failures:
-            print(failure, file=sys.stderr)
-        print(f"planted-violations: {len(caught)} of {expected} test runs proven", file=sys.stderr)
+    if failures or caught != expected:
+        print(*failures, f"planted-violations: {caught} of {expected} test runs proven", sep="\n", file=sys.stderr)
         return 1
-    print(f"planted-violations: {len(caught)} boundary/ies proven covered")
+    print(f"planted-violations: {caught} boundary/ies proven covered")
     return 0
 
 

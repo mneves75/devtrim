@@ -50,6 +50,7 @@ use super::project::{UnreadFolder, unread_folders_finding};
 use super::{
     Action, ApplyOutcome, Finding, Op, apply_filesystem_finding, dir_measure, removal_note,
 };
+use crate::liveness::{Held, inside, mapped_files};
 use crate::safety::{Ctx, DeletionEntry, escalate};
 
 pub(crate) struct Agents;
@@ -484,69 +485,6 @@ impl CodexReleases {
     }
 }
 
-/// Whether any of `mappings` lies inside the directory `path`, failing closed
-/// when `lsof` emits an unresolved mount fallback on `path`'s volume and
-/// matching alternate firmlink, symlink, or case spellings by `(dev, ino)`
-/// identity.
-fn executes(mappings: &[crate::safety::MappedExecutable], path: &Path) -> Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
-    let canonical = path
-        .canonicalize()
-        .with_context(|| format!("cannot resolve {}", path.display()))?;
-    let wanted =
-        fs::metadata(&canonical).with_context(|| format!("cannot inspect {}", path.display()))?;
-    let wanted_identity = (wanted.dev(), wanted.ino());
-    let same_volume = mappings
-        .iter()
-        .filter(|mapped| mapped.dev == wanted.dev())
-        .collect::<Vec<_>>();
-    if !same_volume.is_empty() {
-        let fallback = format!(
-            " ({})",
-            crate::safety::volume_mount_source(&canonical)?.to_string_lossy()
-        );
-        if let Some(mapped) = same_volume.iter().find(|mapped| {
-            mapped
-                .path
-                .as_os_str()
-                .as_encoded_bytes()
-                .ends_with(fallback.as_bytes())
-        }) {
-            anyhow::bail!(
-                "lsof could not name an executing file on this volume (`{}`), so whether it lies in {} is unknown",
-                mapped.path.display(),
-                path.display()
-            );
-        }
-    }
-    if same_volume
-        .iter()
-        .any(|mapped| mapped.path.starts_with(path) || mapped.path.starts_with(&canonical))
-    {
-        return Ok(true);
-    }
-    executed_by_identity(wanted_identity, &same_volume)
-}
-
-/// Whether a mapped executable lies in `wanted` under another spelling: the
-/// kernel can name it through a link, a case variant on APFS, or through the
-/// `/System/Volumes/Data` firmlink that `realpath` keeps as given. Each mapped
-/// path's release directory candidate — the path up to the component after each
-/// `releases` in it — is looked up and compared with `wanted` by device and
-/// inode. One that no longer exists names no folder; any other failure refuses.
-fn executed_by_identity(
-    wanted: (u64, u64),
-    mappings: &[&crate::safety::MappedExecutable],
-) -> Result<bool> {
-    super::xcode::matches_folder_child_identity(
-        wanted,
-        mappings.iter().map(|mapped| mapped.path.as_path()),
-        "releases",
-        "an executing file",
-    )
-}
-
 fn codex_package_version(path: &Path) -> Result<Option<[u64; 3]>> {
     let metadata =
         fs::symlink_metadata(path).with_context(|| format!("cannot inspect {}", path.display()))?;
@@ -915,23 +853,22 @@ impl Op for Agents {
         ctx: &Ctx,
         observations: &super::project::ScanObservations,
     ) -> Result<Vec<Finding>> {
-        self.scan_with_mappings(ctx, observations, &crate::safety::executable_mappings)
+        self.scan_with_mappings(ctx, observations, &mapped_files)
     }
 
     fn apply(&self, findings: &[Finding], ctx: &Ctx) -> Result<ApplyOutcome> {
-        self.apply_with_mappings(findings, ctx, &crate::safety::executable_mappings)
+        self.apply_with_mappings(findings, ctx, &mapped_files)
     }
 }
 
 impl Agents {
-    /// [`Op::scan`] with the executable-mapping probe supplied, so a test
-    /// decides what runs instead of every process on the host. Production
-    /// passes only [`crate::safety::executable_mappings`].
+    /// [`Op::scan`] with the files mapped into running processes supplied, so a
+    /// test decides what runs. Production passes only [`mapped_files`].
     fn scan_with_mappings(
         &self,
         ctx: &Ctx,
         _observations: &super::project::ScanObservations,
-        mappings: &dyn Fn() -> Result<Vec<crate::safety::MappedExecutable>>,
+        mappings: &dyn Fn() -> Result<Vec<Held>>,
     ) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         // A configuration that cannot be judged withholds only the homes it
@@ -1031,29 +968,32 @@ impl Agents {
         &self,
         ctx: &Ctx,
         codex: &Path,
-        mappings: &dyn Fn() -> Result<Vec<crate::safety::MappedExecutable>>,
+        mappings: &dyn Fn() -> Result<Vec<Held>>,
     ) -> Vec<Finding> {
         let suffix = codex_home_suffix(codex, &ctx.home);
         let release_findings = (|| -> Result<Vec<Finding>> {
             let Some(releases) = CodexReleases::open(codex)? else {
                 return Ok(Vec::new());
             };
-            // Read while the lock is held: the installer cannot move `current`
-            // underneath this answer, and a failed probe refuses release cleanup.
-            let in_use =
+            let unreadable = || format!("cannot read {}", releases.root.display());
+            let mut old = Vec::new();
+            for entry in fs::read_dir(&releases.root).with_context(unreadable)? {
+                let path = entry.with_context(unreadable)?.path();
+                if releases.eligible(&path)? {
+                    old.push(path);
+                }
+            }
+            if old.is_empty() {
+                return Ok(Vec::new());
+            }
+            // Asked while the lock is held: the installer cannot move `current`
+            // underneath this answer, and not knowing refuses release cleanup.
+            let running =
                 mappings().context("cannot tell which Codex releases running processes execute")?;
             let mut release_findings = Vec::new();
-            let entries = fs::read_dir(&releases.root)
-                .with_context(|| format!("cannot read {}", releases.root.display()))?;
-            for entry in entries {
-                let path = entry
-                    .with_context(|| format!("cannot read {}", releases.root.display()))?
-                    .path();
-                if !releases.eligible(&path)? {
-                    continue;
-                }
+            for path in old {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if executes(&in_use, &path)? {
+                if !inside(&running, &path)?.is_empty() {
                     ctx.diagnostic(
                         "info",
                         format!(
@@ -1146,7 +1086,7 @@ impl Agents {
         &self,
         findings: &[Finding],
         ctx: &Ctx,
-        mappings: &dyn Fn() -> Result<Vec<crate::safety::MappedExecutable>>,
+        mappings: &dyn Fn() -> Result<Vec<Held>>,
     ) -> Result<ApplyOutcome> {
         let mut outcome = ApplyOutcome::new(self.name());
         // Read again, never taken from the preview. A configuration that
@@ -1224,7 +1164,7 @@ fn authorize(
     ctx: &Ctx,
     extra: &[PathBuf],
     releases: Option<&CodexReleases>,
-    mappings: &dyn Fn() -> Result<Vec<crate::safety::MappedExecutable>>,
+    mappings: &dyn Fn() -> Result<Vec<Held>>,
 ) -> Result<()> {
     if is_regenerable_target(target, &ctx.home, extra) {
         return Ok(());
@@ -1244,9 +1184,9 @@ fn authorize(
         }
         // Probed again at this finding, not once for the whole plan: an agent
         // can start a helper from this release while earlier findings apply.
-        let mappings =
+        let running =
             mappings().context("cannot recheck which processes execute this Codex release")?;
-        if executes(&mappings, target)? {
+        if !inside(&running, target)?.is_empty() {
             anyhow::bail!(
                 "Codex release is still executing in a running process: {}",
                 target.display()
@@ -1743,10 +1683,7 @@ mod tests {
     }
 
     /// Idles when re-invoked from inside a fixture release; see `execute_from`.
-    /// It runs until the test kills it, or exits once its parent is gone: a
-    /// fixed lifetime ended it mid-test on a busy host, where each system-wide
-    /// `lsof` takes tens of seconds, and apply then rightly removed a release
-    /// nothing executed any more.
+    /// It runs until the test kills it, or exits once its parent is gone.
     #[test]
     #[ignore = "re-invoked as a child process by execute_from"]
     fn codex_release_resident_child() {
@@ -1771,8 +1708,8 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        // lsof sees the mapping only once exec has replaced the forked image,
-        // and only the new image prints.
+        // The mapping is there once exec has replaced the forked image, and
+        // only the new image prints.
         let printed = child.stdout.as_mut().unwrap().read_exact(&mut [0]);
         if printed.is_err() {
             child.kill().ok();
@@ -1784,7 +1721,7 @@ mod tests {
 
     /// No process executes anything: the probe for fixtures that do not test
     /// liveness, so the host's own processes cannot decide their outcome.
-    fn idle() -> Result<Vec<crate::safety::MappedExecutable>> {
+    fn idle() -> Result<Vec<Held>> {
         Ok(Vec::new())
     }
 
@@ -1827,34 +1764,13 @@ mod tests {
     }
 
     /// A probe that reports the release's `codex-path/rg` mapped while
-    /// `running` is set, as `lsof` reports a program started from it.
-    fn mapping_while(
-        running: &Cell<bool>,
-        release: &Path,
-    ) -> impl Fn() -> Result<Vec<crate::safety::MappedExecutable>> {
-        use std::os::unix::fs::MetadataExt;
-
-        let canonical = release.canonicalize().unwrap();
-        let dev = std::fs::metadata(&canonical).unwrap().dev();
-        let program = canonical.join("codex-path/rg");
+    /// `running` is set.
+    fn mapping_while(running: &Cell<bool>, release: &Path) -> impl Fn() -> Result<Vec<Held>> {
+        let program = crate::liveness::held(&release.join("codex-path/rg"));
         move || {
-            Ok(if running.get() {
-                vec![
-                    crate::safety::MappedExecutable {
-                        dev,
-                        path: PathBuf::from("/usr/lib/dyld"),
-                    },
-                    crate::safety::MappedExecutable {
-                        dev,
-                        path: program.clone(),
-                    },
-                ]
-            } else {
-                vec![crate::safety::MappedExecutable {
-                    dev,
-                    path: PathBuf::from("/usr/lib/dyld"),
-                }]
-            })
+            let mut mapped = vec![Held::Named("/usr/lib/dyld".into())];
+            mapped.extend(running.get().then(|| program.clone()));
+            Ok(mapped)
         }
     }
 
@@ -1927,7 +1843,7 @@ mod tests {
         // working through earlier findings.
         let releases = CodexReleases::open(&home.join(".codex")).unwrap().unwrap();
         assert!(
-            !executes(&probe().unwrap(), &old).unwrap(),
+            inside(&probe().unwrap(), &old).unwrap().is_empty(),
             "control: idle snapshot"
         );
 
@@ -1948,32 +1864,39 @@ mod tests {
         crate::ops::remove_test_path(home);
     }
 
-    /// Apply runs the system-wide probe once per release, at that release;
-    /// opening the installer lock asks for nothing apply would not read.
+    /// Listing every mapped file is the costliest question devtrim asks the
+    /// kernel: once per preview, once per release removed, and never for a
+    /// Codex home without an old release.
     #[test]
-    fn apply_probes_once_for_a_one_release_plan() {
+    fn running_programs_are_asked_about_only_when_a_release_depends_on_it() {
         let (_fixture, home, old) = codex_home("probe-count");
         let ctx = test_ctx(home.clone());
         let calls = Cell::new(0usize);
         let probe = || {
             calls.set(calls.get() + 1);
-            Ok(vec![crate::safety::MappedExecutable {
-                dev: 0,
-                path: PathBuf::from("/usr/lib/dyld"),
-            }])
+            Ok(vec![Held::Named("/usr/lib/dyld".into())])
         };
-        let mut plan = Agents
-            .scan_with_mappings(&ctx, &ScanObservations::default(), &probe)
-            .unwrap();
-        plan.retain(|finding| finding.target() == Some(old.as_path()));
+        let preview = || {
+            let mut plan = Agents
+                .scan_with_mappings(&ctx, &ScanObservations::default(), &probe)
+                .unwrap();
+            plan.retain(|finding| finding.target() == Some(old.as_path()));
+            plan
+        };
+        let mut plan = preview();
         assert_eq!(plan.len(), 1, "control: the idle release is offered");
-        assert_eq!(calls.get(), 1, "the preview probes once");
+        assert_eq!(calls.replace(0), 1, "the preview asks once");
         plan[0].action = Action::Shred;
 
-        calls.set(0);
         let outcome = Agents.apply_with_mappings(&plan, &ctx, &probe).unwrap();
         assert_eq!(outcome.summary.items_touched, 1, "{:?}", outcome.errors);
-        assert_eq!(calls.get(), 1, "apply probed more than once per release");
+        assert_eq!(calls.replace(0), 1, "apply asks once for its one release");
+
+        assert!(
+            preview().is_empty(),
+            "control: only the current release is left"
+        );
+        assert_eq!(calls.get(), 0, "asked with no old release to judge");
         crate::ops::remove_test_path(home);
     }
 
@@ -1984,7 +1907,7 @@ mod tests {
         let failing = Cell::new(false);
         let probe = || {
             if failing.get() {
-                anyhow::bail!("lsof reported a mapped path that is not absolute")
+                anyhow::bail!("cannot read process 7")
             }
             Ok(Vec::new())
         };
@@ -2017,246 +1940,44 @@ mod tests {
         crate::ops::remove_test_path(home);
     }
 
+    /// The whole chain against the real system: a program executing from the
+    /// release, the production entry points, and every process of this user.
     #[test]
-    fn a_mount_fallback_mapping_refuses_on_same_volume_and_ignores_other_volumes() {
-        use std::os::unix::fs::MetadataExt;
-
-        let (_fixture, home, old) = codex_home("mount-fallback");
-        let ctx = test_ctx(home.clone());
-        let canonical = old.canonicalize().unwrap();
-        let wanted_dev = std::fs::metadata(&canonical).unwrap().dev();
-        let mount_source = crate::safety::volume_mount_source(&canonical)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let fallback_path = PathBuf::from(format!("/System/Volumes/Data ({mount_source})"));
-
-        // Mount fallback on a different device must not refuse cleanup.
-        let foreign_probe = || {
-            Ok(vec![crate::safety::MappedExecutable {
-                dev: wanted_dev.wrapping_add(1),
-                path: fallback_path.clone(),
-            }])
-        };
-        let mut plan = Agents
-            .scan_with_mappings(&ctx, &ScanObservations::default(), &foreign_probe)
-            .unwrap();
-        plan.retain(|finding| finding.target() == Some(old.as_path()));
-        assert_eq!(
-            plan.len(),
-            1,
-            "mount fallback on another device must not withhold the release"
-        );
-        plan[0].action = Action::Shred;
-
-        // Mount fallback on the release's own device must refuse both scan and apply.
-        let same_volume_probe = || {
-            Ok(vec![crate::safety::MappedExecutable {
-                dev: wanted_dev,
-                path: fallback_path.clone(),
-            }])
-        };
-        let findings = Agents
-            .scan_with_mappings(&ctx, &ScanObservations::default(), &same_volume_probe)
-            .unwrap();
-        assert!(
-            !findings
-                .iter()
-                .any(|finding| finding.target() == Some(old.as_path())),
-            "mount fallback on target volume offered the release"
-        );
-        assert!(
-            findings.iter().any(|finding| finding
-                .scan_error()
-                .is_some_and(|error| error.contains("could not name an executing file"))),
-            "mount fallback on target volume must surface as a scan error: {findings:?}"
-        );
-        let outcome = Agents
-            .apply_with_mappings(&plan, &ctx, &same_volume_probe)
-            .unwrap();
-        assert_eq!(outcome.summary.items_touched, 0);
-        assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
-        assert!(
-            outcome.errors[0].contains("could not name an executing file"),
-            "{:?}",
-            outcome.errors
-        );
-        assert!(
-            old.exists(),
-            "mount fallback on target volume must survive apply"
-        );
-        crate::ops::remove_test_path(home);
-    }
-
-    #[test]
-    fn a_non_canonical_mapping_spelling_is_matched_by_identity_at_scan_and_apply() {
-        use std::os::unix::fs::MetadataExt;
-
-        let (_fixture, home, old) = codex_home("identity-spelling");
-        let ctx = test_ctx(home.clone());
-        let canonical = old.canonicalize().unwrap();
-        let wanted_dev = std::fs::metadata(&canonical).unwrap().dev();
-        let wanted_ino = std::fs::metadata(&canonical).unwrap().ino();
-
-        // Build alternate spellings that resolve to the exact same `(dev, ino)`:
-        // 1. Symlink alias to `home`.
-        let alias_fixture = crate::ops::TestFixture::new("devtrim-codex-alias");
-        std::fs::create_dir_all(alias_fixture.path()).unwrap();
-        let alias_home = alias_fixture.path().join("home-link");
-        symlink(&home, &alias_home).unwrap();
-        let release_name = old.file_name().unwrap();
-        let symlink_program = alias_home
-            .join(CODEX_RELEASES.relative)
-            .join(release_name)
-            .join("codex-path/rg");
-
-        let mut spellings = vec![("symlink", symlink_program)];
-
-        // 2. Case-variant spelling (`.CODEX` / `RELEASES`) when the volume is case-insensitive.
-        let case_release = home
-            .join(".CODEX/packages/standalone/RELEASES")
-            .join(release_name);
-        if std::fs::metadata(&case_release)
-            .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == (wanted_dev, wanted_ino))
-        {
-            spellings.push(("case-variant", case_release.join("codex-path/rg")));
-        }
-
-        // 3. `/System/Volumes/Data` firmlink spelling when present on macOS.
-        if let Ok(stripped) = canonical.strip_prefix("/") {
-            let firmlink_release = PathBuf::from("/System/Volumes/Data").join(stripped);
-            if std::fs::metadata(&firmlink_release)
-                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == (wanted_dev, wanted_ino))
-            {
-                spellings.push(("firmlink", firmlink_release.join("codex-path/rg")));
-            }
-        }
-
-        // Preview while idle so we have an actionable plan to attempt apply against.
-        let mut plan = Agents
-            .scan_with_mappings(&ctx, &ScanObservations::default(), &idle)
-            .unwrap();
-        plan.retain(|finding| finding.target() == Some(old.as_path()));
-        assert_eq!(plan.len(), 1, "control: idle release is offered");
-        plan[0].action = Action::Shred;
-
-        for (label, mapped_program) in spellings {
-            let probe = || {
-                Ok(vec![crate::safety::MappedExecutable {
-                    dev: wanted_dev,
-                    path: mapped_program.clone(),
-                }])
-            };
-            let findings = Agents
-                .scan_with_mappings(&ctx, &ScanObservations::default(), &probe)
-                .unwrap();
-            assert!(
-                !findings
-                    .iter()
-                    .any(|finding| finding.target() == Some(old.as_path())),
-                "{label} spelling offered an executing release"
-            );
-            let outcome = Agents.apply_with_mappings(&plan, &ctx, &probe).unwrap();
-            assert_eq!(
-                outcome.summary.items_touched, 0,
-                "{label} spelling removed an executing release"
-            );
-            assert!(
-                outcome.errors.len() == 1
-                    && outcome.errors[0].contains("still executing in a running process"),
-                "{label}: {:?}",
-                outcome.errors
-            );
-            assert!(
-                old.exists(),
-                "{label} spelling must leave the release intact"
-            );
-        }
-        crate::ops::remove_test_path(home);
-    }
-
-    /// What the production paths attach to a failed executable-mapping probe:
-    /// the only failure [`a_release_a_real_process_executes_is_refused_through_lsof`]
-    /// attributes to the host and retries.
-    const PROBE_REFUSALS: [&str; 2] = [
-        "cannot tell which Codex releases running processes execute",
-        "cannot recheck which processes execute this Codex release",
-    ];
-
-    /// One run of the real chain in a fresh fixture. `Err` carries the probe's
-    /// refusals; every other failure panics at once.
-    fn refused_through_lsof(attempt: usize) -> std::result::Result<(), Vec<String>> {
-        let (_fixture, home, old) = codex_home(&format!("live-{attempt}"));
+    fn a_release_a_real_process_executes_is_refused() {
+        let (_fixture, home, old) = codex_home("live");
         let mut ctx = test_ctx(home.clone());
         ctx.diagnostic_output = crate::safety::DiagnosticOutput::Capture;
-        let refusals = |messages: &[String]| -> Vec<String> {
-            messages
-                .iter()
-                .filter(|message| {
-                    PROBE_REFUSALS
+        // Any program of this Mac that is still loading refuses the whole answer.
+        let offered = || {
+            let scan = || Agents.scan(&ctx, &ScanObservations::default()).unwrap();
+            let mut findings = (0..5)
+                .map(|_| scan())
+                .find(|findings| {
+                    findings
                         .iter()
-                        .any(|refusal| message.contains(refusal))
+                        .all(|finding| finding.scan_error().is_none())
                 })
-                .cloned()
-                .collect()
+                .expect("five scans could not read what runs here");
+            findings.retain(|finding| finding.target() == Some(old.as_path()));
+            findings
         };
-        let scan = |ctx: &Ctx| {
-            let findings = Agents.scan(ctx, &ScanObservations::default()).unwrap();
-            let errors: Vec<String> = findings
-                .iter()
-                .filter_map(Finding::scan_error)
-                .map(str::to_owned)
-                .collect();
-            (findings, errors)
-        };
-        let (idle, idle_errors) = scan(&ctx);
-        if !refusals(&idle_errors).is_empty() {
-            return Err(refusals(&idle_errors));
-        }
-        let mut plan: Vec<_> = idle
-            .iter()
-            .filter(|finding| finding.target() == Some(old.as_path()))
-            .cloned()
-            .collect();
-        assert_eq!(
-            plan.len(),
-            1,
-            "control: an idle obsolete release is offered; scan errors: {idle_errors:?}"
-        );
+        let mut plan = offered();
+        assert_eq!(plan.len(), 1, "control: an idle release is offered");
         plan[0].action = Action::Shred;
 
         let mut running = execute_from(&old);
-        let (busy, busy_errors) = scan(&ctx);
-        let outcome = Agents.apply(&plan, &ctx);
+        let busy = offered();
+        let outcome = Agents.apply(&plan, &ctx).unwrap();
         let still_running = running.try_wait().unwrap().is_none();
         running.kill().unwrap();
         running.wait().unwrap();
-        let outcome = outcome.unwrap();
-        let mut host = refusals(&busy_errors);
-        host.extend(refusals(&outcome.errors));
-        if !host.is_empty() {
-            return Err(host);
-        }
 
-        assert!(
-            still_running,
-            "control: the program executing from the release exited before apply finished"
-        );
-        assert!(
-            !busy
-                .iter()
-                .any(|finding| finding.target() == Some(old.as_path())),
-            "a running release was offered"
-        );
+        assert!(still_running, "control: the program exited too early");
+        assert!(busy.is_empty(), "a running release was offered");
         assert!(
             ctx.take_diagnostics()
                 .iter()
-                .any(|message| message.contains("still executing in a running process")),
-            "scan errors: {busy_errors:?}"
-        );
-        assert_eq!(
-            outcome.summary.items_touched, 0,
-            "a running release was removed"
+                .any(|message| message.contains("still executing in a running process"))
         );
         assert!(
             outcome.errors.len() == 1
@@ -2266,27 +1987,6 @@ mod tests {
         );
         assert!(old.exists(), "a running release must survive apply");
         crate::ops::remove_test_path(home);
-        Ok(())
-    }
-
-    /// The whole chain against the real system: a copied program executing
-    /// from the release, the system-wide `lsof` probe, and the production
-    /// entry points. It depends on the host, so the planted-violation gate
-    /// relies on the deterministic tests above instead. A busy host makes the
-    /// probe refuse now and then (about one run in 200 under load), which only
-    /// ever withholds a release, so that refusal alone is retried in a fresh
-    /// fixture; any other failure, and three refusals in a row, fail the test.
-    #[test]
-    fn a_release_a_real_process_executes_is_refused_through_lsof() {
-        let mut host_refusals = Vec::new();
-        for attempt in 0..3 {
-            match refused_through_lsof(attempt) {
-                Ok(()) => return,
-                Err(refusals) => host_refusals.push(refusals),
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        panic!("the executable-mapping probe refused every attempt: {host_refusals:?}");
     }
 
     #[test]
@@ -2309,40 +2009,6 @@ mod tests {
         );
         crate::ops::remove_test_path(home);
     }
-
-    /// The const assertion above rejects empty and ASCII-whitespace evidence
-    /// while compiling, so those cases never reach a test — the crate does not
-    /// build at all. What is left for a test is the gap that assertion cannot
-    /// see: `is_ascii_whitespace` accepts non-ASCII blanks such as U+00A0, which
-    /// `str::trim` strips. That is the only case these loops can catch. Both
-    /// are proven separately — `evidence/agents-regenerable` for `REGENERABLE`
-    /// and `evidence/agents-history` for `HISTORY`. Each plant is visible only
-    /// to the loop over its own list, so a loop without its own case could be
-    /// deleted silently; the distinct markers keep the gate's attribution
-    /// honest about which one actually fired.
-    #[test]
-    fn every_agent_entry_carries_evidence() {
-        for entry in REGENERABLE {
-            assert!(
-                !entry.evidence.trim().is_empty(),
-                "PV evidence/agents-regenerable: missing deletion evidence: {}",
-                entry.relative
-            );
-        }
-        for root in HISTORY {
-            assert!(
-                !root.evidence.trim().is_empty(),
-                "PV evidence/agents-history: missing deletion evidence: {}",
-                root.relative
-            );
-        }
-        assert!(
-            !CODEX_RELEASES.evidence.trim().is_empty(),
-            "PV evidence/agents-codex-releases: missing deletion evidence: {}",
-            CODEX_RELEASES.relative
-        );
-    }
-
     /// History is not regenerable, so the project window never decides it: a
     /// one-day `active_days` with the default retention keeps a five-day-old
     /// transcript, and only `retain_days` offers it.

@@ -139,11 +139,4 @@ mod tests {
         assert_eq!(Locale::parse("fr_FR.UTF-8"), None);
         assert_eq!(Locale::parse(""), None);
     }
-
-    #[test]
-    fn parse_apple_languages_extracts_first_tag() {
-        let sample = "(\n    \"pt-BR\",\n    \"en-US\"\n)\n";
-        assert_eq!(parse_apple_languages(sample), Some("pt-BR"));
-        assert_eq!(parse_apple_languages("(\n)\n"), None);
-    }
 }

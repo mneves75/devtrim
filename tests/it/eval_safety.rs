@@ -1,18 +1,12 @@
 //! Remaining observable refusal and continuation boundaries, through the real
 //! binary in disposable homes. Native process listings are controlled inputs;
 //! uv's filesystem lock is real and is held across the child invocation.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{
+    self, Allowed, Sandbox, Tree, actionable_targets, assert_journaled, json, run, write,
+};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use support::{Allowed, Sandbox, Tree, actionable_targets, assert_journaled, json, run, write};
 
 fn cache(sandbox: &Sandbox, relative: &str) -> PathBuf {
     let path = sandbox.path().join(relative);
@@ -234,10 +228,6 @@ fn eval_busy_uv_cache_is_kept_while_later_caches_are_removed() {
     );
 }
 
-/// A `pgrep` that reports a Gradle daemon to the Gradle probe and nothing to
-/// the build-process probe.
-const GRADLE_RUNNING: &str = "case \"$*\" in *GradleDaemon*) printf '4242\\n' ;; *) exit 1 ;; esac";
-
 /// `GRADLE_USER_HOME` alone never makes a folder a Gradle cache: one pointed
 /// inside a Git repository offers nothing, and a Gradle home whose folders lack
 /// Gradle's layout offers nothing either. The control is the same folders
@@ -257,12 +247,8 @@ fn eval_gradle_caches_need_gradle_and_no_repository() {
         "a folder that only shares the name",
     );
     let with_gradle_home = |gradle: Option<&Path>, args: &[&str]| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"));
-        command
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", sandbox.bin());
+        let mut command = support::devtrim(&sandbox);
+        command.args(args).env("HOME", &home);
         if let Some(gradle) = gradle {
             command.env("GRADLE_USER_HOME", gradle);
         }
@@ -336,12 +322,8 @@ fn eval_no_other_owner_claims_npm_or_pnpm_installs() {
                 "[ \"${{GOTOOLCHAIN:-}}\" = local ] || exit 3\nprintf '%s\\n' \"$HOME/{go_root}\""
             ),
         );
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"));
-        command
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", sandbox.bin());
+        let mut command = support::devtrim(&sandbox);
+        command.args(args).env("HOME", &home);
         if let Some(gradle) = gradle {
             command.env("GRADLE_USER_HOME", gradle);
         }
@@ -571,12 +553,8 @@ fn eval_no_cache_holds_an_install_cache() {
             sandbox.script(program, &format!("printf '%s\\n' \"$HOME/{root}\""));
         }
         let devtrim = |xdg: bool, args: &[&str]| {
-            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"));
-            command
-                .args(args)
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", sandbox.bin());
+            let mut command = support::devtrim(&sandbox);
+            command.args(args).env("HOME", &home);
             if xdg {
                 command.env("XDG_CACHE_HOME", home.join(".cache"));
             }
@@ -675,11 +653,9 @@ fn eval_a_linked_default_gradle_home_is_resolved() {
     }
     let link = home.join(".gradle");
     let caches = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+        support::devtrim(&sandbox)
             .args(args)
-            .env_clear()
             .env("HOME", &home)
-            .env("PATH", sandbox.bin())
             .output()
             .unwrap()
     };
@@ -726,21 +702,26 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
     let gradle = cache(&sandbox, ".gradle/caches");
     write(&gradle.join("modules-2/files-2.1/x.jar"), "module");
     let other = cache(&sandbox, ".cache/gh");
-    sandbox.script("pgrep", GRADLE_RUNNING);
-    let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);
-    assert_eq!(
-        actionable_targets(&json(&preview)),
-        std::slice::from_ref(&other),
-        "PV eval/gradle-running-scan: Gradle's caches were offered while Gradle runs"
-    );
-    assert!(preview.status.success(), "{}", json(&preview));
+    // Since Gradle 8.14 its wrapper is started as a jar and names no class.
+    for arguments in [
+        ["org.gradle.launcher.daemon.bootstrap.GradleDaemon", "9.1"].as_slice(),
+        &["-Dorg.gradle.appname=gradlew", "-jar", "gradle-wrapper.jar"],
+    ] {
+        let _gradle = sandbox.java(arguments);
+        let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);
+        assert_eq!(
+            actionable_targets(&json(&preview)),
+            std::slice::from_ref(&other),
+            "PV eval/gradle-running-scan: Gradle's caches were offered while Gradle runs"
+        );
+        assert!(preview.status.success(), "{}", json(&preview));
+    }
 
-    sandbox.script("pgrep", "exit 1");
     let pristine = Tree::snapshot(sandbox.path());
     let mut session =
         support::Interactive::at_confirmation(&sandbox, &["clean", "caches", "--apply", "--shred"]);
     // Gradle starts after the preview, before consent.
-    sandbox.script("pgrep", GRADLE_RUNNING);
+    let _gradle = sandbox.java(&["org.gradle.launcher.GradleMain"]);
     session.send("0");
     let (status, output) = session.finish();
     pristine.assert_only(
@@ -748,7 +729,7 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
         &Allowed {
             removed: vec![other],
             scratch: vec![
-                sandbox.bin(),
+                sandbox.tools(),
                 sandbox.journal().parent().unwrap().to_path_buf(),
             ],
         },
@@ -770,14 +751,13 @@ fn eval_a_failed_gradle_probe_names_itself() {
     let gradle = cache(&sandbox, ".gradle/caches");
     write(&gradle.join("modules-2/files-2.1/x.jar"), "module");
     let other = cache(&sandbox, ".cache/gh");
-    sandbox.script("pgrep", "exit 2");
-    let preview = run(&sandbox, &["clean", "caches", "--json"]);
+    let preview = support::run_blind(&sandbox, &["clean", "caches", "--json"]);
     let document = json(&preview);
     assert_eq!(actionable_targets(&document), std::slice::from_ref(&other));
     assert!(
         document
             .to_string()
-            .contains("the Gradle process probe failed"),
+            .contains("cannot tell whether Gradle is running"),
         "{document}"
     );
     assert!(!preview.status.success(), "{document}");
@@ -1355,7 +1335,6 @@ fn eval_a_build_in_the_superproject_keeps_its_submodules() {
     let root = dev.to_str().unwrap();
     let inner = dev.join("outer/vendor/inner/node_modules");
     let worktree = dev.join("outer/.scratch/wt/node_modules");
-    sandbox.script("pgrep", "printf '42\\n'");
     for (cwd, offered) in [
         (dev.join("outer"), vec![worktree.clone()]),
         (dev.join("outer/vendor"), vec![worktree.clone()]),
@@ -1363,14 +1342,7 @@ fn eval_a_build_in_the_superproject_keeps_its_submodules() {
         (dev.join("outer/.scratch/wt"), vec![inner.clone()]),
         (dev.clone(), vec![worktree.clone(), inner.clone()]),
     ] {
-        let cwd_dev = std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(&cwd).unwrap());
-        sandbox.script(
-            "lsof",
-            &format!(
-                "printf 'p42\\nfcwd\\nD0x{cwd_dev:x}\\nn{}\\n'",
-                cwd.display()
-            ),
-        );
+        let _build = sandbox.build_in(&cwd);
         let preview = json(&run(
             &sandbox,
             &["clean", "node-modules", "--root", root, "--json"],
@@ -1415,7 +1387,6 @@ fn eval_a_superproject_git_failure_is_an_error_not_a_busy_build() {
         dev.join("plain/node_modules"),
     );
 
-    sandbox.script("pgrep", "exit 1");
     let idle = run(
         &sandbox,
         &["clean", "node-modules", "--root", root, "--json"],
@@ -1430,8 +1401,7 @@ fn eval_a_superproject_git_failure_is_an_error_not_a_busy_build() {
     );
     assert!(idle.status.success(), "{}", json(&idle));
 
-    sandbox.script("pgrep", "printf '42\\n'");
-    sandbox.script("lsof", "printf 'p42\\nfcwd\\nD0x1\\nn/elsewhere\\n'");
+    let _build = sandbox.build_in(sandbox.path());
     let busy_elsewhere = run(
         &sandbox,
         &["clean", "node-modules", "--root", root, "--json"],
@@ -1455,12 +1425,10 @@ fn eval_a_superproject_git_failure_is_an_error_not_a_busy_build() {
     );
 }
 
-/// A busy repository is kept whatever spelling `lsof` gives its working
-/// directory: the kernel may name it through the data-volume firmlink or in
-/// another case than the scan walked, while APFS reaches the same folder by
-/// each, so liveness compares identities, not spellings. A scan root typed in
-/// another case reaches it too. (A root typed through the firmlink lies under
-/// the protected `/System` and offers nothing, so it proves nothing here.)
+/// A busy repository is kept whatever spelling the scan reaches it by: the
+/// build started in it through the data-volume firmlink, and the scan root is
+/// typed in another case. (A root typed through the firmlink lies under the
+/// protected `/System` and offers nothing, so it proves nothing here.)
 #[cfg(target_os = "macos")]
 #[test]
 fn eval_build_liveness_matches_the_repository_under_any_spelling() {
@@ -1481,18 +1449,7 @@ fn eval_build_liveness_matches_the_repository_under_any_spelling() {
     );
     let upper = dev.parent().unwrap().join("DEV");
     assert!(upper.is_dir(), "case-sensitive volume: {}", upper.display());
-    sandbox.script("pgrep", "printf '42\\n'");
-    let preview = |root: &Path, cwd: &Path| {
-        let cwd_dev = std::fs::metadata(cwd)
-            .map(|meta| std::os::unix::fs::MetadataExt::dev(&meta))
-            .unwrap_or(1);
-        sandbox.script(
-            "lsof",
-            &format!(
-                "printf 'p42\\nfcwd\\nD0x{cwd_dev:x}\\nn{}\\n'",
-                cwd.display()
-            ),
-        );
+    let preview = |root: &Path| {
         run(
             &sandbox,
             &[
@@ -1504,29 +1461,27 @@ fn eval_build_liveness_matches_the_repository_under_any_spelling() {
             ],
         )
     };
-    for (root, cwd) in [
-        (&dev, firmlink.join("busy/src")),
-        (&dev, upper.join("busy/src")),
-        (&upper, dev.join("busy/src")),
-    ] {
-        let preview = preview(root, &cwd);
+    let build = sandbox.build_in(&firmlink.join("busy/src"));
+    for root in [&dev, &upper] {
+        let preview = preview(root);
         assert_eq!(
             actionable_targets(&json(&preview)),
             Vec::<PathBuf>::new(),
-            "PV eval/busy-repository-spelling: root {} with a build in {} offered a busy repository: {}",
+            "PV eval/busy-repository-spelling: root {} offered a busy repository: {}",
             root.display(),
-            cwd.display(),
             json(&preview)
         );
         assert!(preview.status.success(), "{}", json(&preview));
     }
-    let control = preview(&dev, Path::new("/elsewhere"));
-    assert_eq!(
-        actionable_targets(&json(&control)),
-        vec![dev.join("busy/node_modules")],
-        "positive control: {}",
-        json(&control)
-    );
+    drop(build);
+    for root in [&dev, &upper] {
+        let idle = json(&preview(root));
+        assert_eq!(
+            actionable_targets(&idle),
+            vec![dev.join("busy/node_modules")],
+            "control: {idle}"
+        );
+    }
 }
 
 #[test]
@@ -1547,16 +1502,7 @@ fn eval_build_process_liveness_keeps_only_the_busy_repository() {
             write(&project.join("target/debug/file"), "build output");
         }
         let dev = dev.canonicalize().unwrap();
-        let busy_dev =
-            std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(dev.join("busy")).unwrap());
-        sandbox.script("pgrep", "printf '42\\n'");
-        sandbox.script(
-            "lsof",
-            &format!(
-                "printf 'p42\\nfcwd\\nD0x{busy_dev:x}\\nn{}\\n'",
-                dev.join("busy").display()
-            ),
-        );
+        let _build = sandbox.build_in(&dev.join("busy"));
         let leaf = if category == "node-modules" {
             "node_modules"
         } else {
@@ -1616,13 +1562,11 @@ fn eval_invalid_git_marker_never_borrows_stale_home_repo() {
     // Drop the fresh reflog entry created by `git commit` so the home repo's
     // activity date is 2020-01-01 (stale), not today.
     let _ = std::fs::remove_dir_all(home.join(".git/logs"));
-    // Run the resolved host git binary inside the sandbox and stub pgrep so
-    // ambient build processes do not interfere.
+    // Run the resolved host git binary inside the sandbox.
     sandbox.script(
         "git",
         &format!("exec '{}' \"$@\"", support::real_git().display()),
     );
-    sandbox.script("pgrep", "exit 1");
 
     let dev = home.join("Developer");
     let broken_project = dev.join("broken-project");
@@ -1913,7 +1857,6 @@ exit 1"#,
             real = support::real_git().display()
         ),
     );
-    sandbox.script("pgrep", "exit 1");
 
     let dev = home.join("Developer");
     let fresh = dev.join("fresh"); // a new repository: the activity query fails
@@ -1992,7 +1935,6 @@ exit 1"#,
             real = support::real_git().display()
         ),
     );
-    sandbox.script("pgrep", "exit 1");
 
     let dev = home.join("Developer");
     let fresh = dev.join("fresh"); // a new repository: the activity query fails
@@ -2018,9 +1960,8 @@ exit 1"#,
         format!("{}::", bin.display()),
     ] {
         for category in ["node-modules", "artifacts"] {
-            let preview = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+            let preview = support::devtrim(&sandbox)
                 .args(["clean", category, "--root", root, "--json"])
-                .env_clear()
                 .env("HOME", home)
                 .env("PATH", &path)
                 .output()

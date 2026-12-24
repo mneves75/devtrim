@@ -1,20 +1,12 @@
 //! Fixture-derived report contracts through the real binary, with a complete
 //! before/after filesystem oracle. External metrics use isolated PATH stubs.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{self, Allowed, Sandbox, Tree, json, on_disk, run, write};
 use serde_json::Value;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::Output;
 use std::time::{Duration, SystemTime};
-use support::{Allowed, Sandbox, Tree, json, on_disk, run, write};
 
 fn unchanged(before: &Tree, sandbox: &Sandbox) {
     before
@@ -553,12 +545,10 @@ fn eval_disk_reports_free_space_and_warns_only_below_the_threshold() {
     // `statvfs` failure itself is the unit test in src/volume.rs.)
     let missing = sandbox.path().join("missing-home");
     let unreadable = |extra: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+        support::devtrim(&sandbox)
             .arg("disk")
             .args(extra)
-            .env_clear()
             .env("HOME", &missing)
-            .env("PATH", sandbox.bin())
             .output()
             .unwrap()
     };
@@ -648,6 +638,14 @@ fn eval_scan_human_summarizes_large_categories_and_all_lists_every_target() {
     successful(&summarized);
     let summarized = String::from_utf8(summarized.stdout).unwrap();
     assert!(summarized.contains("devtrim clean installers --apply"));
+    let same_folders = format!(
+        "devtrim purge --root '{}'.",
+        root.canonicalize().unwrap().display()
+    );
+    assert!(
+        summarized.contains(&same_folders),
+        "PV commands/same-roots: {summarized}"
+    );
     for index in 0..10 {
         assert_eq!(
             summarized.contains(&format!("eval-installer-{index}.dmg")),
@@ -675,10 +673,9 @@ fn eval_scan_human_summarizes_large_categories_and_all_lists_every_target() {
 #[test]
 fn eval_scan_table_keeps_a_failed_category_visible() {
     let sandbox = Sandbox::in_target("report-scan-failed");
-    sandbox.script("pgrep", "exit 3");
     let root = sandbox.path().join("dev");
     std::fs::create_dir_all(&root).unwrap();
-    let output = run(&sandbox, &["scan", "--root", root.to_str().unwrap()]);
+    let output = support::run_blind(&sandbox, &["scan", "--root", root.to_str().unwrap()]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "{stdout}");
     for category in ["node-modules", "artifacts"] {

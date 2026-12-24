@@ -102,13 +102,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Scope the slow Rust gates
-        id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: scripts/ci/scope.sh >> "$GITHUB_OUTPUT"
-
       - name: Install the Rust toolchain rust-toolchain.toml pins
         run: rustup toolchain install
 
@@ -129,11 +122,49 @@ jobs:
           python3 scripts/tests/tui.py target/debug/devtrim
           python3 scripts/tests/read-only-views.py target/debug/devtrim
 
+      - name: macOS checks leave the checkout clean
+        run: scripts/ci/clean-checkout.sh
+
+  msrv:
+    name: MSRV tests
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scope the slow Rust gates
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: scripts/ci/scope.sh >> "$GITHUB_OUTPUT"
+
       - name: MSRV tests
         if: steps.scope.outputs.rust == 'true'
         run: |
           rustup toolchain install 1.88.0 --profile minimal
           rustup run 1.88.0 cargo test --locked --all-targets --all-features
+
+      - name: MSRV job leaves the checkout clean
+        run: scripts/ci/clean-checkout.sh
+
+  arm64:
+    name: arm64 release build
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
 
       - name: Locked arm64 release build
         run: |
@@ -142,20 +173,20 @@ jobs:
           grep -q 'arm64' <<<"$binary_type"
           target/aarch64-apple-darwin/release/devtrim --version
 
-      - name: macOS checks leave the checkout clean
+      - name: Release build leaves the checkout clean
         run: scripts/ci/clean-checkout.sh
 
-  # The planted-violation table, split so its mutant builds run side by side. Four shards
-  # and `verify` are five macOS jobs, the most GitHub runs at once outside Enterprise plans,
-  # so a fifth shard would queue. release-policy.sh requires shards 1/N to N/N, each once.
+  # The planted-violation table, split so its tests run side by side. Two shards and the
+  # three jobs above are five macOS jobs, the most GitHub runs at once outside Enterprise
+  # plans, so a third shard would queue. release-policy.sh requires shards 1/N to N/N, each once.
   planted:
-    name: planted violations ${{ matrix.shard }}/4
+    name: planted violations ${{ matrix.shard }}/2
     runs-on: macos-15
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -175,4 +206,4 @@ jobs:
         run: |
           rustup toolchain install
           cargo fetch --locked
-          python3 scripts/tests/planted-violations.py --shard ${{ matrix.shard }}/4
+          python3 scripts/tests/planted-violations.py --shard ${{ matrix.shard }}/2

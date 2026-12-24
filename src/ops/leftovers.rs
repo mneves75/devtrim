@@ -95,12 +95,13 @@ impl Op for Leftovers {
                 // Refuse to run Git (`.scratch` check-ignore) or inspect the
                 // object store on a `.git` file pointing outside the repository
                 // or normalized scan roots, or through a symlinked ancestor.
-                if has_out_of_scope_gitfile_with_canonical(
-                    repository,
-                    canonical_repo.as_deref(),
-                    &scoped_roots,
-                ) {
-                    continue;
+                match leads_out_of_scope(repository, canonical_repo.as_deref(), &scoped_roots) {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(error) => {
+                        unread_once(&mut unread, &repository.join(".git"), &error);
+                        continue;
+                    }
                 }
                 if let Err(error) = scratch_findings(repository, &mut findings) {
                     findings.push(project::unjudged_finding(".scratch", repository, &error));
@@ -362,75 +363,59 @@ fn read_commondir_target(gitdir_file: &std::fs::File, gitdir: &Path) -> Result<C
     ))
 }
 
-/// Returns `true` when `repository/.git` is anything other than a real `.git`
-/// directory or a valid bounded gitfile whose `gitdir` (and `commondir`, when
-/// present — for BOTH directory-form and file-form `.git` markers, since Git's
-/// `setup.c` resolves `commondir` for both) stays inside `repository` or
-/// `scoped_roots` without traversing symlinks. Fails closed on symlinks,
-/// oversized/unreadable pointers, or escaping `commondir` so `.scratch` never
-/// invokes Git on untrusted pointers.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "unit tests call without pre-canonicalized repo")
-)]
-fn has_out_of_scope_gitfile(repository: &Path, scoped_roots: &[(PathBuf, PathBuf)]) -> bool {
-    let canonical_repo = std::fs::canonicalize(repository).ok();
-    has_out_of_scope_gitfile_with_canonical(repository, canonical_repo.as_deref(), scoped_roots)
+/// Whether `path` is a real folder; an error when nobody could look.
+fn is_real_folder(path: &Path) -> Result<bool> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("cannot inspect {}", path.display())),
+    }
 }
 
-fn has_out_of_scope_gitfile_with_canonical(
+/// Whether the scan leaves `repository` alone, so that `.scratch` never runs
+/// Git on an untrusted pointer: its `.git` is anything other than a real folder
+/// or a bounded gitfile whose `gitdir` (and `commondir`, which Git's `setup.c`
+/// resolves for both forms) stays inside `repository` or `scoped_roots`
+/// without traversing symlinks. An error when that cannot be read.
+fn leads_out_of_scope(
     repository: &Path,
     canonical_repo: Option<&Path>,
     scoped_roots: &[(PathBuf, PathBuf)],
-) -> bool {
+) -> Result<bool> {
     use rustix::fs::{AtFlags, Mode, OFlags, open, statat};
 
-    let dot_git = repository.join(".git");
-    let Ok(metadata) = std::fs::symlink_metadata(&dot_git) else {
-        return true;
+    let in_scope = |folder: &Path| -> Result<bool> {
+        Ok(!has_trailing_slash_or_dot(folder)
+            && is_real_folder(folder)?
+            && in_scope_without_symlinks(folder, repository, canonical_repo, scoped_roots))
     };
-    let gitdir = if metadata.is_dir() {
-        dot_git
-    } else if metadata.is_file() {
-        let Ok(Some(bytes)) = project::read_bounded_pointer(&dot_git) else {
-            return true;
+    let mut gitdir = repository.join(".git");
+    if !is_real_folder(&gitdir)? {
+        let pointer = project::read_bounded_pointer(&gitdir)?;
+        let Some(target) = pointer.as_deref().and_then(project::gitfile_target) else {
+            return Ok(true);
         };
-        let Some(target) = project::gitfile_target(&bytes) else {
-            return true;
-        };
-        repository.join(target)
-    } else {
-        return true;
-    };
-    if has_trailing_slash_or_dot(&gitdir)
-        || !std::fs::symlink_metadata(&gitdir).is_ok_and(|entry| entry.is_dir())
-        || !in_scope_without_symlinks(&gitdir, repository, canonical_repo, scoped_roots)
-    {
-        return true;
+        gitdir = repository.join(target);
+    }
+    if !in_scope(&gitdir)? {
+        return Ok(true);
     }
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let Ok(gitdir_fd) = open(&gitdir, dir_flags, Mode::empty()) else {
-        return true;
-    };
-    let gitdir_file = std::fs::File::from(gitdir_fd);
-    if statat(&gitdir_file, "commondir", AtFlags::SYMLINK_NOFOLLOW).is_ok() {
-        let resolved_common = match read_commondir_target(&gitdir_file, &gitdir) {
-            Ok(CommondirState::Path(path)) => path,
-            _ => return true,
-        };
-        if has_trailing_slash_or_dot(&resolved_common)
-            || !std::fs::symlink_metadata(&resolved_common).is_ok_and(|entry| entry.is_dir())
-            || !in_scope_without_symlinks(
-                &resolved_common,
-                repository,
-                canonical_repo,
-                scoped_roots,
-            )
-        {
-            return true;
+    let gitdir_file = open(&gitdir, dir_flags, Mode::empty())
+        .map(std::fs::File::from)
+        .with_context(|| format!("cannot open {}", gitdir.display()))?;
+    match statat(&gitdir_file, "commondir", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => match read_commondir_target(&gitdir_file, &gitdir)? {
+            CommondirState::Path(common) => Ok(!in_scope(&common)?),
+            CommondirState::Absent | CommondirState::Empty => Ok(true),
+        },
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(errno) => {
+            Err(errno).with_context(|| format!("cannot inspect {}/commondir", gitdir.display()))
         }
     }
-    false
 }
 
 /// What a Git command leaves in a repository's object store until it finishes:
@@ -867,7 +852,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, supergoal.join("perf")).unwrap();
 
         // `.git` gitfile ending with `/` or `/.` must be rejected by
-        // `has_out_of_scope_gitfile` even when pointing inside `scoped_roots`.
+        // `leads_out_of_scope` even when pointing inside `scoped_roots`.
         let real_gitdir = root.join("real-gitdir");
         std::fs::create_dir_all(real_gitdir.join("objects/tmp_objdir-a")).unwrap();
         std::fs::write(real_gitdir.join("objects/tmp_objdir-a/pack"), "bytes").unwrap();
@@ -881,7 +866,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                has_out_of_scope_gitfile(&repo, &scoped_roots),
+                leads_out_of_scope(&repo, Some(&repo), &scoped_roots).unwrap(),
                 "gitdir ending in `{suffix}` must be rejected"
             );
         }
@@ -899,7 +884,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !has_out_of_scope_gitfile(&valid_repo, &scoped_roots),
+            !leads_out_of_scope(&valid_repo, Some(&valid_repo), &scoped_roots).unwrap(),
             "positive control: valid in-scope gitfile without trailing slash/dot must be accepted"
         );
 

@@ -1,0 +1,27 @@
+[package]
+name = "processes"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "What running macOS processes hold: working directory, program, arguments and open files, read from the kernel through libproc and sysctl(3)."
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+allow_attributes_without_reason = "deny"

@@ -4,14 +4,7 @@
 //! runs only on a maintainer's machine. This one reads the views' source, so
 //! the root test gate still fails when a text element bypasses the escape.
 
-#![allow(clippy::panic, reason = "test assertions fail by panicking")]
-
-const VIEWS: &str = include_str!("../desktop/src/views.rs");
-
-/// The engine's path as the views spell it, in two parts: the planted-violation
-/// runner refuses a test file that names the crate path, which is how it knows
-/// no integration test links the library it rebuilds.
-const ENGINE: &str = concat!("devtrim", "::engine::");
+const VIEWS: &str = include_str!("../../desktop/src/views.rs");
 
 /// The toolkit lays text out with bidirectional reordering and breaks at a
 /// newline, so a scanned name drawn raw can show a confirmation row other than
@@ -33,20 +26,20 @@ fn desktop_views_draw_text_only_through_the_escape() {
         "views.rs must not import rune's raw `text`: {import}"
     );
 
-    let lines = format!("rune::text({ENGINE}display_block(");
+    let lines = "rune::text(devtrim::engine::display_block(";
     let unescaped: Vec<&str> = VIEWS
         .lines()
         .filter(|line| line.contains("rune::text("))
-        .filter(|line| !line.contains("rune::text(shown(") && !line.contains(&lines))
+        .filter(|line| !line.contains("rune::text(shown(") && !line.contains(lines))
         .collect();
     assert!(
         unescaped.is_empty(),
         "PV desktop/escape-text: text drawn without the escape: {unescaped:?}"
     );
 
-    let escape = format!("fn shown(value: &str) -> String {{\n    {ENGINE}display_text(value)\n}}");
+    let escape = "fn shown(value: &str) -> String {\n    devtrim::engine::display_text(value)\n}";
     assert!(
-        VIEWS.contains(&escape),
+        VIEWS.contains(escape),
         "PV desktop/escape-shown: `shown` must be the engine's escape and nothing else"
     );
 }

@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="description" content="devtrim is a local-first disk cleaner for macOS developer machines. It measures, classifies and trims caches and build output, previews every action, scores its danger and moves files to the Trash first.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=' 'sha256-Qv39jZ3dzeXfpDErty5WWx6msYgBob2cqprlhhEBN+Q='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=' 'sha256-HheyPJ5qbvopq+d3UGhPwmWZM5W2Fah9Ed+NbfU/ku8='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>devtrim — measure · classify · trim</title><link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles.css">
@@ -15,7 +15,7 @@
 <a class="wordmark" href="index.html">devtrim</a>
 <div class="bar-tools"><nav aria-label="Site"><ul class="bar-links">
 <li><a href="#commands">Commands</a></li><li><a href="#safety">Safety</a></li><li><a href="MANUAL.html">Manual</a></li><li><a href="https://github.com/mneves75/devtrim">GitHub</a></li></ul>
-</nav><button id="lang-toggle" class="lang-toggle" type="button" aria-label="Switch language to Portuguese">EN</button></div></div>
+</nav><button id="lang-toggle" class="lang-toggle" type="button" aria-label="EN, switch language to Portuguese">EN</button></div></div>
 </header><main id="content"><section class="hero" aria-labelledby="hero-h">
 <div class="wrap">
 <h1 id="hero-h">Clean your Mac like you deploy code.</h1><div class="hero-row">
@@ -329,7 +329,7 @@ const texts=[
 const applyLang=()=>{
 for(const[el,en,pt]of texts)show(el,...tr(en,pt));
 for(const button of copyButtons){if(!button.dataset.state)show(button,tr("Copy","Copiar"));button.ariaLabel=tr("Copy the install command","Copiar comando de instalação")}
-show(langBtn,tr("EN","PT"));langBtn.ariaLabel=tr("Switch language to Portuguese","Alternar idioma para inglês")
+show(langBtn,tr("EN","PT"));langBtn.ariaLabel=tr("EN, switch language to Portuguese","PT, mudar o idioma para inglês")
 };
 langBtn.addEventListener("click",()=>{lang=tr("pt-BR","en-US");try{localStorage.setItem(LANG_KEY,lang)}catch{}applyLang()});
 if(lang==="pt-BR")applyLang();

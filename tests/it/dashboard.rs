@@ -1,18 +1,12 @@
 //! Dashboard behavior through the real CLI and generated offline document.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{
+    self, Allowed, ModeGuard, Sandbox, Tree, git_activity, json, on_disk, run, write,
+};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Command, Stdio};
-use support::{Allowed, ModeGuard, Sandbox, Tree, git_activity, json, on_disk, run, write};
 
 /// Under `target`: a home in the temporary folder resolves inside the
 /// protected `/private/var`, where no cleanup preview offers anything.
@@ -189,7 +183,7 @@ fn copied_project_preview_preserves_explicit_roots_and_inert_shell_data() {
     );
 
     let report = sandbox.path().join("report.html");
-    let snapshot_output = Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let snapshot_output = support::devtrim(&sandbox)
         .args([
             "dashboard",
             "--root",
@@ -204,9 +198,6 @@ fn copied_project_preview_preserves_explicit_roots_and_inert_shell_data() {
             "--json",
         ])
         .current_dir(sandbox.path())
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .output()
         .unwrap();
     assert!(
@@ -237,6 +228,7 @@ fn copied_project_preview_preserves_explicit_roots_and_inert_shell_data() {
         .env("HOME", sandbox.path())
         .env("PATH", sandbox.bin())
         .env("DEVTRIM_BIN", env!("CARGO_BIN_EXE_devtrim"))
+        .env("DEVTRIM_TEST_TOOLS", sandbox.tools())
         .output()
         .unwrap();
     assert!(
@@ -280,6 +272,7 @@ fn copied_project_preview_preserves_explicit_roots_and_inert_shell_data() {
         .env("HOME", sandbox.path())
         .env("PATH", sandbox.bin())
         .env("DEVTRIM_BIN", env!("CARGO_BIN_EXE_devtrim"))
+        .env("DEVTRIM_TEST_TOOLS", sandbox.tools())
         .output()
         .unwrap();
     assert!(copied_cache.status.success());
@@ -741,11 +734,8 @@ fn opening_is_explicit_bounded_and_failure_preserves_the_private_report() {
     std::fs::create_dir(&temporary).unwrap();
     let snapshot_root = sandbox.path().canonicalize().unwrap();
     let before = Tree::snapshot(&snapshot_root);
-    let result = Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let result = support::devtrim(&sandbox)
         .args(["dashboard", "--no-open", "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .env("TMPDIR", &temporary)
         .output()
         .unwrap();
@@ -1036,7 +1026,7 @@ fn copied_project_preview_neutralizes_bash32_interactive_history_expansion() {
     write(&target.join("build.bin"), "build output");
 
     let report = sandbox.path().join("report.html");
-    let snapshot_output = Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let snapshot_output = support::devtrim(&sandbox)
         .args([
             "dashboard",
             "--root",
@@ -1049,9 +1039,6 @@ fn copied_project_preview_neutralizes_bash32_interactive_history_expansion() {
             "--json",
         ])
         .current_dir(sandbox.path())
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .output()
         .unwrap();
     assert!(
@@ -1095,6 +1082,7 @@ fn copied_project_preview_neutralizes_bash32_interactive_history_expansion() {
             .env("PATH", sandbox.bin())
             .env("HISTFILE", "/dev/null")
             .env("DEVTRIM_BIN", env!("CARGO_BIN_EXE_devtrim"))
+            .env("DEVTRIM_TEST_TOOLS", sandbox.tools())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

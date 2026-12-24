@@ -2,21 +2,15 @@
 //! guarded, categories continuing past a refusal, and a `.git` file read as
 //! Git reads it. Every command runs through the real binary against a planted
 //! fixture in a disposable HOME.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{
+    self, Allowed, Interactive, ModeGuard, Sandbox, Tree, git, json, real_git, run, write,
+};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, SystemTime};
-use support::{Allowed, Interactive, ModeGuard, Sandbox, Tree, git, json, real_git, run, write};
 
 fn text(output: &Output) -> String {
     format!(
@@ -377,7 +371,6 @@ const FIXTURE_DATE: &str = "2020-01-01T00:00:00Z";
 fn review_worktrees_partial_read_human_keeps_rows_and_exits_one() {
     let sandbox = Sandbox::in_target("review-worktrees-human");
     sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
-    sandbox.script("pgrep", "exit 1");
     let dev = sandbox.path().join("dev");
     let app = dev.join("app");
     write(&app.join("README"), "readme");

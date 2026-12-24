@@ -184,7 +184,7 @@ def chunks(folder, tenths):
 
 def demo_home(home):
     """Two stale repositories, each offering what `purge` corroborates."""
-    tui.stale_project(home)  # PATH stubs: no build process, history from 2020
+    tui.stale_project(home)  # a `git` stub: every history ends in 2020
     for leftover in (home / "dev").iterdir():
         os.rename(leftover, home / f"unused-{leftover.name}")
     api = home / "dev" / "payments-api"
@@ -213,11 +213,6 @@ def capture(binary, home, rows, columns, steps):
         return grid
 
 
-def set_pgrep(home, body):
-    """Replaces the demo home's `pgrep` stub; `exit 1` means no build runs."""
-    tui.write_script(home / "bin" / "pgrep", body)
-
-
 def kill_marked(marker):
     """Ends the stub process that wrote its PID to `marker`, if it still runs."""
     if marker.exists() and marker.read_text().strip():
@@ -229,10 +224,10 @@ def kill_marked(marker):
 
 
 def scanning(binary, home, rows, columns):
-    """Scan everything mid-scan: the build probe never answers, so the
-    categories that ask for it stay waiting while the rest finish."""
-    marker = home / "pgrep.pid"
-    set_pgrep(home, f"echo $$ > '{marker}'\nexec /bin/sleep 60")
+    """Scan everything mid-scan: `git` does not answer, so the categories that
+    judge projects stay waiting while the rest finish."""
+    marker = home / "git.pid"
+    tui.stale_git(home, waits_while="true")
     try:
         with tui.Session(binary, home, rows=rows, columns=columns) as session:
             session.wait_for_screen("Scan everything")
@@ -248,23 +243,19 @@ def scanning(binary, home, rows, columns):
             return grid
     finally:
         kill_marked(marker)
-        set_pgrep(home, "exit 1")
+        tui.stale_git(home)
 
 
 def progress(binary, home, rows, columns):
     """A permanent purge of the demo home held mid-plan, then asked to stop.
     Permanent, because a Trash move would land in the developer's own Trash;
     every target lies inside the throwaway demo home. node_modules goes first;
-    the gated probe then holds the next target's liveness check, and `x`
-    asks the apply to stop after the item in progress."""
-    marker = home / "pgrep.pid"
-    release = home / "pgrep.release"
+    `git` then holds the checks of the next target, and `x` asks the apply to
+    stop after the item in progress."""
+    marker = home / "git.pid"
+    release = home / "release"
     gate = home / "dev" / "storefront" / "node_modules"
-    set_pgrep(
-        home,
-        f"if [ -e '{gate}' ]; then exit 1; fi\necho $$ > '{marker}'\n"
-        f"while [ ! -e '{release}' ]; do /bin/sleep 0.1; done\nexit 1",
-    )
+    tui.stale_git(home, waits_while=f"[ ! -e '{gate}' ] && [ ! -e '{release}' ]")
     try:
         with tui.Session(binary, home, rows=rows, columns=columns) as session:
             session.deadline = time.monotonic() + 120
@@ -276,9 +267,9 @@ def progress(binary, home, rows, columns):
             screen = tui.screen_text(tui.render_screen(session.output, rows, columns))
             typed = re.search(r"Type (PURGE [0-9.]+|[0-9.]+), then Enter", screen).group(1)
             session.send(typed.encode() + b"\r")
-            # Wait until the first item finishes and the second blocks on the
-            # gated pgrep probe so `x` captures live mid-apply progress rather
-            # than finishing at 0 items before the frame is read.
+            # Wait until the first item finishes and the second blocks on `git`,
+            # so `x` captures live mid-apply progress rather than finishing at 0
+            # items before the frame is read.
             session.wait_for_screen("x stop after this item", "1 of 4")
             session.send(b"x")
             session.wait_for_screen("Stopping after the current item")

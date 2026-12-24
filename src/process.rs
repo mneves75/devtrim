@@ -1,11 +1,10 @@
 //! Bounded external-command execution: every scan and apply subprocess —
-//! queries, liveness probes and the typed commands an apply runs — runs under
-//! a wall-clock limit (`status` and `uninstall` run their own report-only
-//! commands). It must never return partial output as if the command had
-//! finished, and a timeout is never an absent program (`NotFound`), so a hung
-//! probe cannot read as "nothing running". It also owns the one registry of
-//! live command groups, so an interrupted devtrim kills every command it
-//! started before it exits.
+//! queries and the typed commands an apply runs — runs under a wall-clock
+//! limit (`status` and `uninstall` run their own report-only commands). It must
+//! never return partial output as if the command had finished, and a timeout is
+//! never an absent program (`NotFound`), so a hung tool cannot read as one that
+//! has nothing to report. It also owns the one registry of live command groups,
+//! so an interrupted devtrim kills every command it started before it exits.
 
 use std::collections::BTreeSet;
 use std::io::{self, Read};
@@ -22,21 +21,11 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
 /// Read-only queries: Git, `simctl`, `docker`, `npm`, `brew`, `go`.
 ///
-/// A margin, not a measurement. On the development machine at load average 300
-/// to 950 with about 1,700 processes (2026-10-08) only a system-wide `lsof` was
-/// timed (16 s at load 300); no Git, `simctl`, `docker`, `npm`, `brew` or `go` query
-/// was. A query that takes milliseconds when idle gets two minutes, which a
-/// loaded machine should not exhaust, while a wedged tool still fails the
-/// affected repository or category instead of hanging the whole scan.
+/// A margin, not a measurement: none of these was timed on a loaded machine. A
+/// query that takes milliseconds when idle gets two minutes, which a loaded
+/// machine should not exhaust, while a wedged tool still fails the affected
+/// repository or category instead of hanging the whole scan.
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Process-table probes: `pgrep` and `lsof`.
-///
-/// A system-wide `lsof` took 16 s at load average 300 on the same machine
-/// (measured), and load reached about 950. Scaling that linearly gives about
-/// 50 s (an extrapolation), so three minutes keeps a margin of more than three
-/// times over it; beyond that the probe refuses.
-pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Typed maintenance and Docker/simulator commands run at apply, which do real
 /// work (`docker builder prune`, `simctl delete unavailable`) rather than
@@ -44,9 +33,8 @@ pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
 /// a backstop against a wedged tool.
 pub(crate) const MUTATION_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// The most one output stream may hold. The largest measured is a
-/// system-wide `lsof -d txt`, 1.8 MB on a machine running hundreds of
-/// processes; a large repository's object listing reaches tens of megabytes.
+/// The most one output stream may hold. A large repository's object listing
+/// reaches tens of megabytes.
 /// Past this the stream is closed, which ends a writer through `SIGPIPE`, and
 /// the command fails rather than grow devtrim's memory without bound.
 const OUTPUT_LIMIT: u64 = 256 * 1024 * 1024;

@@ -1,5 +1,6 @@
 "use strict";(()=>{
-const snapshot=JSON.parse(document.getElementById("snapshot").textContent);
+// A direction override in a name would show it reordered, so each is written out, as in the terminal.
+const snapshot=JSON.parse(document.getElementById("snapshot").textContent,(key,value)=>typeof value==="string"?value.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,mark=>`\\u{${mark.charCodeAt(0).toString(16)}}`):value);
 const byId=id=>document.getElementById(id);
 const text=(id,value)=>{const el=byId(id);if(el)el.textContent=value};
 const make=(tag,value,className)=>{const element=document.createElement(tag);if(value!==undefined)element.textContent=value;if(className)element.className=className;return element};
@@ -44,6 +45,7 @@ return node;
 };
 const root=hydrate(snapshot.inventory,null,"");
 let current=root;
+let described=root;
 let limit=100;
 let results=[];
 let searchFrame=0;
@@ -101,7 +103,7 @@ if(snapshot.coverage.issue_count>snapshot.coverage.errors.length)diagnostics.pus
 const diagFrag=document.createDocumentFragment();
 for(const message of diagnostics)diagFrag.append(make("p",message));
 byId("diagnostics").append(diagFrag);
-const info=node=>{text("detail-path",node.path);text("detail-info",`${node.kind} · ${node.partial?"at least ":""}${size(node.bytes)} on disk${node.partial?" · partial measurement":""}${node.summarized_entries?` · ${node.summarized_entries.toLocaleString()} entries summarized here (${size(node.summarized_bytes)})`:""}. Inventory only; no deletion action is attached to this item.`)};
+const info=node=>{described=node;text("detail-path",node.path);text("detail-info",`${node.kind} · ${node.partial?"at least ":""}${size(node.bytes)} on disk${node.partial?" · partial measurement":""}${node.summarized_entries?` · ${fmt0.format(node.summarized_entries)} entries summarized here (${size(node.summarized_bytes)})`:""}. Inventory only; no deletion action is attached to this item.`)};
 const navigate=node=>{info(node);if(node.kind!=="directory")return;current=node;limit=100;searchEl.value="";cancelAnimationFrame(searchFrame);render();crumbsEl.lastElementChild?.querySelector("button").focus()};
 const svgNode=(tag,attributes)=>{const element=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const[key,value]of Object.entries(attributes))element.setAttribute(key,String(value));return element};
 const partition=(items,x,y,width,height,draw)=>{
@@ -195,7 +197,7 @@ deadline=performance.now()+40;
 }
 }else{entries=current.children.slice()}
 entries.sort(sortEl.value==="name"?(left,right)=>collator.compare(left.name,right.name)||collator.compare(left.path,right.path):(left,right)=>right.bytes-left.bytes||collator.compare(left.path,right.path));
-text("list-count",`${entries.length.toLocaleString()} ${query?"matching ":""}retained ${entries.length===1?"entry":"entries"} in this ${query?"subtree":"folder"}${current.summarized_entries?" · additional measured detail summarized":""}`);
+text("list-count",`${fmt0.format(entries.length)} ${query?"matching ":""}retained ${entries.length===1?"entry":"entries"} in this ${query?"subtree":"folder"}${current.summarized_entries?" · additional measured detail summarized":""}`);
 results=entries;
 moreEl.disabled=false;
 foldersEl.replaceChildren();
@@ -300,15 +302,17 @@ text("available",size(snapshot.volume.available_bytes));
 const capacity=snapshot.volume.capacity_bytes;
 if(capacity===null)say(byId("capacity"),"Volume metrics unavailable; see diagnostics","Métricas do volume indisponíveis; veja diagnósticos");
 else say(byId("capacity"),`of ${size(capacity)} volume capacity`,`de ${size(capacity)} no volume`);
-text("candidates",snapshot.recommendations.categories.length.toLocaleString(lang));
+text("candidates",fmt0.format(snapshot.recommendations.categories.length));
 say(document.querySelector(".brand-sub"),"/ disk overview","/ visão geral do disco");
 say(document.querySelector(".snapshot-label"),"OFFLINE · READ ONLY","OFFLINE · LEITURA");
 say(document.querySelector(".map-note"),"Tile area represents bytes on disk. Color describes inventory; it does not authorize removal.","A área representa bytes no disco. A cor descreve o inventário; não autoriza remoção.");
 const legend=[["Agent data","Dados de agentes"],["Build output","Saída de build"],["Review","Revisão"],["Category preview","Prévia de categoria"],["Other inventory","Outro inventário"]];
 document.querySelectorAll(".legend li").forEach((item,index)=>say(item,...legend[index]));
 say(langBtn,"EN","PT");
-langBtn.setAttribute("aria-label",tr("Switch language to Portuguese","Alternar idioma para inglês"));
+langBtn.setAttribute("aria-label",tr("EN, switch language to Portuguese","PT, mudar o idioma para inglês"));
+const kept=described;
 render();
+info(kept);
 };
 langBtn.addEventListener("click",()=>{lang=tr("pt-BR","en-US");try{localStorage.setItem(LANG_KEY,lang)}catch{}applyLang()});
 applyLang();

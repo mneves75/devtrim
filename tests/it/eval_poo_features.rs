@@ -1,20 +1,12 @@
 //! End-to-end evals for the 0.21 `morajabi/poo`-inspired capabilities:
 //! `free`, `growth`, `snapshots`, `suggest`, `mcp`, `skill`, `--expect-digest`,
 //! and read-only Claude Code native version reporting.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{Sandbox, json, run, write};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use support::{Sandbox, json, run, write};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_devtrim")

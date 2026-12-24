@@ -89,6 +89,10 @@ pub struct ExplainSnapshot {
     pub builtin_protected: bool,
     pub builtin_reason: Option<String>,
     pub config_protected: Option<String>,
+    /// The `DISK_SPACE_KEEP` marker that pauses the path's checkout.
+    pub project_keep: Option<String>,
+    /// Whether a marker pauses it cannot be told; `errors` says why.
+    pub project_keep_unknown: bool,
     pub offers: Vec<(String, String, FindingItem)>,
     pub errors: Vec<String>,
 }
@@ -286,7 +290,7 @@ pub fn format_bytes(bytes: u64) -> String {
 /// reorders after a bidirectional override and breaks at a newline, so a
 /// hostile name drawn raw could show a confirmation other than the plan. The
 /// snapshot fields stay raw because a companion passes paths back to
-/// [`explain_path`] and [`list_directory_entries`]; escape where text is drawn.
+/// [`HomeScan::explain`] and [`list_directory_entries`]; escape where text is drawn.
 pub fn display_text(text: &str) -> String {
     report::terminal_safe(text)
 }
@@ -436,13 +440,47 @@ pub fn verify_trusted_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn load_overview(roots: &[String], shred: bool) -> Result<OverviewSnapshot> {
-    let ctx = read_only_ctx(roots)?;
+/// One read of the home folder, answered from as often as a window asks. Every
+/// answer describes the disk as [`HomeScan::read`] found it.
+pub struct HomeScan {
+    ctx: safety::Ctx,
+    scan: ops::ScanResult,
+}
+
+impl HomeScan {
+    pub fn read(roots: &[String]) -> Result<Self> {
+        let ctx = read_only_ctx(roots)?;
+        let scan = ops::scan_all(&ctx);
+        Ok(Self { ctx, scan })
+    }
+
+    pub fn overview(&self, shred: bool) -> OverviewSnapshot {
+        overview(&self.ctx, &self.scan, shred)
+    }
+
+    pub fn explain(&self, path: &Path) -> Result<ExplainSnapshot> {
+        let path = explain::resolve(path)?;
+        Ok(explain_snapshot(explain::explain_with(
+            &self.ctx, &self.scan, path,
+        )))
+    }
+
+    pub fn growth(&self, since_days: u32) -> GrowthReport {
+        growth::build_report(&self.ctx, &self.scan, since_days.clamp(1, 365), false)
+    }
+
+    /// Large folders no category explains, and what could not be read.
+    pub fn suggest(&self, top: usize) -> (Vec<FindingItem>, Vec<String>) {
+        let result = suggest::unexplained(&self.ctx, &self.scan, Some(top));
+        (to_finding_items("suggest", &result.findings), result.errors)
+    }
+}
+
+fn overview(ctx: &safety::Ctx, scan: &ops::ScanResult, shred: bool) -> OverviewSnapshot {
     let disk = volume::free_space(&ctx.home).ok().map(|s| VolumeSpace {
         available_bytes: s.available,
         total_bytes: s.total,
     });
-    let scan = ops::scan_all(&ctx);
     let mut categories = Vec::new();
     let mut findings = Vec::new();
     let mut by_rebuild_cost: BTreeMap<String, u64> = BTreeMap::new();
@@ -477,7 +515,7 @@ pub fn load_overview(roots: &[String], shred: bool) -> Result<OverviewSnapshot> 
         }
     }
 
-    Ok(OverviewSnapshot {
+    OverviewSnapshot {
         home: ctx.home.display().to_string(),
         roots: ctx.roots.iter().map(|r| r.display().to_string()).collect(),
         shred,
@@ -486,8 +524,8 @@ pub fn load_overview(roots: &[String], shred: bool) -> Result<OverviewSnapshot> 
         by_rebuild_cost,
         categories,
         findings,
-        errors: scan.errors,
-    })
+        errors: scan.errors.clone(),
+    }
 }
 
 pub fn load_free_plan(
@@ -517,62 +555,58 @@ pub fn load_free_plan(
     })
 }
 
-pub fn explain_path(roots: &[String], path: &Path) -> Result<ExplainSnapshot> {
-    let ctx = read_only_ctx(roots)?;
-    let resolved = explain::resolve(path)?;
-    let builtin = safety::protection_reason(&resolved, &ctx.home);
-    let config =
-        safety::config_protect_entry(&resolved, &ctx.protect).map(|p| p.display().to_string());
-    let scan = ops::scan_all(&ctx);
-    let offers = explain::matching_offers(&resolved, &scan)
-        .into_iter()
-        .map(|(cat, finding, relation)| {
-            (
-                cat.to_owned(),
-                relation.to_owned(),
-                to_finding_item(cat, finding),
-            )
-        })
-        .collect();
-    Ok(ExplainSnapshot {
-        path: resolved.display().to_string(),
-        builtin_protected: builtin.is_some(),
-        builtin_reason: builtin,
-        config_protected: config,
-        offers,
-        errors: scan.errors,
-    })
+fn explain_snapshot(explained: explain::Explanation) -> ExplainSnapshot {
+    ExplainSnapshot {
+        path: explained.path.display().to_string(),
+        builtin_protected: explained.builtin.is_some(),
+        builtin_reason: explained.builtin,
+        config_protected: explained.config,
+        project_keep: explained.project_keep,
+        project_keep_unknown: explained.project_keep_unknown,
+        offers: explained
+            .offers
+            .iter()
+            .map(|(category, relation, finding)| {
+                (
+                    (*category).to_owned(),
+                    relation.as_str().to_owned(),
+                    to_finding_item(category, finding),
+                )
+            })
+            .collect(),
+        errors: explained.errors,
+    }
 }
 
-pub fn load_growth(roots: &[String], since_days: u32) -> Result<GrowthReport> {
-    let ctx = read_only_ctx(roots)?;
-    Ok(growth::build_report(&ctx, since_days.clamp(1, 365), false))
+fn to_finding_items(category: &str, findings: &[report::Finding]) -> Vec<FindingItem> {
+    findings
+        .iter()
+        .map(|finding| to_finding_item(category, finding))
+        .collect()
 }
 
+/// Local APFS snapshots, and what could not be read.
 pub fn load_snapshots() -> (Vec<FindingItem>, Vec<String>) {
     let result = snapshots::scan();
-    let items = result
-        .findings
-        .iter()
-        .map(|f| to_finding_item("snapshots", f))
-        .collect();
-    (items, result.errors)
+    (
+        to_finding_items("snapshots", &result.findings),
+        result.errors,
+    )
 }
 
-pub fn load_suggest(roots: &[String], top: usize) -> Result<(Vec<FindingItem>, Vec<String>)> {
-    let ctx = read_only_ctx(roots)?;
-    let result = suggest::scan(&ctx, Some(top));
-    let items = result
-        .findings
-        .iter()
-        .map(|f| to_finding_item("suggest", f))
-        .collect();
-    Ok((items, result.errors))
-}
-
-pub fn load_history(limit: usize) -> Result<HistorySnapshot> {
-    let journal_path = safety::default_journal_path()?;
-    let history = journal::read_history(&journal_path, limit.clamp(1, 500))?;
+pub fn load_history(limit: usize) -> HistorySnapshot {
+    let read = safety::default_journal_path()
+        .and_then(|path| journal::read_history(&path, limit.clamp(1, 500)));
+    let history = match read {
+        Ok(history) => history,
+        Err(error) => {
+            return HistorySnapshot {
+                entries: Vec::new(),
+                truncated: false,
+                errors: vec![format!("{error:#}")],
+            };
+        }
+    };
     let entries = history
         .entries
         .into_iter()
@@ -586,11 +620,11 @@ pub fn load_history(limit: usize) -> Result<HistorySnapshot> {
             error: rec.error,
         })
         .collect();
-    Ok(HistorySnapshot {
+    HistorySnapshot {
         entries,
         truncated: history.truncated,
         errors: history.errors,
-    })
+    }
 }
 
 pub fn load_status() -> StatusReport {

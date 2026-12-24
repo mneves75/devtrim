@@ -8,7 +8,7 @@
 //! - Mutations carry an immutable SHA-256 `plan_digest` forwarded to the
 //!   `devtrim` subprocess via `--expect-digest`.
 
-use crate::worker::Probe;
+use crate::worker::{Probe, WorkerCmd};
 use devtrim::engine::{
     Action, CategoryOverview, ConfigSummary, DirEntryItem, DirListing, ExplainSnapshot,
     FindingItem, FreePlanSnapshot, GrowthReport, HistorySnapshot, Locale, OverviewSnapshot,
@@ -100,6 +100,8 @@ pub enum ConfirmPhase {
         shred: bool,
         has_permanent_commands: bool,
         targets: Vec<ConfirmTarget>,
+        /// What the plan does not cover.
+        gaps: Option<String>,
         requires_typed_gb: Option<u64>,
         typed_input: Box<TextEdit>,
         selection_epoch: u64,
@@ -202,13 +204,13 @@ pub struct AppState {
     pub loading_overview: bool,
     pub loading_growth: bool,
     pub loading_vitals: bool,
+    pub loading_free: bool,
     pub status_banner: Option<String>,
 
     pub roots: Vec<String>,
     pub overview: Option<OverviewSnapshot>,
     /// The latest overview request; a reply to an older one is dropped.
     pub overview_request: u64,
-    pub free_plan: Option<FreePlanSnapshot>,
     pub growth: Option<GrowthReport>,
     pub snapshots: Probe,
     pub suggest: Probe,
@@ -250,11 +252,11 @@ impl AppState {
             loading_overview: true,
             loading_growth: true,
             loading_vitals: true,
+            loading_free: false,
             status_banner: None,
             roots: Vec::new(),
             overview: None,
             overview_request: 0,
-            free_plan: None,
             growth: None,
             snapshots: Probe::default(),
             suggest: Probe::default(),
@@ -285,27 +287,76 @@ impl AppState {
         }
         self.worker = Some(crate::worker::WorkerBridge::spawn());
         self.rescan();
-        if let Some(worker) = &self.worker {
-            worker.request_growth(self.roots.clone(), 7);
-            worker.request_vitals();
-            worker.request_history(50);
-            worker.request_config(self.roots.clone());
+        self.ask_vitals();
+        self.send(WorkerCmd::History);
+        self.send(WorkerCmd::Config(self.roots.clone()));
+        // Last: it walks the whole home folder.
+        self.ask_growth();
+    }
+
+    fn send(&self, command: WorkerCmd) -> bool {
+        let worker = self.worker.as_ref();
+        worker.is_some_and(|worker| worker.send(command))
+    }
+
+    pub fn ask_vitals(&mut self) {
+        self.loading_vitals = self.send(WorkerCmd::Vitals);
+    }
+
+    /// Compares the last scan with the recorded samples.
+    pub fn ask_growth(&mut self) {
+        self.loading_growth = self.send(WorkerCmd::Growth);
+    }
+
+    pub fn ask_explain(&self, path: PathBuf) {
+        self.send(WorkerCmd::Explain(path));
+    }
+
+    /// Asks for a plan, a scan of its own, unless one is already on its way.
+    pub fn ask_free_plan(&mut self, gib: u64, shred: bool) {
+        if !self.loading_free {
+            self.loading_free = self.send(WorkerCmd::FreePlan {
+                roots: self.roots.clone(),
+                gib,
+                shred,
+                selection_epoch: self.selection_epoch,
+            });
+        }
+    }
+
+    /// Opens a plan for review, unless the selection it was asked for has changed.
+    pub fn show_free_plan(
+        &mut self,
+        gib: u64,
+        shred: bool,
+        selection_epoch: u64,
+        result: Result<FreePlanSnapshot, String>,
+    ) {
+        self.loading_free = false;
+        if selection_epoch != self.selection_epoch {
+            return;
+        }
+        let size = format!("{gib}GiB");
+        match result {
+            Ok(plan) => self.open_confirm_free(&plan, size, shred),
+            Err(error) => {
+                self.status_banner = Some(format!("Cannot build Free {size} plan: {error}"));
+            }
         }
     }
 
     /// Asks for a fresh overview in the chosen mode.
     pub fn rescan(&mut self) {
-        let Some(worker) = &self.worker else {
+        if self.worker.is_none() {
             return;
-        };
+        }
         self.overview_request += 1;
-        self.loading_overview = true;
         self.status_banner = None;
-        worker.request_overview(
-            self.roots.clone(),
-            self.shred_preview,
-            self.overview_request,
-        );
+        self.loading_overview = self.send(WorkerCmd::Overview {
+            roots: self.roots.clone(),
+            shred: self.shred_preview,
+            request: self.overview_request,
+        });
     }
 
     /// Shows the reply to the latest request. Its rows are new, so none is selected; a scan that
@@ -377,9 +428,7 @@ impl AppState {
             detail,
         };
         self.rescan();
-        if let Some(worker) = &self.worker {
-            worker.request_history(50);
-        }
+        self.send(WorkerCmd::History);
     }
 
     pub fn invalidate_confirmation(&mut self) {
@@ -462,6 +511,7 @@ impl AppState {
             shred: effective_shred,
             has_permanent_commands,
             targets,
+            gaps: None,
             requires_typed_gb,
             typed_input: Box::new(TextEdit::new("")),
             selection_epoch: self.selection_epoch,
@@ -478,10 +528,27 @@ impl AppState {
             ));
             return;
         }
+        let unread = plan.errors.first().map(|first| {
+            let more = match plan.errors.len() - 1 {
+                0 => String::new(),
+                count => format!(" (and {count} more)"),
+            };
+            format!("Part of the disk could not be scanned: {first}{more}")
+        });
         if plan.findings.is_empty() {
-            self.status_banner = Some("No actionable items match this free plan.".into());
+            self.status_banner = Some(match unread {
+                Some(unread) => format!("Nothing to free was found. {unread}"),
+                None => "No actionable items match this free plan.".into(),
+            });
             return;
         }
+        let short = (plan.shortfall_bytes > 0).then(|| {
+            format!(
+                "All there is to clean comes to {} of the {size_arg} you asked for.",
+                format_bytes(plan.selected_bytes)
+            )
+        });
+        let gaps: Vec<String> = short.into_iter().chain(unread).collect();
         if plan
             .findings
             .iter()
@@ -515,12 +582,13 @@ impl AppState {
             size_arg: Some(size_arg.clone()),
             title: format!("Least-regret plan: Free {size_arg}"),
             plan_digest: plan.plan_digest.clone(),
-            target_count: plan.findings.len(),
+            target_count: targets.len(),
             total_bytes: plan.selected_bytes,
             danger,
             shred,
             has_permanent_commands,
             targets,
+            gaps: (!gaps.is_empty()).then(|| gaps.join(" ")),
             requires_typed_gb,
             typed_input: Box::new(TextEdit::new("")),
             selection_epoch: self.selection_epoch,
@@ -550,16 +618,14 @@ impl AppState {
             plan_digest: plan_digest.clone(),
             total_bytes,
         };
-        if let Some(worker) = &self.worker {
-            worker.request_apply(crate::worker::ApplyRequest {
-                operation,
-                size_arg,
-                plan_digest,
-                danger,
-                shred,
-                roots: self.roots.clone(),
-            });
-        }
+        self.send(WorkerCmd::Apply(crate::worker::ApplyRequest {
+            operation,
+            size_arg,
+            plan_digest,
+            danger,
+            shred,
+            roots: self.roots.clone(),
+        }));
     }
 
     /// Deterministic offline fixture state for headless visual snapshots,
@@ -888,11 +954,11 @@ impl AppState {
             loading_overview: false,
             loading_growth: false,
             loading_vitals: false,
+            loading_free: false,
             status_banner: None,
             roots: Vec::new(),
             overview: Some(overview),
             overview_request: 0,
-            free_plan: None,
             growth: Some(growth),
             snapshots: Probe::default(),
             suggest: Probe::default(),

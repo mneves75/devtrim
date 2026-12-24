@@ -9,7 +9,7 @@
 
 use devtrim::engine::{
     ConfigSummary, DirListing, ExplainSnapshot, FindingItem, FreePlanSnapshot, GrowthReport,
-    HistorySnapshot, OverviewSnapshot, StatusReport,
+    HistorySnapshot, HomeScan, OverviewSnapshot, StatusReport,
 };
 use std::io::Read as _;
 use std::os::unix::process::CommandExt as _;
@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 const MUTATION_TIMEOUT: Duration = Duration::from_secs(900);
 const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
+const GROWTH_DAYS: u32 = 7;
+const SUGGESTIONS: usize = 15;
+const HISTORY_ENTRIES: usize = 50;
 
 #[derive(Debug, Clone)]
 pub struct ApplyRequest {
@@ -40,6 +43,7 @@ pub struct Probe {
 }
 
 pub enum WorkerCmd {
+    /// Reads the home folder again. `Explain` and `Growth` answer from the last read.
     Overview {
         roots: Vec<String>,
         shred: bool,
@@ -47,22 +51,15 @@ pub enum WorkerCmd {
     },
     FreePlan {
         roots: Vec<String>,
-        target_bytes: u64,
-        size_label: String,
+        gib: u64,
         shred: bool,
         selection_epoch: u64,
     },
-    Explain {
-        roots: Vec<String>,
-        path: PathBuf,
-    },
+    Explain(PathBuf),
     Explorer(PathBuf),
-    Growth {
-        roots: Vec<String>,
-        since_days: u32,
-    },
+    Growth,
     Vitals,
-    History(usize),
+    History,
     Config(Vec<String>),
     Apply(ApplyRequest),
 }
@@ -73,7 +70,7 @@ pub enum WorkerMsg {
         result: Result<OverviewSnapshot, String>,
     },
     FreePlan {
-        size_label: String,
+        gib: u64,
         shred: bool,
         selection_epoch: u64,
         result: Result<FreePlanSnapshot, String>,
@@ -87,12 +84,13 @@ pub enum WorkerMsg {
         result: Result<DirListing, String>,
     },
     Growth {
-        growth: Result<GrowthReport, String>,
+        /// None after a scan that failed, which says why itself.
+        growth: Option<GrowthReport>,
         snapshots: Probe,
         suggest: Probe,
     },
     Vitals(StatusReport),
-    History(Result<HistorySnapshot, String>),
+    History(HistorySnapshot),
     Config(Result<ConfigSummary, String>),
     ApplyDone {
         operation: String,
@@ -122,115 +120,81 @@ impl WorkerBridge {
         self.rx.try_recv().ok()
     }
 
-    pub fn request_overview(&self, roots: Vec<String>, shred: bool, request: u64) {
-        let _ = self.tx.send(WorkerCmd::Overview {
-            roots,
-            shred,
-            request,
-        });
+    /// Whether the worker is there to take the request.
+    pub fn send(&self, command: WorkerCmd) -> bool {
+        self.tx.send(command).is_ok()
     }
 
-    pub fn request_free_plan(
-        &self,
-        roots: Vec<String>,
-        target_bytes: u64,
-        size_label: String,
-        shred: bool,
-        selection_epoch: u64,
-    ) {
-        let _ = self.tx.send(WorkerCmd::FreePlan {
-            roots,
-            target_bytes,
-            size_label,
-            shred,
-            selection_epoch,
-        });
-    }
-
-    pub fn request_explain(&self, roots: Vec<String>, path: PathBuf) {
-        let _ = self.tx.send(WorkerCmd::Explain { roots, path });
-    }
-
-    pub fn request_explorer(&self, dir: PathBuf) -> bool {
-        self.tx.send(WorkerCmd::Explorer(dir)).is_ok()
-    }
-
-    pub fn request_growth(&self, roots: Vec<String>, since_days: u32) {
-        let _ = self.tx.send(WorkerCmd::Growth { roots, since_days });
-    }
-
-    pub fn request_vitals(&self) {
-        let _ = self.tx.send(WorkerCmd::Vitals);
-    }
-
-    pub fn request_history(&self, limit: usize) {
-        let _ = self.tx.send(WorkerCmd::History(limit));
-    }
-
-    pub fn request_config(&self, roots: Vec<String>) {
-        let _ = self.tx.send(WorkerCmd::Config(roots));
-    }
-
-    pub fn request_apply(&self, request: ApplyRequest) {
-        let _ = self.tx.send(WorkerCmd::Apply(request));
+    /// A bridge nobody answers, and what was asked over it.
+    #[cfg(test)]
+    pub fn silent() -> (Self, Receiver<WorkerCmd>) {
+        let (tx, asked) = mpsc::channel();
+        let (_, rx) = mpsc::channel();
+        (Self { tx, rx }, asked)
     }
 }
 
+fn said<T>(result: anyhow::Result<T>) -> Result<T, String> {
+    result.map_err(|error| format!("{error:#}"))
+}
+
 fn worker_loop(rx: Receiver<WorkerCmd>, tx: Sender<WorkerMsg>) {
+    let mut home: Option<HomeScan> = None;
     while let Ok(command) = rx.recv() {
         let reply = match command {
             WorkerCmd::Overview {
                 roots,
                 shred,
                 request,
-            } => WorkerMsg::Overview {
-                request,
-                result: devtrim::engine::load_overview(&roots, shred)
-                    .map_err(|error| format!("{error:#}")),
-            },
+            } => {
+                // A scan that fails leaves none to answer from.
+                home = None;
+                let read = HomeScan::read(&roots);
+                WorkerMsg::Overview {
+                    request,
+                    result: said(read.map(|scan| home.insert(scan).overview(shred))),
+                }
+            }
             WorkerCmd::FreePlan {
                 roots,
-                target_bytes,
-                size_label,
+                gib,
                 shred,
                 selection_epoch,
             } => WorkerMsg::FreePlan {
-                size_label,
+                gib,
                 shred,
                 selection_epoch,
-                result: devtrim::engine::load_free_plan(&roots, target_bytes, shred)
-                    .map_err(|error| format!("{error:#}")),
+                result: said(devtrim::engine::load_free_plan(&roots, gib << 30, shred)),
             },
-            WorkerCmd::Explain { roots, path } => {
-                let result = devtrim::engine::explain_path(&roots, &path)
-                    .map_err(|error| format!("{error:#}"));
+            WorkerCmd::Explain(path) => {
+                let result = match &home {
+                    Some(scan) => said(scan.explain(&path)),
+                    None => Err("the last scan failed".into()),
+                };
                 WorkerMsg::Explain { path, result }
             }
             WorkerCmd::Explorer(dir) => {
-                let result = devtrim::engine::list_directory_entries(&dir)
-                    .map_err(|error| format!("{error:#}"));
+                let result = said(devtrim::engine::list_directory_entries(&dir));
                 WorkerMsg::Explorer { dir, result }
             }
-            WorkerCmd::Growth { roots, since_days } => {
-                let growth = devtrim::engine::load_growth(&roots, since_days)
-                    .map_err(|error| format!("{error:#}"));
+            WorkerCmd::Growth => {
                 let probe = |(items, errors)| Probe { items, errors };
                 WorkerMsg::Growth {
-                    growth,
+                    growth: home.as_ref().map(|scan| scan.growth(GROWTH_DAYS)),
                     snapshots: probe(devtrim::engine::load_snapshots()),
-                    suggest: probe(
-                        devtrim::engine::load_suggest(&roots, 15)
-                            .unwrap_or_else(|error| (Vec::new(), vec![format!("{error:#}")])),
-                    ),
+                    suggest: home
+                        .as_ref()
+                        .map(|scan| probe(scan.suggest(SUGGESTIONS)))
+                        .unwrap_or_default(),
                 }
             }
             WorkerCmd::Vitals => WorkerMsg::Vitals(devtrim::engine::load_status()),
-            WorkerCmd::History(limit) => WorkerMsg::History(
-                devtrim::engine::load_history(limit).map_err(|error| format!("{error:#}")),
-            ),
-            WorkerCmd::Config(roots) => WorkerMsg::Config(
-                devtrim::engine::load_config_summary(&roots).map_err(|error| format!("{error:#}")),
-            ),
+            WorkerCmd::History => {
+                WorkerMsg::History(devtrim::engine::load_history(HISTORY_ENTRIES))
+            }
+            WorkerCmd::Config(roots) => {
+                WorkerMsg::Config(said(devtrim::engine::load_config_summary(&roots)))
+            }
             WorkerCmd::Apply(request) => run_apply_subprocess(&request),
         };
         if tx.send(reply).is_err() {
@@ -453,7 +417,7 @@ fn run_apply_subprocess(request: &ApplyRequest) -> WorkerMsg {
                 }
             } else {
                 format!(
-                    "Apply '{}' was refused or failed ({exit}).",
+                    "Apply '{}' ended with errors ({exit}). They are listed below.",
                     request.operation
                 )
             };

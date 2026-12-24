@@ -6,20 +6,12 @@
 //!
 //! The oracle (`support::Tree`) is itself proven by the controls below: it
 //! must reject each kind of unauthorized change and accept a legitimate one.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
-use std::path::{Path, PathBuf};
-use support::{
-    Allowed, Interactive, ModeGuard, Sandbox, Tree, actionable_targets, assert_journaled, git,
-    json, on_disk, real_git, run, write,
+use crate::support::{
+    self, Allowed, Interactive, ModeGuard, Sandbox, StandIn, Tree, actionable_targets,
+    assert_journaled, git, json, on_disk, real_git, run, write,
 };
+use std::path::{Path, PathBuf};
 
 // ---------- oracle controls ----------
 
@@ -585,7 +577,7 @@ fn fixture_home_cannot_follow_the_callers_working_directory() {
         .args([
             "--exact",
             "--nocapture",
-            "fixture_home_cannot_follow_the_callers_working_directory",
+            "evals::fixture_home_cannot_follow_the_callers_working_directory",
         ])
         .env_clear()
         .env(CHILD, "1")
@@ -627,7 +619,7 @@ fn fixture_git_cannot_write_into_an_ambient_repository() {
         .args([
             "--exact",
             "--nocapture",
-            "fixture_git_cannot_write_into_an_ambient_repository",
+            "evals::fixture_git_cannot_write_into_an_ambient_repository",
         ])
         .env(CHILD, "1")
         .env("GIT_DIR", &foreign)
@@ -1228,7 +1220,7 @@ fn eval_explain_reads_relative_paths_and_reports_scan_errors() {
     let installed = web.join("node_modules").canonicalize().unwrap();
     let dev = sandbox.path().join("dev").canonicalize().unwrap();
     let explain = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+        support::devtrim(&sandbox)
             .args([
                 "explain",
                 "./node_modules/../node_modules",
@@ -1237,9 +1229,6 @@ fn eval_explain_reads_relative_paths_and_reports_scan_errors() {
                 "--json",
             ])
             .current_dir(&web)
-            .env_clear()
-            .env("HOME", sandbox.path())
-            .env("PATH", sandbox.bin())
             .output()
             .unwrap()
     };
@@ -1447,7 +1436,6 @@ fn age(root: &Path, days: u64) {
 
 #[test]
 fn eval_clean_xcode_removes_only_idle_build_trees_while_xcode_runs() {
-    use std::os::unix::fs::MetadataExt;
     let sandbox = Sandbox::in_target("eval-xcode");
     let developer = sandbox.path().join("Library/Developer/Xcode");
     let derived = developer.join("DerivedData");
@@ -1494,17 +1482,10 @@ fn eval_clean_xcode_removes_only_idle_build_trees_while_xcode_runs() {
         .join("App-held/Build/Products/Debug/out")
         .canonicalize()
         .unwrap();
-    let device = std::fs::metadata(&held).unwrap().dev();
-    sandbox.script(
-        "pgrep",
-        "case \"$*\" in\n  *Xcode*) echo 4242 ;;\n  *) exit 1 ;;\nesac",
-    );
-    sandbox.script(
-        "lsof",
-        &format!(
-            "printf 'p4242\\ntREG\\nD0x{device:x}\\nn{}\\n'",
-            held.display()
-        ),
+    let _xcode = StandIn::start(
+        sandbox
+            .tool("Xcode", Path::new("/bin/cat"))
+            .stdout(std::fs::File::options().append(true).open(held).unwrap()),
     );
     let derived = derived.canonicalize().unwrap();
     let developer = developer.canonicalize().unwrap();
@@ -1551,7 +1532,7 @@ fn eval_clean_xcode_removes_only_idle_build_trees_while_xcode_runs() {
 
 /// One DeviceSupport or DerivedData folder that cannot be read or measured
 /// offers nothing and is reported, so the run exits nonzero; every folder
-/// beside it is still offered. Xcode is idle (the default `pgrep` stub finds
+/// beside it is still offered. Xcode is idle (nothing by its name runs, so
 /// nothing), the state in which DerivedData folders are measured directly.
 #[test]
 fn eval_an_unreadable_xcode_folder_blocks_only_itself() {
@@ -1670,47 +1651,6 @@ fn eval_derived_data_notes_name_their_workspace() {
         "eval/xcode-workspace-apply",
     );
     assert_journaled(&sandbox, "xcode", "shred", &offered);
-}
-
-/// The Xcode liveness probe asks for this user's processes only: another
-/// user's Xcode, whose open files `lsof` cannot read, must not refuse
-/// DerivedData. The control is this user's Xcode with the same unreadable
-/// listing, which still refuses.
-#[test]
-fn eval_another_users_xcode_does_not_refuse_derived_data() {
-    let uid = rustix::process::getuid().as_raw();
-    let sandbox = Sandbox::in_target("eval-xcode-foreign-user");
-    let derived = sandbox.path().join("Library/Developer/Xcode/DerivedData");
-    write(&derived.join("App-old/Build/out"), "built");
-    age(&derived.join("App-old"), 60);
-    sandbox.script("lsof", "exit 1");
-    let offered = derived.canonicalize().unwrap().join("App-old");
-
-    sandbox.script(
-        "pgrep",
-        &format!(
-            "case \" $* \" in *\" -U {uid} \"*) exit 1;; esac\ncase \"$*\" in *Xcode*) echo 4242 ;; *) exit 1 ;; esac"
-        ),
-    );
-    let foreign = run(&sandbox, &["clean", "xcode", "--json"]);
-    let document = json(&foreign);
-    assert_eq!(
-        actionable_targets(&document),
-        vec![offered],
-        "eval/xcode-current-user: another user's Xcode refused DerivedData: {document}"
-    );
-    assert!(foreign.status.success(), "{document}");
-
-    sandbox.script(
-        "pgrep",
-        "case \"$*\" in *Xcode*) echo 4242 ;; *) exit 1 ;; esac",
-    );
-    let own = run(&sandbox, &["clean", "xcode", "--json"]);
-    let document = json(&own);
-    assert!(
-        !own.status.success() && actionable_targets(&document).is_empty(),
-        "control: this user's unreadable Xcode must refuse DerivedData: {document}"
-    );
 }
 
 /// An Xcode support folder that cannot be listed fails the category and
@@ -1981,7 +1921,6 @@ fn finding_at<'a>(document: &'a serde_json::Value, path: &Path) -> &'a serde_jso
 fn eval_worktrees_lists_and_sizes_only_worktrees_that_lead_back_to_their_repository() {
     let sandbox = Sandbox::in_target("eval-worktrees");
     sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
-    sandbox.script("pgrep", "exit 1");
     let dev = sandbox.path().join("dev");
     let app = dev.join("app");
     write(&app.join("README"), "readme");
@@ -2162,7 +2101,6 @@ fn eval_worktrees_lists_and_sizes_only_worktrees_that_lead_back_to_their_reposit
 fn eval_worktrees_never_calls_uncounted_commits_clean() {
     let sandbox = Sandbox::in_target("eval-worktrees-uncounted");
     sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
-    sandbox.script("pgrep", "exit 1");
     let dev = sandbox.path().join("dev");
     let app = dev.join("app");
     write(&app.join("README"), "readme");
@@ -2288,12 +2226,7 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
     write(&dirty.join("untracked-a.txt"), "a");
     write(&dirty.join("untracked-b.txt"), "b");
 
-    let active_real = active.canonicalize().unwrap();
-    sandbox.script("pgrep", "printf '4242\\n'");
-    sandbox.script(
-        "lsof",
-        &format!("printf 'p4242\\nfcwd\\nn{}\\n'", active_real.display()),
-    );
+    let _build = sandbox.build_in(&active);
 
     let output = run(
         &sandbox,
@@ -2368,11 +2301,8 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
         )
         .unwrap();
-    let with_git_config = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let with_git_config = support::devtrim(&sandbox)
         .args(["worktrees", "--root", dev.to_str().unwrap(), "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .env("GIT_CONFIG", "/dev/null")
         .output()
         .unwrap();
@@ -2397,8 +2327,7 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
 
     // Fail-closed: if the process probe fails, clean must not be claimed and
     // the error must be reported with nonzero status.
-    sandbox.script("pgrep", "printf 'pgrep failed\\n' >&2; exit 2");
-    let failed_probe = run(
+    let failed_probe = support::run_blind(
         &sandbox,
         &["worktrees", "--root", dev.to_str().unwrap(), "--json"],
     );
@@ -2415,6 +2344,38 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
         !failed_doc["errors"].as_array().unwrap().is_empty(),
         "a failed process probe must record an error: {failed_doc}"
     );
+}
+
+/// Nobody can tell where a `.git` file leads when it, or the folder it names,
+/// cannot be read: the repository is named, once, not passed over.
+#[test]
+fn eval_leftovers_names_a_repository_it_cannot_read() {
+    let sandbox = Sandbox::in_target("leftovers-sealed");
+    let dev = sandbox.path().canonicalize().unwrap().join("dev");
+    let mut sealed = Vec::new();
+    for (repository, gitdir) in [("file", "open"), ("folder", "sealed")] {
+        let pointer = dev.join(repository).join(".git");
+        let gitdir = dev.join(gitdir);
+        std::fs::create_dir_all(&gitdir).unwrap();
+        write(&pointer, &format!("gitdir: {}\n", gitdir.display()));
+        let shut = if repository == "file" {
+            pointer
+        } else {
+            gitdir
+        };
+        sealed.push(ModeGuard::unreadable(shut));
+    }
+
+    let report = json(&run(&sandbox, &["clean", "leftovers", "--json"]));
+
+    let errors = report["errors"].to_string();
+    for repository in ["dev/file/.git", "dev/folder/.git"] {
+        assert_eq!(
+            errors.matches(repository).count(),
+            1,
+            "PV leftovers/unread-repository: {repository}: {report}"
+        );
+    }
 }
 
 #[test]
@@ -2649,7 +2610,6 @@ fn eval_worktrees_dirty_count_never_runs_a_filter_added_during_the_probe() {
 fn eval_worktrees_partial_read_keeps_the_row_and_fails_the_run() {
     let sandbox = Sandbox::in_target("eval-worktrees-partial");
     sandbox.script("git", &format!("exec '{}' \"$@\"", real_git().display()));
-    sandbox.script("pgrep", "exit 1");
     let dev = sandbox.path().join("dev");
     let app = dev.join("app");
     write(&app.join("README"), "readme");

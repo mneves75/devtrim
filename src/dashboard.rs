@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::process::{BoundedCommand as _, QUERY_TIMEOUT};
 use crate::report::{self, Action};
-use crate::safety::{Ctx, RootsOrigin};
+use crate::safety::Ctx;
 
 const MAX_DEPTH: usize = 6;
 const MAX_NODES: usize = 10_000;
@@ -557,56 +557,18 @@ struct Recommendation {
 struct Category {
     category: &'static str,
     preview_command: Option<String>,
-    preview_unavailable: Option<&'static str>,
+    preview_unavailable: Option<String>,
     findings: Vec<Recommendation>,
 }
 
-// Display only: POSIX single quotes, or POSIX.1-2024/zsh/Bash dollar-single
-// quotes when controls would otherwise be stripped by the single-line input.
-fn shell_argument(value: &str) -> String {
-    if !value.chars().any(char::is_control) {
-        return format!("'{}'", value.replace('\'', "'\\''"));
-    }
-    let mut quoted = String::from("$'");
-    for character in value.chars() {
-        match character {
-            // 3-digit octal keeps following digits literal and prevents GNU Bash 3.2
-            // interactive history expansion from closing `$'...'` at `\'` or expanding `!`.
-            '\'' => quoted.push_str("\\047"),
-            '!' => quoted.push_str("\\041"),
-            '\\' => quoted.push_str("\\\\"),
-            control if control.is_control() => {
-                for byte in control.encode_utf8(&mut [0; 4]).bytes() {
-                    quoted.push_str(&format!("\\{byte:03o}"));
-                }
-            }
-            other => quoted.push(other),
-        }
-    }
-    quoted.push('\'');
-    quoted
-}
-
-fn preview_command(
-    operation: &dyn crate::ops::Op,
-    ctx: &Ctx,
-) -> std::result::Result<String, &'static str> {
-    let mut command = format!("devtrim clean {}", operation.name());
-    if operation.scans_roots() && ctx.roots_origin == RootsOrigin::Flag {
-        for root in &ctx.roots {
-            // Missing explicit roots can still be relative in Ctx. Anchor them
-            // now, rather than changing scope in the operator's later terminal.
-            let absolute = std::path::absolute(root).map_err(
-                |_| "Preview command unavailable: cannot resolve an absolute scan root.",
-            )?;
-            let value = absolute.to_str().ok_or(
-                "Preview command unavailable: an explicit scan root is not valid UTF-8. Re-run a category preview with the original roots.",
-            )?;
-            command.push_str(" --root ");
-            command.push_str(&shell_argument(value));
-        }
-    }
-    Ok(command)
+fn preview_command(operation: &dyn crate::ops::Op, ctx: &Ctx) -> Result<String, String> {
+    let roots = if operation.scans_roots() {
+        crate::command_text::root_flags(ctx)
+            .map_err(|reason| format!("Preview command unavailable: {reason}"))?
+    } else {
+        String::new()
+    };
+    Ok(format!("devtrim clean {}{roots}", operation.name()))
 }
 
 #[derive(Serialize)]
@@ -947,8 +909,10 @@ fn document(snapshot: &Snapshot) -> Result<String> {
     // Script data is inert, but its HTML raw-text terminator still needs escaping.
     let raw = serde_json::to_string(&compact)?;
     let data = escape_script_json(&raw);
-    let root_html = html_escape(&snapshot.root);
-    let current_name_html = html_escape(&snapshot.inventory.name);
+    // Shown until the script has run, so controls are written out here too.
+    let shown = |name: &str| html_escape(&report::terminal_safe(name));
+    let root_html = shown(&snapshot.root);
+    let current_name_html = shown(&snapshot.inventory.name);
     let banner_text = banner_message(snapshot);
     let banner_attrs = if banner_text.is_empty() {
         " hidden"

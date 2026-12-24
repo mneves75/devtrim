@@ -344,7 +344,7 @@ pub(crate) fn append_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
     stage_snapshots(&dir, parent, &kept)?.publish(leaf, path)
 }
 
-pub(crate) fn collect_current_snapshot(ctx: &Ctx) -> (Snapshot, bool, Vec<String>) {
+fn current_snapshot(ctx: &Ctx, scan: &ops::ScanResult) -> (Snapshot, bool, Vec<String>) {
     let mut errors = Vec::new();
     let (free_bytes, total_bytes, volume_ok) = match volume::free_space(&ctx.home) {
         Ok(space) => (space.available, space.total, true),
@@ -353,8 +353,7 @@ pub(crate) fn collect_current_snapshot(ctx: &Ctx) -> (Snapshot, bool, Vec<String
             (0, 0, false)
         }
     };
-    let scan = ops::scan_all(ctx);
-    errors.extend(scan.errors);
+    errors.extend_from_slice(&scan.errors);
     let mut categories = BTreeMap::new();
     for section in &scan.sections {
         let bytes = report::actionable_bytes(&scan.findings[section.range.clone()]);
@@ -472,9 +471,15 @@ fn compute_with_volume_ok(
     }
 }
 
-pub(crate) fn build_report(ctx: &Ctx, since_days: u32, record: bool) -> GrowthReport {
+/// Compares `scan`, which must cover every category, with the recorded samples.
+pub(crate) fn build_report(
+    ctx: &Ctx,
+    scan: &ops::ScanResult,
+    since_days: u32,
+    record: bool,
+) -> GrowthReport {
     let path = snapshots_path(&ctx.home);
-    let (current, volume_ok, mut errors) = collect_current_snapshot(ctx);
+    let (current, volume_ok, mut errors) = current_snapshot(ctx, scan);
     let mut samples = match read_snapshots(&path) {
         Ok(samples) => samples,
         Err(error) => {
@@ -503,7 +508,7 @@ pub(crate) fn build_report(ctx: &Ctx, since_days: u32, record: bool) -> GrowthRe
 }
 
 pub(crate) fn run(ctx: &Ctx, since_days: u32, record: bool) -> Result<ExitCode> {
-    let document = build_report(ctx, since_days, record);
+    let document = build_report(ctx, &ops::scan_all(ctx), since_days, record);
     if ctx.json {
         let output = serde_json::to_vec(&document).context("cannot serialize growth report")?;
         report::write_json_line(output)?;

@@ -1,16 +1,12 @@
 //! Shared black-box harness: a disposable HOME and PATH per test, the real
 //! binary, and an oracle that says what a run changed on disk.
-#![allow(
-    dead_code,
-    reason = "each integration test crate uses its own subset of the harness"
-)]
 
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hasher};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -27,10 +23,8 @@ impl Sandbox {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = base.join(format!("devtrim-cli-{name}-{}-{id}", std::process::id()));
         std::fs::remove_dir_all(&path).ok();
-        std::fs::create_dir_all(&path).unwrap();
-        let sandbox = Self(path);
-        sandbox.script("pgrep", "exit 1");
-        sandbox
+        std::fs::create_dir_all(path.join("bin")).unwrap();
+        Self(path)
     }
 
     // Permanent-deletion fixtures live here so same-device preflight matches the checkout.
@@ -46,9 +40,7 @@ impl Sandbox {
     }
 
     pub fn bin(&self) -> PathBuf {
-        let path = self.0.join("bin");
-        std::fs::create_dir_all(&path).unwrap();
-        path
+        self.0.join("bin")
     }
 
     pub fn script(&self, name: &str, body: &str) -> PathBuf {
@@ -60,6 +52,54 @@ impl Sandbox {
         path
     }
 
+    /// Where this sandbox's stand-ins start from. A test build of devtrim
+    /// judges only the processes started there, so what else the machine runs
+    /// cannot decide a test.
+    pub fn tools(&self) -> PathBuf {
+        self.0.join("tools")
+    }
+
+    /// `program` under the name of a build tool, for [`StandIn::start`].
+    pub fn tool(&self, name: &str, program: &Path) -> Command {
+        std::fs::create_dir_all(self.tools()).unwrap();
+        let link = self.tools().join(name);
+        std::fs::remove_file(&link).ok();
+        std::os::unix::fs::symlink(program, &link).unwrap();
+        let mut command = Command::new(link);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command
+    }
+
+    /// A build tool at work in `folder`.
+    pub fn build_in(&self, folder: &Path) -> StandIn {
+        StandIn::start(self.tool("node", Path::new("/bin/cat")).current_dir(folder))
+    }
+
+    /// A build tool at work in a folder whose path is too long to be named. The
+    /// shell enters it step by step, then becomes the tool.
+    pub fn build_in_a_nameless_folder(&self) -> StandIn {
+        let tool = self.tool("node", Path::new("/bin/cat"));
+        let step = "d".repeat(200);
+        let script = format!(
+            "for _ in 1 2 3 4 5 6 7; do mkdir {step} && cd -P {step} || exit 1; done\n\
+             : >\"$1/entered\"\nexec \"$2\""
+        );
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &script, "sh"]).arg(self.path());
+        shell.arg(tool.get_program()).current_dir(self.path());
+        let build = StandIn::start(shell.stdout(Stdio::null()).stderr(Stdio::null()));
+        while !self.path().join("entered").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        build
+    }
+
+    /// A Java process started with `arguments`, as Gradle's are.
+    pub fn java(&self, arguments: &[&str]) -> StandIn {
+        let mut java = self.tool("java", Path::new("/bin/cat"));
+        StandIn::start(java.arg("-").args(arguments))
+    }
+
     /// The journal every apply in this sandbox writes.
     pub fn journal(&self) -> PathBuf {
         self.0.join(".local/state/devtrim/journal.jsonl")
@@ -69,6 +109,23 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// A real process standing in for a build tool. It waits for its standard
+/// input to end, so it stops when the test drops it and when the test dies.
+pub struct StandIn(std::process::Child);
+
+impl StandIn {
+    pub fn start(command: &mut Command) -> Self {
+        Self(command.stdin(Stdio::piped()).spawn().unwrap())
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
     }
 }
 
@@ -87,12 +144,32 @@ pub fn on_disk(files: &[&Path]) -> u64 {
         .sum()
 }
 
-pub fn run(sandbox: &Sandbox, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_devtrim"))
-        .args(args)
+/// `program`, seeing this sandbox and nothing else of its caller.
+fn confined(sandbox: &Sandbox, program: &str) -> Command {
+    let mut command = Command::new(program);
+    command
         .env_clear()
         .env("HOME", sandbox.path())
         .env("PATH", sandbox.bin())
+        .env("DEVTRIM_TEST_TOOLS", sandbox.tools());
+    command
+}
+
+pub fn devtrim(sandbox: &Sandbox) -> Command {
+    confined(sandbox, env!("CARGO_BIN_EXE_devtrim"))
+}
+
+pub fn run(sandbox: &Sandbox, args: &[&str]) -> Output {
+    devtrim(sandbox).args(args).output().unwrap()
+}
+
+/// [`run`] where the kernel describes no process but devtrim's own.
+pub fn run_blind(sandbox: &Sandbox, args: &[&str]) -> Output {
+    let profile = "(version 1)(allow default)(deny process-info-pidinfo)\
+                   (allow process-info-pidinfo (target self))";
+    confined(sandbox, "/usr/bin/sandbox-exec")
+        .args(["-p", profile, env!("CARGO_BIN_EXE_devtrim")])
+        .args(args)
         .output()
         .unwrap()
 }
@@ -467,16 +544,13 @@ pub struct Interactive {
 impl Interactive {
     pub fn at_confirmation(sandbox: &Sandbox, args: &[&str]) -> Self {
         use std::io::Read;
-        let mut child = Command::new("/usr/bin/script")
+        let mut child = confined(sandbox, "/usr/bin/script")
             .args(["-q", "/dev/null", env!("CARGO_BIN_EXE_devtrim")])
             .args(args)
-            .env_clear()
-            .env("HOME", sandbox.path())
-            .env("PATH", sandbox.bin())
             .env("NO_COLOR", "1")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

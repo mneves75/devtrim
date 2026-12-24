@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::liveness::{Held, inside};
 use crate::process::{BoundedCommand as _, QUERY_TIMEOUT};
 use crate::report::{Action, Finding};
 use crate::safety::is_git_metadata_name;
@@ -92,7 +93,7 @@ fn observation_slot<T>(
 /// Observations belong to one preview only; apply always probes again.
 #[derive(Default)]
 pub(crate) struct ScanObservations {
-    process_cwds: OnceLock<std::result::Result<Vec<crate::safety::ProcessCwd>, String>>,
+    process_cwds: OnceLock<std::result::Result<Vec<Held>, String>>,
     commits: Mutex<BTreeMap<PathBuf, ActivityObservation>>,
     project_roots: Mutex<BTreeMap<PathBuf, ProjectRootObservation>>,
     tracked: Mutex<BTreeMap<PathBuf, TrackedObservation>>,
@@ -102,10 +103,10 @@ pub(crate) struct ScanObservations {
 }
 
 impl ScanObservations {
-    pub(crate) fn process_cwds(&self) -> Result<&[crate::safety::ProcessCwd]> {
+    pub(crate) fn process_cwds(&self) -> Result<&[Held]> {
         self.process_cwds
             .get_or_init(|| {
-                crate::safety::build_process_cwds()
+                crate::liveness::build_folders()
                     .context("cannot verify build-process liveness")
                     .map_err(|error| format!("{error:#}"))
             })
@@ -201,7 +202,7 @@ impl ScanObservations {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_process_cwds(process_cwds: Vec<crate::safety::ProcessCwd>) -> Self {
+    pub(crate) fn with_process_cwds(process_cwds: Vec<Held>) -> Self {
         Self {
             process_cwds: OnceLock::from(Ok(process_cwds)),
             ..Self::default()
@@ -1756,11 +1757,6 @@ pub(crate) fn listed_repositories(repos: &[PathBuf]) -> String {
     named
 }
 
-/// Whether `repo` is a linked worktree whose repository is gone: its `.git` is
-/// a regular file naming a `gitdir` that no longer exists. Git fails every
-/// query there, so the scanners leave such a worktree out and name it, rather
-/// than let one orphan — common under `~/.codex/worktrees` once a repository
-/// is deleted — fail the whole category. Nothing in it is offered; apply would
 pub(crate) const MAX_GIT_POINTER_BYTES: u64 = 4096;
 
 /// Reads a Git pointer file (`.git` or `commondir`) without following symlinks
@@ -1830,6 +1826,11 @@ fn read_bounded_pointer_file(file: std::fs::File, display_path: &Path) -> Result
     Ok(Some(buffer))
 }
 
+/// Whether `repo` is a linked worktree whose repository is gone: its `.git` is
+/// a regular file naming a `gitdir` that no longer exists. Git fails every
+/// query there, so the scanners leave such a worktree out and name it, rather
+/// than let one orphan — common under `~/.codex/worktrees` once a repository
+/// is deleted — fail the whole category. Nothing in it is offered; apply would
 /// refuse it anyway, because its activity cannot be read. Any other shape is
 /// not an orphan and goes to Git as before.
 pub(crate) fn orphaned_worktree(repo: &Path) -> Result<bool> {
@@ -1991,113 +1992,45 @@ pub(crate) fn error_finding(label: String, message: String) -> Finding {
 /// Whether a build process works in `repo`: its working directory is `repo` or
 /// lies below it, or `repo` is a submodule and the build works anywhere in its
 /// superproject outside the repositories nested there, since the
-/// superproject's build reads the installs of the submodules it records.
-/// Spelling alone misses one folder reached two ways — `lsof` names a working
-/// directory its own way, through the `/System/Volumes/Data` firmlink or in
-/// another case than the scan walked — so folders are also compared by device
-/// and inode. With no build process there is nothing to ask; a repository or
-/// superproject that cannot be read is an error for that repository, never a
-/// busy build.
+/// superproject's build reads the installs of the submodules it records. With
+/// no build process there is nothing to ask; a repository or superproject that
+/// cannot be read is an error for that repository, never a busy build.
 pub(crate) fn repo_has_active_build(
     repo: &Path,
-    process_cwds: &[crate::safety::ProcessCwd],
+    process_cwds: &[Held],
     home: &Path,
 ) -> Result<bool> {
-    use std::os::unix::fs::MetadataExt as _;
-
     if process_cwds.is_empty() {
         return Ok(false);
     }
-    let identity_of = |path: &Path| {
-        std::fs::metadata(path)
-            .ok()
-            .map(|metadata| (metadata.dev(), metadata.ino()))
-    };
-    let read_identity = |path: &Path| {
-        identity_of(path).with_context(|| {
-            format!(
-                "cannot read {} to compare it with build processes",
-                path.display()
-            )
-        })
-    };
-    let identity = read_identity(repo)?;
-    let repo_dev = identity.0;
-    // For a working directory it could not name, Apple's lsof prints the mount
-    // it lies on followed by that mount's source in parentheses; any such
-    // entry on `repo`'s volume (or with an unreported device) could lie inside
-    // `repo`, so fail closed rather than treat `repo` as idle.
-    if process_cwds.iter().any(|cwd| {
-        cwd.dev.is_none_or(|dev| dev == repo_dev)
-            && cwd.path.as_os_str().as_encoded_bytes().ends_with(b")")
-    }) {
-        let canonical = repo
-            .canonicalize()
-            .with_context(|| format!("cannot resolve {}", repo.display()))?;
-        let fallback = format!(
-            " ({})",
-            crate::safety::volume_mount_source(&canonical)?.to_string_lossy()
-        );
-        if let Some(cwd) = process_cwds.iter().find(|cwd| {
-            cwd.dev.is_none_or(|dev| dev == repo_dev)
-                && cwd
-                    .path
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .ends_with(fallback.as_bytes())
-        }) {
-            anyhow::bail!(
-                "lsof could not name a build process working directory on this volume (`{}`), so whether it lies in {} is unknown",
-                cwd.path.display(),
-                repo.display()
-            );
-        }
-    }
-    if process_cwds.iter().any(|cwd| cwd.path.starts_with(repo)) {
+    if !inside(process_cwds, repo)?.is_empty() {
         return Ok(true);
     }
-    if process_cwds.iter().any(|entry| {
-        let cwd = entry.path.as_path();
-        cwd.ancestors()
-            .any(|folder| identity_of(folder) == Some(identity))
-    }) {
-        return Ok(true);
-    }
-    // A build works on a superproject when its working directory lies inside
-    // it, reached by spelling or identity, and outside every repository nested
-    // there: a worktree kept in an ignored folder is its own project. A folder
-    // whose Git marker cannot be read counts as no repository, so the build
-    // still counts.
-    let builds_in = |superproject: &Path| -> Result<bool> {
-        let identity = read_identity(superproject)?;
-        Ok(process_cwds.iter().any(|entry| {
-            for folder in entry.path.ancestors() {
-                if folder == superproject || identity_of(folder) == Some(identity) {
-                    return true;
-                }
-                if matches!(has_git_marker(folder), Ok(true)) {
-                    return false;
-                }
-            }
-            false
-        }))
-    };
     // Up through each superproject that records the repository below it as a
     // submodule, to the first that does not; a build working on any of them
     // reads what that superproject records.
     let mut submodule = repo.to_path_buf();
-    loop {
-        let Some(superproject) = owning_repo(&submodule, home)? else {
-            return Ok(false);
-        };
+    while let Some(superproject) = owning_repo(&submodule, home)? {
         if !records_submodule(&superproject, &submodule)? {
-            return Ok(false);
+            break;
         }
-        if builds_in(&superproject)? {
+        // A worktree kept in an ignored folder is its own project. A folder
+        // whose Git marker cannot be read counts as no repository, so the
+        // build still counts.
+        let nested = |place: &Path| {
+            let below = place
+                .ancestors()
+                .filter(|folder| !folder.as_os_str().is_empty());
+            let mut below = below.map(|folder| superproject.join(folder));
+            below.any(|folder| matches!(has_git_marker(&folder), Ok(true)))
+        };
+        let places = inside(process_cwds, &superproject)?;
+        if !places.into_iter().all(nested) {
             return Ok(true);
         }
         submodule = superproject;
     }
+    Ok(false)
 }
 
 /// Whether `superproject`'s index records `submodule`, a folder inside it, as
@@ -3543,10 +3476,7 @@ mod tests {
         let renamed = superproject.join("vendor/SubMod");
         std::fs::rename(superproject.join("vendor/renaming"), &renamed).unwrap();
 
-        let active_super = [crate::safety::ProcessCwd {
-            dev: None,
-            path: superproject.clone(),
-        }];
+        let active_super = [crate::liveness::held(&superproject)];
         assert!(
             repo_has_active_build(&renamed, &active_super, &base).unwrap(),
             "case-folded submodule spelling must stay active via superproject (dev, ino) match"
@@ -3563,54 +3493,25 @@ mod tests {
         );
     }
 
+    /// A deleted folder has no name, so a build working in one may have worked
+    /// anywhere on its volume, this repository included.
     #[test]
-    fn repo_has_active_build_fails_closed_on_same_volume_lsof_mount_fallback() {
+    fn a_build_in_an_unnamed_folder_refuses_its_whole_volume() {
         use std::os::unix::fs::MetadataExt as _;
 
-        let fixture = crate::ops::TestFixture::new("build-cwd-mount-fallback");
+        let fixture = crate::ops::TestFixture::new("build-cwd-unnamed");
         std::fs::create_dir_all(fixture.path()).unwrap();
         let home = fixture.path().canonicalize().unwrap();
         let repo = home.join("app");
         init_old_git_repo(&repo).unwrap();
-        let repo_dev = std::fs::metadata(&repo).unwrap().dev();
-        let mount_source = crate::safety::volume_mount_source(&repo)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let fallback_path = PathBuf::from(format!("/System/Volumes/Data ({mount_source})"));
+        let device = std::fs::metadata(&repo).unwrap().dev();
+        let unnamed = |device| repo_has_active_build(&repo, &[Held::Unnamed { device }], &home);
 
-        // Different-device mount fallback must not block this repository.
-        let foreign = vec![crate::safety::ProcessCwd {
-            dev: Some(repo_dev.wrapping_add(1)),
-            path: fallback_path.clone(),
-        }];
+        assert!(!unnamed(device + 1).unwrap(), "control: another volume");
+        let error = unnamed(device).expect_err("PV liveness/unnamed-folder");
         assert!(
-            !repo_has_active_build(&repo, &foreign, &home).unwrap(),
-            "mount fallback on another device must not block an idle repo"
-        );
-
-        // Positive control: a normal CWD inside the repo still reports active.
-        let active = vec![crate::safety::ProcessCwd {
-            dev: Some(repo_dev),
-            path: repo.clone(),
-        }];
-        assert!(
-            repo_has_active_build(&repo, &active, &home).unwrap(),
-            "positive control: normal CWD in repo must report active"
-        );
-
-        // Same-volume mount fallback must fail closed with an explicit error.
-        let same_volume = vec![crate::safety::ProcessCwd {
-            dev: Some(repo_dev),
-            path: fallback_path,
-        }];
-        let error = repo_has_active_build(&repo, &same_volume, &home)
-            .expect_err("same-volume mount fallback must fail closed");
-        assert!(
-            error
-                .to_string()
-                .contains("lsof could not name a build process working directory on this volume"),
-            "unexpected error: {error:#}"
+            format!("{error:#}").contains("has no name"),
+            "PV liveness/unnamed-folder: {error:#}"
         );
     }
 }
