@@ -3059,17 +3059,24 @@ def enclosing(bodies: list[tuple[int, int]], text: str, before: str) -> tuple[in
 
 # Added to each planted crate's root in the copy. A test's process is named by
 # its own id; the devtrim it starts, often with a cleared environment, by its
-# parent's. A process named by neither runs the unedited code, so a switch that
-# does not reach a mutant reports it as MISSED, never as proof.
+# parent's; one it starts through `script`, for a terminal, by the process above
+# that. A process named by none runs the unedited code, so a switch that does
+# not reach a mutant reports it as MISSED, never as proof.
 SWITCH = """
 mod planted {
     pub(crate) fn running() -> usize {
+        fn case(process: &str) -> Option<usize> {
+            std::fs::read_to_string(format!("@RUNNING@/{}", process.trim())).ok()?.parse().ok()
+        }
         static RUNNING: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         *RUNNING.get_or_init(|| {
-            [std::process::id(), std::os::unix::process::parent_id()]
-                .into_iter()
-                .find_map(|process| std::fs::read_to_string(format!("@RUNNING@/{process}")).ok())
-                .and_then(|case| case.parse().ok())
+            let parent = std::os::unix::process::parent_id().to_string();
+            case(&std::process::id().to_string())
+                .or_else(|| case(&parent))
+                .or_else(|| {
+                    let ps = std::process::Command::new("/bin/ps").args(["-o", "ppid=", "-p", &parent]).output();
+                    case(&String::from_utf8(ps.ok()?.stdout).ok()?)
+                })
                 .unwrap_or(0)
         })
     }
