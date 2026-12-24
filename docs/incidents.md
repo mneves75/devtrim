@@ -54,13 +54,13 @@ nothing noticed until this ledger.
 | D-29 | 0.25.3 | `growth --record` could replace a readable history with one that an inherited access rule kept its owner from reading | f7671dc | growth/read-back |
 | D-30 | 0.25.3 | A repository created around a target while its last check was asking Git about the previous owner did not stop the removal, even with `DISK_SPACE_KEEP` in it | f7671dc | project/owner-recheck |
 | D-31 | 0.25.3 | `plan_digest` left out the project of each item, so a target that changed repository between preview and apply kept its digest | f7671dc | plan_digest_detects_any_target_size_danger_or_action_mutation |
-| D-32 | Unreleased | Gradle's `caches` and Wrapper distributions were offered while a Wrapper of Gradle 8.14 or later ran, since devtrim looked for the class name it no longer passes | — | caches/gradle-running-scan |
-| D-33 | Unreleased | On a busy Mac `purge`, `worktrees` and `status` took 15 s to look for running builds and mostly gave up, because new processes kept appearing between `pgrep` and `lsof` | — | liveness/moving-build |
-| D-34 | Unreleased | `clean leftovers` passed over a repository whose `.git` it could not read, with no message | — | leftovers/unread-repository |
-| D-35 | Unreleased | The commands that `scan`, `analyze` and MCP refusals suggest left out `--root`, so they looked in other folders and their digest could not match | — | commands/same-roots |
-| D-36 | Unreleased | The MCP `scan` tool, asked for one category, left out what that category could not read | — | mcp/scan-errors |
-| D-37 | Unreleased | `analyze` showed the entries found so far as a whole folder when its walk ended early | — | analyze/dead-walk |
-| D-38 | Unreleased | In `analyze` a long name, or a 64-column terminal, cut off the mark that a size is only a lower bound | — | analyze/lower-bound |
-| D-39 | Unreleased | Asking `analyze` for verdicts again with the filter on moved the cursor to another entry | — | analyze/cursor-kept |
-| D-40 | Unreleased | A row of the TUI's menu kept saying "rescan" or "failed" after its category had been scanned again | — | tui/rescanned-row |
-| D-41 | Unreleased | Xcode was asked once for a whole apply, so a project opened while it ran could lose its DerivedData folder | — | xcode/apply-asks-each-time |
+| D-32 | 0.26.0 | Gradle's `caches` and Wrapper distributions were offered while a Wrapper of Gradle 8.14 or later ran, since devtrim looked for the class name it no longer passes | 5cec3b4 | caches/gradle-running-scan |
+| D-33 | 0.26.0 | On a busy Mac `purge`, `worktrees` and `status` took 15 s to look for running builds and mostly gave up, because new processes kept appearing between `pgrep` and `lsof` | 5cec3b4 | liveness/moving-build |
+| D-34 | 0.26.0 | `clean leftovers` passed over a repository whose `.git` it could not read, with no message | 5cec3b4 | leftovers/unread-repository |
+| D-35 | 0.26.0 | The commands that `scan`, `analyze` and MCP refusals suggest left out `--root`, so they looked in other folders and their digest could not match | 5cec3b4 | commands/same-roots |
+| D-36 | 0.26.0 | The MCP `scan` tool, asked for one category, left out what that category could not read | 5cec3b4 | mcp/scan-errors |
+| D-37 | 0.26.0 | `analyze` showed the entries found so far as a whole folder when its walk ended early | 5cec3b4 | analyze/dead-walk |
+| D-38 | 0.26.0 | In `analyze` a long name, or a 64-column terminal, cut off the mark that a size is only a lower bound | 5cec3b4 | analyze/lower-bound |
+| D-39 | 0.26.0 | Asking `analyze` for verdicts again with the filter on moved the cursor to another entry | 5cec3b4 | analyze/cursor-kept |
+| D-40 | 0.26.0 | A row of the TUI's menu kept saying "rescan" or "failed" after its category had been scanned again | 5cec3b4 | tui/rescanned-row |
+| D-41 | 0.26.0 | Xcode was asked once for a whole apply, so a project opened while it ran could lose its DerivedData folder | 5cec3b4 | xcode/apply-asks-each-time |
