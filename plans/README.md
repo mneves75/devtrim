@@ -33,6 +33,7 @@ Ratatui interface and its shared safety/release boundaries.
 | [020](020-agent-era-perf-ux.md) | APFS `getattrlistbulk` walks, local Docker buildx pruning, enriched worktrees/leftovers, Mole-inspired TUI & 2026+ site | P1 | L | 019 | SHIPPED 0.16.0 |
 | [025](025-agentrinse-lessons.md) | Lessons from agentrinse: an empty Git answer is not proof; temporary packs and detached commits in the reports | P1 | M | 024 | DONE on its branch; unreleased |
 | [026](026-0.25-hillclimb.md) | Update dependencies, cut processes, bytes and gate time, fix an audit's findings | P1 | L | 025 | SHIPPED 0.25.0 |
+| [028](028-0.26-overhaul.md) | Read processes from the kernel, one build for every planted fault, fix a second audit's findings | P1 | L | 026 | IN PROGRESS |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED | REJECTED
 

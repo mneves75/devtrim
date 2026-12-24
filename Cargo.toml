@@ -29,6 +29,7 @@ clap_complete = "4.5.55"
 clap_mangen = "0.3.3"
 unicode-normalization = "0.1.25"
 apfs-size = { path = "crates/apfs-size" }
+processes = { path = "crates/processes" }
 
 # Keep file and line numbers in backtraces without full variable debug data.
 [profile.dev]
@@ -43,8 +44,8 @@ codegen-units = 1
 strip = true
 
 [workspace]
-members = ["crates/apfs-size"]
-default-members = [".", "crates/apfs-size"]
+members = ["crates/*"]
+default-members = [".", "crates/*"]
 exclude = ["fuzz", "desktop"]
 
 [lints.rust]

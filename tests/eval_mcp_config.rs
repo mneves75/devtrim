@@ -23,11 +23,8 @@ fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
 
 fn mcp_call_on(server: &[&str], sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
     use std::io::Write as _;
-    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let mut server = support::devtrim(sandbox)
         .args(server)
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

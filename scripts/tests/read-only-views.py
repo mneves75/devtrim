@@ -28,6 +28,7 @@ class View:
         self.resize(40, 120)
         self.original = termios.tcgetattr(self.slave)
         environment = {"HOME": str(home), "PATH": str(home / "bin"),
+                       "DEVTRIM_TEST_TOOLS": str(home / "tools"),
                        "TERM": "xterm-256color", "LANG": "en_US.UTF-8"}
         for name in ("CONFIG", "CACHE", "STATE"):
             environment[f"XDG_{name}_HOME"] = str(home / name.lower())
@@ -215,7 +216,7 @@ def verdicts(binary):
             view.quit(expected=0)
         finally:
             view.close()
-        write_script(home / "bin" / "pgrep", 'printf "%s\\n" "$$" > "$HOME/probe-pid"\nexec /bin/sleep 60')
+        write_script(home / "bin" / "git", 'printf "%s\\n" "$$" > "$HOME/probe-pid"\nexec /bin/sleep 60')
         view = View(binary, home, ["analyze", str(project)])
         try:
             view.wait("Contents")

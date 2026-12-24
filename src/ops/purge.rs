@@ -16,7 +16,8 @@ use super::artifacts::Artifacts;
 use super::node_modules::NodeModules;
 use super::project::ScanObservations;
 use super::{Action, ApplyOutcome, Finding, Op, is_node_modules_name};
-use crate::safety::{Ctx, ProcessCwd};
+use crate::liveness::{Held, build_folders};
+use crate::safety::Ctx;
 
 pub(crate) struct Purge;
 
@@ -45,7 +46,7 @@ impl Op for Purge {
     }
 
     fn apply(&self, findings: &[Finding], ctx: &Ctx) -> Result<ApplyOutcome> {
-        self.apply_with_process_cwds(findings, ctx, crate::safety::build_process_cwds)
+        self.apply_with_process_cwds(findings, ctx, build_folders)
     }
 }
 
@@ -57,7 +58,7 @@ impl Purge {
         &self,
         findings: &[Finding],
         ctx: &Ctx,
-        process_cwds: impl Fn() -> Result<Vec<ProcessCwd>>,
+        process_cwds: impl Fn() -> Result<Vec<Held>>,
     ) -> Result<ApplyOutcome> {
         let (node_modules, artifacts): (Vec<Finding>, Vec<Finding>) = findings
             .iter()

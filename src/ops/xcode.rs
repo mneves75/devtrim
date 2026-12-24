@@ -11,7 +11,8 @@ use super::{
     Action, ApplyOutcome, Finding, Op, apply_filesystem_finding, dir_measure, dir_size,
     removal_note,
 };
-use crate::safety::{Ctx, OpenFile, XcodeActivity, escalate, xcode_activity};
+use crate::liveness::{Held, inside, xcode_files};
+use crate::safety::{Ctx, escalate};
 
 pub(crate) struct Xcode;
 
@@ -74,51 +75,36 @@ impl Op for Xcode {
         ctx: &Ctx,
         _observations: &super::project::ScanObservations,
     ) -> Result<Vec<Finding>> {
-        self.scan_with_xcode_build_state(ctx, xcode_activity())
+        self.scan_while(ctx, xcode_files())
     }
 
     fn apply(&self, findings: &[Finding], ctx: &Ctx) -> Result<ApplyOutcome> {
-        let needs_probe = findings.iter().any(|finding| {
-            matches!(finding.action, Action::Trash | Action::Shred)
-                && finding.target().is_some_and(|path| {
-                    authorize_xcode_target(path, &ctx.home)
-                        .is_ok_and(|kind| kind == XcodeTargetKind::DerivedData)
-                })
-        });
-        let xcode_build_state = needs_probe.then(xcode_activity);
-        self.apply_with_xcode_build_state(findings, ctx, xcode_build_state)
+        self.apply_while(findings, ctx, &xcode_files)
     }
 }
 
 impl Xcode {
-    fn scan_with_xcode_build_state(
-        &self,
-        ctx: &Ctx,
-        xcode_build_state: Result<XcodeActivity>,
-    ) -> Result<Vec<Finding>> {
-        // A failed probe blocks DerivedData alone and is reported, never a
-        // silently smaller plan with exit 0; DeviceSupport is still judged.
+    /// `xcode` is what Xcode's processes hold, `None` when none runs. Not
+    /// knowing blocks DerivedData alone and is reported, never a silently
+    /// smaller plan with exit 0; DeviceSupport is still judged.
+    fn scan_while(&self, ctx: &Ctx, xcode: Result<Option<Vec<Held>>>) -> Result<Vec<Finding>> {
+        let xcode = xcode.context("cannot verify Xcode build activity");
         let mut findings = Vec::new();
-        let activity = match xcode_build_state.context("cannot verify Xcode build activity") {
-            Ok(activity) => Some(activity),
-            Err(error) => {
-                let derived_data = ctx.home.join("Library/Developer/Xcode/DerivedData");
-                findings.push(unjudged_finding("DerivedData", &derived_data, &error));
-                None
-            }
-        };
         let (mut recent, mut open) = (0usize, 0usize);
         let (mut gone, mut gone_bytes) = (0usize, 0u64);
         // A folder that cannot be read or measured offers nothing and is named
         // in one error finding (S8); the folders beside it are still judged.
         let mut unread = Vec::new();
         for (label, relative, note) in TARGETS {
-            let activity = match (&activity, *label == "DerivedData") {
-                (Some(activity), _) => activity,
-                (None, false) => &XcodeActivity::Idle,
-                (None, true) => continue,
-            };
             let directory = ctx.home.join("Library").join(relative);
+            let held = match (*label, &xcode) {
+                ("DerivedData", Ok(held)) => held.as_deref(),
+                ("DerivedData", Err(error)) => {
+                    findings.push(unjudged_finding(label, &directory, error));
+                    continue;
+                }
+                _ => None,
+            };
             let entries = match std::fs::read_dir(&directory) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -163,8 +149,8 @@ impl Xcode {
                     continue;
                 }
                 let path = entry.path();
-                if *label == "DerivedData" {
-                    match derived_data_in_use(&path, activity, ctx.active_days) {
+                if let Some(held) = held {
+                    match derived_data_in_use(&path, held, ctx.active_days) {
                         Ok(Some(InUse::Recent)) => {
                             recent = recent.saturating_add(1);
                             continue;
@@ -246,11 +232,12 @@ impl Xcode {
         }
         Ok(findings)
     }
-    fn apply_with_xcode_build_state(
+
+    fn apply_while(
         &self,
         findings: &[Finding],
         ctx: &Ctx,
-        xcode_build_state: Option<Result<XcodeActivity>>,
+        xcode: &dyn Fn() -> Result<Option<Vec<Held>>>,
     ) -> Result<ApplyOutcome> {
         let mut outcome = ApplyOutcome::new(self.name());
         for finding in findings {
@@ -268,41 +255,34 @@ impl Xcode {
                     .target()
                     .ok_or_else(|| anyhow::anyhow!("Xcode finding missing internal target"))?;
                 let target_kind = authorize_xcode_target(path, &ctx.home)?;
-                if target_kind == XcodeTargetKind::DerivedData {
-                    match xcode_build_state.as_ref() {
-                        Some(Ok(activity)) => {
-                            let derived_data = ctx.home.join("Library/Developer/Xcode/DerivedData");
-                            // A package folder's directory is judged with its folder.
-                            let folder = if path.parent() == Some(derived_data.as_path()) {
-                                path
-                            } else {
-                                path.parent().unwrap_or(path)
-                            };
-                            match derived_data_in_use(folder, activity, ctx.active_days)? {
-                                Some(InUse::Recent) => anyhow::bail!(
-                                    "Xcode is running and {} changed in {}; refusing DerivedData target {}",
-                                    folder.display(),
-                                    activity_window(ctx.active_days),
-                                    path.display()
-                                ),
-                                Some(InUse::Open) => anyhow::bail!(
-                                    "{} holds a file open in Xcode; refusing DerivedData target {}",
-                                    folder.display(),
-                                    path.display()
-                                ),
-                                None => {}
-                            }
-                        }
-                        Some(Err(error)) => {
-                            anyhow::bail!(
-                                "cannot verify Xcode build activity; refusing DerivedData target {}: {error:#}",
-                                path.display()
-                            );
-                        }
-                        None => anyhow::bail!(
-                            "missing Xcode build liveness result; refusing DerivedData target {}",
+                if target_kind == XcodeTargetKind::DerivedData
+                    && let Some(held) = xcode().with_context(|| {
+                        format!(
+                            "cannot verify Xcode build activity; refusing DerivedData target {}",
+                            path.display()
+                        )
+                    })?
+                {
+                    let derived_data = ctx.home.join("Library/Developer/Xcode/DerivedData");
+                    // A package folder's directory is judged with its folder.
+                    let folder = if path.parent() == Some(derived_data.as_path()) {
+                        path
+                    } else {
+                        path.parent().unwrap_or(path)
+                    };
+                    match derived_data_in_use(folder, &held, ctx.active_days)? {
+                        Some(InUse::Recent) => anyhow::bail!(
+                            "Xcode is running and {} changed in {}; refusing DerivedData target {}",
+                            folder.display(),
+                            activity_window(ctx.active_days),
                             path.display()
                         ),
+                        Some(InUse::Open) => anyhow::bail!(
+                            "{} holds a file open in Xcode; refusing DerivedData target {}",
+                            folder.display(),
+                            path.display()
+                        ),
+                        None => {}
                     }
                 }
                 apply_filesystem_finding(self.name(), finding, ctx)?;
@@ -474,63 +454,15 @@ enum InUse {
     Open,
 }
 
-/// Whether `folder`, a DerivedData folder, is in use. With no Xcode-family
-/// process running, nothing is. Otherwise a build writes there constantly,
-/// and the compilers and linkers it runs are not Xcode processes, so the age
-/// of its newest regular file is the main guard: one changed within the
-/// activity window stays. A file an Xcode process holds open there — an open
-/// workspace's index — keeps it too. A folder holding no regular file yet is
-/// judged by its own modification time. A modification time that cannot be
-/// read refuses rather than guesses. Apply probes Xcode's open files once for
-/// its plan and judges each folder's age as it reaches it.
-fn derived_data_in_use(
-    folder: &Path,
-    activity: &XcodeActivity,
-    active_days: u32,
-) -> Result<Option<InUse>> {
-    use std::os::unix::fs::MetadataExt;
-
-    let XcodeActivity::Active { open_files } = activity else {
-        return Ok(None);
-    };
-    let canonical = folder
-        .canonicalize()
-        .with_context(|| format!("cannot resolve DerivedData folder {}", folder.display()))?;
-    let device = std::fs::metadata(&canonical)
-        .with_context(|| format!("cannot inspect DerivedData folder {}", folder.display()))?
-        .dev();
-    // Only a file on the folder's own volume can lie in it, whatever its name
-    // says; that also leaves network mounts, other disks and devices aside.
-    let same_volume = open_files
-        .iter()
-        .filter(|file| file.dev == device)
-        .collect::<Vec<_>>();
-    if !same_volume.is_empty() {
-        // For a file it could not name, Apple's lsof prints the mount it lies
-        // on followed by that mount's source in parentheses, read from the
-        // filesystem (`dmnt.c`, `print.c`): such a name places nothing.
-        let fallback = format!(
-            " ({})",
-            crate::safety::volume_mount_source(&canonical)?.to_string_lossy()
-        );
-        if let Some(file) = same_volume.iter().find(|file| {
-            file.path
-                .as_os_str()
-                .as_encoded_bytes()
-                .ends_with(fallback.as_bytes())
-        }) {
-            anyhow::bail!(
-                "lsof could not name a file Xcode holds open on this volume (`{}`), so whether it lies in {} is unknown",
-                file.path.display(),
-                folder.display()
-            );
-        }
-    }
-    if same_volume
-        .iter()
-        .any(|file| file.path.starts_with(folder) || file.path.starts_with(&canonical))
-        || held_open_by_identity(folder, &same_volume)?
-    {
+/// Whether `folder`, a DerivedData folder, is in use while Xcode's processes
+/// hold `held`. A build writes there constantly, and the compilers and linkers
+/// it runs are not Xcode processes, so the age of its newest regular file is
+/// the main guard: one changed within the activity window stays. A file an
+/// Xcode process holds there — an open workspace's index — keeps it too. A
+/// folder holding no regular file yet is judged by its own modification time.
+/// A modification time that cannot be read refuses rather than guesses.
+fn derived_data_in_use(folder: &Path, held: &[Held], active_days: u32) -> Result<Option<InUse>> {
+    if !inside(held, folder)?.is_empty() {
         return Ok(Some(InUse::Open));
     }
     let (_, newest) = crate::safety::dir_stats(folder)?;
@@ -552,66 +484,6 @@ fn derived_data_in_use(
         .checked_sub(window)
         .unwrap_or(std::time::UNIX_EPOCH);
     Ok((newest > cutoff).then_some(InUse::Recent))
-}
-
-/// Whether an open file lies in `folder` under another spelling: the kernel
-/// can name it through a link, or through the `/System/Volumes/Data` firmlink
-/// that `realpath` keeps as given. Each open file's DerivedData children — the
-/// path up to the component after each `DerivedData` in it — are looked up and
-/// compared with `folder` by device and inode. One that no longer exists names no
-/// folder; any other failure to look it up refuses.
-/// Whether any path in `paths` passes through a folder matching `parent_fold`
-/// (case/APFS-folded) whose immediate child resolves by `(dev, ino)` to `wanted`.
-pub(super) fn matches_folder_child_identity<'a>(
-    wanted: (u64, u64),
-    paths: impl IntoIterator<Item = &'a Path>,
-    parent_fold: &str,
-    context_noun: &str,
-) -> Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
-    for candidate in paths {
-        let components = candidate.components().collect::<Vec<_>>();
-        for (index, component) in components.iter().enumerate() {
-            let is_parent = match component.as_os_str().to_str() {
-                Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == parent_fold,
-                None => component.as_os_str().eq_ignore_ascii_case(parent_fold),
-            };
-            if !is_parent || index + 1 >= components.len() {
-                continue;
-            }
-            let child = components[..=index + 1].iter().collect::<PathBuf>();
-            match std::fs::metadata(&child) {
-                Ok(metadata) if (metadata.dev(), metadata.ino()) == wanted => {
-                    return Ok(true);
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| {
-                        format!(
-                            "cannot inspect the folder of {context_noun} {}",
-                            child.display()
-                        )
-                    });
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-fn held_open_by_identity(folder: &Path, open_files: &[&OpenFile]) -> Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
-    let wanted = std::fs::symlink_metadata(folder)
-        .with_context(|| format!("cannot inspect DerivedData folder {}", folder.display()))?;
-    matches_folder_child_identity(
-        (wanted.dev(), wanted.ino()),
-        open_files.iter().map(|file| file.path.as_path()),
-        "deriveddata",
-        "an open file",
-    )
 }
 
 /// Whether a DerivedData folder is offered directory by directory: it holds
@@ -743,6 +615,15 @@ mod tests {
         Ctx::for_test(home)
     }
 
+    fn idle() -> Result<Option<Vec<Held>>> {
+        Ok(None)
+    }
+
+    /// For a plan that names nothing Xcode's processes could hold.
+    fn unasked() -> Result<Option<Vec<Held>>> {
+        panic!("asked what Xcode holds")
+    }
+
     #[test]
     fn scan_skips_derived_data_when_an_xcode_build_is_running_or_unknown() {
         let home =
@@ -753,14 +634,7 @@ mod tests {
             .unwrap();
         let ctx = test_context(home.clone());
 
-        let running = Xcode
-            .scan_with_xcode_build_state(
-                &ctx,
-                Ok(XcodeActivity::Active {
-                    open_files: Vec::new(),
-                }),
-            )
-            .unwrap();
+        let running = Xcode.scan_while(&ctx, Ok(Some(Vec::new()))).unwrap();
         assert_eq!(
             running.len(),
             1,
@@ -776,7 +650,7 @@ mod tests {
         // A failed probe blocks DerivedData alone and reports it; the
         // DeviceSupport beside it is still offered.
         let unknown = Xcode
-            .scan_with_xcode_build_state(&ctx, Err(anyhow::anyhow!("probe failed")))
+            .scan_while(&ctx, Err(anyhow::anyhow!("probe failed")))
             .unwrap();
         assert!(
             unknown
@@ -811,7 +685,7 @@ mod tests {
         let home = root.canonicalize().unwrap();
 
         let findings = Xcode
-            .scan_with_xcode_build_state(&test_context(home.clone()), Ok(XcodeActivity::Idle))
+            .scan_while(&test_context(home.clone()), idle())
             .unwrap();
 
         let mut labels: Vec<_> = findings
@@ -855,9 +729,7 @@ mod tests {
         };
 
         for name in [".DS_Store", "linked"] {
-            let outcome = Xcode
-                .apply_with_xcode_build_state(&[finding(name)], &ctx, None)
-                .unwrap();
+            let outcome = Xcode.apply_while(&[finding(name)], &ctx, &unasked).unwrap();
             assert_eq!(
                 outcome.summary.items_touched, 0,
                 "PV xcode/non-directory-target: {name} was touched"
@@ -884,7 +756,7 @@ mod tests {
 
         // Positive control: the same apply removes a real directory child.
         let outcome = Xcode
-            .apply_with_xcode_build_state(&[finding("real-build")], &ctx, None)
+            .apply_while(&[finding("real-build")], &ctx, &unasked)
             .unwrap();
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
         assert_eq!(outcome.summary.items_touched, 1);
@@ -951,10 +823,10 @@ mod tests {
         };
 
         let outcome = Xcode
-            .apply_with_xcode_build_state(
+            .apply_while(
                 &[finding("WithPackages"), finding("Plain")],
                 &test_context(home.clone()),
-                Some(Ok(XcodeActivity::Idle)),
+                &idle,
             )
             .unwrap();
 
@@ -1012,9 +884,7 @@ mod tests {
         std::fs::write(derived_data.join("App-plain/Build/output"), "rebuilt").unwrap();
         let ctx = test_context(home.clone());
 
-        let mut findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(XcodeActivity::Idle))
-            .unwrap();
+        let mut findings = Xcode.scan_while(&ctx, idle()).unwrap();
 
         let mut offered: Vec<_> = findings
             .iter()
@@ -1037,9 +907,7 @@ mod tests {
             .map(PathBuf::from)
         );
         crate::report::effective_actions(&mut findings, true);
-        let outcome = Xcode
-            .apply_with_xcode_build_state(&findings, &ctx, Some(Ok(XcodeActivity::Idle)))
-            .unwrap();
+        let outcome = Xcode.apply_while(&findings, &ctx, &idle).unwrap();
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
         assert_eq!(outcome.summary.items_touched, 4);
         assert!(!derived_data.join("App-pkg/Build").exists());
@@ -1068,9 +936,7 @@ mod tests {
         std::fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         let ctx = test_context(home.clone());
 
-        let findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(XcodeActivity::Idle))
-            .unwrap();
+        let findings = Xcode.scan_while(&ctx, idle()).unwrap();
 
         let split: Vec<_> = findings
             .iter()
@@ -1089,9 +955,7 @@ mod tests {
             9,
             Action::Shred,
         );
-        let outcome = Xcode
-            .apply_with_xcode_build_state(&[forged], &ctx, Some(Ok(XcodeActivity::Idle)))
-            .unwrap();
+        let outcome = Xcode.apply_while(&[forged], &ctx, &idle).unwrap();
         assert!(
             outcome.summary.items_touched == 0
                 && folder.join("Build/Products/Debug/output").exists(),
@@ -1121,9 +985,7 @@ mod tests {
                 9,
                 Action::Shred,
             );
-            let outcome = Xcode
-                .apply_with_xcode_build_state(&[forged], &ctx, Some(Ok(XcodeActivity::Idle)))
-                .unwrap();
+            let outcome = Xcode.apply_while(&[forged], &ctx, &idle).unwrap();
             assert!(
                 outcome.summary.items_touched == 0
                     && outcome
@@ -1161,7 +1023,7 @@ mod tests {
         );
 
         let outcome = Xcode
-            .apply_with_xcode_build_state(&[finding], &test_context(home.clone()), None)
+            .apply_while(&[finding], &test_context(home.clone()), &unasked)
             .unwrap();
 
         assert_eq!(outcome.summary.items_touched, 0);
@@ -1169,13 +1031,6 @@ mod tests {
         assert!(outcome.errors[0].contains("outside direct DeviceSupport or DerivedData"));
         assert!(sentinel.exists());
         crate::ops::remove_test_path(root);
-    }
-
-    /// An open file as `lsof` reports it: its own device, and its name.
-    fn open_at(path: PathBuf) -> OpenFile {
-        use std::os::unix::fs::MetadataExt;
-        let dev = std::fs::metadata(&path).map_or(0, |metadata| metadata.dev());
-        OpenFile { dev, path }
     }
 
     fn aged_file(path: &Path, days: u64) {
@@ -1225,13 +1080,9 @@ mod tests {
         let open = derived_data.join("Open-c/Index.noindex/DataStore/v5/db");
         let mut ctx = test_context(home.clone());
         ctx.active_days = 3;
-        let active = || XcodeActivity::Active {
-            open_files: vec![open_at(open.clone())],
-        };
+        let active = || Ok(Some(vec![crate::liveness::held(&open)]));
 
-        let findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(active()))
-            .unwrap();
+        let findings = Xcode.scan_while(&ctx, active()).unwrap();
 
         let mut offered = findings
             .iter()
@@ -1255,9 +1106,7 @@ mod tests {
             "{diagnostics:?}"
         );
 
-        let idle = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(XcodeActivity::Idle))
-            .unwrap();
+        let idle = Xcode.scan_while(&ctx, idle()).unwrap();
         assert!(
             idle.iter()
                 .filter_map(Finding::target)
@@ -1268,14 +1117,14 @@ mod tests {
         let forged =
             |path: PathBuf| Finding::new("DerivedData", Some(path), 1, "test", 4, Action::Shred);
         let refused = Xcode
-            .apply_with_xcode_build_state(
+            .apply_while(
                 &[
                     forged(derived_data.join("Fresh-b")),
                     forged(derived_data.join("Open-c")),
                     forged(derived_data.join("PkgFresh-e/Build")),
                 ],
                 &ctx,
-                Some(Ok(active())),
+                &active,
             )
             .unwrap();
         assert!(
@@ -1294,195 +1143,10 @@ mod tests {
             "PV xcode/active-apply: {refused:?}"
         );
         let removed = Xcode
-            .apply_with_xcode_build_state(
-                &[forged(derived_data.join("Old-a"))],
-                &ctx,
-                Some(Ok(active())),
-            )
+            .apply_while(&[forged(derived_data.join("Old-a"))], &ctx, &active)
             .unwrap();
         assert!(removed.errors.is_empty(), "{removed:?}");
         assert!(!derived_data.join("Old-a").exists());
-    }
-
-    /// A DerivedData folder that is itself a link to a folder of another name
-    /// — moved to a larger disk, say — makes `lsof` name the files Xcode holds
-    /// under the link's target, with no `DerivedData` component to match by
-    /// identity. The folder's real path is what still matches them.
-    #[test]
-    fn an_open_file_is_matched_under_the_folders_real_path() {
-        let fixture = crate::ops::TestFixture::new("devtrim-xcode-canonical");
-        std::fs::create_dir_all(fixture.path()).unwrap();
-        let home = fixture.path().canonicalize().unwrap();
-        let moved = home.join("elsewhere/BuildProducts");
-        aged_file(&moved.join("Open-c/Index.noindex/db"), 10);
-        std::fs::create_dir_all(home.join("Library/Developer/Xcode")).unwrap();
-        std::os::unix::fs::symlink(&moved, home.join("Library/Developer/Xcode/DerivedData"))
-            .unwrap();
-        let mut ctx = test_context(home);
-        ctx.active_days = 3;
-        let activity = XcodeActivity::Active {
-            open_files: vec![open_at(moved.join("Open-c/Index.noindex/db"))],
-        };
-
-        let findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(activity))
-            .unwrap();
-
-        assert!(
-            findings
-                .iter()
-                .filter_map(Finding::target)
-                .all(|path| !path.ends_with("Open-c")),
-            "PV xcode/active-canonical: a folder held open under its real path was offered"
-        );
-    }
-
-    /// The kernel may name an open file through a spelling the scan does not
-    /// use — a link, or the `/System/Volumes/Data` firmlink, which `realpath`
-    /// keeps as given. The folder an open file lies in is therefore matched by
-    /// device and inode too, not only by spelling.
-    #[test]
-    fn an_open_file_is_matched_by_the_folders_identity() {
-        let fixture = crate::ops::TestFixture::new("devtrim-xcode-identity");
-        let real = fixture.path().join("real-home");
-        std::fs::create_dir_all(&real).unwrap();
-        let real = real.canonicalize().unwrap();
-        let alias = fixture.path().canonicalize().unwrap().join("alias-home");
-        std::os::unix::fs::symlink(&real, &alias).unwrap();
-        aged_file(
-            &real.join("Library/Developer/Xcode/DerivedData/Open-c/Index.noindex/db"),
-            10,
-        );
-        aged_file(
-            &real.join("Library/Developer/Xcode/DerivedData/Old-a/Build/out.o"),
-            10,
-        );
-        let mut ctx = test_context(real.clone());
-        ctx.active_days = 3;
-        let activity = XcodeActivity::Active {
-            open_files: vec![open_at(
-                alias.join("Library/Developer/Xcode/DerivedData/Open-c/Index.noindex/db"),
-            )],
-        };
-
-        let findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(activity))
-            .unwrap();
-
-        let offered = findings
-            .iter()
-            .filter_map(Finding::target)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            offered,
-            vec![
-                real.join("Library/Developer/Xcode/DerivedData/Old-a")
-                    .as_path()
-            ],
-            "PV xcode/active-identity-spelling: a folder held open under another spelling was offered"
-        );
-    }
-
-    /// The identity match looks after every component named `DerivedData`,
-    /// not only the first: a path can pass through another folder of that
-    /// name — here a link to the home folder sits inside one — before it
-    /// reaches Xcode's.
-    #[test]
-    fn the_identity_match_looks_past_an_earlier_derived_data_component() {
-        let fixture = crate::ops::TestFixture::new("devtrim-xcode-identity-nested");
-        let real = fixture.path().join("real-home");
-        std::fs::create_dir_all(&real).unwrap();
-        let real = real.canonicalize().unwrap();
-        let outer = fixture.path().canonicalize().unwrap().join("DerivedData");
-        std::fs::create_dir_all(&outer).unwrap();
-        std::os::unix::fs::symlink(&real, outer.join("home")).unwrap();
-        aged_file(
-            &real.join("Library/Developer/Xcode/DerivedData/Open-c/Index.noindex/db"),
-            10,
-        );
-        let mut ctx = test_context(real.clone());
-        ctx.active_days = 3;
-        let activity = XcodeActivity::Active {
-            open_files: vec![open_at(outer.join(
-                "home/Library/Developer/Xcode/DerivedData/Open-c/Index.noindex/db",
-            ))],
-        };
-
-        let findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(activity))
-            .unwrap();
-
-        assert!(
-            findings
-                .iter()
-                .filter_map(Finding::target)
-                .all(|path| !path.ends_with("Open-c")),
-            "PV xcode/active-identity-every-component: an earlier DerivedData component hid the real one"
-        );
-    }
-
-    /// For a file it could not name, Apple's lsof prints the mount it lies on
-    /// and that mount's source in parentheses. On the folder's own volume that
-    /// places nothing, so the folder cannot be judged and is reported; on
-    /// another device, a network share say, the file cannot lie in the folder
-    /// at all and is set aside. A real path ending in a parenthesis is kept.
-    #[test]
-    fn a_mount_fallback_name_on_the_folders_volume_refuses_the_folder() {
-        use std::os::unix::fs::MetadataExt;
-
-        let fixture = crate::ops::TestFixture::new("devtrim-xcode-mount-fallback");
-        std::fs::create_dir_all(fixture.path()).unwrap();
-        let home = fixture.path().canonicalize().unwrap();
-        let derived_data = home.join("Library/Developer/Xcode/DerivedData");
-        aged_file(&derived_data.join("Old-a/Build/out.o"), 10);
-        let device = std::fs::metadata(&derived_data).unwrap().dev();
-        let source = crate::safety::volume_mount_source(&derived_data).unwrap();
-        let fallback = PathBuf::from(format!(
-            "/System/Volumes/Data ({})",
-            source.to_string_lossy()
-        ));
-        let mut ctx = test_context(home.clone());
-        ctx.active_days = 3;
-        let scan = |open_files: Vec<OpenFile>| {
-            Xcode
-                .scan_with_xcode_build_state(&ctx, Ok(XcodeActivity::Active { open_files }))
-                .unwrap()
-        };
-        let offered = |findings: &[Finding]| {
-            findings
-                .iter()
-                .filter_map(Finding::target)
-                .any(|path| path.ends_with("Old-a"))
-        };
-
-        let same_volume = scan(vec![OpenFile {
-            dev: device,
-            path: fallback.clone(),
-        }]);
-        assert!(
-            !offered(&same_volume)
-                && same_volume
-                    .iter()
-                    .filter_map(Finding::scan_error)
-                    .any(|error| error.contains("could not name a file Xcode holds open")),
-            "PV xcode/active-mount-fallback: {same_volume:?}"
-        );
-        let elsewhere = scan(vec![OpenFile {
-            dev: device.wrapping_add(1),
-            path: PathBuf::from("/Volumes/builds (server:/export)"),
-        }]);
-        assert!(
-            offered(&elsewhere),
-            "positive control: another device's file cannot lie here"
-        );
-        let helper = scan(vec![OpenFile {
-            dev: device,
-            path: home.join("App Helper (Renderer).app/Contents/MacOS/App Helper (Renderer)"),
-        }]);
-        assert!(
-            offered(&helper),
-            "a real path ending in a parenthesis must not refuse"
-        );
     }
 
     /// A folder whose age cannot be read while Xcode runs blocks only itself
@@ -1499,13 +1163,8 @@ mod tests {
             crate::ops::Unreadable::new(&derived_data.join("Locked-b/Build/sealed"), 0o000);
         let mut ctx = test_context(home.clone());
         ctx.active_days = 3;
-        let activity = XcodeActivity::Active {
-            open_files: vec![open_at(home.join("elsewhere"))],
-        };
 
-        let findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(activity))
-            .unwrap();
+        let findings = Xcode.scan_while(&ctx, Ok(Some(Vec::new()))).unwrap();
 
         drop(locked);
         let offered = findings
@@ -1544,13 +1203,9 @@ mod tests {
         };
 
         let running = Xcode
-            .apply_with_xcode_build_state(
-                std::slice::from_ref(&finding),
-                &ctx,
-                Some(Ok(XcodeActivity::Active {
-                    open_files: Vec::new(),
-                })),
-            )
+            .apply_while(std::slice::from_ref(&finding), &ctx, &|| {
+                Ok(Some(Vec::new()))
+            })
             .unwrap();
         assert!(
             running.errors[0].contains("Xcode is running"),
@@ -1560,11 +1215,7 @@ mod tests {
         assert!(sentinel.exists());
 
         let unknown = Xcode
-            .apply_with_xcode_build_state(
-                &[finding],
-                &ctx,
-                Some(Err(anyhow::anyhow!("probe failed"))),
-            )
+            .apply_while(&[finding], &ctx, &|| Err(anyhow::anyhow!("probe failed")))
             .unwrap();
         assert!(unknown.errors[0].contains("cannot verify Xcode build activity"));
         assert!(sentinel.exists());
@@ -1755,9 +1406,7 @@ mod tests {
         let home = root.canonicalize().unwrap();
         let ctx = test_context(home.clone());
 
-        let findings = Xcode
-            .scan_with_xcode_build_state(&ctx, Ok(XcodeActivity::Idle))
-            .unwrap();
+        let findings = Xcode.scan_while(&ctx, idle()).unwrap();
         let notes = |folder: &str| {
             findings
                 .iter()

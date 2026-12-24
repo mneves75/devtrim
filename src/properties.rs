@@ -14,6 +14,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::liveness::Held;
 use crate::report::{Action, Finding};
 
 /// The graphemes the renderer draws for `text`, as ratatui splits them.
@@ -157,35 +158,39 @@ fn netstat_output(interfaces: &[Interface], damage: RowDamage) -> String {
     output
 }
 
-/// How `lsof -F n` displays a name: a backslash and the named control bytes
-/// as C escapes, other control bytes as `^X`, bytes past ASCII as `\xHH`.
-fn lsof_display(name: &[u8]) -> Vec<u8> {
-    let mut shown = Vec::new();
-    for &byte in name {
-        match byte {
-            b'\\' => shown.extend_from_slice(b"\\\\"),
-            b'\n' => shown.extend_from_slice(b"\\n"),
-            b'\t' => shown.extend_from_slice(b"\\t"),
-            b'\r' => shown.extend_from_slice(b"\\r"),
-            0x08 => shown.extend_from_slice(b"\\b"),
-            0x0c => shown.extend_from_slice(b"\\f"),
-            0x00..=0x1f => shown.extend_from_slice(&[b'^', byte + 0x40]),
-            0x7f => shown.extend_from_slice(b"^?"),
-            0x20..=0x7e => shown.push(byte),
-            _ => shown.extend_from_slice(format!("\\x{byte:02x}").as_bytes()),
-        }
-    }
-    shown
+/// Where something a process holds lies, against the folder asked about.
+#[derive(Debug, Clone)]
+enum Place {
+    /// In the folder, below it by these names; none is the folder itself.
+    Inside(Vec<&'static str>),
+    /// In a folder whose name begins with the whole of this one's.
+    Beside(&'static str),
+    Above,
+    /// The kernel had no name for it.
+    Unnamed {
+        same_volume: bool,
+    },
 }
 
-fn lsof_name_byte() -> impl Strategy<Value = u8> {
+/// Names with what a text format has to escape, or could take for its own.
+const HELD_NAMES: &[&str] = &[
+    "Build",
+    "a b",
+    "\n",
+    "\\n",
+    "^J",
+    "\u{7}",
+    "(/dev/disk3s5)",
+    "日é",
+];
+
+fn place() -> impl Strategy<Value = Place> {
+    let name = || proptest::sample::select(HELD_NAMES);
     prop_oneof![
-        6 => 0x20u8..=0x7e,
-        1 => Just(b'\\'),
-        1 => Just(b'^'),
-        1 => prop_oneof![Just(b'\n'), Just(b'\t'), Just(b'\r'), Just(0x08u8), Just(0x0cu8)],
-        1 => 0x00u8..0x20,
-        1 => 0x80u8..=0xff,
+        4 => proptest::collection::vec(name(), 0..4).prop_map(Place::Inside),
+        2 => name().prop_map(Place::Beside),
+        1 => Just(Place::Above),
+        1 => any::<bool>().prop_map(|same_volume| Place::Unnamed { same_volume }),
     ]
 }
 
@@ -508,74 +513,6 @@ fn toggle_protect_case(text: &str, mask: u64) -> String {
     out
 }
 
-#[derive(Debug, Clone)]
-enum LsofEntry {
-    PathFile {
-        file_descriptor: u32,
-        kind: &'static str,
-        device: u64,
-        segments: Vec<&'static str>,
-    },
-    NonPathFile {
-        file_descriptor: u32,
-        kind: &'static str,
-        name: &'static str,
-    },
-}
-
-#[derive(Debug, Clone, Copy)]
-enum LsofOpenFilesDamage {
-    None,
-    UnnamedMiddle,
-    UnnamedTrailing,
-    StaleDeviceLeak,
-    DoubleType,
-    NonAbsoluteName,
-    NonZeroExit,
-}
-
-fn lsof_entry() -> impl Strategy<Value = LsofEntry> {
-    prop_oneof![
-        3 => (
-            3u32..64,
-            proptest::sample::select(&["REG", "DIR", "CHR"]),
-            1u64..0x10_0000,
-            proptest::collection::vec(
-                proptest::sample::select(&["Users", "me", "DerivedData", "Pkg", "Build", "a.o"]),
-                1..5,
-            ),
-        )
-            .prop_map(|(file_descriptor, kind, device, segments)| LsofEntry::PathFile {
-                file_descriptor,
-                kind,
-                device,
-                segments,
-            }),
-        1 => (
-            3u32..64,
-            proptest::sample::select(&["unix", "IPv4", "PIPE", "KQUEUE", "FSEVENT"]),
-            proptest::sample::select(&["->0x1", "127.0.0.1:8080", "count=0"]),
-        )
-            .prop_map(|(file_descriptor, kind, name)| LsofEntry::NonPathFile {
-                file_descriptor,
-                kind,
-                name,
-            }),
-    ]
-}
-
-fn lsof_damage() -> impl Strategy<Value = LsofOpenFilesDamage> {
-    prop_oneof![
-        3 => Just(LsofOpenFilesDamage::None),
-        1 => Just(LsofOpenFilesDamage::UnnamedMiddle),
-        1 => Just(LsofOpenFilesDamage::UnnamedTrailing),
-        1 => Just(LsofOpenFilesDamage::StaleDeviceLeak),
-        1 => Just(LsofOpenFilesDamage::DoubleType),
-        1 => Just(LsofOpenFilesDamage::NonAbsoluteName),
-        1 => Just(LsofOpenFilesDamage::NonZeroExit),
-    ]
-}
-
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 256,
@@ -768,25 +705,51 @@ proptest! {
         );
     }
 
-    /// 728ec4f: build-process working directories were taken as lsof printed
-    /// them, so a directory with an escaped byte never matched its repository.
-    /// Every name lsof displays decodes back to its bytes, unless the display
-    /// holds `^X`, which lsof prints for a control byte and a literal caret
-    /// alike and which must refuse.
+    /// 728ec4f, 9cfb9f7, 9d07549: `lsof`'s text was misread where it escaped a
+    /// name or left one out. What a process holds lies in a folder exactly when
+    /// its name continues the folder's by whole components, whatever the names
+    /// are made of, and one without a name refuses its own volume only.
     #[test]
-    fn lsof_names_decode_to_their_bytes_or_refuse(
-        name in proptest::collection::vec(lsof_name_byte(), 0..24),
+    fn a_held_file_lies_in_a_folder_by_its_name_or_refuses(
+        folder in proptest::sample::select(HELD_NAMES),
+        places in proptest::collection::vec(place(), 0..6),
     ) {
-        let shown = lsof_display(&name);
-        let ambiguous = shown
-            .windows(2)
-            .any(|pair| pair[0] == b'^' && matches!(pair[1], b'@'..=b'_' | b'?'));
-        let decoded = crate::safety::decode_lsof_name(&shown);
-        if ambiguous {
-            prop_assert!(decoded.is_err(), "took the ambiguous {:?} literally", String::from_utf8_lossy(&shown));
-        } else {
-            let decoded = decoded.map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
-            prop_assert_eq!(decoded, name);
+        use std::os::unix::fs::MetadataExt;
+
+        let fixture = crate::ops::TestFixture::new("held-places");
+        let folder = fixture.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let device = std::fs::metadata(&folder).unwrap().dev();
+        let name = folder.canonicalize().unwrap();
+        let held: Vec<Held> = places
+            .iter()
+            .map(|place| match place {
+                Place::Inside(names) => Held::Named(name.join(names.join("/"))),
+                Place::Beside(more) => {
+                    let mut beside = name.clone().into_os_string();
+                    beside.push(more);
+                    Held::Named(beside.into())
+                }
+                Place::Above => Held::Named(name.parent().unwrap().to_path_buf()),
+                Place::Unnamed { same_volume: true } => Held::Unnamed { device },
+                Place::Unnamed { same_volume: false } => Held::Unnamed { device: device + 1 },
+            })
+            .collect();
+        let refused = places
+            .iter()
+            .any(|place| matches!(place, Place::Unnamed { same_volume: true }));
+        let expected: Vec<PathBuf> = places
+            .iter()
+            .filter_map(|place| match place {
+                Place::Inside(names) => Some(names.join("/").into()),
+                _ => None,
+            })
+            .collect();
+
+        let found = crate::liveness::inside(&held, &folder);
+        prop_assert_eq!(found.is_err(), refused, "{:?}", found);
+        if let Ok(found) = found {
+            prop_assert_eq!(found, expected.iter().map(PathBuf::as_path).collect::<Vec<_>>());
         }
     }
 
@@ -1446,135 +1409,6 @@ proptest! {
             !crate::safety::is_config_protected(&sibling, std::slice::from_ref(&protect_entry)),
             "unrelated sibling {:?} matched protect entry {:?}", sibling, protect_entry
         );
-    }
-
-    /// 9cfb9f7: `parse_lsof_open_files` parses valid `-F tDn` listings into
-    /// their exact `(dev, path)` pairs, refuses any unnamed path-type file,
-    /// resets state across `p`/`f` records so devices never leak, and refuses
-    /// non-zero exit codes.
-    #[test]
-    fn lsof_open_file_parser_refuses_unnamed_and_resets_sets(
-        entries in proptest::collection::vec(lsof_entry(), 1..6),
-        damage in lsof_damage(),
-        target_index in any::<usize>(),
-    ) {
-        let has_path_file = entries
-            .iter()
-            .any(|entry| matches!(entry, LsofEntry::PathFile { .. }));
-        prop_assume!(has_path_file);
-
-        let path_indices: Vec<usize> = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                matches!(entry, LsofEntry::PathFile { .. }).then_some(index)
-            })
-            .collect();
-        let chosen = path_indices[target_index % path_indices.len()];
-
-        let mut listing = String::from("p501\n");
-        let mut expected = Vec::new();
-        for (index, entry) in entries.iter().enumerate() {
-            match entry {
-                LsofEntry::PathFile {
-                    file_descriptor,
-                    kind,
-                    device,
-                    segments,
-                } => {
-                    let path = format!("/{}", segments.join("/"));
-                    if matches!(damage, LsofOpenFilesDamage::StaleDeviceLeak) && index == chosen {
-                        listing.push_str("f98\nD0xdead\n");
-                        listing.push_str(&format!("f{file_descriptor}\nt{kind}\nn{path}\n"));
-                        continue;
-                    }
-                    listing.push_str(&format!("f{file_descriptor}\nt{kind}\n"));
-                    if matches!(damage, LsofOpenFilesDamage::DoubleType) && index == chosen {
-                        listing.push_str(&format!("t{kind}\n"));
-                    }
-                    listing.push_str(&format!("D0x{device:x}\n"));
-                    if matches!(damage, LsofOpenFilesDamage::UnnamedMiddle) && index == chosen {
-                        if index + 1 == entries.len() {
-                            listing.push_str("f99\ntREG\nD0x1\nn/ok\n");
-                        }
-                        continue;
-                    }
-                    if matches!(damage, LsofOpenFilesDamage::NonAbsoluteName) && index == chosen {
-                        listing.push_str("n(revoked)\n");
-                        continue;
-                    }
-                    listing.push_str(&format!("n{path}\n"));
-                    expected.push((*device, PathBuf::from(path)));
-                }
-                LsofEntry::NonPathFile {
-                    file_descriptor,
-                    kind,
-                    name,
-                } => {
-                    listing.push_str(&format!("f{file_descriptor}\nt{kind}\nn{name}\n"));
-                }
-            }
-        }
-        if matches!(damage, LsofOpenFilesDamage::UnnamedTrailing) {
-            listing.push_str("f99\ntREG\nD0x1\n");
-        }
-
-        let exit_code = if matches!(damage, LsofOpenFilesDamage::NonZeroExit) {
-            Some(1)
-        } else {
-            Some(0)
-        };
-        let parsed = crate::safety::parse_lsof_open_files(listing.as_bytes(), exit_code);
-        match damage {
-            LsofOpenFilesDamage::None => {
-                let files = parsed.map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
-                let actual: Vec<(u64, PathBuf)> = files
-                    .into_iter()
-                    .map(|file| (file.dev, file.path))
-                    .collect();
-                prop_assert_eq!(actual, expected);
-            }
-            _ => {
-                prop_assert!(
-                    parsed.is_err(),
-                    "damaged lsof listing ({:?}) was accepted:\n{}", damage, listing
-                );
-            }
-        }
-    }
-
-    /// 9d07549: dropping one mapping's name used to silently shorten the list.
-    #[test]
-    fn every_executable_mapping_needs_its_own_name_and_device(
-        entries in proptest::collection::vec((1u64..5, 0u8..5, any::<bool>()), 2..10),
-        target in any::<usize>(),
-    ) {
-        use crate::safety::{MappedExecutable, parse_lsof_mappings};
-        let mut expected = Vec::new();
-        let mut fields = vec![String::from("p1\n")];
-        let mut chosen = 0;
-        for (index, &(dev, name, new_process)) in entries.iter().enumerate() {
-            if new_process {
-                fields.push(format!("p{}\n", index + 2));
-            }
-            fields.push(String::from("ftxt\n"));
-            if index == target % entries.len() {
-                chosen = fields.len();
-            }
-            fields.push(format!("D0x{dev:x}\n"));
-            fields.push(format!("n/bin/{name}\n"));
-            expected.push(MappedExecutable { dev, path: format!("/bin/{name}").into() });
-        }
-        expected.sort();
-        expected.dedup();
-        let parsed = parse_lsof_mappings(fields.concat().as_bytes(), Some(0))
-            .map_err(|error| TestCaseError::fail(error.to_string()))?;
-        prop_assert_eq!(parsed, expected);
-        for index in [chosen, chosen + 1] {
-            let field = std::mem::take(&mut fields[index]);
-            prop_assert!(parse_lsof_mappings(fields.concat().as_bytes(), Some(0)).is_err());
-            fields[index] = field;
-        }
     }
 
     /// ecbd9c7: match entire components across letter cases, at any depth.

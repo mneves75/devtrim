@@ -35,7 +35,7 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
         errors: Vec::new(),
         notes: Vec::new(),
     };
-    let process_cwds = match crate::safety::build_process_cwds() {
+    let process_cwds = match crate::liveness::build_folders() {
         Ok(cwds) => Some(cwds),
         Err(error) => {
             report
@@ -207,7 +207,7 @@ fn has_no_linked_worktrees_fast(repository: &Path) -> bool {
 fn list_repository(
     repository: &Path,
     scan_roots: &[PathBuf],
-    process_cwds: Option<&[crate::safety::ProcessCwd]>,
+    process_cwds: Option<&[crate::liveness::Held]>,
     home: &Path,
     listed: &mut HashSet<(u64, u64)>,
     errors: &mut Vec<String>,

@@ -419,11 +419,8 @@ fn the_tracked_file_check_uses_real_git_and_ignores_ambient_pathspec_settings() 
     // One makes Git refuse the query outright; the other would silently turn
     // its pathspec magic into a literal name that matches nothing.
     for setting in ["GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_devtrim"))
+        let output = support::devtrim(&sandbox)
             .args(["purge", "--root", project.to_str().unwrap(), "--json"])
-            .env_clear()
-            .env("HOME", sandbox.path())
-            .env("PATH", sandbox.bin())
             .env(setting, "1")
             .output()
             .unwrap();
@@ -477,9 +474,8 @@ fn project_cleanup_probe_failures_are_nonzero_json_errors() {
         "positive control: with no build running both outputs are offered"
     );
 
-    sandbox.script("pgrep", "exit 2");
     for target in ["node-modules", "artifacts"] {
-        let output = run(&sandbox, &["clean", target, "--json"]);
+        let output = support::run_blind(&sandbox, &["clean", target, "--json"]);
 
         assert!(!output.status.success());
         let value = json(&output);
@@ -492,7 +488,7 @@ fn project_cleanup_probe_failures_are_nonzero_json_errors() {
                 .contains("cannot verify build-process liveness")
         );
     }
-    let scan = run(&sandbox, &["scan", "--json"]);
+    let scan = support::run_blind(&sandbox, &["scan", "--json"]);
     assert!(!scan.status.success());
     let value = json(&scan);
     assert_eq!(offered(&value), 0, "{value}");
@@ -530,11 +526,8 @@ fn status_reads_system_tools_in_the_c_locale() {
         "case \"$*\" in\n  '-n vm.loadavg') if [ \"${LC_ALL:-}\" = C ]; then printf '{ 1.50 2.25 3.00 }\\n'; else printf '{ 1,50 2,25 3,00 }\\n'; fi ;;\n  *) exit 1 ;;\nesac",
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let output = support::devtrim(&sandbox)
         .args(["status", "--json"])
-        .env_clear()
-        .env("HOME", sandbox.path())
-        .env("PATH", sandbox.bin())
         .env("LC_ALL", "pt_BR.UTF-8")
         .output()
         .unwrap();
@@ -686,11 +679,8 @@ impl BlockingFamily {
 
     fn start(&mut self, sandbox: &Sandbox, args: &[&str]) {
         self.devtrim = Some(
-            Command::new(env!("CARGO_BIN_EXE_devtrim"))
+            support::devtrim(sandbox)
                 .args(args)
-                .env_clear()
-                .env("HOME", sandbox.path())
-                .env("PATH", sandbox.bin())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::piped())
@@ -913,11 +903,9 @@ fn an_interrupt_with_a_full_unread_stderr_still_exits_promptly_and_stops_deletin
         support::write(&home.join(cache).join("entry"), "x");
     }
     let (reader, writer) = full_unread_pipe();
-    let mut devtrim = Command::new(env!("CARGO_BIN_EXE_devtrim"))
+    let mut devtrim = support::devtrim(&sandbox)
         .args(["clean", "caches", "--apply", "--yolo", "--shred", "--json"])
-        .env_clear()
         .env("HOME", &home)
-        .env("PATH", sandbox.bin())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::from(writer))

@@ -1,0 +1,510 @@
+//! What the running processes of a Mac hold: the folder each works in, the
+//! files it has open and the files mapped into it.
+//!
+//! The kernel answers through `libproc` and `sysctl(3)` in milliseconds, where
+//! starting `pgrep` and `lsof` takes seconds on a busy machine. It names a held
+//! file as `fcntl(F_GETPATH)` names an open one, so the two can be compared.
+//! Every call here only reads. One about a folder also reads that folder's
+//! attributes, so a dead network mount can hold it: the caller sets the limit.
+
+#![deny(unsafe_code)]
+#![cfg_attr(
+    test,
+    allow(clippy::unwrap_used, reason = "test assertions fail by panicking")
+)]
+
+use std::ffi::{OsString, c_char, c_int, c_void};
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::PathBuf;
+
+// `sys/proc_info.h`, where the `libc` crate leaves them out.
+const PROC_UID_ONLY: u32 = 4;
+const PROC_PIDFDVNODEPATHINFO: c_int = 2;
+/// `PROC_PIDREGIONPATHINFO` for file-backed mappings alone. The public header
+/// leaves it out, but `lsof` asks it: walking every mapping takes 20 times the
+/// processor time.
+const PROC_PIDREGIONPATHINFO2: c_int = 22;
+
+/// The most an argument block can hold (`ARG_MAX`, `sys/syslimits.h`).
+const ARG_MAX: usize = 1024 * 1024;
+
+/// The shortest path that may have lost its front. The kernel has room for
+/// 1,023 bytes and leaves out folders from the top until the rest fits, which
+/// still starts with a slash. One name takes up to 765 bytes.
+const MAY_BE_CUT: usize = 1023 - 765;
+
+/// A running process, told from a later one given its id by when it started.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Process {
+    pub id: i32,
+    started: (u64, u64),
+    /// The file name of its program, up to 31 bytes of it.
+    pub name: OsString,
+}
+
+/// How a process was started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLine {
+    /// The path as it was given, so a link here keeps its own name: a virtual
+    /// environment's `python` is a process named `python3.13`.
+    pub path: PathBuf,
+    /// Its arguments, the name it was called by first.
+    pub arguments: Vec<OsString>,
+}
+
+/// A file or folder a process holds.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Held {
+    /// The name it has now, or had when it was deleted.
+    Named(PathBuf),
+    /// One the kernel cannot name, on this device, numbered as `std` does.
+    Unnamed { device: u64 },
+}
+
+/// The ids of the processes that run as `user`, among them those that have
+/// exited and wait for their parent. The kernel describes no others: `ps`, which
+/// runs as root whoever starts it, is not one of its starter's.
+pub fn running_as(user: u32) -> io::Result<Vec<i32>> {
+    #[allow(unsafe_code, reason = "proc_listpids(3) is a C call")]
+    // SAFETY: writes process ids into at most `size` bytes of `buffer`.
+    list(4096, |buffer, size| unsafe {
+        libc::proc_listpids(PROC_UID_ONLY, user, buffer, size)
+    })
+}
+
+/// An error about a process may only mean that it is exiting or starting
+/// another program, which is over a moment later.
+impl Process {
+    /// The process `id`, or `None` when nothing runs under it.
+    pub fn read(id: i32) -> io::Result<Option<Self>> {
+        let info: Option<libc::proc_bsdinfo> =
+            unless(libc::ESRCH, ask(id, libc::PROC_PIDTBSDINFO, 0))?;
+        Ok(info.map(|info| Self {
+            id,
+            started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+            // The longer name is empty when the kernel has registered none.
+            name: match info.pbi_name[0] {
+                0 => text(&info.pbi_comm),
+                _ => text(&info.pbi_name),
+            },
+        }))
+    }
+
+    /// `answer`, unless this process has exited: another may have its id by now.
+    fn own<T>(&self, answer: T) -> io::Result<T> {
+        match Self::read(self.id)? {
+            Some(now) if now.started == self.started => Ok(answer),
+            _ => Err(io::Error::from_raw_os_error(libc::ESRCH)),
+        }
+    }
+
+    /// How it was started.
+    pub fn command_line(&self) -> io::Result<CommandLine> {
+        self.own(parse_command_line(&argument_block(self.id)?))
+    }
+
+    /// The folder it works in.
+    pub fn folder(&self) -> io::Result<Held> {
+        let folders: libc::proc_vnodepathinfo = ask(self.id, libc::PROC_PIDVNODEPATHINFO, 0)?;
+        let folder = held(&folders.pvi_cdir)
+            .ok_or_else(|| io::Error::other("the kernel names no folder for it"))?;
+        self.own(folder)
+    }
+
+    /// Every file mapped into it: its program and each library it loaded.
+    pub fn mapped(&self) -> io::Result<Vec<Held>> {
+        let mut files = Vec::new();
+        let mut address = 0;
+        // Asking past the last mapping is an invalid argument.
+        while let Some(region) = unless(
+            libc::EINVAL,
+            ask::<Region>(self.id, PROC_PIDREGIONPATHINFO2, address),
+        )? {
+            files.extend(held(&region.file));
+            let end = region.start.checked_add(region.size);
+            address = end
+                .filter(|end| *end > address)
+                .ok_or_else(|| io::Error::other("the kernel lists its mapped files in no order"))?;
+        }
+        if files.is_empty() {
+            return Err(io::Error::other("the kernel names no program for it"));
+        }
+        self.own(files)
+    }
+
+    /// Its folder, every file it has open and every file mapped into it.
+    pub fn files(&self) -> io::Result<Vec<Held>> {
+        let mut files = self.mapped()?;
+        files.push(self.folder()?);
+        for [descriptor, kind] in descriptors(self.id)? {
+            if kind == libc::PROX_FDTYPE_VNODE {
+                // One closed since the list was read is a bad descriptor.
+                let open = unless(libc::EBADF, open_file(self.id, descriptor))?;
+                files.extend(open.and_then(|open| held(&open.file)));
+            }
+        }
+        self.own(files)
+    }
+}
+
+/// The C structs the kernel fills in. All are integers, so any bytes are one.
+trait Answer: Copy {}
+impl Answer for libc::proc_bsdinfo {}
+impl Answer for libc::proc_vnodepathinfo {}
+impl Answer for Region {}
+impl Answer for OpenFile {}
+
+/// `struct proc_regionwithpathinfo`: `proc_regioninfo`, whose first 80 bytes
+/// describe the mapping, then the file.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Region {
+    _state: [u64; 10],
+    start: u64,
+    size: u64,
+    file: libc::vnode_info_path,
+}
+
+/// `struct vnode_fdinfowithpath`: `proc_fileinfo`'s 24 bytes, then the file.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct OpenFile {
+    _state: [u64; 3],
+    file: libc::vnode_info_path,
+}
+
+/// One answer of a fixed size, or the error the call left.
+#[allow(unsafe_code, reason = "reads the struct a C call filled in")]
+fn answer<T: Answer>(call: impl FnOnce(*mut c_void, c_int) -> c_int) -> io::Result<T> {
+    let mut answer = MaybeUninit::<T>::zeroed();
+    let size = size_of::<T>() as c_int;
+    match call(answer.as_mut_ptr().cast(), size) {
+        // SAFETY: zeroed bytes are a `T`, and so is whatever was written over them.
+        written if written == size => Ok(unsafe { answer.assume_init() }),
+        written if written > 0 => Err(io::Error::other("the kernel gave a short answer")),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// A list the kernel cuts short when it does not fit, so one that fills its
+/// room is asked for again with twice as much. None of the lists asked for here
+/// is ever empty, and an empty one is how the calls report an error.
+fn list<T: Clone + Default>(
+    mut room: usize,
+    call: impl Fn(*mut c_void, c_int) -> c_int,
+) -> io::Result<Vec<T>> {
+    loop {
+        let mut items = vec![T::default(); room];
+        let size = size_of_val(items.as_slice()) as c_int;
+        let written = usize::try_from(call(items.as_mut_ptr().cast(), size)).unwrap_or(0);
+        if written == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if written < size_of_val(items.as_slice()) {
+            items.truncate(written / size_of::<T>());
+            return Ok(items);
+        }
+        room *= 2;
+    }
+}
+
+#[allow(unsafe_code, reason = "proc_pidinfo(3) is a C call")]
+fn ask<T: Answer>(id: i32, question: c_int, argument: u64) -> io::Result<T> {
+    // SAFETY: writes at most `size` bytes into `buffer`.
+    answer(|buffer, size| unsafe { libc::proc_pidinfo(id, question, argument, buffer, size) })
+}
+
+/// Each open descriptor and what kind it is (`struct proc_fdinfo`).
+#[allow(unsafe_code, reason = "proc_pidinfo(3) is a C call")]
+fn descriptors(id: i32) -> io::Result<Vec<[c_int; 2]>> {
+    // SAFETY: writes pairs of integers into at most `size` bytes of `buffer`.
+    list(1024, |buffer, size| unsafe {
+        libc::proc_pidinfo(id, libc::PROC_PIDLISTFDS, 0, buffer, size)
+    })
+}
+
+#[allow(unsafe_code, reason = "proc_pidfdinfo(3) is a C call")]
+fn open_file(id: i32, descriptor: c_int) -> io::Result<OpenFile> {
+    // SAFETY: writes at most `size` bytes into `buffer`.
+    answer(|buffer, size| unsafe {
+        libc::proc_pidfdinfo(id, descriptor, PROC_PIDFDVNODEPATHINFO, buffer, size)
+    })
+}
+
+#[allow(unsafe_code, reason = "sysctl(3) is a C call")]
+fn argument_block(id: i32) -> io::Result<Vec<u8>> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, id];
+    let mut block = vec![0_u8; ARG_MAX];
+    let mut size = block.len();
+    // SAFETY: writes at most `size` bytes into `block`, then how many into `size`.
+    let status = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as u32,
+            block.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    block.truncate(size);
+    Ok(block)
+}
+
+/// A `KERN_PROCARGS2` block: how many arguments there are, the path, padding,
+/// each argument, then the environment, every string ended by a zero byte. The
+/// process can overwrite all but the count.
+fn parse_command_line(block: &[u8]) -> CommandLine {
+    let (count, strings) = block.split_first_chunk().unwrap_or((&[0; 4], &[]));
+    let count = usize::try_from(c_int::from_ne_bytes(*count)).unwrap_or(0);
+    let mut strings = strings
+        .split(|byte| *byte == 0)
+        .map(|string| OsString::from_vec(string.to_vec()));
+    CommandLine {
+        path: strings.next().unwrap_or_default().into(),
+        arguments: strings
+            .skip_while(|string| string.is_empty())
+            .take(count)
+            .collect(),
+    }
+}
+
+/// `None` for the one error that only says there is nothing to tell.
+fn unless<T>(expected: c_int, answer: io::Result<T>) -> io::Result<Option<T>> {
+    match answer {
+        Err(error) if error.raw_os_error() == Some(expected) => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
+/// The file or folder a kernel answer describes. `None` when it describes none,
+/// as no file has inode 0, or a deleted file, which lies in no folder, by what
+/// may be only the end of its old name.
+fn held(info: &libc::vnode_info_path) -> Option<Held> {
+    let status = &info.vip_vi.vi_stat;
+    let device = status.vst_dev.cast_signed() as u64;
+    let path = PathBuf::from(text(info.vip_path.as_flattened()));
+    let leads_there = || {
+        std::fs::symlink_metadata(&path)
+            .is_ok_and(|found| (found.dev(), found.ino()) == (device, status.vst_ino))
+    };
+    match path.as_os_str().len() {
+        1..MAY_BE_CUT => Some(Held::Named(path)),
+        MAY_BE_CUT.. if leads_there() => Some(Held::Named(path)),
+        _ if status.vst_ino == 0 || status.vst_nlink == 0 => None,
+        _ => Some(Held::Unnamed { device }),
+    }
+}
+
+/// A C string: everything before the first zero byte.
+fn text(characters: &[c_char]) -> OsString {
+    let bytes = characters.iter().map(|character| character.cast_unsigned());
+    OsString::from_vec(bytes.take_while(|byte| *byte != 0).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+
+    /// A real process, ended and reaped when the test ends.
+    struct Running(Child, tempfile::TempDir);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.kill().ok();
+            self.0.wait().ok();
+        }
+    }
+
+    /// `cat` started through a link called `name`, in a folder of its own. It
+    /// waits for input that never comes, so it cannot outlive the test.
+    fn running(name: &str) -> (Running, Process) {
+        let folder = tempfile::tempdir().unwrap();
+        symlink("/bin/cat", folder.path().join(name)).unwrap();
+        let child = Command::new(folder.path().join(name))
+            .args(["-", "--flag"])
+            .current_dir(folder.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = i32::try_from(child.id()).unwrap();
+        (Running(child, folder), Process::read(id).unwrap().unwrap())
+    }
+
+    fn this_user() -> u32 {
+        std::fs::metadata(std::env::temp_dir()).unwrap().uid()
+    }
+
+    #[test]
+    fn a_process_is_listed_with_its_name_folder_arguments_and_program() {
+        let (child, process) = running("python");
+        let listed = running_as(this_user()).unwrap();
+        assert!(listed.contains(&process.id));
+        // The kernel describes no process of another user, such as root's first.
+        assert!(!listed.contains(&1), "PV processes/this-user-only");
+        let folder = child.1.path().canonicalize().unwrap();
+        assert_eq!(process.folder().unwrap(), Held::Named(folder));
+
+        // Started through a link, it is registered under its program's name.
+        assert_eq!(process.name, "cat");
+        let started = process.command_line().unwrap();
+        assert_eq!(started.path, child.1.path().join("python"));
+        assert_eq!(started.arguments[1..], ["-", "--flag"]);
+        let program = Held::Named("/bin/cat".into());
+        assert!(process.mapped().unwrap().contains(&program));
+    }
+
+    #[test]
+    fn a_folder_is_named_as_it_is_now_or_was_when_deleted() {
+        let (child, process) = running("node");
+        let before = child.1.path().canonicalize().unwrap();
+        let after = before.with_extension("renamed");
+        std::fs::rename(&before, &after).unwrap();
+        assert_eq!(process.folder().unwrap(), Held::Named(after.clone()));
+        std::fs::remove_dir_all(&after).unwrap();
+        assert_eq!(process.folder().unwrap(), Held::Named(after));
+    }
+
+    /// Eight folders of 200 bytes, entered one by one, as no call takes a path
+    /// this long. The kernel names the last five or so, from the root.
+    #[test]
+    fn a_folder_too_deep_to_name_has_no_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let descend = "for _ in 1 2 3 4 5 6 7 8; do mkdir $0 && cd -P $0 || exit 1; done; exec cat";
+        let child = Command::new("/bin/sh")
+            .args(["-c", descend, &"d".repeat(200)])
+            .current_dir(folder.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = i32::try_from(child.id()).unwrap();
+        let _child = Running(child, folder);
+        let there = loop {
+            let process = Process::read(id).unwrap().unwrap();
+            if process.name == "cat" {
+                break process.folder().unwrap();
+            }
+        };
+        assert!(
+            matches!(there, Held::Unnamed { .. }),
+            "PV processes/cut-name: {there:?}"
+        );
+    }
+
+    /// Its old name is long enough to have lost its front.
+    #[test]
+    fn a_deleted_file_without_a_whole_name_is_left_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().canonicalize().unwrap().join("f".repeat(255));
+        let _open = std::fs::File::create(&path).unwrap();
+        let this = Process::read(i32::try_from(std::process::id()).unwrap());
+        let this = this.unwrap().unwrap();
+        assert!(this.files().unwrap().contains(&Held::Named(path.clone())));
+        std::fs::remove_file(&path).unwrap();
+        let files = this.files().unwrap();
+        assert!(
+            !files
+                .iter()
+                .any(|held| matches!(held, Held::Unnamed { .. })),
+            "PV processes/deleted-file"
+        );
+    }
+
+    #[test]
+    fn an_exited_process_answers_nothing_even_when_its_id_is_reused() {
+        let (mut child, process) = running("node");
+        let answers = |process: &Process| {
+            [
+                process.folder().is_ok(),
+                process.command_line().is_ok(),
+                process.files().is_ok(),
+            ]
+        };
+        // The same id, started at another time.
+        let earlier = Process {
+            started: (process.started.0 - 1, process.started.1),
+            ..process.clone()
+        };
+        assert_eq!(
+            (answers(&process), answers(&earlier)),
+            ([true; 3], [false; 3]),
+            "PV processes/reused-id"
+        );
+
+        // Until its parent asks, an exited process stays listed.
+        child.0.kill().unwrap();
+        while Process::read(process.id).unwrap().is_some() {}
+        assert_eq!(answers(&process), [false; 3]);
+        assert!(running_as(this_user()).unwrap().contains(&process.id));
+        child.0.wait().unwrap();
+        assert!(!running_as(this_user()).unwrap().contains(&process.id));
+    }
+
+    #[test]
+    fn files_are_the_open_and_the_mapped_ones() {
+        let this = Process::read(i32::try_from(std::process::id()).unwrap());
+        let this = this.unwrap().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().canonicalize().unwrap().join("open");
+        let holds = |path: &Path| this.files().unwrap().contains(&Held::Named(path.into()));
+        let open = std::fs::File::create(&path).unwrap();
+        assert!(holds(&path), "an open file");
+        drop(open);
+        assert!(!holds(&path), "a closed file");
+        assert!(holds(&std::env::current_exe().unwrap()), "a mapped file");
+        assert!(holds(&std::env::current_dir().unwrap()), "the folder");
+    }
+
+    #[test]
+    fn a_list_that_fills_its_room_is_asked_for_again() {
+        let source: Vec<c_int> = (1..=100).collect();
+        let copy = |buffer: *mut c_void, size: c_int| {
+            let count = (size as usize / size_of::<c_int>()).min(source.len());
+            #[allow(unsafe_code, reason = "writes as the kernel does")]
+            // SAFETY: `count` integers fit both sides, which do not overlap.
+            unsafe {
+                std::ptr::copy_nonoverlapping(source.as_ptr(), buffer.cast(), count);
+            }
+            (count * size_of::<c_int>()) as c_int
+        };
+        // Exactly full may be cut short, so it is not trusted either.
+        for room in [3, 100] {
+            assert_eq!(
+                list::<c_int>(room, copy).unwrap(),
+                source,
+                "PV processes/cut-list: room for {room}"
+            );
+        }
+        assert!(list::<c_int>(8, |_, _| 0).is_err());
+    }
+
+    #[test]
+    fn a_command_line_stops_at_its_count_and_never_runs_past_the_block() {
+        let parsed = |count: c_int, strings: &[u8]| {
+            let started = parse_command_line(&[&count.to_ne_bytes(), strings].concat());
+            (started.path.into_os_string(), started.arguments)
+        };
+        let path = OsString::from("/bin/x");
+        let both = vec![OsString::from("x"), "-v".into()];
+        assert_eq!(
+            parsed(2, b"/bin/x\0\0\0\0x\0-v\0HOME=/\0"),
+            (path.clone(), both.clone())
+        );
+        assert_eq!(parsed(9, b"/bin/x\0\0x\0-v"), (path.clone(), both));
+        assert_eq!(parsed(-1, b"/bin/x\0x\0"), (path.clone(), vec![]));
+        assert_eq!(parsed(1, b"/bin/x"), (path, vec![]));
+        assert_eq!(
+            parse_command_line(b"\x01").arguments,
+            Vec::<OsString>::new()
+        );
+    }
+}

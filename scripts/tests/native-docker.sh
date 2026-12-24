@@ -75,8 +75,6 @@ docker context use devtrim-native >/dev/null
 # devtrim sees the real Docker CLI and nothing else from the host's PATH.
 mkdir -p "$home/bin"
 ln -s "$docker_cli" "$home/bin/docker"
-printf '#!/bin/sh\nexit 1\n' > "$home/bin/pgrep"
-chmod +x "$home/bin/pgrep"
 devtrim() { env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH HOME="$home" DOCKER_CONFIG="$docker_config" PATH="$home/bin:/usr/bin:/bin" "$binary" "$@"; }
 
 preview="$(devtrim clean docker --json)" || fail "preview failed: $preview"

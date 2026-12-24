@@ -9,7 +9,8 @@ use super::{
     Action, ApplyOutcome, Finding, Op, apply_filesystem_finding, apply_uv_cache_finding,
     dir_measure, removal_note,
 };
-use crate::process::{BoundedCommand as _, PROBE_TIMEOUT, QUERY_TIMEOUT};
+use crate::liveness::gradle_runs;
+use crate::process::{BoundedCommand as _, QUERY_TIMEOUT};
 use crate::report::TargetAuthority;
 use crate::safety::{Ctx, DeletionEntry, Size, escalate};
 
@@ -342,14 +343,12 @@ impl Op for Caches {
         }
 
         let gradle_home_ref = gradle_home.as_ref().map(|path| path.as_deref());
-        let mut gradle_running: Option<Result<Vec<u32>, String>> = None;
         for list in [&mut other_findings, &mut go_findings] {
             filter_non_gradle_findings(
                 list,
                 &ctx.home,
                 gradle_home_ref,
-                &mut gradle_running,
-                gradle_processes,
+                &gradle_runs,
                 &mut unread,
                 &mut diagnostics,
             );
@@ -404,17 +403,13 @@ impl Op for Caches {
             let result = (|| -> Result<()> {
                 let guards = authorize_cache_finding(finding, ctx, &installs)?;
                 if let Some(target) = finding.target() {
-                    if guards.gradle {
-                        // Probed again at each finding: a build can start while
-                        // earlier caches are removed.
-                        let running = gradle_processes()?;
-                        if !running.is_empty() {
-                            anyhow::bail!(
-                                "refusing {} while Gradle is running ({} process(es)); `gradle --stop` ends its daemons",
-                                finding.label,
-                                running.len()
-                            );
-                        }
+                    // Asked again at each finding: a build can start while
+                    // earlier caches are removed.
+                    if guards.gradle && gradle_runs()? {
+                        anyhow::bail!(
+                            "refusing {} while Gradle is running; `gradle --stop` ends its daemons",
+                            finding.label
+                        );
                     }
                     if guards.go_modules {
                         go_removal_preflight(target)?;
@@ -889,17 +884,14 @@ fn overlaps_gradle(target: &Path, gradle: &Path) -> Result<bool> {
 /// Filters non-Gradle findings so another cache authority (such as Go) cannot
 /// offer a target overlapping an active, repository-owned, or unreadable
 /// Gradle home/cache.
-fn filter_non_gradle_findings<F>(
+fn filter_non_gradle_findings(
     entries: &mut Vec<Finding>,
     home: &Path,
     gradle_home: std::result::Result<Option<&Path>, &anyhow::Error>,
-    gradle_running: &mut Option<Result<Vec<u32>, String>>,
-    probe_gradle: F,
+    gradle_runs: &dyn Fn() -> Result<bool>,
     unread: &mut Vec<UnreadFolder>,
     diagnostics: &mut Vec<(&'static str, String)>,
-) where
-    F: Fn() -> Result<Vec<u32>>,
-{
+) {
     let gradle = match gradle_home {
         Ok(Some(gradle)) => gradle,
         Ok(None) => return,
@@ -957,23 +949,16 @@ fn filter_non_gradle_findings<F>(
                 continue;
             }
         }
-        let running = gradle_running
-            .get_or_insert_with(|| probe_gradle().map_err(|error| format!("{error:#}")));
-        match running {
-            Ok(pids) if pids.is_empty() => kept.push(entry),
-            Ok(pids) => {
-                diagnostics.push((
-                    "info",
-                    format!(
-                        "leaving {} out: Gradle is running ({} process(es)); skipping overlapping cache until `gradle --stop` ends its daemons",
-                        target.display(),
-                        pids.len()
-                    ),
-                ));
-            }
-            Err(message) => {
-                unread.push(UnreadFolder::new(target, &anyhow::anyhow!("{message}")));
-            }
+        match gradle_runs() {
+            Ok(false) => kept.push(entry),
+            Ok(true) => diagnostics.push((
+                "info",
+                format!(
+                    "leaving {} out: Gradle is running; skipping overlapping cache until `gradle --stop` ends its daemons",
+                    target.display()
+                ),
+            )),
+            Err(error) => unread.push(UnreadFolder::new(target, &error)),
         }
     }
     *entries = kept;
@@ -1040,30 +1025,11 @@ fn holds_gradle_layout(relative: &str, path: &Path) -> Result<bool> {
     }
 }
 
-/// Gradle's own JVM entry points, matched against the whole command line since
-/// every one runs as `java`: the daemon `DefaultDaemonStarter` launches
-/// (`org.gradle.launcher.daemon.bootstrap.GradleDaemon`), a build run without
-/// one (`org.gradle.launcher.GradleMain`), and the Wrapper
-/// (`org.gradle.wrapper.GradleWrapperMain`), per gradle/gradle 4c8b4c5.
-const GRADLE_PROCESS_PATTERN: &str = "org\\.gradle\\.(launcher\\.daemon\\.bootstrap\\.GradleDaemon|launcher\\.GradleMain|wrapper\\.GradleWrapperMain)";
-
-/// The Gradle processes running now. Gradle locks its caches only among its
-/// own processes and cleans them itself when its daemon stops (Gradle 9.8.1
-/// "Dependency caching", "Gradle User Home and Cache Cleanup"), so devtrim,
-/// which takes no part in that locking, refuses them while any Gradle process
-/// runs. A probe that fails refuses as well. `-a` keeps a Gradle build that
-/// started devtrim visible to the probe.
-fn gradle_processes() -> Result<Vec<u32>> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    crate::safety::pgrep_pids(
-        std::process::Command::new("pgrep").args(["-a", "-U", &uid, "-f", GRADLE_PROCESS_PATTERN]),
-        PROBE_TIMEOUT,
-        "the Gradle process probe",
-    )
-    .context("the Gradle process probe failed")
-}
-
-/// Gradle's caches and Wrapper distributions, unless a Gradle process runs.
+/// Gradle's caches and Wrapper distributions, unless Gradle runs. It locks its
+/// caches only among its own processes and cleans them itself when its daemon
+/// stops (Gradle 9.8.1 "Dependency caching", "Gradle User Home and Cache
+/// Cleanup"), so devtrim, which takes no part in that locking, refuses them
+/// while any Gradle process runs, and when it cannot tell.
 fn gradle_findings(
     home: &Path,
     gradle_home: std::result::Result<&Option<PathBuf>, &anyhow::Error>,
@@ -1111,15 +1077,13 @@ fn gradle_findings(
     if present.is_empty() {
         return Vec::new();
     }
-    match gradle_processes() {
-        Ok(running) if running.is_empty() => {}
-        Ok(running) => {
+    match gradle_runs() {
+        Ok(false) => {}
+        Ok(true) => {
             diagnostics.push((
                 "info",
-                format!(
-                    "Gradle is running ({} process(es)); skipping its caches until `gradle --stop` ends its daemons",
-                    running.len()
-                ),
+                "Gradle is running; skipping its caches until `gradle --stop` ends its daemons"
+                    .to_string(),
             ));
             return Vec::new();
         }
@@ -2037,15 +2001,13 @@ mod tests {
         // Scan filter drops overlapping Go finding when Gradle is running.
         let go_finding = || cache_finding("Go module cache", gradle_caches.clone(), 16, 3);
         let mut running_entries = vec![go_finding()];
-        let mut cached_probe = None;
         let mut unread = Vec::new();
         let mut diagnostics = Vec::new();
         filter_non_gradle_findings(
             &mut running_entries,
             &home,
             Ok(Some(&gradle_home)),
-            &mut cached_probe,
-            || Ok(vec![4242]),
+            &|| Ok(true),
             &mut unread,
             &mut diagnostics,
         );
@@ -2067,15 +2029,13 @@ mod tests {
         std::fs::create_dir_all(&linked_gradle).unwrap();
         std::os::unix::fs::symlink(&linked_target, linked_gradle.join("caches")).unwrap();
         let mut linked_entries = vec![cache_finding("Go module cache", linked_target, 16, 3)];
-        let mut linked_probe = None;
         let mut linked_unread = Vec::new();
         let mut linked_diagnostics = Vec::new();
         filter_non_gradle_findings(
             &mut linked_entries,
             &home,
             Ok(Some(&linked_gradle)),
-            &mut linked_probe,
-            || Ok(vec![4242]),
+            &|| Ok(true),
             &mut linked_unread,
             &mut linked_diagnostics,
         );
@@ -2087,13 +2047,11 @@ mod tests {
         // Scan filter keeps overlapping Go finding when Gradle is idle, and
         // deduplication collapses identical Gradle + Go findings to one.
         let mut idle_entries = vec![go_finding()];
-        let mut idle_probe = None;
         filter_non_gradle_findings(
             &mut idle_entries,
             &home,
             Ok(Some(&gradle_home)),
-            &mut idle_probe,
-            || Ok(Vec::new()),
+            &|| Ok(false),
             &mut unread,
             &mut diagnostics,
         );
@@ -2113,14 +2071,12 @@ mod tests {
         let repo_caches = repo_gradle.join("caches");
         std::fs::create_dir_all(repo_caches.join("cache/download")).unwrap();
         let mut repo_entries = vec![cache_finding("Go module cache", repo_caches, 16, 3)];
-        let mut repo_probe = None;
         let mut repo_diag = Vec::new();
         filter_non_gradle_findings(
             &mut repo_entries,
             &home,
             Ok(Some(&repo_gradle)),
-            &mut repo_probe,
-            || Ok(Vec::new()),
+            &|| Ok(false),
             &mut unread,
             &mut repo_diag,
         );
@@ -2142,14 +2098,12 @@ mod tests {
             go_finding(),
             not_judged("npm cache folder", &anyhow::anyhow!("npm failed")),
         ];
-        let mut unreadable_probe = None;
         let mut unreadable_diag = Vec::new();
         filter_non_gradle_findings(
             &mut unreadable_entries,
             &home,
             Err(&gradle_error),
-            &mut unreadable_probe,
-            || Ok(Vec::new()),
+            &|| Ok(false),
             &mut unread,
             &mut unreadable_diag,
         );

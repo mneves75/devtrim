@@ -109,7 +109,6 @@ printf 'installer\n' >"$corpus/Downloads/new.dmg"
 
 # Stubs shaped like tests/cli.rs `Sandbox::script`; git is the real binary.
 mkdir -p "$corpus/bin"
-printf '#!/bin/sh\nexit 1\n' >"$corpus/bin/pgrep"
 cat >"$corpus/bin/npm" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$HOME/.npm"
@@ -118,7 +117,7 @@ cat >"$corpus/bin/brew" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$HOME/Library/Caches/Homebrew"
 STUB
-chmod 755 "$corpus/bin/pgrep" "$corpus/bin/npm" "$corpus/bin/brew"
+chmod 755 "$corpus/bin/npm" "$corpus/bin/brew"
 ln -s "$(command -v git)" "$corpus/bin/git"
 
 printf 'corpus home: %s\n' "$corpus"

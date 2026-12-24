@@ -24,6 +24,7 @@ mod growth;
 pub mod i18n;
 mod journal;
 mod largest;
+mod liveness;
 mod mcp;
 mod ops;
 mod process;
@@ -59,43 +60,6 @@ pub mod fuzz_api {
 
     pub fn parse_size(value: &str) -> anyhow::Result<u64> {
         crate::ops::docker::parse_size(value)
-    }
-
-    pub fn parse_pgrep_pids(output: &[u8], exit_code: Option<i32>) -> anyhow::Result<Vec<u32>> {
-        crate::safety::parse_pgrep_pids(output, exit_code)
-    }
-
-    pub fn parse_lsof_cwds(output: &[u8], exit_code: Option<i32>) -> anyhow::Result<Vec<PathBuf>> {
-        crate::safety::parse_lsof_cwds(output, exit_code)
-            .map(|cwds| cwds.paths.into_iter().map(|cwd| cwd.path).collect())
-    }
-
-    pub fn parse_lsof_mappings(
-        output: &[u8],
-        exit_code: Option<i32>,
-    ) -> anyhow::Result<Vec<(u64, PathBuf)>> {
-        crate::safety::parse_lsof_mappings(output, exit_code).map(|mappings| {
-            mappings
-                .into_iter()
-                .map(|mapping| (mapping.dev, mapping.path))
-                .collect()
-        })
-    }
-
-    pub fn parse_lsof_open_files(
-        output: &[u8],
-        exit_code: Option<i32>,
-    ) -> anyhow::Result<Vec<(u64, PathBuf)>> {
-        crate::safety::parse_lsof_open_files(output, exit_code).map(|files| {
-            files
-                .into_iter()
-                .map(|file| (file.dev, file.path))
-                .collect()
-        })
-    }
-
-    pub fn decode_lsof_name(name: &[u8]) -> anyhow::Result<Vec<u8>> {
-        crate::safety::decode_lsof_name(name)
     }
 
     /// The `~/Library` subtrees outside `Caches` the protection boundary carves out.

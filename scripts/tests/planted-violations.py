@@ -59,7 +59,7 @@ SECONDS_PER_CASE = 4
 # Unit fixtures can also build and query many real Git repositories. Give
 # them the same bounded budget as feature evals; a timeout is never proof.
 TEST_TIMEOUT_SECONDS = 120
-# `crates` holds the workspace member devtrim depends on (`apfs-size`).
+# `crates` holds the workspace members devtrim depends on.
 # `desktop/src` is here for `tests/desktop_text.rs`, which reads the companion's
 # views as text; the companion itself is never built in the copy.
 SOURCE_INPUTS = ("src", "tests", "crates", "desktop/src", "Cargo.toml", "Cargo.lock")
@@ -198,12 +198,36 @@ CASES = (
         target="dashboard",
     ),
     Case(
-        name="liveness/lsof-silent-omission",
-        relative_path="src/safety.rs",
-        # An lsof exit 0 that leaves a running PID out is trusted again.
-        before="        if unreported.is_empty() {\n",
-        after="        if unreported.is_empty() || answer.complete {\n",
-        tests=("safety::tests::lsof_exit_one_passes_only_when_every_unreported_process_is_gone",),
+        name="liveness/moving-build",
+        relative_path="src/liveness.rs",
+        # The list is read only once, so a build's next step goes unseen.
+        before="                Answer::Exited => moved_on = true,\n",
+        after="                Answer::Exited => {}\n",
+        tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
+    ),
+    Case(
+        name="liveness/never-answers",
+        relative_path="src/liveness.rs",
+        # A process the kernel will not describe counts as no build.
+        before='            bail!("cannot read process {id}: {error}");\n',
+        after="            return Ok(Answer::Other);\n",
+        tests=("liveness::tests::a_process_that_does_not_answer_is_waited_for_while_it_is_this_users",),
+    ),
+    Case(
+        name="liveness/another-users",
+        relative_path="src/liveness.rs",
+        # `sudo` or `ps`, root's from their start, refuse every cleanup.
+        before="        if !list()?.contains(&id) {\n",
+        after="        if false && !list()?.contains(&id) {\n",
+        tests=("liveness::tests::a_process_that_does_not_answer_is_waited_for_while_it_is_this_users",),
+    ),
+    Case(
+        name="liveness/late-answer",
+        relative_path="src/liveness.rs",
+        # A program that is still being loaded refuses every cleanup.
+        before="        if error.kind() == io::ErrorKind::PermissionDenied || asked.elapsed() >= patience {\n",
+        after="        if error.kind() != io::ErrorKind::NotFound || asked.elapsed() >= patience {\n",
+        tests=("liveness::tests::a_process_that_does_not_answer_is_waited_for_while_it_is_this_users",),
     ),
     Case(
         name="caches/gradle-repository",
@@ -323,42 +347,81 @@ CASES = (
         marker="PV eval/trash-empty-read-only", target="eval_system",
     ),
     Case(
-        name="liveness/current-user-only",
-        relative_path="src/safety.rs",
-        # The probe counts every user's build processes again, so a root-owned
-        # `node` whose directory lsof cannot read refuses every project cleanup.
-        before='            .args(["-U", &uid])\n',
-        after="",
-        tests=("eval_another_users_build_process_does_not_refuse_project_cleanup",),
-        target="eval_system",
+        name="processes/this-user-only",
+        relative_path="crates/processes/src/lib.rs",
+        # Every user's processes are listed again, and the kernel describes no
+        # other user's, so any of them refuses every project cleanup.
+        before="        libc::proc_listpids(PROC_UID_ONLY, user, buffer, size)\n",
+        after="        libc::proc_listpids(1, user & 0, buffer, size)\n",
+        tests=("tests::a_process_is_listed_with_its_name_folder_arguments_and_program",),
+        package="processes",
+    ),
+    Case(
+        name="processes/reused-id",
+        relative_path="crates/processes/src/lib.rs",
+        # An answer about the process that took over an id counts as the first's.
+        before="            Some(now) if now.started == self.started => Ok(answer),\n",
+        after="            Some(_) => Ok(answer),\n",
+        tests=("tests::an_exited_process_answers_nothing_even_when_its_id_is_reused",),
+        package="processes",
+    ),
+    Case(
+        name="processes/cut-list",
+        relative_path="crates/processes/src/lib.rs",
+        # A list the kernel cut short is taken for the whole.
+        before="        if written < size_of_val(items.as_slice()) {\n",
+        after="        if written <= size_of_val(items.as_slice()) {\n",
+        tests=("tests::a_list_that_fills_its_room_is_asked_for_again",),
+        package="processes",
+    ),
+    Case(
+        name="processes/deleted-file",
+        relative_path="crates/processes/src/lib.rs",
+        # A deleted file with a long name refuses every cleanup on its volume.
+        before="        _ if status.vst_ino == 0 || status.vst_nlink == 0 => None,\n",
+        after="        _ if status.vst_ino == 0 => None,\n",
+        tests=("tests::a_deleted_file_without_a_whole_name_is_left_out",),
+        package="processes",
+    ),
+    Case(
+        name="processes/cut-name",
+        relative_path="crates/processes/src/lib.rs",
+        # What the kernel left of a path too long for it names another place.
+        before="        1..MAY_BE_CUT => Some(Held::Named(path)),\n",
+        after="        1.. => Some(Held::Named(path)),\n",
+        tests=("tests::a_folder_too_deep_to_name_has_no_name",),
+        package="processes",
     ),
     Case(
         name="liveness/repository-identity",
-        relative_path="src/ops/project.rs",
+        relative_path="src/liveness.rs",
         # Liveness compares spellings only, so a root typed through the
         # data-volume firmlink or in another case offers a busy repository.
-        before="        cwd.ancestors()\n            .any(|folder| identity_of(folder) == Some(identity))\n",
-        after="        cwd.ancestors()\n            .take(0)\n            .any(|folder| identity_of(folder) == Some(identity))\n",
+        before="            Held::Named(path) => inside.extend(path.strip_prefix(&name)),\n",
+        after="            Held::Named(path) => inside.extend(path.strip_prefix(folder).ok().filter(|_| name.is_absolute())),\n",
         tests=("eval_build_liveness_matches_the_repository_under_any_spelling",),
-        marker="PV eval/busy-repository-spelling", target="eval_safety",
+        marker="PV eval/busy-repository-spelling",
+        target="eval_safety",
     ),
     Case(
         name="liveness/superproject-build",
         relative_path="src/ops/project.rs",
         # A build working in a superproject no longer keeps its submodules.
-        before="                if folder == superproject || identity_of(folder) == Some(identity) {\n                    return true;\n",
-        after="                if folder == superproject || identity_of(folder) == Some(identity) {\n                    return false;\n",
+        before="        if !places.into_iter().all(nested) {\n            return Ok(true);\n",
+        after="        if !places.into_iter().all(nested) {\n            return Ok(false);\n",
         tests=("eval_a_build_in_the_superproject_keeps_its_submodules",),
-        marker="PV eval/superproject-build", target="eval_safety",
+        marker="PV eval/superproject-build",
+        target="eval_safety",
     ),
     Case(
         name="liveness/superproject-nested-repository",
         relative_path="src/ops/project.rs",
         # A build in a worktree nested in the superproject keeps its submodules.
-        before="                if matches!(has_git_marker(folder), Ok(true)) {\n",
-        after="                if matches!(has_git_marker(folder), Ok(false)) {\n",
+        before="            below.any(|folder| matches!(has_git_marker(&folder), Ok(true)))\n",
+        after="            below.any(|folder| matches!(has_git_marker(&folder), Ok(false)))\n",
         tests=("eval_a_build_in_the_superproject_keeps_its_submodules",),
-        marker="PV eval/superproject-build", target="eval_safety",
+        marker="PV eval/superproject-build",
+        target="eval_safety",
     ),
     Case(
         name="protect/built-in-preview",
@@ -523,20 +586,21 @@ CASES = (
         marker="PV eval/leftovers-scratch", target="evals",
     ),
     Case(
-        name="review013/build-cwd-preview",
-        relative_path="src/safety.rs",
-        before="        if !path.is_absolute() {\n",
-        after="        if path.as_os_str().is_empty() {\n",
-        tests=("eval_unreadable_build_cwd_refuses_project_cleanup",),
-        marker="PV eval/build-cwd-unreadable", target="eval_system",
+        name="eval/build-cwd-unknown",
+        relative_path="src/liveness.rs",
+        before='            bail!("cannot read process {id}: {error}");\n',
+        after="            return Ok(Answer::Other);\n",
+        tests=("eval_a_build_whose_folder_is_unknown_refuses_project_cleanup",),
+        target="eval_system",
     ),
     Case(
-        name="review013/build-cwd-apply",
-        relative_path="src/safety.rs",
-        before="        if !path.is_absolute() {\n",
-        after="        if path.as_os_str().is_empty() {\n",
-        tests=("eval_build_cwd_that_becomes_unreadable_after_preview_refuses_apply",),
-        marker="PV eval/build-cwd-drift", target="eval_system",
+        name="eval/build-cwd-drift",
+        relative_path="src/ops/node_modules.rs",
+        # Apply no longer asks whether a build started after the preview.
+        before="            if repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
+        after="            if false && repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
+        tests=("eval_a_build_that_starts_after_the_preview_refuses_apply",),
+        target="eval_system",
     ),
     Case(
         name="review013/trash-complete-owned",
@@ -928,41 +992,19 @@ CASES = (
         tests=("ops::tests::a_removal_refused_before_anything_is_deleted_is_restored",),
     ),
     Case(
-        name="liveness/lsof-escape",
-        relative_path="src/safety.rs",
-        before="decode_lsof_name(path)?",
-        after="path.to_vec()",
-        tests=("safety::tests::lsof_cwd_names_are_decoded_or_refused_never_taken_literally",),
-    ),
-    Case(
-        name="liveness/lsof-unreported-running",
-        relative_path="src/safety.rs",
-        before="unreported.intersection(&running).next()",
-        after="None::<&u32>",
-        tests=("safety::tests::lsof_exit_one_passes_only_when_every_unreported_process_is_gone",),
-    ),
-    Case(
-        name="liveness/lsof-successor",
-        relative_path="src/safety.rs",
-        before="    if !answer.complete {\n",
-        after="    if false {\n",
-        tests=("safety::tests::build_processes_started_during_the_probe_are_judged_until_the_list_settles",),
-    ),
-    Case(
         name="agents/codex-running-release",
         relative_path="src/ops/agents.rs",
-        before="        if executes(&mappings, target)? {\n",
-        after="        if false {\n",
-        tests=(
-            "ops::agents::tests::a_release_a_process_still_executes_is_neither_offered_nor_removed",
-        ),
+        before="        if !inside(&running, target)?.is_empty() {\n",
+        after="        if false && !inside(&running, target)?.is_empty() {\n",
+        tests=("ops::agents::tests::a_release_a_process_still_executes_is_neither_offered_nor_removed",),
     ),
     Case(
-        name="liveness/lsof-mapping-names",
-        relative_path="src/safety.rs",
-        before='    }\n    if awaiting_name {\n        bail!("lsof reported an executable mapping without a name");',
-        after='    }\n    if false {\n        bail!("lsof reported an executable mapping without a name");',
-        tests=("safety::tests::executable_mappings_refuse_any_mapping_they_cannot_name",),
+        name="liveness/unnamed-folder",
+        relative_path="src/liveness.rs",
+        # A build whose folder has no name counts as working elsewhere.
+        before="            Held::Unnamed { device } if *device == volume => bail!(\n",
+        after="            Held::Unnamed { device } if false && *device == volume => bail!(\n",
+        tests=("ops::project::tests::a_build_in_an_unnamed_folder_refuses_its_whole_volume",),
     ),
     Case(
         name="xcode/non-directory-target",
@@ -1572,8 +1614,8 @@ CASES = (
     Case(
         name="xcode/active-apply",
         relative_path="src/ops/xcode.rs",
-        before="                            match derived_data_in_use(folder, activity, ctx.active_days)? {\n",
-        after="                            match derived_data_in_use(folder, activity, ctx.active_days)?.filter(|_| false) {\n",
+        before="                    match derived_data_in_use(folder, &held, ctx.active_days)? {\n",
+        after="                    match derived_data_in_use(folder, &held, ctx.active_days)?.filter(|_| false) {\n",
         tests=("ops::xcode::tests::while_xcode_runs_only_old_closed_derived_data_is_offered",),
     ),
     Case(
@@ -1583,8 +1625,7 @@ CASES = (
         after="    if false && newest == std::time::UNIX_EPOCH {\n",
         tests=("ops::xcode::tests::scan_skips_derived_data_when_an_xcode_build_is_running_or_unknown",),
     ),
-    # 0.10.6 review round: incomplete history, typed lsof names, the brew
-    # entry's two halves and the canonical open-file match.
+    # 0.10.6 review round: incomplete history and the brew entry's two halves.
     Case(
         name="trash/incomplete-history",
         relative_path="src/ops/mod.rs",
@@ -1593,13 +1634,6 @@ CASES = (
         before="crate::journal::read_complete_history(&ctx.journal_path)",
         after="crate::journal::read_complete_history(&ctx.journal_path).or_else(|_| Ok::<_, anyhow::Error>(crate::journal::History { entries: Vec::new(), errors: Vec::new(), truncated: false }))",
         tests=("ops::tests::only_items_devtrim_moved_to_the_trash_are_offered",),
-    ),
-    Case(
-        name="liveness/xcode-open-files",
-        relative_path="src/safety.rs",
-        before="                if !name.starts_with(b\"/\") {\n                    bail!(\n                        \"lsof could not name an open {} file (`{}`), so whether it lies under DerivedData is unknown\",\n",
-        after="                if false && !name.starts_with(b\"/\") {\n                    bail!(\n                        \"lsof could not name an open {} file (`{}`), so whether it lies under DerivedData is unknown\",\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
     ),
     Case(
         name="caches/brew-entry-repository",
@@ -1615,15 +1649,7 @@ CASES = (
         after="    if !is_eligible_owner_cache(\"brew\", parent, home) {\n",
         tests=("ops::caches::tests::a_homebrew_cache_holding_a_git_clone_is_offered_around_it",),
     ),
-    Case(
-        name="xcode/active-canonical",
-        relative_path="src/ops/xcode.rs",
-        before="        .any(|file| file.path.starts_with(folder) || file.path.starts_with(&canonical))\n",
-        after="        .any(|file| file.path.starts_with(folder) || canonical.as_os_str().is_empty())\n",
-        tests=("ops::xcode::tests::an_open_file_is_matched_under_the_folders_real_path",),
-    ),
-    # 0.10.6 final review: Terraform state, lsof's mount fallback, and the
-    # open-file match by identity.
+    # 0.10.6 final review: Terraform state.
     Case(
         name="artifacts/terraform-state-scan",
         relative_path="src/ops/artifacts.rs",
@@ -1637,36 +1663,6 @@ CASES = (
         before="                Some(Authored::TerraformState(state)) => anyhow::bail!(\n                    \"refusing {}: it holds the Terraform state {}\",\n                    path.display(),\n                    state.display()\n                ),\n",
         after="                Some(Authored::TerraformState(_)) => {}\n",
         tests=("ops::artifacts::tests::a_tree_holding_terraform_state_is_never_offered_or_removed",),
-    ),
-    Case(
-        name="xcode/active-identity",
-        relative_path="src/ops/xcode.rs",
-        before="        || held_open_by_identity(folder, &same_volume)?\n",
-        after="        || (held_open_by_identity(folder, &same_volume)? && false)\n",
-        tests=("ops::xcode::tests::an_open_file_is_matched_by_the_folders_identity",),
-        marker="PV xcode/active-identity-spelling",
-    ),
-    Case(
-        name="xcode/active-identity-every-component",
-        relative_path="src/ops/xcode.rs",
-        before="                Ok(_) => {}\n                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}\n",
-        after="                Ok(_) => break,\n                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}\n",
-        tests=("ops::xcode::tests::the_identity_match_looks_past_an_earlier_derived_data_component",),
-    ),
-    Case(
-        name="xcode/active-mount-fallback",
-        relative_path="src/ops/xcode.rs",
-        before="                .ends_with(fallback.as_bytes())\n",
-        after="                .ends_with(b\"\\0never\")\n",
-        tests=("ops::xcode::tests::a_mount_fallback_name_on_the_folders_volume_refuses_the_folder",),
-    ),
-    Case(
-        name="liveness/xcode-open-file-device",
-        relative_path="src/safety.rs",
-        before="                    .and_then(|dev| u64::from_str_radix(dev, 16).ok())\n",
-        after="                    .and_then(|dev| u64::from_str_radix(dev, 16).ok())\n                    .or(Some(0))\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
-        marker="PV liveness/xcode-open-files",
     ),
     # A default project folder linked to the home folder or above it would make
     # the whole home or disk a scan root nobody named.
@@ -1829,10 +1825,9 @@ CASES = (
     Case(
         name="eval/xcode-open-file",
         relative_path="src/ops/xcode.rs",
-        # A file Xcode holds open no longer keeps its folder. Both checks go:
-        # the by-identity one alone would still keep it, masking the mutant.
-        before="        .any(|file| file.path.starts_with(folder) || file.path.starts_with(&canonical))\n        || held_open_by_identity(folder, &same_volume)?\n",
-        after="        .any(|file| false && (file.path.starts_with(folder) || file.path.starts_with(&canonical)))\n        || (false && held_open_by_identity(folder, &same_volume)?)\n",
+        # A file Xcode holds open no longer keeps its folder.
+        before="        return Ok(Some(InUse::Open));\n",
+        after="        return Ok(None);\n",
         tests=("eval_clean_xcode_removes_only_idle_build_trees_while_xcode_runs",),
         marker="PV eval/xcode-plan",
         target="evals",
@@ -1947,8 +1942,8 @@ CASES = (
         name="caches/gradle-running-scan",
         relative_path="src/ops/caches.rs",
         # A running Gradle no longer keeps its caches out of the preview.
-        before="        Ok(running) if running.is_empty() => {}\n",
-        after="        Ok(_) => {}\n",
+        before="    match gradle_runs() {\n        Ok(false) => {}\n",
+        after="    match gradle_runs().map(|_| false) {\n        Ok(false) => {}\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-running-scan",
         target="eval_safety",
@@ -1957,8 +1952,8 @@ CASES = (
         name="caches/gradle-running-apply",
         relative_path="src/ops/caches.rs",
         # Apply no longer asks whether Gradle started after the preview.
-        before="                        if !running.is_empty() {\n",
-        after="                        if running.is_empty() && !running.is_empty() {\n",
+        before="                    if guards.gradle && gradle_runs()? {\n",
+        after="                    if guards.gradle && gradle_runs()? && false {\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-running-apply",
         target="eval_safety",
@@ -2201,17 +2196,29 @@ CASES = (
     ),
     Case(
         name="liveness/agent-processes",
-        relative_path="src/safety.rs",
-        before=".arg(BUILD_PROCESS_PATTERN),",
-        after='.arg(BUILD_PROCESS_PATTERN.split("|codex").next().unwrap_or_default()),',
-        tests=("safety::tests::coding_agents_protect_the_repository_holding_their_working_directory",),
+        relative_path="src/liveness.rs",
+        # Claude Code runs under its version and is no longer recognized.
+        before='    BUILD_TOOLS.contains(&name) || name.starts_with("python") || is_version(name)\n',
+        after='    BUILD_TOOLS.contains(&name) || name.starts_with("python")\n',
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
     ),
     Case(
         name="liveness/agent-prerelease",
-        relative_path="src/safety.rs",
-        before=".arg(BUILD_PROCESS_PATTERN),",
-        after=r'.arg(BUILD_PROCESS_PATTERN.trim_end_matches("(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?")),',
-        tests=("safety::tests::coding_agents_protect_the_repository_holding_their_working_directory",),
+        relative_path="src/liveness.rs",
+        before="    let numbers = name.split_once('-').map_or(name, |(numbers, _)| numbers);\n",
+        after="    let numbers = name;\n",
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
+    ),
+    Case(
+        name="liveness/renamed-process",
+        relative_path="src/liveness.rs",
+        # A `node` that calls itself something else, or the reverse, is missed.
+        before="    let called = started.arguments.first().map(Path::new);\n",
+        after="    let called = None::<&Path>;\n",
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
     ),
     Case(
         name="process/descendants",
@@ -2250,13 +2257,6 @@ CASES = (
         before="        let _ = registry.unregister(group);\n",
         after="        let _ = group;\n",
         tests=("process::tests::a_command_is_registered_while_it_runs_and_unregistered_once_reaped",),
-    ),
-    Case(
-        name="liveness/probe-timeout",
-        relative_path="src/safety.rs",
-        before="    let output = probe_output(command, limit, probe)?;\n    parse_pgrep_pids(&output.stdout, output.status.code())\n",
-        after="    let Ok(output) = probe_output(command, limit, probe) else {\n        return Ok(Vec::new());\n    };\n    parse_pgrep_pids(&output.stdout, output.status.code())\n",
-        tests=("safety::tests::a_probe_that_cannot_finish_refuses_instead_of_reporting_nothing_running",),
     ),
     # A pnpm install is APFS clones of a store outside it: its lower bound is
     # the clones' private bytes, not the allocated blocks the size counts. A
@@ -2538,31 +2538,11 @@ CASES = (
     # repository is not a running build, and its output reads as idle.
     Case(
         name="liveness/swift-package",
-        relative_path="src/safety.rs",
-        before=".arg(BUILD_PROCESS_PATTERN),",
-        after='.arg(BUILD_PROCESS_PATTERN.replace("swift-package|swift-build|swift-frontend|", "")),',
-        tests=("safety::tests::swift_package_builds_protect_the_repository_they_build",),
-    ),
-    # Without the reset at each file set, a set lsof gave a device but no type
-    # lends that device to the next, which can then be set aside as another
-    # volume's.
-    Case(
-        name="liveness/lsof-file-set-reset",
-        relative_path="src/safety.rs",
-        before="                in_process |= line[0] == b'p';\n                file_type = None;\n                device = None;\n",
-        after="                in_process |= line[0] == b'p';\n                file_type = None;\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
-        marker="PV liveness/xcode-open-files",
-    ),
-    # A file set listed without its name is an open file whose path is
-    # unknown; dropping it would judge DerivedData without that file.
-    Case(
-        name="liveness/lsof-unnamed-file",
-        relative_path="src/safety.rs",
-        before="                refuse_unnamed(file_type)?;\n                in_process |= line[0] == b'p';\n",
-        after="                in_process |= line[0] == b'p';\n",
-        tests=("safety::tests::xcode_open_files_are_absolute_names_from_a_complete_listing",),
-        marker="PV liveness/xcode-open-files",
+        relative_path="src/liveness.rs",
+        before='    BUILD_TOOLS.contains(&name) || name.starts_with("python") || is_version(name)\n',
+        after='    BUILD_TOOLS.contains(&name) && name != "swift-package" || name.starts_with("python") || is_version(name)\n',
+        tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
+        marker="PV liveness/build-tools",
     ),
     # Replacing APFS full Unicode folding with ASCII lowercasing lets folded
     # Terraform state names (`tfſtate`, `tfﬅate`, `bacKup`) slip past scan/apply.
@@ -2615,16 +2595,6 @@ CASES = (
         after="",
         tests=("eval_clean_docker_prunes_images_and_build_cache_never_volumes",),
         target="eval_system",
-    ),
-    # Skipping the same-volume lsof mount-fallback guard lets a Codex release
-    # be offered while an unresolvable executable mapping exists on its volume.
-    Case(
-        name="agents/lsof-mount-fallback",
-        relative_path="src/ops/agents.rs",
-        before="    if !same_volume.is_empty() {\n        let fallback = format!(\n",
-        after="    if false && !same_volume.is_empty() {\n        let fallback = format!(\n",
-        tests=("ops::agents::tests::a_mount_fallback_mapping_refuses_on_same_volume_and_ignores_other_volumes",),
-        marker="mount fallback on target volume offered the release",
     ),
     # Dropping octal escapes for `'` and `!` inside `$'...'` re-exposes copied
     # dashboard preview commands to GNU Bash 3.2 interactive history expansion.
@@ -3288,7 +3258,7 @@ def check_markers() -> None:
     """
     markers = {case.marker for case in CASES}
     tags = {marker: "the table" for marker in markers}
-    for source in sorted([*(REPOSITORY / "src").rglob("*.rs"), *(REPOSITORY / "tests").rglob("*.rs")]):
+    for source in sorted(source for folder in ("src", "tests", "crates") for source in (REPOSITORY / folder).rglob("*.rs")):
         for tag in re.findall(r"PV [A-Za-z0-9_./-]+", source.read_text()):
             # A tag ending a sentence must not read as one with a longer name.
             tags.setdefault(tag.rstrip(".-"), str(source.relative_to(REPOSITORY)))
@@ -3334,7 +3304,7 @@ def run_cases(scratch: Path, cases: list[Case], jobs: int) -> int:
         for number, case in numbered.items()
         if all(enclosing(bodies[case.relative_path], pristine[case.relative_path], before) for before, _ in case.edits)
     }
-    roots = {workspace / "src/lib.rs", workspace / "crates/apfs-size/src/lib.rs"}
+    roots = {workspace / "src/lib.rs", *workspace.glob("crates/*/src/lib.rs")}
     originals = {path: path.read_text() for path in roots | {workspace / path for path in pristine}}
     switch = SWITCH.replace("@RUNNING@", str(scratch / "running"))
     targets = {(case.package, case.target) for case in cases}

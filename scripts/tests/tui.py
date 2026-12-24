@@ -96,6 +96,8 @@ class Session:
         self.environment = {
             "HOME": str(home),
             "PATH": str(home / "bin"),
+            # A test build judges only the processes started from here: none.
+            "DEVTRIM_TEST_TOOLS": str(home / "tools"),
             "XDG_CONFIG_HOME": str(home / "config"),
             "XDG_STATE_HOME": str(home / "state"),
             "XDG_CACHE_HOME": str(home / "cache"),
@@ -282,7 +284,6 @@ def verify_scan_error_exit(binary):
             (project / "node_modules" / "index.js").write_text("fixture")
             (project / "package.json").write_text("{}")
             (home / "bin").mkdir()
-            write_script(home / "bin" / "pgrep", "exit 1")
             write_script(
                 home / "bin" / "git",
                 "printf 'synthetic-git-failure\\n' >&2; exit 1" if failed else
@@ -445,10 +446,6 @@ def verify_action_keys_explain_themselves(binary):
     with everything selected, then "A all" once `A` has left everything out."""
     with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
         home = Path(directory).resolve()
-        # No build or Xcode process runs, so every category scans cleanly and
-        # the session can end with status 0.
-        (home / "bin").mkdir()
-        write_script(home / "bin" / "pgrep", "exit 1")
         for name in ("uv", "node/corepack"):
             cache = home / ".cache" / name
             cache.mkdir(parents=True)
@@ -481,7 +478,6 @@ def verify_scan_lands_on_the_home(binary):
     with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
         home = Path(directory).resolve()
         (home / "bin").mkdir()
-        write_script(home / "bin" / "pgrep", "exit 1")
         write_script(
             home / "bin" / "docker",
             "echo 'Cannot connect to the Docker daemon at unix:///nowhere' >&2\nexit 1",
@@ -516,20 +512,38 @@ def write_script(path, body):
     path.chmod(0o755)
 
 
-def stale_project(home, pgrep="exit 1"):
-    """A stale repository offering a `target` and a `node_modules`, two
-    directory names deep, so its paths wrap in the detail pane and, at 64×18,
-    the detail view must scroll to reach the project line wherever the
-    checkout lives."""
-    (home / "bin").mkdir()
-    # By default no build process is running; the repository's history is
-    # old, and it tracks nothing under either directory.
-    write_script(home / "bin" / "pgrep", pgrep)
+def stale_git(home, waits_while="false"):
+    """A `git` whose repositories have an old history and track nothing. While
+    the shell condition `waits_while` holds it does not answer: it writes its
+    pid to `git.pid` and waits, for two minutes at most."""
     write_script(
         home / "bin" / "git",
+        f"tenths=0\nif {waits_while}; then echo $$ > '{home}/git.pid'; fi\n"
+        f"while {waits_while} && [ $tenths -lt 1200 ]; do"
+        " tenths=$((tenths + 1)); /bin/sleep 0.1; done\n"
         "case \"$*\" in\n  *ls-files*) ;;\n  *' -g '*) printf 'HEAD@{2020-01-01}\\n' ;;\n"
         "  *) printf '2020-01-01\\n' ;;\nesac",
     )
+
+
+def waiting_git(session, home):
+    """The pid of the `git` devtrim now waits for."""
+    marker = home / "git.pid"
+    while not marker.exists() or not marker.read_text().endswith("\n"):
+        session.read_output()
+    pid = int(marker.read_text())
+    if not alive(pid):
+        raise AssertionError("positive control: the stubbed git is not running")
+    return pid
+
+
+def stale_project(home, waits_while="false"):
+    """A stale repository offering a `target` and a `node_modules`, two
+    directory names deep, so its paths wrap in the detail pane and, at 64×18,
+    the detail view must scroll to reach the project line wherever the
+    checkout lives. `git` answers as [`stale_git`] says."""
+    (home / "bin").mkdir()
+    stale_git(home, waits_while)
     name = "-".join(["a-project-whose-directory-name-wraps"] * 4)
     project = home / "dev" / name / name
     (project / ".git").mkdir(parents=True)
@@ -630,14 +644,13 @@ def elapsed_on_screen(session):
 
 
 def verify_slow_scan_stops(binary):
-    """A liveness probe that does not answer must not freeze the TUI. The
-    stubbed `pgrep` records its pid and sleeps for two minutes. With no key
-    pressed the working screen's clock must move; then each way of stopping
-    must end the run promptly with the terminal restored and the probe killed:
-    q and Ctrl+C typed during the scan exit 130, as SIGINT does, and SIGTERM
-    exits 143. The probe still running just before the stop is the positive
-    control that the scan was blocked on it. Returns the seconds each stop
-    took, measured from the key or signal to the exit."""
+    """A command that does not answer must not freeze the TUI. The stubbed
+    `git` waits for two minutes. With no key pressed the working screen's clock
+    must move; then each way of stopping must end the run promptly with the
+    terminal restored and `git` killed: q and Ctrl+C typed during the scan exit
+    130, as SIGINT does, and SIGTERM exits 143. `git` still running just before
+    the stop is the positive control that the scan was blocked on it. Returns
+    the seconds each stop took, measured from the key or signal to the exit."""
     stops = (
         ("q", b"q", 130),
         ("ctrl-c", b"\x03", 130),
@@ -648,8 +661,7 @@ def verify_slow_scan_stops(binary):
     for name, stop, expected in stops:
         with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
             home = Path(directory).resolve()
-            marker = home / "pgrep.pid"
-            stale_project(home, pgrep=f"echo $$ > '{marker}'\nexec /bin/sleep 120")
+            stale_project(home, waits_while="true")
             probe = None
             try:
                 with Session(binary, home, rows=18, columns=64) as session:
@@ -658,14 +670,12 @@ def verify_slow_scan_stops(binary):
                     session.wait_for("Scan everything")
                     session.send(b"3")
                     session.wait_for_screen("Scanning node_modules")
-                    while not marker.exists() or not marker.read_text().endswith("\n"):
-                        session.read_output()
-                    probe = int(marker.read_text())
+                    probe = waiting_git(session, home)
                     first = elapsed_on_screen(session)
                     while elapsed_on_screen(session) == first:
                         session.read_output()
                     if not alive(probe):
-                        raise AssertionError("positive control: the stubbed probe is not running")
+                        raise AssertionError("positive control: the stubbed git is not running")
                     mark = len(session.output)
                     started = time.monotonic()
                     if isinstance(stop, bytes):
@@ -707,23 +717,16 @@ def verify_slow_scan_stops(binary):
 def verify_blocked_apply_refuses_quit(binary):
     """Quitting mid-apply could leave a target half removed, so q and Ctrl+C
     are refused until an apply returns, while SIGTERM still stops it. The
-    stubbed `pgrep` answers the scan at once, then blocks the apply's own
-    liveness preflight, which runs before anything is removed. Both keys must
-    leave devtrim running with the refusal on screen; SIGTERM must then exit
-    143 with the terminal restored and the probe killed. The probe running is
-    the positive control that the apply was blocked on it, and the
-    `node_modules` surviving shows the stop came before any removal."""
+    stubbed `git` answers the scan at once, then holds the apply's own
+    preflight, which runs before anything is removed. Both keys must leave
+    devtrim running with the refusal on screen; SIGTERM must then exit 143 with
+    the terminal restored and `git` killed. `git` running is the positive
+    control that the apply was blocked on it, and the `node_modules` surviving
+    shows the stop came before any removal."""
     with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
         home = Path(directory).resolve()
-        scanned = home / "pgrep.scanned"
-        marker = home / "pgrep.pid"
-        project = stale_project(
-            home,
-            pgrep=(
-                f"if [ ! -e '{scanned}' ]; then : > '{scanned}'; exit 1; fi\n"
-                f"echo $$ > '{marker}'\nexec /bin/sleep 120"
-            ),
-        )
+        applying = home / "applying"
+        project = stale_project(home, waits_while=f"[ -e '{applying}' ]")
         probe = None
         try:
             with Session(binary, home, rows=18, columns=64) as session:
@@ -734,13 +737,10 @@ def verify_blocked_apply_refuses_quit(binary):
                 session.ready_for_keys()
                 session.send(b"a")
                 session.wait_for_screen("y apply · n/Esc cancel")
+                applying.touch()
                 session.send(b"y")
                 session.wait_for_screen("Applying only the exact previewed findings")
-                while not marker.exists() or not marker.read_text().endswith("\n"):
-                    session.read_output()
-                probe = int(marker.read_text())
-                if not alive(probe):
-                    raise AssertionError("positive control: the stubbed apply probe is not running")
+                probe = waiting_git(session, home)
                 session.send(b"q\x03")
                 session.settle(1.5)
                 if session.process.poll() is not None:
@@ -776,26 +776,20 @@ def verify_blocked_apply_refuses_quit(binary):
 
 def verify_stop_between_targets(binary):
     """`x` during an apply stops it between attempts, never inside one. The
-    project purge removes `node_modules` first; the stubbed `pgrep` answers at
-    once until that is gone, then blocks the `artifacts` liveness probe that
-    runs before `target` is attempted, which is the positive control that the
-    apply was mid-plan. q and Ctrl+C stay refused; `x` must say it is
-    stopping, and once the probe is released the outcome must report the
-    untried `target` as not attempted, with `target` byte for byte intact and
-    only the removed item in the journal."""
+    project purge removes `node_modules` first; the stubbed `git` answers at
+    once until that is gone, then holds the checks that run before `target` is
+    attempted, which is the positive control that the apply was mid-plan. q and
+    Ctrl+C stay refused; `x` must say it is stopping, and once `git` is
+    released the outcome must report the untried `target` as not attempted,
+    with `target` byte for byte intact and only the removed item in the
+    journal."""
     with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
         home = Path(directory).resolve()
-        marker = home / "pgrep.pid"
-        release = home / "pgrep.release"
+        release = home / "release"
         name = "-".join(["a-project-whose-directory-name-wraps"] * 4)
         gate = home / "dev" / name / name / "node_modules"
         project = stale_project(
-            home,
-            pgrep=(
-                f"if [ -e '{gate}' ]; then exit 1; fi\n"
-                f"echo $$ > '{marker}'\n"
-                f"while [ ! -e '{release}' ]; do /bin/sleep 0.1; done\nexit 1"
-            ),
+            home, waits_while=f"[ ! -e '{gate}' ] && [ ! -e '{release}' ]"
         )
         kept = (project / "target" / "debug" / "out").read_bytes()
         probe = None
@@ -809,11 +803,7 @@ def verify_stop_between_targets(binary):
                 session.send(b"sa")
                 session.wait_for_screen("then Enter")
                 session.send(b"0\r")
-                while not marker.exists() or not marker.read_text().endswith("\n"):
-                    session.read_output()
-                probe = int(marker.read_text())
-                if not alive(probe):
-                    raise AssertionError("positive control: the stubbed artifacts probe is not running")
+                probe = waiting_git(session, home)
                 if project.joinpath("node_modules").exists():
                     raise AssertionError("positive control: the first target was not removed")
                 session.wait_for_screen("1 of 2 ·", "x stop after this item")
@@ -845,14 +835,13 @@ def verify_stop_between_targets(binary):
 
 def verify_scan_board(binary):
     """A Scan everything lists every category as it finishes. The stubbed
-    `pgrep` never answers, so the categories that probe for builds stay
-    waiting while the rest finish; the screen must show both kinds of row and
+    `git` never answers, so the categories that judge projects stay waiting
+    while the rest finish; the screen must show both kinds of row and
     the done count beside the clock, then q stops the scan as before. The
     stub running is the positive control that the scan was still blocked."""
     with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
         home = Path(directory).resolve()
-        marker = home / "pgrep.pid"
-        stale_project(home, pgrep=f"echo $$ > '{marker}'\nexec /bin/sleep 120")
+        stale_project(home, waits_while="true")
         probe = None
         try:
             with Session(binary, home, rows=18, columns=64) as session:
@@ -861,11 +850,7 @@ def verify_scan_board(binary):
                 session.send(b"1")
                 session.wait_for_screen("Scanning everything", "of 10 categories done")
                 session.wait_for_screen("installers   0 B · 0 findings", "node-modules waiting")
-                while not marker.exists() or not marker.read_text().endswith("\n"):
-                    session.read_output()
-                probe = int(marker.read_text())
-                if not alive(probe):
-                    raise AssertionError("positive control: the stubbed probe is not running")
+                probe = waiting_git(session, home)
                 session.send(b"q")
                 while session.process.poll() is None:
                     session.read_output()
