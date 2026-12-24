@@ -708,6 +708,7 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
         ["org.gradle.launcher.daemon.bootstrap.GradleDaemon", "9.1"].as_slice(),
         &["-Dorg.gradle.appname=gradle", "-jar", "gradle-cli-main.jar"],
         &["-jar", "gradle/wrapper/gradle-wrapper.jar", "build"],
+        &["-jar", "gradle/wrapper/Gradle-Wrapper.jar", "build"],
     ] {
         let _gradle = sandbox.java(arguments);
         let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);

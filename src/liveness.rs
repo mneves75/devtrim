@@ -93,7 +93,9 @@ pub(crate) fn gradle_runs() -> Result<bool> {
             let mut arguments = started.arguments.iter();
             arguments.any(|argument| {
                 argument.to_string_lossy().contains("org.gradle.")
-                    || Path::new(argument).ends_with("gradle-wrapper.jar")
+                    || Path::new(argument)
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("gradle-wrapper.jar"))
             })
         },
         // One that does not say how it was started may be Gradle.

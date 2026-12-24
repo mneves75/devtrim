@@ -17,7 +17,7 @@ fn desktop_views_draw_text_only_through_the_escape() {
         text.split(|character: char| !(character.is_alphanumeric() || character == '_'))
     };
     let imports: Vec<&str> = VIEWS
-        .split("\nuse rune")
+        .split("use rune")
         .skip(1)
         .filter_map(|rest| rest.split(';').next())
         .collect();
