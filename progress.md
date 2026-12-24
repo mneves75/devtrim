@@ -1,9 +1,25 @@
-# Progress — 0.25.1
+# Progress — 0.25.3
 
-**In production since 2026-12-23.** [PR #157](https://github.com/mneves75/devtrim/pull/157)
+**In production since 2026-12-24.** PRs [#164](https://github.com/mneves75/devtrim/pull/164) and
+[#167](https://github.com/mneves75/devtrim/pull/167) shipped as
+[v0.25.3](https://github.com/mneves75/devtrim/releases/tag/v0.25.3) at `2b74b4b`.
+Homebrew installs the verified release. See [release checks](tests.json),
+[what the audit found](plans/027-0.25.2-audit.md) and [production history](MEMORY.md).
+
+- `explain` answers again for a path below a folder it cannot list (D-28).
+- The last check before a removal looks for the owning repository again, so a checkout
+  created meanwhile is respected (D-30).
+- `plan_digest` covers each item's project, and a refused digest no longer prints the
+  new one (D-31).
+- `growth --record` keeps the old history when it could not read the new one (D-29).
+- 0.25.2 was tagged but never published: its production run stopped at the incident
+  ledger. `scripts/release.sh` now refuses to tag in that state.
+
+## Previous release (0.25.1)
+
+Released on 2026-12-23. [PR #157](https://github.com/mneves75/devtrim/pull/157)
 shipped as [v0.25.1](https://github.com/mneves75/devtrim/releases/tag/v0.25.1)
-at `92193d7`. Homebrew installs the verified release. See [release checks](tests.json)
-and [production history](MEMORY.md).
+at `92193d7`.
 
 - A `DISK_SPACE_KEEP` entry at the checkout root protects that checkout’s
   `node_modules` and build artifacts. CLI and MCP explanations show its path.
