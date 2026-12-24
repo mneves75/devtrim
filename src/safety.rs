@@ -1814,11 +1814,8 @@ pub(crate) struct DeletionEntry {
     pub(crate) evidence: &'static str,
 }
 
-/// Whether every entry carries non-empty, non-whitespace evidence.
-///
-/// `const` so each list is checked while compiling. It sees ASCII whitespace
-/// only: the owning modules' tests cover a non-ASCII blank such as U+00A0,
-/// which `str::trim` strips and a `const fn` cannot.
+/// Whether every entry carries evidence. `const`, so a list with an entry that
+/// does not is refused while compiling and no test has to look for one.
 pub(crate) const fn evidence_is_present(entries: &[DeletionEntry]) -> bool {
     let mut index = 0;
     while index < entries.len() {
@@ -1830,14 +1827,14 @@ pub(crate) const fn evidence_is_present(entries: &[DeletionEntry]) -> bool {
     true
 }
 
-/// Whether one evidence string says anything at all. Whitespace does not count,
-/// so `" "` fails the same way `""` does: the point is to make a missing
-/// justification impossible to ship, and a space is a missing justification.
+/// Whether one evidence string says anything at all: it holds a letter, which
+/// no blank of any alphabet does. The point is to make a missing justification
+/// impossible to ship.
 pub(crate) const fn evidence_is_meaningful(evidence: &str) -> bool {
     let bytes = evidence.as_bytes();
     let mut byte = 0;
     while byte < bytes.len() {
-        if !bytes[byte].is_ascii_whitespace() {
+        if bytes[byte].is_ascii_alphabetic() {
             return true;
         }
         byte += 1;
@@ -4858,26 +4855,6 @@ mod tests {
         assert!(error.to_string().contains("protected resolved path"));
         crate::ops::remove_test_path(home);
     }
-
-    /// The const assertion above rejects empty and ASCII-whitespace evidence
-    /// while compiling, so those cases never reach a test — the crate does not
-    /// build at all. What is left is the gap that assertion cannot see:
-    /// `is_ascii_whitespace` accepts non-ASCII blanks such as U+00A0, which
-    /// `str::trim` strips. That is the only case this loop can catch, and
-    /// `scripts/tests/planted-violations.py` (`evidence/library-caches`) plants
-    /// exactly it. Asserting facts about the helper here instead would prove
-    /// nothing about this loop.
-    #[test]
-    fn every_managed_library_cache_carries_evidence() {
-        for entry in MANAGED_LIBRARY_CACHES {
-            assert!(
-                !entry.evidence.trim().is_empty(),
-                "PV evidence/library-caches: missing deletion evidence: Library/Caches/{}",
-                entry.relative
-            );
-        }
-    }
-
     #[test]
     fn managed_library_caches_are_exact_exceptions() {
         let home = Path::new("/Users/example");

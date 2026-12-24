@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Prove scripts/tests/planted-violations.py reports every planted fault.
 
-The harness runs its mutation stage on isolated workers and finishes every
-case before it reports, so a fault must be reported however the cases are
-spread over the workers. This runs the real harness on two workers against a
-doctored table built from cheap unit-test cases: one real case is the positive
-control and must be caught; a no-op mutant, a mutant that does not compile, a
-marker that never appears, and a worker that raises must each be reported as a
-failure, by case name, with exit status 1.
+The harness compiles every mutant into one build and tells each test process
+which one it proves, so it could be wrong in ways a failing test would hide.
+This runs the real harness on a doctored table. Three real cases are the
+positive controls and must be caught: a unit test, a test that starts devtrim
+with a cleared environment, and a case with a build of its own. A no-op
+mutant, one that does not compile, a marker that never appears, a case whose
+number never reaches its test, and a test that cannot start must each be
+reported as a failure, never as proof.
 
-Before anything is built it also proves the CI split: for every shard count
-the harness accepts, the shards of the real table are disjoint, balanced, in
-table order and together the whole table; a malformed `--shard` spec refuses;
-and `main` runs exactly the shard it was given.
+Before anything is built it also proves that the planted source differs from
+the real one by the table's edits only, and the CI split: for every shard
+count the harness accepts, the shards of the real table are disjoint,
+balanced, in table order and together the whole table; a malformed `--shard`
+spec refuses; and `main` runs exactly the shard it was given.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import time
 from pathlib import Path
 
 HARNESS_PATH = Path(__file__).resolve().parent / "planted-violations.py"
-WORKER_FAULT = "planted worker fault"
+PLANTED_FAULT = "planted fault"
 
 
 def load_harness():
@@ -133,8 +135,8 @@ def shard_expectations(harness) -> list[tuple[str, bool]]:
     # main hands the parsed shard to the run, which proves exactly that shard.
     selected: list = []
 
-    def recording_run_cases(scratch, prefix, shard, jobs, test_jobs, summary):
-        selected.append(harness.select_cases(prefix, shard))
+    def recording_run_cases(scratch, cases, jobs):
+        selected.append(cases)
         return 0
 
     original = harness.run_cases
@@ -154,10 +156,49 @@ def has(errors: list[str], word: str) -> bool:
     return any(word in error for error in errors)
 
 
-def run_harness(harness, cases, jobs: int) -> tuple[int, str, str]:
+def plant_expectations(harness) -> list[tuple[str, bool]]:
+    """The copy's source is the table's edits and nothing else. Nothing is built."""
+    sample = (
+        "const fn fixed() -> usize { 1 }\n"
+        "fn each() -> impl Iterator<Item = u8> { [1].into_iter() }\n"
+        "trait T { fn declared(&self); }\n"
+        "/* fn no() { /* { */ */\n"
+        "fn quoted(open: fn(&str) -> char) -> char {\n"
+        "    // }\n"
+        "    let _ = (r#\"}\"#, \"\\\"}\", '}', b'{', \"split\\\n        here\");\n"
+        "    fn inner() {}\n"
+        "    open(\"guard\")\n"
+        "}\n"
+    )
+    bodies = harness.function_bodies(sample)
+    case = harness.Case("control/plant", "src/lib.rs", 'open("guard")', "'x'", ("t",))
+    planted, spans = harness.plant(sample, [(7, case)])
+    version = planted.encode()[slice(*spans[0][:2])].decode()
+    expectations = [
+        ("only a function that can hold two versions is planted",
+         [sample[start:end] for start, end in bodies] == [sample[sample.index("{\n    // }") : -1]]),
+        ("a version holds its edit and the original keeps its own",
+         version.startswith("7 => {") and "'x'" in version and planted.count('open("guard")') == 1),
+        ("a planted version adds no line", "\n" not in version and planted.count("\n") == sample.count("\n")),
+        ("a source without a case is untouched", harness.plant(sample, []) == (sample, [])),
+    ]
+    for path in sorted({case.relative_path for case in harness.CASES}):
+        text = (harness.REPOSITORY / path).read_text()
+        bodies = harness.function_bodies(text)
+        shared = [
+            (number, case)
+            for number, case in enumerate(harness.CASES, 1)
+            if case.relative_path == path
+            and all(harness.enclosing(bodies, text, before) for before, _ in case.edits)
+        ]
+        planted, _ = harness.plant(text, shared)
+        expectations.append((f"{path} keeps its line numbers", planted.count("\n") == text.count("\n")))
+    return expectations
+
+
+def run_harness(harness, cases, jobs: int) -> tuple[object, str, str]:
     harness.CASES = tuple(cases)
     os.environ["DEVTRIM_PV_JOBS"] = str(jobs)
-    os.environ.pop("DEVTRIM_PV_TEST_JOBS", None)
     sys.argv = [str(HARNESS_PATH)]
     stdout, stderr = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -165,184 +206,78 @@ def run_harness(harness, cases, jobs: int) -> tuple[int, str, str]:
             status = harness.main()
         except SystemExit as stop:
             status = stop.code
+        except OSError as error:
+            status = str(error)
     return status, stdout.getvalue(), stderr.getvalue()
 
 
 def main() -> int:
     # The shard checks call the harness's main, which stops its supervisor for good,
     # so they get a module of their own and every later control a fresh one.
-    shard_failures = [label for label, held in shard_expectations(load_harness()) if not held]
+    expectations = shard_expectations(load_harness()) + plant_expectations(load_harness())
     harness = load_harness()
-    if shard_failures:
-        for label in shard_failures:
-            print(f"FAIL: {label}", file=sys.stderr)
-        return 1
-    if not timed_out_child_releases_its_worker(harness):
-        print("FAIL: a timed-out child kept its worker waiting on a pipe", file=sys.stderr)
-        return 1
+    expectations.append(("a timed-out child releases its thread", timed_out_child_releases_its_worker(harness)))
     real = {case.name: case for case in harness.CASES}
-    caught = real["report/quotes-literal"]
-    other = real["journal/bounded-error"]
 
     def variant(name: str, basis, **changes):
         fields = {
-            "name": name,
             "relative_path": basis.relative_path,
-            "before": basis.before,
-            "after": basis.after,
+            "before": basis.edits[0][0],
+            "after": basis.edits[0][1],
             "tests": basis.tests,
             "marker": basis.marker,
             "target": basis.target,
         }
-        fields.update(changes)
-        return harness.Case(**fields)
+        return harness.Case(name, **{**fields, **changes})
 
-    def install_faults(module) -> None:
-        # Bound to this module's own prove_case: each run has its own supervisor.
-        prove_case = module.prove_case
+    # A test that cannot start is not a failed test, which would read as proof.
+    harness.build = lambda *arguments: harness.Build(
+        {(case.package, case.target): Path("/usr/bin/false") for case in harness.CASES}, []
+    )
 
-        def faulty_prove_case(case, worker, *arguments):
-            if case.name == "control/worker-fault":
-                raise RuntimeError(WORKER_FAULT)
-            if case.name == "control/restore-fault":
-                # The restoration failed: the worker's copy keeps the mutant.
-                path = worker.workspace / case.relative_path
-                path.write_text(path.read_text().replace(case.before, case.after, 1))
-                raise OSError("planted restoration failure")
-            return prove_case(case, worker, *arguments)
+    def refuse(run, scratch):
+        raise OSError(PLANTED_FAULT)
 
-        module.prove_case = faulty_prove_case
+    harness.execute = refuse
+    status, output, errors = run_harness(harness, (real["report/quotes-literal"],), jobs=2)
+    expectations.append(("a test that cannot start stops the run", status == PLANTED_FAULT and "CAUGHT" not in output))
 
-    install_faults(harness)
+    # One real run: two cases share the build, one through a devtrim started
+    # with a cleared environment, one is built alone, and every fault is named.
+    harness = load_harness()
+    caught, spawned = real["report/quotes-literal"], real["dashboard/existing-output"]
+    alone, other = real["desktop/escape-shown"], real["journal/bounded-error"]
+    execute = harness.execute
+
+    def misdirected(run, scratch):
+        """Runs `control/unswitched` as a process no case is written for."""
+        return execute(run._replace(number=0) if run.number == 4 else run, scratch)
+
+    harness.execute = misdirected
     status, output, errors = run_harness(
         harness,
         (
-            variant("control/no-op", caught, after="    // planted no-op mutant\n" + caught.before),
-            variant(
-                "control/does-not-compile",
-                caught,
-                after='    compile_error!("planted compile failure");\n' + caught.before,
-            ),
+            variant("control/no-op", caught, after=" /* planted no-op */ " + caught.edits[0][0]),
+            variant("control/does-not-compile", caught, after=' compile_error!("planted"); ' + caught.edits[0][0]),
             variant("control/wrong-marker", other, marker="PV control/never-printed"),
-            variant("control/worker-fault", other),
+            variant("control/unswitched", other),
+            variant("control/alone-no-op", alone, after="// planted no-op\n" + alone.edits[0][0]),
             caught,
+            spawned,
+            alone,
         ),
         jobs=2,
     )
-    expectations = [
+    expectations += [
         ("exit status 1", status == 1),
-        ("MISSED for the no-op mutant", "MISSED control/no-op: boundary violation survived" in errors),
-        ("compile failure", "ERROR control/does-not-compile: mutant did not compile" in errors),
-        ("marker mismatch", "ERROR control/wrong-marker: " in errors and "not at the named assertion" in errors),
-        ("worker exception", f"ERROR control/worker-fault: worker failed: {WORKER_FAULT}" in errors),
-        ("positive control caught", f"CAUGHT {caught.name}: " in output),
-        ("no planted fault caught", "CAUGHT control/" not in output),
-    ]
-
-    # A worker whose copy may still hold a mutant must take no further case:
-    # a no-op in another file, judged by the leaked mutant's test, would pass.
-    harness = load_harness()
-    install_faults(harness)
-    status, leak_output, leak_errors = run_harness(
-        harness,
-        (
-            variant("control/restore-fault", caught),
-            variant(
-                "control/after-leak",
-                other,
-                after="    // planted no-op mutant\n" + other.before,
-                tests=caught.tests,
-                marker=caught.marker,
-            ),
-        ),
-        jobs=1,
-    )
-    output, errors = output + leak_output, errors + leak_errors
-    expectations += [
-        ("exit status 1 after a failed restoration", status == 1),
-        ("restoration failure reported", "ERROR control/restore-fault: worker failed" in leak_errors),
-        ("no case proven on a contaminated copy", "CAUGHT control/after-leak" not in leak_output),
-    ]
-
-    # A worker that dies while publishing a result is a failure even when
-    # every result was stored first.
-    harness = load_harness()
-    record = harness.MutationStage.record
-
-    def failing_record(stage, index, outcome):
-        record(stage, index, outcome)
-        raise OSError("planted publication failure")
-
-    harness.MutationStage.record = failing_record
-    status, publish_output, publish_errors = run_harness(harness, (caught,), jobs=1)
-    output, errors = output + publish_output, errors + publish_errors
-    expectations += [
-        ("exit status 1 after a publication failure", status == 1),
-        ("publication failure reported", "planted publication failure" in publish_errors),
-    ]
-
-    # Integration-test mutants reuse the test binary via `--bin devtrim` only
-    # after the worker compiled that test binary in its own `target_dir`, so
-    # a cloned worker never executes worker 0's unmutated binary. Route both
-    # cases deterministically to cloned worker 1 so worker 0 cannot mask a bug.
-    harness = load_harness()
-    orig_take = harness.MutationStage.take
-    orig_test_build = harness.build_test_binary
-    orig_bin_build = harness.build_devtrim_binary
-    orig_run_one = harness.run_one_test
-    worker1_test_builds = 0
-    worker1_bin_builds = 0
-    worker1_ran = 0
-    worker0_target_dir: list[Path] = []
-    wrong_baked_paths: list[str] = []
-
-    def clone_only_take(self, worker, previous):
-        if worker.index == 0:
-            return None
-        return orig_take(self, worker, previous)
-
-    def tracking_test_build(workspace, target_dir, deadline, target, package="devtrim"):
-        nonlocal worker1_test_builds
-        if workspace.parent.name == "w1":
-            worker1_test_builds += 1
-        elif workspace.name == "src-copy" and not worker0_target_dir:
-            worker0_target_dir.append(target_dir)
-        return orig_test_build(workspace, target_dir, deadline, target, package)
-
-    def tracking_bin_build(workspace, target_dir, deadline, cached_test_binary):
-        nonlocal worker1_bin_builds
-        if workspace.parent.name == "w1":
-            worker1_bin_builds += 1
-        return orig_bin_build(workspace, target_dir, deadline, cached_test_binary)
-
-    def checking_run_one(binary, test, target_dir):
-        nonlocal worker1_ran
-        if "dashboard" in binary.name and target_dir.parent.name == "w1":
-            worker1_ran += 1
-            data = binary.read_bytes()
-            expected_bin = str(target_dir / "debug" / "devtrim").encode()
-            worker0_bin = str(worker0_target_dir[0] / "debug" / "devtrim").encode()
-            if expected_bin not in data or worker0_bin in data:
-                wrong_baked_paths.append(f"{binary} baked wrong CARGO_BIN_EXE_devtrim")
-        return orig_run_one(binary, test, target_dir)
-
-    harness.MutationStage.take = clone_only_take
-    harness.build_test_binary = tracking_test_build
-    harness.build_devtrim_binary = tracking_bin_build
-    harness.run_one_test = checking_run_one
-    integration_cases = (
-        real["dashboard/existing-output"],
-        real["dashboard/apply-flag"],
-    )
-    status, integ_output, integ_errors = run_harness(harness, integration_cases, jobs=2)
-    output, errors = output + integ_output, errors + integ_errors
-    expectations += [
-        ("integration bin-only run exits 0", status == 0),
-        ("integration bin-only caught both cases", all(f"CAUGHT {c.name}: " in integ_output for c in integration_cases)),
-        ("cloned worker compiled integration test once", worker1_test_builds == 1),
-        ("cloned worker reused integration test via binary-only rebuild", worker1_bin_builds == 1),
-        ("cloned worker executed both integration tests", worker1_ran == 2),
-        ("cloned worker test binary baked its own CARGO_BIN_EXE_devtrim", not wrong_baked_paths),
+        ("a no-op is missed", "MISSED control/no-op: boundary violation survived" in errors),
+        ("a mutant that does not compile is named", "ERROR control/does-not-compile: mutant did not compile" in errors),
+        ("another assertion's failure is no proof",
+         "ERROR control/wrong-marker: " in errors and "not at the named assertion" in errors),
+        ("a case that never runs is missed", "MISSED control/unswitched: boundary violation survived" in errors),
+        ("a no-op built alone is missed", "MISSED control/alone-no-op: boundary violation survived" in errors),
+        ("no planted fault is caught", "CAUGHT control/" not in output),
+        *((f"{case.name} is caught", f"CAUGHT {case.name}: " in output) for case in (caught, spawned, alone)),
     ]
 
     missing = [label for label, held in expectations if not held]
@@ -351,7 +286,7 @@ def main() -> int:
         for label in missing:
             print(f"FAIL: {label}", file=sys.stderr)
         return 1
-    print("planted-violations-controls: every planted fault reported, the real case caught")
+    print("planted-violations-controls: every planted fault reported, the real cases caught")
     return 0
 
 

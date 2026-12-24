@@ -1641,25 +1641,6 @@ mod tests {
         assert!(removed.errors.is_empty(), "{removed:?}");
         assert!(!cache.join("api").exists() && clone.join("README").exists());
     }
-
-    /// The const assertion above rejects empty and ASCII-whitespace evidence
-    /// while compiling, so those cases never reach a test — the crate does not
-    /// build at all. What is left for a test is the gap that assertion cannot
-    /// see: `is_ascii_whitespace` accepts non-ASCII blanks such as U+00A0, which
-    /// `str::trim` strips. That is the only case this loop can catch, and
-    /// `scripts/tests/planted-violations.py` (`evidence/built-in-caches`) plants exactly
-    /// it.
-    #[test]
-    fn every_built_in_cache_carries_evidence() {
-        for entry in CACHES {
-            assert!(
-                !entry.evidence.trim().is_empty(),
-                "PV evidence/built-in-caches: missing deletion evidence: {}",
-                entry.relative
-            );
-        }
-    }
-
     #[test]
     fn a_command_rebuilt_cache_says_what_brings_it_back_and_others_do_not() {
         let home = Path::new("/Users/example");
