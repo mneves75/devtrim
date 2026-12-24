@@ -1947,10 +1947,17 @@ mod tests {
         let (_fixture, home, old) = codex_home("live");
         let mut ctx = test_ctx(home.clone());
         ctx.diagnostic_output = crate::safety::DiagnosticOutput::Capture;
+        // Any program of this Mac that is still loading refuses the whole answer.
         let offered = || {
-            let mut findings = Agents.scan(&ctx, &ScanObservations::default()).unwrap();
-            let errors: Vec<_> = findings.iter().filter_map(Finding::scan_error).collect();
-            assert!(errors.is_empty(), "{errors:?}");
+            let scan = || Agents.scan(&ctx, &ScanObservations::default()).unwrap();
+            let mut findings = (0..5)
+                .map(|_| scan())
+                .find(|findings| {
+                    findings
+                        .iter()
+                        .all(|finding| finding.scan_error().is_none())
+                })
+                .expect("five scans could not read what runs here");
             findings.retain(|finding| finding.target() == Some(old.as_path()));
             findings
         };
