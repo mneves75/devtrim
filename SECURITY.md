@@ -439,7 +439,11 @@ Non-negotiable boundaries:
   started its build's next step, so the list is read again until none has gone.
   One that does not answer, as while its program is being loaded, is waited for
   up to 30 s and then refuses, and a sandbox that forbids the question refuses
-  at once. The whole answer must arrive within 60 s, which a folder on a dead
+  at once. A process that tells which files it holds but not how it was started,
+  as one that is swapped out may, is taken after 1 s for a build tool and for
+  Xcode, so what it holds is kept; whether it is Gradle cannot be told, and
+  that refuses. A list or command line the kernel cut short is no answer. The
+  whole answer must arrive within 60 s, which a folder on a dead
   network mount can prevent. Only the current user's processes are asked about,
   because the kernel describes no others: a build another user runs inside this
   user's repository is not seen. It is a point-in-time check, made for the

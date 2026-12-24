@@ -27,6 +27,11 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// 700, and most programs under 0.3 s.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// How long to wait for a process to say how it was started. The kernel reads
+/// that from the process's own memory, and for one that was swapped out it can
+/// fail for longer than [`PATIENCE`]. What such a process holds is still told.
+const HESITATION: Duration = Duration::from_secs(1);
+
 /// Build tools and coding agents, by the names their processes go by. `swift
 /// build` runs as `swift-package` and compiles through `swift-frontend`;
 /// `rust-analyzer` keeps a workspace's `target` busy through its own checks.
@@ -88,7 +93,8 @@ pub(crate) fn gradle_runs() -> Result<bool> {
             let mut arguments = started.arguments.iter();
             arguments.any(|argument| argument.to_string_lossy().contains("org.gradle."))
         },
-        |_| Ok(Vec::new()),
+        // One that does not say how it was started may be Gradle.
+        |process| process.command_line().map(|_| Vec::new()),
     );
     Ok(held
         .context("cannot tell whether Gradle is running")?
@@ -170,16 +176,12 @@ fn held_by(
     question: fn(&Process) -> io::Result<Vec<Held>>,
 ) -> Result<Option<Vec<Held>>> {
     let user = rustix::process::geteuid().as_raw();
-    let ask = move |id| {
+    let ask = move |id, waited| {
         let Some(process) = Process::read(id)? else {
             return Ok(Answer::Exited);
         };
-        let started = process.command_line()?;
-        if counts(&started) && picks(&process.name, &started) {
-            question(&process).map(Answer::Holds)
-        } else {
-            Ok(Answer::Other)
-        }
+        let picks = |started: &CommandLine| picks(&process.name, started);
+        judged(process.command_line(), waited, picks, || question(&process))
     };
     within(LIMIT, move || {
         gather(PATIENCE, || processes::running_as(user), ask)
@@ -187,10 +189,30 @@ fn held_by(
 }
 
 /// What one process on the list turned out to be.
+#[derive(Debug)]
 enum Answer {
     Exited,
     Other,
     Holds(Vec<Held>),
+}
+
+/// What a process counts as, given how it was `started`. One that has not said
+/// so after [`HESITATION`] may be what is looked for, so it counts as that.
+fn judged(
+    started: io::Result<CommandLine>,
+    waited: Duration,
+    picks: impl Fn(&CommandLine) -> bool,
+    question: impl Fn() -> io::Result<Vec<Held>>,
+) -> io::Result<Answer> {
+    let started = match started {
+        Err(error) if waited < HESITATION => return Err(error),
+        started => started.ok(),
+    };
+    if counts(started.as_ref()) && started.as_ref().is_none_or(picks) {
+        question().map(Answer::Holds)
+    } else {
+        Ok(Answer::Other)
+    }
 }
 
 /// Asks every process on the list and collects what they hold.
@@ -204,7 +226,7 @@ enum Answer {
 fn gather(
     patience: Duration,
     list: impl Fn() -> io::Result<Vec<i32>>,
-    ask: impl Fn(i32) -> io::Result<Answer>,
+    ask: impl Fn(i32, Duration) -> io::Result<Answer>,
 ) -> Result<Option<Vec<Held>>> {
     let mut answered = HashSet::new();
     let mut gone = HashSet::new();
@@ -239,11 +261,11 @@ fn settled(
     id: i32,
     patience: Duration,
     list: impl Fn() -> io::Result<Vec<i32>>,
-    ask: impl Fn(i32) -> io::Result<Answer>,
+    ask: impl Fn(i32, Duration) -> io::Result<Answer>,
 ) -> Result<Answer> {
     let asked = Instant::now();
     loop {
-        let error = match ask(id) {
+        let error = match ask(id, asked.elapsed()) {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
         };
@@ -261,12 +283,13 @@ fn settled(
 /// only those count, so what else the machine runs cannot decide its outcome.
 /// A release build has no such switch.
 #[cfg(debug_assertions)]
-fn counts(started: &CommandLine) -> bool {
-    std::env::var_os("DEVTRIM_TEST_TOOLS").is_none_or(|tools| started.path.starts_with(tools))
+fn counts(started: Option<&CommandLine>) -> bool {
+    std::env::var_os("DEVTRIM_TEST_TOOLS")
+        .is_none_or(|tools| started.is_some_and(|started| started.path.starts_with(tools)))
 }
 
 #[cfg(not(debug_assertions))]
-fn counts(_: &CommandLine) -> bool {
+fn counts(_: Option<&CommandLine>) -> bool {
     true
 }
 
@@ -427,7 +450,7 @@ mod tests {
                 pass();
                 Ok(vec![step.get(), 1])
             };
-            let ask = |id| {
+            let ask = |id, _| {
                 pass();
                 Ok(match id {
                     1 => Answer::Other,
@@ -448,7 +471,7 @@ mod tests {
         let reused = gather(
             PATIENCE,
             || Ok(vec![7]),
-            |_| {
+            |_, _| {
                 Ok(match asked.replace(asked.get() + 1) {
                     0 => Answer::Exited,
                     _ => Answer::Holds(vec![Held::Named("/build".into())]),
@@ -456,6 +479,31 @@ mod tests {
             },
         );
         assert!(matches!(reused, Ok(Some(_))), "PV liveness/reused-id");
+    }
+
+    #[test]
+    fn a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in() {
+        let silent = || Err(io::Error::from_raw_os_error(5));
+        let folder = || Ok(vec![Held::Named("/project".into())]);
+        let late = judged(silent(), HESITATION, |_| false, folder);
+        assert!(
+            matches!(&late, Ok(Answer::Holds(held)) if held.len() == 1),
+            "PV liveness/silent-process: {late:?}"
+        );
+        assert!(
+            judged(silent(), Duration::ZERO, |_| false, folder).is_err(),
+            "it may only be starting, so it is asked again first"
+        );
+        assert!(
+            judged(
+                silent(),
+                HESITATION,
+                |_| false,
+                || silent().map(|_: CommandLine| vec![])
+            )
+            .is_err(),
+            "what it holds is unknown too"
+        );
     }
 
     #[test]
@@ -478,7 +526,7 @@ mod tests {
         let late = gather(
             PATIENCE,
             || Ok(vec![7]),
-            |_| match asked.replace(asked.get() + 1) {
+            |_, _| match asked.replace(asked.get() + 1) {
                 0..3 => loading(),
                 _ => build(),
             },
@@ -490,13 +538,13 @@ mod tests {
 
         // As `sudo` does, this one is root's by the time it is asked.
         let listed = Cell::new(vec![7]);
-        let left = gather(PATIENCE, || Ok(listed.take()), |_| refused());
+        let left = gather(PATIENCE, || Ok(listed.take()), |_, _| refused());
         assert!(
             matches!(left, Ok(None)),
             "PV liveness/another-users: it is not this user's to ask"
         );
 
-        let never = gather(Duration::from_millis(30), || Ok(vec![7]), |_| loading());
+        let never = gather(Duration::from_millis(30), || Ok(vec![7]), |_, _| loading());
         assert!(
             never.is_err(),
             "PV liveness/never-answers: what it holds is unknown"
@@ -506,7 +554,7 @@ mod tests {
         let forbidden = gather(
             Duration::from_millis(30),
             || Ok(vec![7]),
-            |_| {
+            |_, _| {
                 asked.set(asked.get() + 1);
                 refused()
             },

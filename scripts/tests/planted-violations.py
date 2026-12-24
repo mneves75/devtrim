@@ -224,6 +224,14 @@ CASES = (
         tests=("liveness::tests::a_build_given_the_id_of_a_process_that_exited_is_asked",),
     ),
     Case(
+        name="liveness/silent-process",
+        relative_path="src/liveness.rs",
+        # A swapped-out build that cannot say what it is counts as no build.
+        before="    if counts(started.as_ref()) && started.as_ref().is_none_or(picks) {\n",
+        after="    if counts(started.as_ref()) && started.as_ref().is_some_and(picks) {\n",
+        tests=("liveness::tests::a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in",),
+    ),
+    Case(
         name="liveness/probe-timeout",
         relative_path="src/liveness.rs",
         # A reading stuck on a dead mount is waited for without a limit.
