@@ -33,13 +33,13 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 <figure><figcaption><strong>Scan.</strong> Each category is listed as it finishes, with its size and count; the rest show as waiting.</figcaption><!-- tui:scanning --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: scan in progress"><code><span class="v b"> devtrim </span><span class="v">v0.26.0 · Scan everything                                                                  </span>
 ┌ Working ─────────────────────────────────────────────────────────────────────────────────────────┐
 │                                       Scanning everything…                                       │
-│                                   <span class="g">██████████████▍</span><span class="k">········· 60%</span>                                   │
-│                               <span class="k">0 s elapsed · 6 of 10 categories done</span>                              │
+│                                   <span class="g">████████████████▊</span><span class="k">······· 70%</span>                                   │
+│                               <span class="k">0 s elapsed · 7 of 10 categories done</span>                              │
 │                                   <span class="g">caches       0 B · 0 findings</span>                                  │
 │                                   <span class="k">node-modules waiting         </span>                                  │
 │                                   <span class="k">artifacts    waiting         </span>                                  │
 │                                   <span class="g">simulators   0 B · 0 findings</span>                                  │
-│                                   <span class="k">xcode        waiting         </span>                                  │
+│                                   <span class="g">xcode        0 B · 0 findings</span>                                  │
 │                                   <span class="k">docker       waiting         </span>                                  │
 │                                   <span class="g">toolchains   0 B · 0 findings</span>                                  │
 │                                   <span class="g">installers   0 B · 0 findings</span>                                  │
@@ -82,7 +82,7 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 <figure><figcaption><strong>Preview.</strong> Two stale demo projects: every finding with its danger, size and path, before anything changes.</figcaption><!-- tui:results --><div class="term-frame" data-cols="100" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: purge preview"><code>┌ TRASH-FIRST · 4/4 selected · 7.8 GB · danger-5 ──────────────────────────────────────────────────┐
 │<span class="g b">› </span>[x] <span class="c">  5.9 GB</span> <span class="g">██████</span>  <span class="b">stale target artifacts</span><span class="k">  payments-api/target</span>            <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
 │  [x] <span class="c">  1.1 GB</span> <span class="g">█</span><span class="k">·····</span>  <span class="b">stale node_modules</span><span class="k">  storefront/node_modules</span>            <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
-│  [x] <span class="c">  629 MB</span> <span class="g">▌</span><span class="k">·····</span>  <span class="b">stale .next artifacts</span><span class="k">  storefront/.next</span>                <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
+│  [x] <span class="c">  614 MB</span> <span class="g">▌</span><span class="k">·····</span>  <span class="b">stale .next artifacts</span><span class="k">  storefront/.next</span>                <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
 │  [x] <span class="c">  205 MB</span> <span class="g">▏</span><span class="k">·····</span>  <span class="b">stale .turbo artifacts</span><span class="k">  storefront/.turbo</span>              <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
 │  <span class="k">info: scan roots: ~/dev (default project folders; --root or `roots` in ~/.config/devtrim.toml r…</span>│
 │                                                                                                  │
@@ -106,7 +106,7 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 <figure><figcaption><strong>Leave one out.</strong> <kbd>Space</kbd> empties a finding's box and the title recounts the plan.</figcaption><!-- tui:select --><div class="term-frame" data-cols="84" data-ui><pre class="term" role="region" tabindex="0" aria-label="devtrim screen: one finding left out"><code>┌ TRASH-FIRST · 3/4 selected · 7.2 GB · danger-5 ──────────────────────────────────┐
 │  [x] <span class="c">  5.9 GB</span>  <span class="b">stale target artifacts</span><span class="k">  payments-api/target</span>   <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
 │  [x] <span class="c">  1.1 GB</span>  <span class="b">stale node_modules</span><span class="k">  storefront/node_modules</span>   <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
-│<span class="g b">› </span>[ ] <span class="c">  629 MB</span>  <span class="b">stale .next artifacts</span><span class="k">  storefront/.next</span>       <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
+│<span class="g b">› </span>[ ] <span class="c">  614 MB</span>  <span class="b">stale .next artifacts</span><span class="k">  storefront/.next</span>       <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
 │  [x] <span class="c">  205 MB</span>  <span class="b">stale .turbo artifacts</span><span class="k">  storefront/.turbo</span>     <span class="y"> danger-5</span>  <span class="k"> to Trash</span>│
 │  <span class="k">info: scan roots: ~/dev (default project folders; --root or `roots` in ~/.confi…</span>│
 │                                                                                  │
@@ -138,7 +138,7 @@ each action 1–10 for danger, and moves files to the Trash, recoverable until y
 │                                 Stopping after the current item…                                 │
 │                                   <span class="g">██████</span><span class="k">·················· 25%</span>                                   │
 │              1 of 4 · 1.1 GB of 7.8 GB · node-modules ~/dev/storefront/node_modules              │
-│                                            <span class="k">2 s elapsed</span>                                           │
+│                                            <span class="k">0 s elapsed</span>                                           │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -232,8 +232,8 @@ artifacts
    5.9 GB  danger:5  stale target artifacts  ~/dev/payments-api/target
            └─ repo last active 2020-01-01 UTC; corroboration: sibling Cargo.toml; comes back with: cargo build; action: move to Trash
 
-~/dev/storefront · 833 MB in 2 item(s)
-   629 MB  danger:5  stale .next artifacts  ~/dev/storefront/.next
+~/dev/storefront · 819 MB in 2 item(s)
+   614 MB  danger:5  stale .next artifacts  ~/dev/storefront/.next
            └─ repo last active 2020-01-01 UTC; corroboration: sibling package.json; comes back with: the project&#x27;s build; action: move to Trash
    205 MB  danger:5  stale .turbo artifacts  ~/dev/storefront/.turbo
            └─ repo last active 2020-01-01 UTC; corroboration: sibling package.json; comes back with: the project&#x27;s build; action: move to Trash

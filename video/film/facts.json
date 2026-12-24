@@ -75,13 +75,13 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f562157bd",
-  "text": "│                                   ██████████████▍········· 60%                                   │",
+  "id": "f8938edc5",
+  "text": "│                                   ████████████████▊······· 70%                                   │",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f006c8ee6",
-  "text": "│                               0 s elapsed · 6 of 10 categories done                              │",
+  "id": "fd82692b9",
+  "text": "│                               0 s elapsed · 7 of 10 categories done                              │",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -105,8 +105,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f57d1aa84",
-  "text": "│                                   xcode        waiting                                           │",
+  "id": "fd1ebd533",
+  "text": "│                                   xcode        0 B · 0 findings                                  │",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -270,8 +270,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-preview"
  },
  {
-  "id": "f89345c56",
-  "text": "│  [x]   629 MB ▌·····  stale .next artifacts  storefront/.next                 danger-5   to Trash│",
+  "id": "f0425ca20",
+  "text": "│  [x]   614 MB ▌·····  stale .next artifacts  storefront/.next                 danger-5   to Trash│",
   "link": "https://mneves75.github.io/devtrim/#step-preview"
  },
  {
@@ -345,8 +345,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-select"
  },
  {
-  "id": "f0916b719",
-  "text": "│› [ ]   629 MB  stale .next artifacts  storefront/.next        danger-5   to Trash│",
+  "id": "f62618f02",
+  "text": "│› [ ]   614 MB  stale .next artifacts  storefront/.next        danger-5   to Trash│",
   "link": "https://mneves75.github.io/devtrim/#step-select"
  },
  {
@@ -445,8 +445,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "fe54a2246",
-  "text": "│                                            2 s elapsed                                           │",
+  "id": "f8a85ac17",
+  "text": "│                                            0 s elapsed                                           │",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -1130,13 +1130,13 @@
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
-  "id": "fa36e4ab2",
-  "text": "~/dev/storefront · 833 MB in 2 item(s)",
+  "id": "fcfb4dd30",
+  "text": "~/dev/storefront · 819 MB in 2 item(s)",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
-  "id": "f192f58f9",
-  "text": "   629 MB  danger:5  stale .next artifacts  ~/dev/storefront/.next",
+  "id": "fb98b8715",
+  "text": "   614 MB  danger:5  stale .next artifacts  ~/dev/storefront/.next",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {

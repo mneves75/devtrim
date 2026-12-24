@@ -7,7 +7,7 @@
   "checks": [
     {
       "id": "hosted-gates",
-      "what": "GitHub runs 51640579885 for PR #166 and 51643475258 for PR #169",
+      "what": "GitHub runs 51640579885 for PR #166 at 17d002e and 51643475258 for PR #169",
       "commit": "be28f96",
       "result": "pass",
       "note": "All six jobs passed in both. The tested trees match the merged ones."
