@@ -1420,8 +1420,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
-  "id": "f87e57080",
-  "text": "v0.25.2 Filter sections Theme: Dark",
+  "id": "f88cbb87e",
+  "text": "v0.25.3 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1780,8 +1780,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-explain"
  },
  {
-  "id": "f0a7fbe10",
-  "text": "devtrim explain <PATH> says whether built-in protection or a protect entry refuses the path, naming the rule, and lists every finding from one fresh scan whose target is the path, holds it, or lies inside it, compared by whole components. When nothing offers it, it says so, and names the scan roots when the path lies outside all of them. PATH is read relative to the current directory; its last component is never followed, so a link is explained as itself. It never applies, refuses --apply, -y, --yolo and --shred, and exits nonzero when the scan had errors. --json emits one {\"operation\":\"explain\",\"path\":…,\"protected\":{\"builtin\":…,\"config\":…},\"findings\":[…],\"errors\":[…]} document.",
+  "id": "ffc74aaac",
+  "text": "devtrim explain <PATH> says whether built-in protection or a protect entry refuses the path, naming the rule, and lists every finding from one fresh scan whose target is the path, holds it, or lies inside it, compared by whole components. When nothing offers it, it says so, and names the scan roots when the path lies outside all of them. PATH is read relative to the current directory; its last component is never followed, so a link is explained as itself. It never applies, refuses --apply, -y, --yolo and --shred, and exits nonzero when the scan had errors. --json emits one {\"operation\":\"explain\",\"path\":…,\"protected\":{\"builtin\":…,\"config\":…,\"project_keep\":…},\"findings\":[…],\"errors\":[…]} document.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-explain"
  },
  {
@@ -2890,8 +2890,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
-  "id": "f3b092ed7",
-  "text": "devtrim v0.25.2",
+  "id": "fdff8aaea",
+  "text": "devtrim v0.25.3",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
