@@ -25,7 +25,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Documentation
 
-- The homepage and the manual link to v0.25.3. The terminal screens on the homepage carry the new version number; no code that draws them changed since they were captured from 0.25.1.
+- The homepage and the manual linked to v0.25.3 once it was published.
 
 ## [0.25.3] - 2026-12-24
 
