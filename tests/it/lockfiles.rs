@@ -3,8 +3,6 @@
 //! updated by hand; 0.12.6-beta1 reached the hosted release gate with it
 //! stale, which failed there after every local gate had passed.
 
-#![allow(clippy::panic, reason = "test assertions fail by panicking")]
-
 use std::path::Path;
 
 /// The version a lockfile records for the package `name`.

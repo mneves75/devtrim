@@ -1,17 +1,9 @@
 //! App-storage reports measure application data without creating cleanup authority.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{Allowed, ModeGuard, Sandbox, Tree, json, on_disk, run, write};
 use serde_json::Value;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use support::{Allowed, ModeGuard, Sandbox, Tree, json, on_disk, run, write};
 
 #[cfg(target_os = "macos")]
 #[test]

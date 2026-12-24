@@ -107,7 +107,7 @@ for name in old.dmg old.pkg old.iso; do
 done
 printf 'installer\n' >"$corpus/Downloads/new.dmg"
 
-# Stubs shaped like tests/cli.rs `Sandbox::script`; git is the real binary.
+# Stubs shaped like tests/it/support.rs `Sandbox::script`; git is the real binary.
 mkdir -p "$corpus/bin"
 cat >"$corpus/bin/npm" <<'STUB'
 #!/bin/sh

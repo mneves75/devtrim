@@ -2,18 +2,10 @@
 //! D-21 (MCP `apply` runs only Trash-only plans, `free_plan` reports the same
 //! rule, a missing or stale digest gets no fresh one) and D-20 (a config is
 //! refused when another account may write it; a deny-only ACL grants nothing).
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{self, ModeGuard, Sandbox, json, run, write};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
-use support::{ModeGuard, Sandbox, json, run, write};
 
 const GONE: &str = "11111111-1111-1111-1111-111111111111";
 

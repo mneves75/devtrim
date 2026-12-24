@@ -1,18 +1,12 @@
 //! Dashboard behavior through the real CLI and generated offline document.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{
+    self, Allowed, ModeGuard, Sandbox, Tree, git_activity, json, on_disk, run, write,
+};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Command, Stdio};
-use support::{Allowed, ModeGuard, Sandbox, Tree, git_activity, json, on_disk, run, write};
 
 /// Under `target`: a home in the temporary folder resolves inside the
 /// protected `/private/var`, where no cleanup preview offers anything.

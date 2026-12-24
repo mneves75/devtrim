@@ -60,7 +60,7 @@ SECONDS_PER_CASE = 4
 # them the same bounded budget as feature evals; a timeout is never proof.
 TEST_TIMEOUT_SECONDS = 120
 # `crates` holds the workspace members devtrim depends on.
-# `desktop/src` is here for `tests/desktop_text.rs`, which reads the companion's
+# `desktop/src` is here for `tests/it/desktop_text.rs`, which reads the companion's
 # views as text; the companion itself is never built in the copy.
 SOURCE_INPUTS = ("src", "tests", "crates", "desktop/src", "Cargo.toml", "Cargo.lock")
 
@@ -128,10 +128,20 @@ class Case:
         self.tests = tests
         # The tag the assertion prints. One assertion may prove several cases.
         self.marker = marker or f"PV {name}"
-        # "lib" selects a unit test; any other value names an integration test
-        # file in tests/, whose binary runs the freshly rebuilt devtrim.
+        # "lib" selects a unit test; any other value names a file of tests/it,
+        # whose tests run the freshly rebuilt devtrim.
         self.target = target
         self.package = package
+
+    @property
+    def program(self) -> tuple[str, str]:
+        """The package, and which of its test programs holds the proof."""
+        return self.package, "lib" if self.target == "lib" else "it"
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        """Each test as that program names it."""
+        return self.tests if self.target == "lib" else tuple(f"{self.target}::{test}" for test in self.tests)
 
 
 CASES = (
@@ -1779,7 +1789,7 @@ CASES = (
         after="    Ok(folder_is_directory && holds_package_checkouts(folder)?)\n",
         tests=("ops::xcode::tests::a_derived_data_folder_that_is_a_repository_is_never_split",),
     ),
-    # Feature evals (tests/evals.rs): each runs the rebuilt binary against a
+    # Feature evals (tests/it/evals.rs): each runs the rebuilt binary against a
     # planted fixture, so these prove the black-box assertions can fail.
     Case(
         name="eval/caches-plan",
@@ -3189,12 +3199,12 @@ class Build(NamedTuple):
         return "\n".join(error["rendered"] for error in self.errors[:3])
 
 
-def build(workspace: Path, target_dir: Path, deadline: float, targets: set[tuple[str, str]]) -> Build:
-    """Compile the test binaries of `targets`, and the devtrim they run."""
+def build(workspace: Path, target_dir: Path, deadline: float, programs: set[tuple[str, str]]) -> Build:
+    """Compile the named test programs, and the devtrim they run."""
     binaries: dict[tuple[str, str], Path] = {}
     errors: list[dict] = []
-    for package in sorted({package for package, _ in targets}):
-        wanted = sorted(target for owner, target in targets if owner == package)
+    for package in sorted({package for package, _ in programs}):
+        wanted = sorted(name for owner, name in programs if owner == package)
         selection = [word for name in wanted for word in (["--lib"] if name == "lib" else ["--test", name])]
         result = SUPERVISOR.run(
             [
@@ -3405,7 +3415,7 @@ def run_cases(scratch: Path, cases: list[Case], jobs: int) -> int:
     roots = {workspace / "src/lib.rs", *workspace.glob("crates/*/src/lib.rs")}
     originals = {path: path.read_text() for path in roots | {workspace / path for path in pristine}}
     switch = SWITCH.replace("@RUNNING@", str(scratch / "running"))
-    targets = {(case.package, case.target) for case in cases}
+    programs = {case.program for case in cases}
     while True:
         spans: dict[str, list[tuple[int, int, int]]] = {}
         for path, original in originals.items():
@@ -3414,7 +3424,7 @@ def run_cases(scratch: Path, cases: list[Case], jobs: int) -> int:
                 original, [(n, c) for n, c in numbered.items() if n in shared and c.relative_path == relative]
             )
             path.write_text(planted + (switch if path in roots else ""))
-        everything = build(workspace, target_dir, deadline, targets)
+        everything = build(workspace, target_dir, deadline, programs)
         if everything.binaries:
             break
         # Rustc names the bytes it refused; those versions leave the shared
@@ -3432,15 +3442,15 @@ def run_cases(scratch: Path, cases: list[Case], jobs: int) -> int:
     built = time.monotonic()
 
     # Every named test must pass before it can prove anything by failing.
-    baseline = list(dict.fromkeys((case.package, case.target, test) for case in cases for test in case.tests))
-    proofs = [(case, test, number) for number, case in numbered.items() if number in shared for test in case.tests]
-    runs = [Run(0, everything.binaries[(package, target)], test) for package, target, test in baseline] + [
-        Run(number, everything.binaries[(case.package, case.target)], test) for case, test, number in proofs
+    baseline = list(dict.fromkeys((case.program, test) for case in cases for test in case.paths))
+    proofs = [(case, test, number) for number, case in numbered.items() if number in shared for test in case.paths]
+    runs = [Run(0, everything.binaries[program], test) for program, test in baseline] + [
+        Run(number, everything.binaries[case.program], test) for case, test, number in proofs
     ]
     caught, failures, slowest = 0, [], []
     with ThreadPool(jobs) as pool:
         finished = pool.imap(lambda run: execute(run, scratch), runs)
-        for (_, _, test), (result, seconds) in zip(baseline, finished):
+        for (_, test), (result, seconds) in zip(baseline, finished):
             slowest.append((seconds, f"baseline {test}"))
             if problem := baseline_error(result):
                 fail(f"ERROR {test}: {problem}\n{result.stdout + result.stderr if result else ''}")
@@ -3459,13 +3469,13 @@ def run_cases(scratch: Path, cases: list[Case], jobs: int) -> int:
         for before, after in case.edits:
             edited = edited.replace(before, after, 1)
         path.write_text(edited + (switch if path in roots else ""))
-        mutant = build(workspace, target_dir, deadline, {(case.package, case.target)})
+        mutant = build(workspace, target_dir, deadline, {case.program})
         path.write_text(planted)
         if not mutant.binaries:
             failures.append(f"{mutant.explain()}\nERROR {case.name}: mutant did not compile")
             continue
-        for test in case.tests:
-            result, _ = execute(Run(0, mutant.binaries[(case.package, case.target)], test), scratch)
+        for test in case.paths:
+            result, _ = execute(Run(0, mutant.binaries[case.program], test), scratch)
             proven, line = verdict(case, test, result)
             caught += proven
             print(line, flush=True) if proven else failures.append(line)

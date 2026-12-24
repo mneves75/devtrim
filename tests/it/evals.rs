@@ -6,20 +6,12 @@
 //!
 //! The oracle (`support::Tree`) is itself proven by the controls below: it
 //! must reject each kind of unauthorized change and accept a legitimate one.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
-use std::path::{Path, PathBuf};
-use support::{
-    Allowed, Interactive, ModeGuard, Sandbox, StandIn, Tree, actionable_targets, assert_journaled,
-    git, json, on_disk, real_git, run, write,
+use crate::support::{
+    self, Allowed, Interactive, ModeGuard, Sandbox, StandIn, Tree, actionable_targets,
+    assert_journaled, git, json, on_disk, real_git, run, write,
 };
+use std::path::{Path, PathBuf};
 
 // ---------- oracle controls ----------
 

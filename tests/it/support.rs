@@ -1,9 +1,5 @@
 //! Shared black-box harness: a disposable HOME and PATH per test, the real
 //! binary, and an oracle that says what a run changed on disk.
-#![allow(
-    dead_code,
-    reason = "each integration test crate uses its own subset of the harness"
-)]
 
 use serde_json::Value;
 use std::collections::BTreeMap;

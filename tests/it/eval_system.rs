@@ -12,23 +12,15 @@
 //!
 //! Assertion order matters to the planted-violation gate: every `PV eval/...`
 //! assertion that a mutant must trip comes before any untagged one.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{
+    self, Allowed, Interactive, ModeGuard, Sandbox, StandIn, Tree, actionable_targets,
+    assert_journaled, journal_lines, json, run, write,
+};
 use serde_json::Value;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use support::{
-    Allowed, Interactive, ModeGuard, Sandbox, StandIn, Tree, actionable_targets, assert_journaled,
-    journal_lines, json, run, write,
-};
 
 const DAY: u64 = 60 * 60 * 24;
 

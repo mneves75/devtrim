@@ -1,20 +1,12 @@
 //! Fixture-derived report contracts through the real binary, with a complete
 //! before/after filesystem oracle. External metrics use isolated PATH stubs.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{self, Allowed, Sandbox, Tree, json, on_disk, run, write};
 use serde_json::Value;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::Output;
 use std::time::{Duration, SystemTime};
-use support::{Allowed, Sandbox, Tree, json, on_disk, run, write};
 
 fn unchanged(before: &Tree, sandbox: &Sandbox) {
     before

@@ -232,7 +232,7 @@ def main() -> int:
 
     # A test that cannot start is not a failed test, which would read as proof.
     harness.build = lambda *arguments: harness.Build(
-        {(case.package, case.target): Path("/usr/bin/false") for case in harness.CASES}, []
+        {case.program: Path("/usr/bin/false") for case in harness.CASES}, []
     )
 
     def refuse(run, scratch):

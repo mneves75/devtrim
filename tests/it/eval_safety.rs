@@ -1,18 +1,12 @@
 //! Remaining observable refusal and continuation boundaries, through the real
 //! binary in disposable homes. Native process listings are controlled inputs;
 //! uv's filesystem lock is real and is held across the child invocation.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
 
-mod support;
-
+use crate::support::{
+    self, Allowed, Sandbox, Tree, actionable_targets, assert_journaled, json, run, write,
+};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use support::{Allowed, Sandbox, Tree, actionable_targets, assert_journaled, json, run, write};
 
 fn cache(sandbox: &Sandbox, relative: &str) -> PathBuf {
     let path = sandbox.path().join(relative);

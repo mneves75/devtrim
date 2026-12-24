@@ -912,8 +912,7 @@ python3 scripts/tests/read-only-views.py target/debug/devtrim
 It uses an isolated HOME and PATH, explicit terminal dimensions, visible
 content assertions, and bounded waits.
 
-Feature evals (`tests/evals.rs`, `tests/eval_system.rs`,
-`tests/eval_reports.rs`, `tests/eval_safety.rs`, `tests/eval_review.rs`) run the real binary against
+Feature evals (`eval*.rs` in `tests/it`) run the real binary against
 planted fixtures. Report evals check fixture-derived content and exit codes;
 previews must change nothing on disk, and applies must change exactly the
 previewed targets while preserving near misses. Named planted mutants in
@@ -941,7 +940,7 @@ their intended element, so a slow initial paint cannot satisfy them. The
 browser-free `python3 -B scripts/tests/pageload-controls-validation.py` checks
 that stale candidates fail and complete reports pass; local checks, CI and
 read-only release gates run it.
-Use `tests/cli.rs` fixtures for JSON,
+Use `tests/it/cli.rs` fixtures for JSON,
 probe failures, and deletion sentinels. Debug a failing scenario in its
 disposable fixture; do not grant broader permissions or run cleanup in your
 real home merely to make a test pass.

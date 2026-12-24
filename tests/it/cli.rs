@@ -1,16 +1,7 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
-
-mod support;
-
+use crate::support::{self, ModeGuard, Sandbox, git, git_activity, json, real_git, run};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use support::{ModeGuard, Sandbox, git, git_activity, json, real_git, run};
 
 #[test]
 fn a_preview_is_unchanged_while_other_sandboxes_come_and_go() {
