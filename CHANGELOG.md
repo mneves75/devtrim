@@ -23,6 +23,15 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - **Dashboard:** switching language keeps the file you picked, and entry counts follow the language on screen. A name that holds a text-direction control is shown with the control written out, as in the terminal, so a program cannot pose as a picture. On a touch screen every control is at least 44 pixels high. In the dashboard, homepage and manual, the language button's name for screen readers and voice control now starts with the text it shows.
 - **The README no longer says the whole interface is in Portuguese.** Menus, headings and keys are; findings, reasons and refusals are in English.
 
+## [0.25.3] - 2026-12-24
+
+This is 0.25.2 under a new number: everything listed under 0.25.2 below reaches a stable release here, and the program itself is unchanged. 0.25.2 was never published as stable. Its beta passed, but its production candidate stopped at a release check, because four rows of the incident ledger did not name their commit yet.
+
+### Changed
+
+- **Release:** `scripts/release.sh` refuses to tag a beta or a stable version while a row in `docs/incidents.md` names no commit, so the same gap stops before anything is tagged.
+- The manual's `explain` entry lists the `project_keep` field, which the JSON answer has had since 0.25.1.
+
 ## [0.25.2] - 2026-12-24
 
 ### Fixed
