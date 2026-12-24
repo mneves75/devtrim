@@ -217,7 +217,8 @@ fn project_keep_marker_spares_both_kinds_of_output_without_hiding_other_projects
     std::fs::write(&marker, "").unwrap();
     assert_eq!(
         preview(),
-        [small.join("node_modules").display().to_string()]
+        [small.join("node_modules").display().to_string()],
+        "PV project/keep-preview"
     );
     let output = run(
         &sandbox,
@@ -240,6 +241,62 @@ fn project_keep_marker_spares_both_kinds_of_output_without_hiding_other_projects
         preview(),
         [small.join("node_modules").display().to_string()]
     );
+}
+
+/// Git takes time to answer, so the repository above a target can change while
+/// the target is judged for the last time. The control run removes the output
+/// and counts the tracked-file queries; in the second run the last of them
+/// finishes with a new paused checkout around the same output.
+#[test]
+fn a_checkout_created_during_the_last_check_keeps_its_output() {
+    for name in ["node_modules", "target"] {
+        let sandbox = Sandbox::in_target("owner-changes");
+        let dev = sandbox.path().join("dev");
+        std::fs::create_dir_all(dev.join("project/.git")).unwrap();
+        let app = dev.canonicalize().unwrap().join("project/app");
+        let target = app.join(name);
+        let queries = sandbox.path().join("queries");
+        let purge = |changes_at: usize| {
+            support::write(&app.join("package.json"), "{}");
+            support::write(&app.join("Cargo.toml"), "[package]\n");
+            support::write(&target.join("debug/out"), "output");
+            support::write(&queries, "");
+            sandbox.script(
+                "git",
+                &format!(
+                    "case \"$*\" in *ls-files*)\n  echo >>'{queries}'\n  if [ \"$(/usr/bin/wc -l <'{queries}')\" -eq {changes_at} ]; then /bin/mkdir '{app}/.git'; : >'{app}/DISK_SPACE_KEEP'; fi ;;\nesac\n{}",
+                    git_activity("2020-01-01", "2020-01-01"),
+                    queries = queries.display(),
+                    app = app.display(),
+                ),
+            );
+            let root = dev.to_str().unwrap();
+            run(
+                &sandbox,
+                &[
+                    "purge", "--root", root, "--json", "--shred", "--apply", "--yolo",
+                ],
+            )
+        };
+        let control = purge(0);
+        assert!(control.status.success(), "{control:?}");
+        assert!(!target.exists(), "{control:?}");
+        let last = std::fs::read_to_string(&queries).unwrap().lines().count();
+
+        let changed = purge(last);
+        assert!(app.join("DISK_SPACE_KEEP").is_file(), "{changed:?}");
+        assert!(
+            target.join("debug/out").is_file(),
+            "PV project/owner-recheck: {name}: {changed:?}"
+        );
+        assert_eq!(changed.status.code(), Some(1), "{changed:?}");
+        let errors = json(&changed)["errors"].to_string();
+        assert!(
+            errors.contains("repository changed while it was checked")
+                && errors.contains(target.to_str().unwrap()),
+            "{errors}"
+        );
+    }
 }
 
 #[test]
@@ -326,6 +383,10 @@ fn one_unreadable_cache_does_not_fail_the_caches_category() {
     let mut expected = vec![before.display().to_string(), after.display().to_string()];
     expected.sort();
     assert_eq!(offered, expected, "PV caches/unreadable-cache: {value}");
+    assert!(
+        value.get("plan_digest").is_none(),
+        "an incomplete preview must not offer a digest: {value}"
+    );
     let errors = value["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{errors:?}");
     let error = errors[0].as_str().unwrap();
@@ -372,7 +433,6 @@ fn a_failing_tracked_file_check_refuses_rather_than_trusts() {
         "{value}"
     );
     let errors = value["errors"].to_string();
-    assert!(value.get("plan_digest").is_none());
     assert!(
         errors.contains("Git tracked-file check failed") && errors.contains("index file corrupt"),
         "{value}"

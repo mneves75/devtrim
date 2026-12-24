@@ -166,7 +166,12 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     );
     let refused = run(&sandbox, &["growth", "--record", "--json"]);
     chmod(&state, &["-N"]);
-    assert_eq!(refused.status.code(), Some(1), "{:?}", json(&refused));
+    let code = refused.status.code();
+    let refused = json(&refused);
+    assert_eq!(refused["recorded"], false, "PV growth/read-back: {refused}");
+    assert_eq!(code, Some(1), "{refused}");
+    let errors = refused["errors"].to_string();
+    assert!(errors.contains(".snapshots.tmp back"), "{refused}");
     let samples = std::fs::read_to_string(state.join("snapshots.jsonl")).unwrap();
     assert_eq!(samples.lines().count(), 1, "{samples}");
 

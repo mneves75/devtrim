@@ -84,6 +84,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
 release_script="$repo_root/scripts/release.sh"
 homebrew_script="$repo_root/scripts/update-homebrew.sh"
+verify_live_script="$repo_root/scripts/verify-live.sh"
 formula_updater="$repo_root/scripts/update-homebrew-formula.rb"
 release_workflow="$repo_root/.github/workflows/release.yml"
 scope_script="$repo_root/scripts/ci/scope.sh"
@@ -174,8 +175,18 @@ while read -r checks signer owner; do
 done <<OWNERS
 2 \${GITHUB_REPOSITORY} $release_workflow
 1 \$repo $release_script
+1 \$repo $verify_live_script
 1 \$source_repo $homebrew_script
 OWNERS
+# A list that no call expands checks nothing. The Homebrew script names its flags in the call.
+while read -r checks owner; do
+  [[ "$(grep -Ec '^[^#]*gh attestation verify [^#]*"\$\{attestation_args\[@\]\}"' "$owner")" -eq "$checks" ]] ||
+    fail "$owner must pass its attestation arguments to every verification"
+done <<CALLS
+2 $release_workflow
+1 $release_script
+1 $verify_live_script
+CALLS
 # Every tool row carries a full SHA-256, checked before the asset is unpacked, and the secret
 # scanner proves it detects before its directory reaches PATH.
 [[ "$(grep -Ec '^[a-z-]+\|[^|]+\|[^|]+\|[^|]+\|[0-9a-f]{64}\|[^|]+\|[^|]+$' "$tool_installer")" -eq 6 ]] ||

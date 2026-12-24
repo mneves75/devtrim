@@ -2,15 +2,20 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.25.2] - 2026-12-24
 
 ### Fixed
 
-- **`growth --record` never keeps a history it cannot read back:** it opens the new file for reading before it writes to it, so an access rule that denies its owner the read, on that file or handed down by the folder, stops the record and keeps the history. The error names the file; recording works again once the rule and that file are gone.
+- **`explain` answers for every path again:** in 0.25.1, a path below a folder you cannot list, or below a plain file, returned only an error, in the CLI and in the MCP `explain_path` tool. The answer now comes back in full; when a folder that cannot be read may hide a `DISK_SPACE_KEEP` entry, an error says so and the exit code stays nonzero (incident D-28).
+- **A repository created around a folder while it is being checked is respected:** the last check before a removal asks Git several questions about the repository it found at the start. It now looks for the owning repository again after them, and refuses the folder if that changed, so a `DISK_SPACE_KEEP` entry in the new checkout counts (incident D-30, `project/owner-recheck`).
+- **`plan_digest` covers the project of each item:** a target that moved to another repository between the preview and the apply, with everything else equal, kept its digest. A digest from an earlier version does not match this one, so preview again after the update (incident D-31).
+- **The refusal for a paused project names the folder it refused,** not only the marker.
+- **`growth --record` never keeps a history it cannot read back:** it opens the new file for reading before it writes to it, so an access rule that denies its owner the read, on that file or handed down by the folder, stops the record and keeps the history. The error names the file; recording works again once the rule and that file are gone (incident D-29, `growth/read-back`).
 
 ### Changed
 
-- **CI:** the policy check lists every command of each gate step, in order, and the whole fuzz job, so a step that only prints a gate's name no longer counts as running it. The check that the short film's facts match the pages now runs on every pull request, not only in the local gate.
+- **CI:** the policy check lists every command of each gate step, in order, and the whole fuzz job, so a step that only prints a gate's name no longer counts as running it. The check that the short film's facts match the pages now runs on every pull request, not only in the local gate. The release policy also checks that every attestation check, `verify-live.sh` included, uses the arguments it lists.
+- **Tests:** the refusals 0.25.1 added each have a planted violation, and the check that an incomplete preview offers no `plan_digest` now uses a preview that would otherwise have one.
 - The homepage and manual now link to v0.25.1. The homepage shows terminal screens captured from the released executable.
 - The README explains how to require a matching preview when applying a cleanup plan.
 
