@@ -134,7 +134,7 @@ Cleanup and finding-list `--json` responses (`clean`, `purge`, `trash-empty`, `o
 
 Specialized read-only `--json` documents (on normal execution; CLI/flag refusals on these commands can still return the generic `{ operation, applied: false, findings: [], errors }` error envelope):
 - `disk --json`: `{ operation, available_bytes, total_bytes, warn_below_bytes, below, errors }`
-- `explain <PATH> --json`: `{ operation, path, protected: { builtin, builtin_reason, project_keep, config }, findings, errors }`
+- `explain <PATH> --json`: `{ operation, path, protected: { builtin, project_keep, config }, findings, errors }`
 - `history --json`: `{ operation, entries, truncated, errors }`
 - `dashboard --json`: offline dashboard inventory snapshot JSON
 - `status --json`: system vitals snapshot object (including `unavailable` for probes that could not run; does not emit `operation` or `errors`)

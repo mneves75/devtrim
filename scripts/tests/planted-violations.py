@@ -2992,8 +2992,8 @@ CASES = (
     Case(
         name="cli/expect-digest-drift",
         relative_path="src/app.rs",
-        before='        let fresh_digest = report::plan_digest(operation, findings);\n        if expected_digest != fresh_digest {\n',
-        after='        let fresh_digest = report::plan_digest(operation, findings);\n        if false && expected_digest != fresh_digest {\n',
+        before="        && expected_digest != report::plan_digest(operation, findings)\n",
+        after="        && false\n        && expected_digest != report::plan_digest(operation, findings)\n",
         tests=("free_plans_least_regret_and_enforces_expect_digest",),
         marker="PV cli/expect-digest-drift",
         target="eval_poo_features",
