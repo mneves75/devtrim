@@ -136,6 +136,24 @@ and security fixes shipped outside `fix:`-prefixed commits:
 | 248307d | fix(git): consult HEAD tree alongside index and harden review findings | not-pure + property | `project/partial-index`, `project/unreadable-last-commit`, `project/unborn-every-ref`, `worktrees/uncounted-commits`, `porcelain_status_requires_nonempty_branch_header_and_valid_entries` | Git queries and worktree state are external; porcelain header parsing is pure |
 | 650729c | fix(video): override semver 7.5.3 to 7.8.6 for GHSA-rfgr-cjwv-66j6 | docs/ci-only | `scripts/video-audit.py` | npm lockfile override for video tooling |
 
+### Incidents since `1e2299e`
+
+Later fixes ship in squash commits with other subjects, so they are listed by
+their row in `docs/incidents.md`, which names the check that fails on each.
+
+| Incidents | Class | Why |
+|---|---|---|
+| D-20, D-23, D-25, D-27, D-29 | not-pure | permissions, ACLs, volume types and leftover files are state of the filesystem |
+| D-21 | property | `mcp_unattended_eligibility_forbids_non_trash_and_high_danger` generates plans; the call itself is mutation-proven by `mcp/trash-only` |
+| D-22 | property | `terminal_sanitization_strips_all_controls_and_bidi` covers the escape; that each view calls it is a fact about the source (`desktop/escape-text`) |
+| D-24, D-30 | not-pure | Git's index, commits and references, and a repository created between two questions |
+| D-26, D-38, D-40 | covered | fixed layouts and labels; each test draws the real screen |
+| D-28, D-34, D-36, D-37 | not-pure | folders that cannot be read, and a worker that dies |
+| D-31 | property | `plan_digest_detects_any_target_size_danger_or_action_mutation` changes each field, the project included |
+| D-32, D-33, D-41 | not-pure | which processes run, and when they are asked; `liveness/moving-build` tries every order of a simulated build |
+| D-35 | covered | the text of the suggested commands |
+| D-39 | covered | one cursor over one list |
+
 ## Historical red evidence
 
 Each property runs 256 cases from the fixed seed `0xB06_F1C5` with no
