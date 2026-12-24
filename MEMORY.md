@@ -1,10 +1,20 @@
 # Project Memory
 
-## Current production state (0.25.1)
+## Current production state (0.25.3)
+
+[Version 0.25.3](https://github.com/mneves75/devtrim/releases/tag/v0.25.3) shipped on 2026-12-24 at commit `2b74b4b00ea64dbb225e690aa7e6659c1a8bb017` (tree `19a680a9ffac934f5a7e70b96fec2e2cfa42f783`), from PRs [#164](https://github.com/mneves75/devtrim/pull/164) and [#167](https://github.com/mneves75/devtrim/pull/167). It fixes incidents D-28 to D-31: `explain` below a folder it cannot list, a growth history its owner could not read back, a repository created around a target during its last check, and a `plan_digest` that left out each item's project.
+
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/51625561284), [beta](https://github.com/mneves75/devtrim/actions/runs/51628952655) and [production](https://github.com/mneves75/devtrim/actions/runs/51632965953) passed. Both immutable releases carry the same arm64 ZIP with SHA-256 `d7538c7e297b6765295e9fd31c765167bd6b30b543daabefda31e7ae6a0960c1`. The tag records `WAIVED SEC-16 SEC-21`, accepted by the owner until 2026-12-29 at 23:59 UTC. The full audit that 0.25.1 went without is done: independent reviewers found nothing critical, high or medium in the program.
+
+`0.25.2` has a tag on `f7671dc` and a beta, but no stable release: its [production run](https://github.com/mneves75/devtrim/actions/runs/51538599311) stopped at the incident ledger because four rows named no commit. `scripts/release.sh` now refuses to tag in that state.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/43019742c1b5e22fbdd00404dab45e41cc68f66f) was updated and tested, and `scripts/verify-live.sh 0.25.3` passed. One script tried both published versions on disposable checkouts: 0.25.1 failed four of its 15 checks, 0.25.3 none. See [plan 027](plans/027-0.25.2-audit.md).
+
+## Previous production state (0.25.1)
 
 [Version 0.25.1](https://github.com/mneves75/devtrim/releases/tag/v0.25.1) shipped [PR #157](https://github.com/mneves75/devtrim/pull/157) on 2026-12-23 at commit `92193d7be0647467adabaf8ee388c83b91b734e3` (tree `9db94d2a42e3217eac65985ba8e8697e02ab2a46`). A checkout can pause project cleanup with `DISK_SPACE_KEEP`. The CLI exposes `plan_digest` for actionable previews that support `--expect-digest`.
 
-[Main CI](https://github.com/mneves75/devtrim/actions/runs/51412954285), [beta](https://github.com/mneves75/devtrim/actions/runs/51414784726) and [production](https://github.com/mneves75/devtrim/actions/runs/51418399977) passed. Both immutable releases carry the same arm64 ZIP with SHA-256 `0bc9f57e0ddf2ac87324472cc3ee2dbe961fcf474c3c6efb5e6efbc837e6b40d`. The tag records `WAIVED gate:audit SEC-16 SEC-21`. The owner granted those exceptions only for 0.25.1, through 2026-12-29 at 23:59 UTC. The full audit remains outstanding.
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/51412954285), [beta](https://github.com/mneves75/devtrim/actions/runs/51414784726) and [production](https://github.com/mneves75/devtrim/actions/runs/51418399977) passed. Both immutable releases carry the same arm64 ZIP with SHA-256 `0bc9f57e0ddf2ac87324472cc3ee2dbe961fcf474c3c6efb5e6efbc837e6b40d`. The tag records `WAIVED gate:audit SEC-16 SEC-21`. The owner granted those exceptions only for 0.25.1, through 2026-12-29 at 23:59 UTC. The full audit was still outstanding; it was done for 0.25.3.
 
 The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/d53cce61516d75b01dd4fde628df84659d114f4e) passed audit and installation tests. `scripts/verify-live.sh 0.25.1` verified the release and its provenance. A disposable test with two checkouts confirmed that adding a marker removed only the protected checkout from the preview and that applying with the old digest stopped before either checkout changed.
 

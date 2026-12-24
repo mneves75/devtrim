@@ -2,6 +2,12 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Documentation
+
+- The homepage and the manual link to v0.25.3. The terminal screens on the homepage carry the new version number; no code that draws them changed since they were captured from 0.25.1.
+
 ## [0.25.3] - 2026-12-24
 
 This is 0.25.2 under a new number: everything listed under 0.25.2 below reaches a stable release here, and the program itself is unchanged. 0.25.2 was never published as stable. Its beta passed, but its production candidate stopped at a release check, because four rows of the incident ledger did not name their commit yet.

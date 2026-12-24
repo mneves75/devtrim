@@ -1,59 +1,66 @@
 {
-  "target_version": "0.25.1",
-  "base_commit": "dade36e",
+  "target_version": "0.25.3",
+  "base_commit": "6df696a",
   "branch": "main",
-  "updated_at": "2026-12-23",
-  "note": "Verification for the 0.25.1 release. The 0.25.0 results remain in tests.json at dade36e.",
+  "updated_at": "2026-12-24",
+  "note": "Verification for the 0.25.3 release. The 0.25.1 results remain in tests.json at 6df696a.",
   "checks": [
     {
       "id": "hosted-gates",
-      "what": "GitHub run 51395191055 for PR #157",
-      "commit": "26f9e09",
+      "what": "GitHub run 51619085079 for PR #167",
+      "commit": "db1d16f",
       "result": "pass",
-      "note": "Six jobs passed. The tested tree matches the released tree."
+      "note": "Six jobs passed. The tested tree is the released tree."
     },
     {
       "id": "hosted-main",
-      "what": "GitHub run 51412954285 on main",
-      "commit": "92193d7",
+      "what": "GitHub run 51625561284 on main",
+      "commit": "2b74b4b",
       "result": "pass",
-      "note": "All six jobs passed, including macOS checks and four planted-violation shards."
+      "note": "All six jobs passed: macOS and portable checks, MSRV, and 321 planted-violation runs in four shards."
+    },
+    {
+      "id": "audit",
+      "what": "Two rounds of independent security audit of the program, then two reviews of the 0.25.3 changes",
+      "commit": "db1d16f",
+      "result": "pass",
+      "note": "No critical, high or medium finding in the program. The first review of the 0.25.3 changes found a gap in the new ledger guard; it was fixed and accepted. SEC-16 and SEC-21 are waived until 2026-12-29T23:59:59Z."
     },
     {
       "id": "beta",
-      "what": "GitHub run 51414784726 and scripts/verify-live.sh 0.25.1-beta1",
-      "commit": "92193d7",
+      "what": "GitHub run 51628952655 and scripts/verify-live.sh 0.25.3-beta1",
+      "commit": "2b74b4b",
       "result": "pass",
       "note": "Verified the immutable prerelease, checksum and provenance."
     },
     {
-      "id": "reviewed-plan",
-      "what": "Run the beta against two disposable stale Git checkouts",
-      "commit": "92193d7",
+      "id": "trial",
+      "what": "Run the published 0.25.1 and 0.25.3 binaries against disposable checkouts",
+      "commit": "2b74b4b",
       "result": "pass",
-      "note": "Marking one checkout kept the other in the preview. Applying with the previous digest failed before either project changed."
+      "note": "0.25.1 failed four of 15 checks: explain below a folder it cannot list, explain and MCP explain_path below a plain file, and the printed digest. 0.25.3 failed none."
     },
     {
       "id": "production",
-      "what": "GitHub run 51418399977 and scripts/verify-live.sh 0.25.1",
-      "commit": "92193d7",
+      "what": "GitHub run 51632965953 and scripts/verify-live.sh 0.25.3",
+      "commit": "2b74b4b",
       "result": "pass",
-      "note": "The stable ZIP and checksum manifest matched the beta byte for byte."
+      "note": "The stable ZIP matches the beta byte for byte."
     },
     {
       "id": "homebrew",
-      "what": "scripts/update-homebrew.sh 0.25.1",
-      "commit": "92193d7",
+      "what": "scripts/update-homebrew.sh 0.25.3",
+      "commit": "2b74b4b",
       "result": "pass",
-      "note": "After correcting temporary formula permissions, the audit, upgrade and formula tests passed at tap commit d53cce6."
+      "note": "Formula audit, upgrade and tests passed at tap commit 4301974."
     },
     {
       "id": "installed-cli",
-      "what": "Run the installed Homebrew executable against disposable checkouts",
-      "commit": "92193d7",
+      "what": "The same trial with the installed Homebrew executable",
+      "commit": "2b74b4b",
       "result": "pass",
-      "note": "The preview skipped only the marked checkout. The explanation named the marker, the digest changed and both projects remained intact."
+      "note": "None of the 15 checks failed. The installed file is byte-identical to the one in the beta, and both login shells find only /opt/homebrew/bin/devtrim, at 0.25.3."
     }
   ],
-  "released_commit": "92193d7"
+  "released_commit": "2b74b4b"
 }
