@@ -54,27 +54,32 @@ COMMANDS = {
     ["scripts/ci/clean-checkout.sh"],
   ],
   "verify" => [
-    ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],
     ["rustup toolchain install"],
     ["cargo clippy --locked --all-targets --all-features -- -D warnings"],
     ["cargo test --locked --all-targets --all-features"],
     ["python3 -B scripts/tests/audit-incidents.py", "python3 -B scripts/tests/audit-incidents-controls.py"],
     ["cargo build --locked", "python3 scripts/tests/tui.py target/debug/devtrim", "python3 scripts/tests/read-only-views.py target/debug/devtrim"],
+    ["scripts/ci/clean-checkout.sh"],
+  ],
+  "msrv" => [
+    ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],
     ["rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features"],
+  ],
+  "arm64" => [
+    ["rustup toolchain install"],
     ["cargo build --release --locked --target aarch64-apple-darwin",
      "binary_type=\"$(file target/aarch64-apple-darwin/release/devtrim)\"", "grep -q 'arm64' <<<\"$binary_type\"",
      "target/aarch64-apple-darwin/release/devtrim --version"],
-    ["scripts/ci/clean-checkout.sh"],
   ],
   "planted" => [
     ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],
     ["rustup toolchain install", "cargo fetch --locked", "#{PLANTED} --shard ${{ matrix.shard }}/N"],
   ],
 }.freeze
-RUNNERS = { "portable" => "ubuntu-24.04", "verify" => "macos-15", "planted" => "macos-15" }.freeze
+RUNNERS = { "portable" => "ubuntu-24.04", "verify" => "macos-15", "msrv" => "macos-15", "arm64" => "macos-15", "planted" => "macos-15" }.freeze
 # The only steps that may carry a condition, by job, and all they may run.
 CONDITIONAL = {
-  "verify" => ["rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features"],
+  "msrv" => ["rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features"],
   "planted" => ["rustup toolchain install", "cargo fetch --locked", "#{PLANTED} --shard ${{ matrix.shard }}/N"],
 }.freeze
 SCOPE_STEP = {
@@ -300,11 +305,11 @@ if ARGV == ["--plant"]
     ["gates", "--no-color > /dev/null\n", "--no-color\n", "must run: trufflehog"],
     ["gates", "run: scripts/ci/scope.sh >>", "run: scripts/ci/scope.sh; echo rust=false >>", "scope the slow gates second"],
     ["gates", "          rustup run 1.88.0 cargo test", "          cargo clippy\n          rustup run 1.88.0 cargo test", "runs more than a scoped gate: cargo clippy"],
-    ["gates", "shard: [1, 2, 3, 4]", "shard: [1, 2, 3]", "must run its shard under the scope"],
-    ["gates", "shard: [1, 2, 3, 4]", "shard: [1, 2, 3, 3]", "1 to N, each once"],
-    ["gates", "        shard: [1, 2, 3, 4]\n", "        shard: [1, 2, 3, 4]\n        exclude: [{ shard: 2 }]\n", "never fail fast"],
+    ["gates", "shard: [1, 2]", "shard: [1, 2, 3]", "must run its shard under the scope"],
+    ["gates", "shard: [1, 2]", "shard: [1, 1]", "1 to N, each once"],
+    ["gates", "        shard: [1, 2]\n", "        shard: [1, 2]\n        exclude: [{ shard: 2 }]\n", "never fail fast"],
     ["gates", "      fail-fast: false\n", "      fail-fast: false\n      max-parallel: 1\n", "never fail fast"],
-    ["gates", "--shard ${{ matrix.shard }}/4", "--shard 1/4", "must run its shard under the scope"],
+    ["gates", "--shard ${{ matrix.shard }}/2", "--shard 1/2", "must run its shard under the scope"],
     ["gates", "    timeout-minutes: 45\n    strategy:", "    timeout-minutes: 5\n    strategy:", "needs a limit of"],
     ["release", "    tags: [\"v*\"]\n", "    tags: [\"v1*\"]\n", "v* tags alone"],
     ["release", "    uses: #{GATES}\n", "    uses: ./.github/workflows/ci.yml\n", "call the shared gates"],

@@ -600,9 +600,9 @@ Non-negotiable boundaries:
    `unsafe`, `unwrap`/`expect`, and unreasoned
    lint suppression in the crate), tests, a real PTY menu/help/cancel/quit
    flow with isolated HOME/PATH, explicit dimensions, visible-content checks,
-   and terminal restoration checks, the MSRV tests, and an explicit arm64
-   release build. Four macOS jobs beside it run the planted violations, one
-   `--shard K/4` quarter of the table each; the workflow policy requires the
+   and terminal restoration checks. Beside it run the MSRV tests, an explicit
+   arm64 release build and the planted violations, whose two jobs take one
+   `--shard K/2` half of the table each; the workflow policy requires the
    shards to cover the table once. MSRV and the planted
    violations are skipped only for a pull request that changes nothing but
    documentation, site, media or lint rules, never for a push to `main` or a
