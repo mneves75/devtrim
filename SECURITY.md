@@ -153,8 +153,8 @@ Non-negotiable boundaries:
 - `status` reads the Data-volume metric when layout inspection finds its directory. Root fallback requires typed absence; inspection failure, a non-directory layout or a failed/malformed present Data metric stays unavailable with its reason and nonzero status.
 - Every mutation requires `--apply`, or an `apply` call to an MCP server the user started with `--allow-apply` (see [MCP server](#mcp-server)).
 - Apply uses only exact previewed findings and preserves their exact non-lossy path identity.
-- A `DISK_SPACE_KEEP` entry at the owning Git checkout root can only withhold project output. Both project categories check its presence at scan, batch preflight and the last per-target recheck. They never read the contents or follow the marker. An inspection error blocks the affected scope. Creating the marker does not cancel a removal already past its final check.
-- CLI `plan_digest` is a comparison value for `--expect-digest`. It covers actionable findings, not file contents, timestamps, scan errors or the identity of the approving user. Apply still requires the usual confirmation and live checks.
+- A `DISK_SPACE_KEEP` entry at the owning Git checkout root can only withhold project output. Both project categories check its presence at scan, batch preflight and the last per-target recheck, which first looks for the owning checkout again and refuses if it changed. They never read the contents or follow the marker. An inspection error blocks the affected scope. Creating the marker does not cancel a removal already past its final check.
+- CLI `plan_digest` is a comparison value for `--expect-digest`. It covers actionable findings and the project each belongs to, not file contents, timestamps, scan errors or the identity of the approving user. Apply still requires the usual confirmation and live checks.
 - Xcode and Swift toolchain apply reassert that every target still has the exact direct-child category shape its scanner authorized before the shared deletion sink can consume it. The one deeper Xcode shape is a directory of a DerivedData folder that still holds Swift package checkouts and is not itself a Git repository, never its `SourcePackages`.
 - `node_modules` apply reasserts that each target is a real `node_modules` directory leaf inside its owning repository and rejects symlinks, ASCII-case-insensitive `.git` and outer `node_modules` ancestors, and non-normal paths before the shared deletion sink can consume it.
 - Artifact discovery never traverses an ASCII-case variant of `node_modules`, and artifact apply independently refuses any target below such an ancestor before corroboration or deletion.
@@ -708,7 +708,7 @@ pipe is the caller.
 - **The digest binds the plan, not the person.** A live apply must carry the
   SHA-256 digest of the fresh plan and is refused when the plan drifted
   (planted case `mcp/digest-drift`). A refusal for a missing or stale digest
-  returns no fresh digest, so the caller has to preview again.
+  returns no fresh digest, in the CLI as well, so the caller has to preview again.
 - **Tool results carry scanned names.** Paths and labels reach the calling
   model as JSON strings. A file or folder named to read like an instruction is
   untrusted text in that model's context; devtrim cannot prevent a model from

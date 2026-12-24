@@ -702,7 +702,8 @@ fn tool_explain_path(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
     let path = explain::resolve(&expanded)?;
     let builtin = safety::protection_reason(&path, &ctx.home);
     let config = safety::config_protect_entry(&path, &ctx.protect).map(|p| p.display().to_string());
-    let scan = ops::scan_all(ctx);
+    let mut scan = ops::scan_all(ctx);
+    let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home, &mut scan.errors);
     let offers = explain::matching_offers(&path, &scan);
     let matched: Vec<Value> = offers
         .into_iter()
@@ -720,7 +721,7 @@ fn tool_explain_path(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
         "protected": {
             "builtin": builtin.is_some(),
             "builtin_reason": builtin,
-            "project_keep": ops::project::explaining_keep_marker(&path, &ctx.home)?,
+            "project_keep": project_keep,
             "config": config,
         },
         "offers": matched,

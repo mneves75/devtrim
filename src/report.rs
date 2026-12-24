@@ -472,8 +472,8 @@ impl Finding {
     }
 }
 
-/// Cryptographic binding of an exact previewed plan's actionable targets,
-/// filesystem identities, actions, danger scores, and byte estimates. Used by
+/// Cryptographic binding of an exact previewed plan's actionable targets, their
+/// projects, filesystem identities, actions, danger scores, and byte estimates. Used by
 /// MCP and desktop clients to prove apply acts only on the reviewed plan.
 pub(crate) fn plan_digest(operation: &str, findings: &[Finding]) -> String {
     use sha2::{Digest, Sha256};
@@ -498,6 +498,13 @@ pub(crate) fn plan_digest(operation: &str, findings: &[Finding]) -> String {
             Some(path) => {
                 hasher.update([1u8]);
                 feed_bytes(&mut hasher, path.as_os_str().as_bytes());
+            }
+            None => hasher.update([0u8]),
+        }
+        match &finding.project {
+            Some(project) => {
+                hasher.update([1u8]);
+                feed_bytes(&mut hasher, project.as_bytes());
             }
             None => hasher.update([0u8]),
         }

@@ -213,9 +213,12 @@ fn filter_owning_repo(nearest: Option<PathBuf>, home: &Path) -> Option<PathBuf> 
     nearest.filter(|repo| !crate::safety::holds_home(repo, home))
 }
 
+/// An entry with this name at a checkout root pauses cleanup of its output.
+const KEEP_MARKER: &str = "DISK_SPACE_KEEP";
+
 /// Only the entry's presence matters. Even a dangling link means keep.
-pub(crate) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
-    let marker = owner.join("DISK_SPACE_KEEP");
+pub(super) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
+    let marker = owner.join(KEEP_MARKER);
     match std::fs::symlink_metadata(&marker) {
         Ok(_) => Ok(Some(marker)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -223,26 +226,85 @@ pub(crate) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-pub(super) fn check_project_removal(owner: &Path) -> Result<()> {
+pub(super) fn note_kept(ctx: &crate::safety::Ctx, category: &str, owner: &Path) {
+    if !ctx.json {
+        ctx.diagnostic(
+            "info",
+            format!(
+                "skipping {category} in {} because of {KEEP_MARKER}",
+                owner.display()
+            ),
+        );
+    }
+}
+
+/// The last check before a removal. The Git queries that judged `owner` take time,
+/// so a repository created above the target since then is looked for again.
+pub(super) fn refuse_kept(target: &Path, owner: &Path, home: &Path) -> Result<()> {
+    if owning_repo(target, home)?.as_deref() != Some(owner) {
+        anyhow::bail!(
+            "refusing {}: its repository changed while it was checked",
+            target.display()
+        );
+    }
     if let Some(marker) = keep_marker(owner)? {
         anyhow::bail!(
-            "project protected by {}; refusing cleanup",
+            "refusing {}: its project is kept by {}",
+            target.display(),
             marker.display()
         );
     }
     Ok(())
 }
 
-/// Explain a checkout itself as well as its output, without following a leaf link.
-pub(crate) fn explaining_keep_marker(path: &Path, home: &Path) -> Result<Option<String>> {
-    let start = match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_dir() => path,
-        _ => path.parent().unwrap_or(path),
-    };
-    let Some(owner) = filter_owning_repo(nearest_repo_including(start)?, home) else {
-        return Ok(None);
-    };
-    Ok(keep_marker(&owner)?.map(|marker| marker.display().to_string()))
+/// The marker that pauses the checkout `path` is or lies in, never following a
+/// link at `path` itself. A folder that cannot be read may hide one, so that
+/// goes to `errors` and the rest of the explanation still stands.
+pub(crate) fn explaining_keep_marker(
+    path: &Path,
+    home: &Path,
+    errors: &mut Vec<String>,
+) -> Option<String> {
+    let marker = nearest_folder(path)
+        .and_then(nearest_repo_including)
+        .and_then(|nearest| {
+            filter_owning_repo(nearest, home).map_or(Ok(None), |owner| keep_marker(&owner))
+        });
+    match marker {
+        Ok(marker) => marker.map(|marker| marker.display().to_string()),
+        Err(error) => {
+            errors.push(format!(
+                "cannot tell whether {KEEP_MARKER} pauses {}: {error:#}",
+                path.display()
+            ));
+            None
+        }
+    }
+}
+
+/// `path` itself, or the first folder above it when it is missing, a link or a
+/// file. One that cannot be inspected is an error: it may be a checkout.
+fn nearest_folder(path: &Path) -> Result<&Path> {
+    for folder in path.ancestors() {
+        let entry = if folder == path {
+            folder.symlink_metadata()
+        } else {
+            folder.metadata()
+        };
+        match entry {
+            Ok(entry) if entry.is_dir() => return Ok(folder),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", folder.display()));
+            }
+        }
+    }
+    Ok(path)
 }
 
 /// The nearest repository above `path` that can speak for it. A repository

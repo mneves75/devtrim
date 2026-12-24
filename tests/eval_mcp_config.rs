@@ -13,7 +13,7 @@ mod support;
 
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
-use support::{Sandbox, json, run, write};
+use support::{ModeGuard, Sandbox, json, run, write};
 
 const GONE: &str = "11111111-1111-1111-1111-111111111111";
 
@@ -68,6 +68,26 @@ fn explain_path_reports_the_keep_marker_of_the_nearest_checkout() {
         assert_eq!(result["operation"], "explain", "{reply}");
         assert_eq!(result["protected"]["project_keep"], expected, "{reply}");
     }
+    let _sealed = ModeGuard::unreadable(nested.clone());
+    let reply = mcp_call_on(
+        &["mcp"],
+        &sandbox,
+        "explain_path",
+        serde_json::json!({"path": nested.join("target")}),
+    );
+    let result = &reply["structuredContent"];
+    assert_eq!(result["operation"], "explain", "{reply}");
+    assert_eq!(result["protected"]["builtin"], false, "{reply}");
+    assert_eq!(
+        result["protected"].get("project_keep"),
+        Some(&Value::Null),
+        "{reply}"
+    );
+    assert!(result["offers"].is_array(), "{reply}");
+    assert!(
+        result["errors"].to_string().contains("DISK_SPACE_KEEP"),
+        "{reply}"
+    );
 }
 
 #[test]

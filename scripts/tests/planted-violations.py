@@ -1135,6 +1135,42 @@ CASES = (
         tests=("ops::caches::tests::uv_lock_is_never_created_through_a_symlinked_ancestor",),
         marker="PV caches/ancestor-lock",
     ),
+    Case(
+        name="project/keep-preview",
+        relative_path="src/ops/project.rs",
+        # A paused checkout's output is offered like any other.
+        before="        Ok(_) => Ok(Some(marker)),\n",
+        after="        Ok(_) => Ok(None),\n",
+        tests=("project_keep_marker_spares_both_kinds_of_output_without_hiding_other_projects",),
+        marker="PV project/keep-preview", target="cli",
+    ),
+    Case(
+        name="project/keep-recheck",
+        relative_path="src/ops/project.rs",
+        # A checkout paused after the preview still loses its output.
+        before="    if let Some(marker) = keep_marker(owner)? {\n",
+        after="    if let Some(marker) = keep_marker(owner)?.filter(|_| false) {\n",
+        tests=("ops::purge::tests::a_keep_marker_added_after_preflight_spares_each_project_target",),
+        marker="PV project/keep-recheck",
+    ),
+    Case(
+        name="project/owner-recheck",
+        relative_path="src/ops/project.rs",
+        # A checkout created around the target during its last check loses its output.
+        before="    if owning_repo(target, home)?.as_deref() != Some(owner) {\n",
+        after="    if owning_repo(target, home)?.as_deref() != Some(owner) && false {\n",
+        tests=("a_checkout_created_during_the_last_check_keeps_its_output",),
+        marker="PV project/owner-recheck", target="cli",
+    ),
+    Case(
+        name="growth/read-back",
+        relative_path="src/growth.rs",
+        # A history its owner cannot read replaces the one they could.
+        before="    openat(dir, STAGING_FILE, read, Mode::empty())\n",
+        after="    openat(dir, STAGING_FILE, read | OFlags::WRONLY, Mode::empty())\n",
+        tests=("growth_snapshots_suggest_and_skill_honor_read_only_contracts",),
+        marker="PV growth/read-back", target="eval_poo_features",
+    ),
     # `purge` routes by leaf name and relies on the receiving category to
     # refuse a shape it does not own; the repository in the test is stale, so
     # without this check the misrouted source directory would be deleted.
@@ -2956,8 +2992,8 @@ CASES = (
     Case(
         name="cli/expect-digest-drift",
         relative_path="src/app.rs",
-        before='        let fresh_digest = report::plan_digest(operation, findings);\n        if expected_digest != fresh_digest {\n',
-        after='        let fresh_digest = report::plan_digest(operation, findings);\n        if false && expected_digest != fresh_digest {\n',
+        before="        && expected_digest != report::plan_digest(operation, findings)\n",
+        after="        && false\n        && expected_digest != report::plan_digest(operation, findings)\n",
         tests=("free_plans_least_regret_and_enforces_expect_digest",),
         marker="PV cli/expect-digest-drift",
         target="eval_poo_features",

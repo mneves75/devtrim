@@ -694,19 +694,18 @@ fn run_op(operation: &dyn ops::Op, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<
         return Ok(exit_status(&scan_errors));
     }
 
-    if let Some(expected_digest) = cli.expect_digest.as_deref() {
-        let fresh_digest = report::plan_digest(operation.name(), &findings);
-        if expected_digest != fresh_digest {
-            return command_error(
-                operation.name(),
-                false,
-                &findings,
-                ctx,
-                anyhow::anyhow!(
-                    "plan drifted since preview (expected digest {expected_digest}, fresh {fresh_digest}); re-preview before applying"
-                ),
-            );
-        }
+    if let Some(expected_digest) = cli.expect_digest.as_deref()
+        && expected_digest != report::plan_digest(operation.name(), &findings)
+    {
+        return command_error(
+            operation.name(),
+            false,
+            &findings,
+            ctx,
+            anyhow::anyhow!(
+                "plan drifted since preview (expected digest {expected_digest}); re-preview before applying"
+            ),
+        );
     }
 
     // A plan with nothing to confirm still starts an apply, so it is refused
@@ -805,6 +804,17 @@ fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<Exit
     )
 }
 
+/// Nothing to clean is good news only when everything was looked at.
+fn print_empty_plan(message: &str, errors: &[String]) -> Result<()> {
+    if errors.is_empty() {
+        report::print_line(&format!("{} {message}", "✓".green()))?;
+    }
+    for error in errors {
+        eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
+    }
+    Ok(())
+}
+
 /// Shared preview, `--expect-digest`, confirmation gate, journal preflight,
 /// and apply driver for multi-category routed commands (`clean` and `free`).
 #[allow(
@@ -829,10 +839,7 @@ where
         if ctx.json {
             report::print_plan_json(operation, findings, plan_errors)?;
         } else if findings.is_empty() {
-            report::print_line(&format!("{} {empty_message}", "✓".green()))?;
-            for error in plan_errors {
-                eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
-            }
+            print_empty_plan(empty_message, plan_errors)?;
         } else {
             report::print_human(findings)?;
             if let Some(note) = preview_note {
@@ -850,19 +857,18 @@ where
         return Ok(exit_status(plan_errors));
     }
 
-    if let Some(expected_digest) = cli.expect_digest.as_deref() {
-        let fresh_digest = report::plan_digest(operation, findings);
-        if expected_digest != fresh_digest {
-            return command_error(
-                operation,
-                false,
-                findings,
-                ctx,
-                anyhow::anyhow!(
-                    "{operation} plan drifted since preview (expected digest {expected_digest}, fresh {fresh_digest}); re-preview before applying"
-                ),
-            );
-        }
+    if let Some(expected_digest) = cli.expect_digest.as_deref()
+        && expected_digest != report::plan_digest(operation, findings)
+    {
+        return command_error(
+            operation,
+            false,
+            findings,
+            ctx,
+            anyhow::anyhow!(
+                "{operation} plan drifted since preview (expected digest {expected_digest}); re-preview before applying"
+            ),
+        );
     }
     if !actionable && let Err(error) = journal::check_writable(ctx) {
         return command_error(operation, false, findings, ctx, error);
@@ -873,10 +879,7 @@ where
             empty_outcome.errors.extend_from_slice(plan_errors);
             return print_outcome(operation, findings, &empty_outcome, ctx);
         }
-        report::print_line(&format!("{} {empty_message}", "✓".green()))?;
-        for error in plan_errors {
-            eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
-        }
+        print_empty_plan(empty_message, plan_errors)?;
         return Ok(exit_status(plan_errors));
     }
     if !ctx.json {
