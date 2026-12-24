@@ -1843,6 +1843,10 @@ pub(crate) const fn evidence_is_meaningful(evidence: &str) -> bool {
 }
 
 const _: () = assert!(
+    !evidence_is_meaningful(" \u{a0}"),
+    "a blank is not evidence"
+);
+const _: () = assert!(
     evidence_is_present(MANAGED_LIBRARY_CACHES),
     "every managed Library cache needs evidence for why it may be deleted"
 );

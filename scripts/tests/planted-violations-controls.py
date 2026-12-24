@@ -23,9 +23,8 @@ import contextlib
 import importlib.util
 import io
 import os
-import subprocess
 import sys
-import time
+import tempfile
 from pathlib import Path
 
 HARNESS_PATH = Path(__file__).resolve().parent / "planted-violations.py"
@@ -40,26 +39,27 @@ def load_harness():
     return module
 
 
-def timed_out_child_releases_its_worker(harness) -> bool:
-    """A process that left the killed group still holds the output pipes.
+def timed_out_test_lets_go(harness) -> bool:
+    """A test that ran out of time frees its worker and takes its number along.
 
-    Waiting for those pipes to close would hang the worker for as long as that
-    process lives, so the harness must only reap the child it killed.
+    A process that left the killed group still holds the output pipes, and
+    waiting for them to close would hang the worker for as long as it lives. A
+    number left behind would switch a case on in the next process given that id.
     """
-    holder = "import time; time.sleep(40)"
-    command = [
-        sys.executable,
-        "-c",
-        "import subprocess, sys, time; "
-        f"subprocess.Popen([sys.executable, '-c', {holder!r}], start_new_session=True); "
-        "time.sleep(120)",
-    ]
-    started = time.monotonic()
-    try:
-        harness.SUPERVISOR.run(command, HARNESS_PATH.parent, HARNESS_PATH.parent, 5)
-    except subprocess.TimeoutExpired:
-        return time.monotonic() - started < 20
-    return False
+    harness.TEST_TIMEOUT_SECONDS = 5
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        (scratch / "running").mkdir()
+        slow = scratch / "slow"
+        slow.write_text(
+            f"#!{sys.executable}\n"
+            "import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(40)'], start_new_session=True)\n"
+            "time.sleep(120)\n"
+        )
+        slow.chmod(0o755)
+        result, seconds = harness.execute(harness.Run(7, slow, "test"), scratch)
+        return result is None and seconds < 20 and list((scratch / "running").iterdir()) == []
 
 
 def partition_errors(cases, shard_cases) -> list[str]:
@@ -216,7 +216,7 @@ def main() -> int:
     # so they get a module of their own and every later control a fresh one.
     expectations = shard_expectations(load_harness()) + plant_expectations(load_harness())
     harness = load_harness()
-    expectations.append(("a timed-out child releases its thread", timed_out_child_releases_its_worker(harness)))
+    expectations.append(("a timed-out test frees its thread and its number", timed_out_test_lets_go(load_harness())))
     real = {case.name: case for case in harness.CASES}
 
     def variant(name: str, basis, **changes):

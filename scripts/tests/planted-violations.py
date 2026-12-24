@@ -2945,7 +2945,8 @@ class Supervisor:
             self.children.add(child)
         try:
             stdout, stderr = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as expired:
+            expired.pid = child.pid
             with self.lock:
                 self.kill(child)
             # Reap only the child: a process that left the group can hold the
@@ -3165,10 +3166,11 @@ def execute(run: Run, scratch: Path) -> tuple[subprocess.CompletedProcess | None
             scratch / "cargo-target",
             TEST_TIMEOUT_SECONDS,
         )
-    except subprocess.TimeoutExpired:
-        return None, time.monotonic() - started
+        process = result.pid
+    except subprocess.TimeoutExpired as expired:
+        result, process = None, expired.pid
     # A later process may be given the same id.
-    (running / str(result.pid)).unlink(missing_ok=True)
+    (running / str(process)).unlink(missing_ok=True)
     return result, time.monotonic() - started
 
 
