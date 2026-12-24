@@ -23,6 +23,7 @@ struct Document<'a> {
 struct Protected {
     builtin: bool,
     config: Option<String>,
+    project_keep: Option<String>,
 }
 
 /// How an offered target relates to the explained path.
@@ -64,6 +65,7 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
     let path = resolve(path)?;
     let builtin = crate::safety::protection_reason(&path, &ctx.home);
     let config = crate::safety::config_protect_entry(&path, &ctx.protect).map(Path::to_path_buf);
+    let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home)?;
     let scan = ops::scan_all(ctx);
     let subject = Subject::of(&path);
     let offers = scan
@@ -87,6 +89,7 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
             path: path.display().to_string(),
             protected: Protected {
                 builtin: builtin.is_some(),
+                project_keep,
                 config: config.as_ref().map(|entry| entry.display().to_string()),
             },
             findings: offers.iter().map(|(_, finding, _)| *finding).collect(),
@@ -113,6 +116,12 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
             ),
             None => "  configured protect: no entry refuses it".to_owned(),
         })?;
+        if let Some(marker) = project_keep {
+            report::print_line(&format!(
+                "  project cleanup: kept by {}",
+                report::terminal_safe(&marker)
+            ))?;
+        }
         for (category, finding, relation) in &offers {
             let relation = match relation {
                 Relation::Exact => "this path",

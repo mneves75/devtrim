@@ -49,6 +49,28 @@ fn mcp_call_on(server: &[&str], sandbox: &Sandbox, tool: &str, arguments: Value)
 }
 
 #[test]
+fn explain_path_reports_the_keep_marker_of_the_nearest_checkout() {
+    let sandbox = Sandbox::in_target("mcp-project-keep");
+    let repo = sandbox.path().canonicalize().unwrap().join("dev/project");
+    let nested = repo.join("nested");
+    let marker = repo.join("DISK_SPACE_KEEP");
+    write(&repo.join(".git"), "gitdir: missing");
+    write(&marker, "");
+    write(&nested.join(".git"), "gitdir: missing");
+    for (subject, expected) in [(&repo, serde_json::json!(marker)), (&nested, Value::Null)] {
+        let reply = mcp_call_on(
+            &["mcp"],
+            &sandbox,
+            "explain_path",
+            serde_json::json!({"path": subject}),
+        );
+        let result = &reply["structuredContent"];
+        assert_eq!(result["operation"], "explain", "{reply}");
+        assert_eq!(result["protected"]["project_keep"], expected, "{reply}");
+    }
+}
+
+#[test]
 fn structured_only_suppresses_only_the_duplicate_success_payload() {
     let sandbox = Sandbox::in_target("mcp-content");
     let plan = serde_json::json!({"operation": "agents"});

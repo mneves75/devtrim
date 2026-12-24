@@ -11,6 +11,18 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 ### Changed
 
 - **CI:** the policy check lists every command of each gate step, in order, and the whole fuzz job, so a step that only prints a gate's name no longer counts as running it. The check that the short film's facts match the pages now runs on every pull request, not only in the local gate.
+- The homepage and manual now link to v0.25.1. The homepage shows terminal screens captured from the released executable.
+- The README explains how to require a matching preview when applying a cleanup plan.
+
+## [0.25.1] - 2026-12-23
+
+### Added
+
+- Pause project cleanup with a `DISK_SPACE_KEEP` entry at the Git checkout or linked worktree root. Both project categories recheck the marker before removal. CLI and MCP explanations identify it.
+- Successful actionable `clean`, `purge` and `free` JSON previews expose the existing `plan_digest` for use with `--expect-digest`.
+
+### Changed
+
 - The homepage and the manual link to v0.25.0, and the homepage's screens come from the released program.
 
 ## [0.25.0] - 2026-12-22

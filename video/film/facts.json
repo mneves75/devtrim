@@ -60,8 +60,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "fce26abdf",
-  "text": " devtrim v0.25.0 · Scan everything",
+  "id": "f589a3a4d",
+  "text": " devtrim v0.25.1 · Scan everything",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -160,8 +160,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
-  "id": "f8577c86e",
-  "text": " devtrim v0.25.0 · Menu",
+  "id": "f696ccf57",
+  "text": " devtrim v0.25.1 · Menu",
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
@@ -425,8 +425,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "f76c93259",
-  "text": " devtrim v0.25.0 · Project purge",
+  "id": "f45943b6d",
+  "text": " devtrim v0.25.1 · Project purge",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -595,8 +595,8 @@
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
-  "id": "faa85a109",
-  "text": " devtrim v0.25.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
+  "id": "f952aabc8",
+  "text": " devtrim v0.25.1 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
@@ -1305,8 +1305,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "f19b796b6",
-  "text": "Install v0.25.0.",
+  "id": "fe2117ccb",
+  "text": "Install v0.25.1.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1385,8 +1385,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "f5b4e6cc0",
-  "text": "devtrim v0.25.0",
+  "id": "fbb758ebe",
+  "text": "devtrim v0.25.1",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -1420,8 +1420,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
-  "id": "fe8ec6501",
-  "text": "v0.25.0 Filter sections Theme: Dark",
+  "id": "f794a86c9",
+  "text": "v0.25.1 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -1987,6 +1987,11 @@
  {
   "id": "fbace6bc5",
   "text": "purgenode_modules + build artifacts, by projectTRASH",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-purge"
+ },
+ {
+  "id": "fdb54fc4e",
+  "text": "Pause project cleanup by placing DISK_SPACE_KEEP at the Git checkout or linked worktree root. Its presence keeps that checkout’s node_modules and build artifacts. Use devtrim explain PATH to see the marker.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-purge"
  },
  {
@@ -2687,6 +2692,11 @@
  {
   "id": "f3b645839",
   "text": "an applied document adds \"summary\"; its bytes_trashed_estimate is the part of bytes_freed_estimate moved to Trash and still on disk until the Trash is emptied. It also adds \"results\", one entry per actionable finding in plan order — finding (its index in findings), path, status and, on failure, error — where ok and error repeat what the journal recorded for that item and not_attempted is an item its category refused before journaling, or never reached. If a target fails, errors names each failure and the process exits nonzero; caches, agents, trash-empty, xcode, installers, toolchains, simulators, artifacts, and node-modules continue past a refused item — artifacts and node-modules after a preflight of every finding, which stops the whole plan untouched when a probe or recheck fails — the other categories stop at their first failure, and purge runs its node-modules and artifacts halves independently",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
+ },
+ {
+  "id": "fdbdd196c",
+  "text": "Successful clean, purge and free JSON previews with actionable items include plan_digest. After reviewing the plan, repeat the command with --apply --expect-digest SHA256 and the digest you reviewed. A changed action list is refused. Confirmation still applies.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
  },
  {

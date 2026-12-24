@@ -1,6 +1,14 @@
 # Project Memory
 
-## Current production state (0.25.0)
+## Current production state (0.25.1)
+
+[Version 0.25.1](https://github.com/mneves75/devtrim/releases/tag/v0.25.1) shipped [PR #157](https://github.com/mneves75/devtrim/pull/157) on 2026-12-23 at commit `92193d7be0647467adabaf8ee388c83b91b734e3` (tree `9db94d2a42e3217eac65985ba8e8697e02ab2a46`). A checkout can pause project cleanup with `DISK_SPACE_KEEP`. The CLI exposes `plan_digest` for actionable previews that support `--expect-digest`.
+
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/51412954285), [beta](https://github.com/mneves75/devtrim/actions/runs/51414784726) and [production](https://github.com/mneves75/devtrim/actions/runs/51418399977) passed. Both immutable releases carry the same arm64 ZIP with SHA-256 `0bc9f57e0ddf2ac87324472cc3ee2dbe961fcf474c3c6efb5e6efbc837e6b40d`. The tag records `WAIVED gate:audit SEC-16 SEC-21`. The owner granted those exceptions only for 0.25.1, through 2026-12-29 at 23:59 UTC. The full audit remains outstanding.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/d53cce61516d75b01dd4fde628df84659d114f4e) passed audit and installation tests. `scripts/verify-live.sh 0.25.1` verified the release and its provenance. A disposable test with two checkouts confirmed that adding a marker removed only the protected checkout from the preview and that applying with the old digest stopped before either checkout changed.
+
+## Previous production state (0.25.0)
 
 [Version 0.25.0](https://github.com/mneves75/devtrim/releases/tag/v0.25.0) shipped commit `a23e94a41a48b54f098c39183fd62284ff0954e6` (tree `5c7ea69fb365ef36fd43e00187e18b5bd44e7f11`) on 2026-12-22, from PRs [#161](https://github.com/mneves75/devtrim/pull/161) and [#162](https://github.com/mneves75/devtrim/pull/162). [Main CI](https://github.com/mneves75/devtrim/actions/runs/51069054001), [beta](https://github.com/mneves75/devtrim/actions/runs/51070627073) and [production](https://github.com/mneves75/devtrim/actions/runs/51074991479) passed, and both releases carry the same ZIP, SHA-256 `1048606c5ba55a77610b0318950551c2576db388932d69851b5456b6bbb1f072`. The production tag records `WAIVED SEC-16 SEC-21`; the owner's waiver covers this version only and ends on 2026-12-29.
 

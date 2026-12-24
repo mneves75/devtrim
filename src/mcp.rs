@@ -720,6 +720,7 @@ fn tool_explain_path(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
         "protected": {
             "builtin": builtin.is_some(),
             "builtin_reason": builtin,
+            "project_keep": ops::project::explaining_keep_marker(&path, &ctx.home)?,
             "config": config,
         },
         "offers": matched,

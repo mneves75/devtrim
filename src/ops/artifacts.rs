@@ -37,6 +37,7 @@ const EXCLUDED_NAMES: &[&str] = &[
 pub(crate) struct Artifacts;
 
 enum ArtifactRepoOutcome {
+    Kept,
     Orphaned(usize),
     Busy(usize),
     Unborn,
@@ -137,6 +138,9 @@ impl Op for Artifacts {
             let (mut tracked_here, mut keypairs_here, mut repositories_here, mut states_here) =
                 (0usize, 0, 0, 0);
             let result = (|| -> Result<ArtifactRepoOutcome> {
+                if super::project::keep_marker(owner)?.is_some() {
+                    return Ok(ArtifactRepoOutcome::Kept);
+                }
                 if observations.orphaned_worktree(owner)? {
                     return Ok(ArtifactRepoOutcome::Orphaned(candidates.len()));
                 }
@@ -218,6 +222,18 @@ impl Op for Artifacts {
         })?;
         for (owner, mut judged, result) in evaluated {
             match result {
+                Ok(ArtifactRepoOutcome::Kept) => {
+                    if !ctx.json {
+                        ctx.diagnostic(
+                            "info",
+                            format!(
+                                "skipping {} in {} because of DISK_SPACE_KEEP",
+                                self.name(),
+                                owner.display()
+                            ),
+                        );
+                    }
+                }
                 Ok(ArtifactRepoOutcome::Orphaned(count)) => {
                     orphaned = orphaned.saturating_add(count);
                     orphans.push(owner);
@@ -450,7 +466,7 @@ impl Artifacts {
                 ),
                 _ => {}
             }
-            Ok(())
+            super::project::check_project_removal(&owner)
         };
         let mut ready = Vec::new();
         for finding in findings {
