@@ -23,12 +23,14 @@ use std::path::PathBuf;
 // `sys/proc_info.h`, where the `libc` crate leaves them out.
 const PROC_UID_ONLY: u32 = 4;
 const PROC_PIDFDVNODEPATHINFO: c_int = 2;
+const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
 /// `PROC_PIDREGIONPATHINFO` for file-backed mappings alone. The public header
 /// leaves it out, but `lsof` asks it: walking every mapping takes 20 times the
 /// processor time.
 const PROC_PIDREGIONPATHINFO2: c_int = 22;
 
-/// The most an argument block can hold (`ARG_MAX`, `sys/syslimits.h`).
+/// The most an argument block can hold (`ARG_MAX`, `sys/syslimits.h`). The longest
+/// command line macOS 27 starts leaves 20 bytes of it free, so none is cut.
 const ARG_MAX: usize = 1024 * 1024;
 
 /// The shortest path that may have lost its front. The kernel has room for
@@ -75,6 +77,15 @@ pub fn running_as(user: u32) -> io::Result<Vec<i32>> {
     })
 }
 
+/// Which start of a program process `id` is at. The kernel numbers every start on
+/// the Mac, so another number means another process or that this one became
+/// another program. `None` when it does not say.
+pub fn version(id: i32) -> Option<i32> {
+    ask::<Identity>(id, PROC_PIDUNIQIDENTIFIERINFO, 0)
+        .ok()
+        .map(|identity| identity.version)
+}
+
 /// An error about a process may only mean that it is exiting or starting
 /// another program, which is over a moment later.
 impl Process {
@@ -118,7 +129,8 @@ impl Process {
     pub fn mapped(&self) -> io::Result<Vec<Held>> {
         let mut files = Vec::new();
         let mut address = 0;
-        // Asking past the last mapping is an invalid argument.
+        // Asking past the last mapping is an invalid argument. A file on a disk
+        // that was ejected by force is passed over, and does not end the list.
         while let Some(region) = unless(
             libc::EINVAL,
             ask::<Region>(self.id, PROC_PIDREGIONPATHINFO2, address),
@@ -156,6 +168,7 @@ impl Answer for libc::proc_bsdinfo {}
 impl Answer for libc::proc_vnodepathinfo {}
 impl Answer for Region {}
 impl Answer for OpenFile {}
+impl Answer for Identity {}
 
 /// `struct proc_regionwithpathinfo`: `proc_regioninfo`, whose first 80 bytes
 /// describe the mapping, then the file.
@@ -174,6 +187,17 @@ struct Region {
 struct OpenFile {
     _state: [u64; 3],
     file: libc::vnode_info_path,
+}
+
+/// `struct proc_uniqidentifierinfo`: the program's UUID and the numbers of the
+/// process and its parent, then the version, the parent's and what is reserved.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Identity {
+    _numbers: [u64; 4],
+    version: i32,
+    _parent: i32,
+    _reserved: [u64; 2],
 }
 
 /// One answer of a fixed size, or the error the call left.
@@ -293,6 +317,9 @@ fn unless<T>(expected: c_int, answer: io::Result<T>) -> io::Result<Option<T>> {
 /// The file or folder a kernel answer describes. `None` when it describes none,
 /// as no file has inode 0, or a deleted file, which lies in no folder, by what
 /// may be only the end of its old name.
+///
+/// A short name that leads nowhere is still believed: a deleted folder keeps its
+/// links, so it looks the same, and agents often sit in one.
 fn held(info: &libc::vnode_info_path) -> Option<Held> {
     let status = &info.vip_vi.vi_stat;
     let device = status.vst_dev.cast_signed() as u64;
@@ -318,6 +345,7 @@ fn text(characters: &[c_char]) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
     use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
@@ -379,6 +407,24 @@ mod tests {
         assert_eq!(process.folder().unwrap(), Held::Named(after.clone()));
         std::fs::remove_dir_all(&after).unwrap();
         assert_eq!(process.folder().unwrap(), Held::Named(after));
+    }
+
+    /// A shell waits for a line, then becomes `cat` under the same id.
+    #[test]
+    fn a_process_that_becomes_another_program_has_another_version() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "read line; exec cat"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let id = i32::try_from(child.id()).unwrap();
+        let _child = Running(child, tempfile::tempdir().unwrap());
+        let shell = version(id);
+        assert!(shell.is_some() && shell == version(id));
+        input.write_all(b"\n").unwrap();
+        while Process::read(id).unwrap().unwrap().name != "cat" {}
+        assert!(version(id).is_some_and(|now| Some(now) != shell));
     }
 
     /// Eight folders of 200 bytes, entered one by one, as no call takes a path

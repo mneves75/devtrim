@@ -219,9 +219,17 @@ CASES = (
         name="liveness/reused-id",
         relative_path="src/liveness.rs",
         # A build given the id of a process that exited meanwhile is never asked.
-        before="            if answered.contains(&id) {\n",
-        after="            if answered.contains(&id) || gone.contains(&id) {\n",
+        before="            if program.is_some_and(|program| answered.contains(&program)) {\n",
+        after="            if program.is_some_and(|program| answered.contains(&program)) || gone.contains(&id) {\n",
         tests=("liveness::tests::a_build_given_the_id_of_a_process_that_exited_is_asked",),
+    ),
+    Case(
+        name="liveness/same-id",
+        relative_path="src/liveness.rs",
+        # A shell that becomes a build's next step still counts as the shell.
+        before="            let program = version(id).map(|version| (id, version));\n",
+        after="            let program = version(id).map(|_| (id, 0));\n",
+        tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
     ),
     Case(
         name="liveness/silent-process",
@@ -1699,10 +1707,16 @@ CASES = (
     Case(
         name="xcode/apply-asks-each-time",
         relative_path="src/ops/xcode.rs",
-        # Xcode is asked once for a whole apply, so a project opened meanwhile
-        # loses its folder.
+        # Xcode is asked once for a whole apply, and that answer judges every
+        # folder, so a project opened meanwhile loses its own.
         before="                    && let Some(held) = xcode().with_context(|| {\n",
-        after="                    && let Some(held) = (if outcome.summary.items_touched > 0 { Ok(None) } else { xcode() }).with_context(|| {\n",
+        after="                    && let Some(held) = first.get_or_insert_with(|| xcode().ok().flatten()).as_deref().map(|held| Ok::<_, anyhow::Error>(Some(held.to_vec()))).unwrap_or(Ok(None)).with_context(|| {\n",
+        also=(
+            (
+                "        let mut outcome = ApplyOutcome::new(self.name());\n        for finding in findings {\n            if !matches!(finding.action, Action::Trash | Action::Shred) {\n",
+                "        let mut first: Option<Option<Vec<Held>>> = None;\n        let mut outcome = ApplyOutcome::new(self.name());\n        for finding in findings {\n            if !matches!(finding.action, Action::Trash | Action::Shred) {\n",
+            ),
+        ),
         tests=("ops::xcode::tests::while_xcode_runs_only_old_closed_derived_data_is_offered",),
     ),
     Case(

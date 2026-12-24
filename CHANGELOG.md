@@ -4,6 +4,15 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+### Fixed
+
+- **A build is not missed when a shell turns into its next step.** A script that ends in `exec node` keeps its process id, and devtrim had already put that id down as a shell. If the step before it ended at the same instant, the project could be offered (incident D-42).
+- **Gradle's caches are kept while its Wrapper runs without its script,** as in `java -jar gradle/wrapper/gradle-wrapper.jar build` (incident D-43).
+
+### Changed
+
+- **`scripts/release.sh` needs the status file of a finished code review,** not only its acknowledgment: 0.26.0 was tagged before the review had run. The review then found the two defects above and six checks that proved less than they said, now corrected.
+
 ### Documentation
 
 - The homepage and the manual link to v0.26.0, and the homepage's terminal screens are captured from its published program.

@@ -246,20 +246,24 @@ fn eval_a_build_whose_folder_is_unknown_refuses_project_cleanup() {
         assert!(actionable_targets(&json(&busy)).is_empty());
         drop(inside);
 
+        let refused = |preview: std::process::Output, reason: &str| {
+            let document = json(&preview);
+            assert!(
+                !preview.status.success()
+                    && actionable_targets(&document).is_empty()
+                    && document["errors"].to_string().contains(reason),
+                "PV eval/build-cwd-unknown: {category}: {document}"
+            );
+        };
         let pristine = Tree::snapshot(sandbox.path());
-        let blind = support::run_blind(&sandbox, &args);
-        let document = json(&blind);
-        assert!(
-            !blind.status.success()
-                && actionable_targets(&document).is_empty()
-                && document["errors"].to_string().contains("not permitted"),
-            "PV eval/build-cwd-unknown: {category}: {document}"
-        );
+        refused(support::run_blind(&sandbox, &args), "not permitted");
         pristine.assert_only(
             &Tree::snapshot(sandbox.path()),
             &Allowed::default(),
             "unknown build cwd preview",
         );
+        let _nameless = sandbox.build_in_a_nameless_folder();
+        refused(run(&sandbox, &args), "has no name");
     }
 }
 

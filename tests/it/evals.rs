@@ -2285,7 +2285,7 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
         &[
             "config",
             "filter.hostile=eq.clean",
-            &format!("touch '{}'; cat", marker.display()),
+            &format!("/usr/bin/touch '{}'; /bin/cat", marker.display()),
         ],
     );
     // Keep the exact 6-byte size (`"readme"` -> `"README"`) and shift mtime so
@@ -2323,6 +2323,9 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
             .contains("dirty (1 change)"),
         "{with_git_config_doc}"
     );
+    git(&sandbox, &clean, STALE, &["add", "--renormalize", "README"]);
+    assert!(marker.exists(), "control: Git itself runs that filter");
+    git(&sandbox, &clean, STALE, &["reset", "-q"]);
     write(&clean.join("README"), "readme");
 
     // Fail-closed: if the process probe fails, clean must not be claimed and

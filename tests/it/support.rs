@@ -87,8 +87,10 @@ impl Sandbox {
         let mut shell = Command::new("/bin/sh");
         shell.args(["-c", &script, "sh"]).arg(self.path());
         shell.arg(tool.get_program()).current_dir(self.path());
-        let build = StandIn::start(shell.stdout(Stdio::null()).stderr(Stdio::null()));
+        let mut build = StandIn::start(shell.stdout(Stdio::null()).stderr(Stdio::null()));
         while !self.path().join("entered").exists() {
+            let ended = build.0.try_wait().unwrap();
+            assert!(ended.is_none(), "the shell could not enter it: {ended:?}");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         build

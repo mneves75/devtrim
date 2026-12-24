@@ -125,12 +125,18 @@ if [[ "$ci_conclusion" != "success" ]]; then
   exit 1
 fi
 
-[[ "${DEVTRIM_AUTOREVIEW_COMMIT:-}" == "$release_commit" ]] || {
+# An acknowledgment alone can be given without a review, and was for 0.9.2 and
+# 0.26.0, so the status file only a finished run writes is required beside it.
+command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is required to read the autoreview status and the security-gate record"; exit 1; }
+review_status=".scratch/security-gate/${release_commit}/autoreview.json"
+if [[ "${DEVTRIM_AUTOREVIEW_COMMIT:-}" != "$release_commit" || ! -f "$review_status" || -L "$review_status" ]] ||
+  ! jq -es 'length == 1 and (.[0] | .schema_version == 1 and .report_produced == true and .status != "incomplete")' "$review_status" >/dev/null 2>&1; then
   echo "ERROR: manual local autoreview and final-diff inspection are required for commit $release_commit"
-  echo "ACTION: run autoreview without release credentials, inspect its output, then acknowledge that exact commit with:"
+  echo "ACTION: without release credentials, run autoreview on everything since the last release, with --status-output outside the repository, and copy that file to $review_status"
+  echo "ACTION: inspect its findings and the final diff, then acknowledge that exact commit with:"
   echo "ACTION: DEVTRIM_AUTOREVIEW_COMMIT=$release_commit scripts/release.sh $release"
   exit 1
-}
+fi
 
 # The deploy gate's verdict for this exact commit and target goes into the tag
 # message, so a later rollback can reuse it from the tag alone. Beta releases
@@ -139,7 +145,6 @@ gate_target=production
 [[ -z "$prerelease_suffix" ]] || gate_target=staging
 gate_record=".scratch/security-gate/${release_commit}/${gate_target}.json"
 release_tree=$(git rev-parse "${release_commit}^{tree}")
-command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is required to read the security-gate record"; exit 1; }
 [[ -f "$gate_record" && ! -L "$gate_record" ]] || {
   echo "ERROR: no security-gate record for commit ${release_commit} and target ${gate_target}"
   echo "ACTION: run the mneves-security deploy gate on this exact commit and write ${gate_record}"
