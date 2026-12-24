@@ -1,6 +1,6 @@
 # State machines
 
-This page maps thirteen devtrim protocols. For each it
+This page maps fourteen devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -29,6 +29,7 @@ Line numbers refer to the tree on branch `main`.
 | 11. Desktop Disk Explorer | explicit (`ExplorerPhase`) | `formal/Explorer.tla` |
 | 12. Growth snapshot publication | explicit (`SyncedSnapshots`) | `formal/GrowthSnapshot.tla` |
 | 13. Tracked-file index & HEAD gate | explicit (`HeadTreeState` + `TrackedIndex::list`) | `formal/TrackedIndexGate.tla` |
+| 14. Dashboard list | implicit (`app.js`) | `formal/DashboardList.tla` |
 
 ---
 
@@ -487,6 +488,33 @@ non-commit refs (`BlobRefFirst`). Three mutants (`_MutantIndexOnly`,
 invariants (`NoCommittedFolderOffered` / `NoRefusedTreeTreatedAsUnborn`), and
 `_ReachOffer` proves `Offer` remains reachable.
 
+## 14. Dashboard list (`src/dashboard/app.js`)
+
+**Kind: implicit** (`current`, `limit`, `searchSeq`, `searchFrame`, `described` and the
+`disabled` state of "Show more entries"). The page is one thread, but a search
+of a large map runs in 40 ms slices, so any other event can run between two of
+them.
+
+| Event | Guard | Transition |
+|---|---|---|
+| Type | — | Every search under way becomes stale, the page count returns to one, the button is disabled and a frame is requested. |
+| Frame | requested | `renderList`: an empty query lists at once; a typed one starts a search. |
+| Slice ends | its number is the latest | Continue, or show the rows and enable the button. |
+| Slice ends | a later search began | Stop and change nothing. |
+| Open folder | the item is a directory | Clear the query, cancel the frame, list the folder and describe it. |
+| Pick file | the item is not a directory | Describe it. The list stays. |
+| Show more | the button is enabled | Append the next page of the same rows. |
+| Sort, switch language | — | `renderList` with the same folder, query and page count. The description stays. |
+
+`formal/DashboardList.tla` checks that rows match the folder, query and page
+count whenever the button is enabled, that the list never waits for nothing, and
+that switching language keeps the described item. The page failed the last one
+until 0.26.0: pick a file, switch language, and the panel described the folder
+again (`_MutantLanguageResetsDetail`). `_MutantStaleSearch` and
+`_MutantMoreWhileTyping` remove the other two guards, and `_ReachDropped` shows
+that a stale search is dropped before a later one is shown. Sizes, sorting order
+and drawing are outside the model.
+
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
@@ -526,9 +554,7 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-19, all 69 configurations across 12 models
-(including `formal/TrackedIndexGate.tla` and its 5 configurations) gave the
-declared outcomes under pinned `everystate@0.4.12`. The 12 base configurations
-explored 7,529 distinct states in total (`TrackedIndexGate.cfg`: 200). The
-checker is optional and runs separately from CI and release gates. Handwritten
+**Local verification.** On 2026-12-24, all 74 configurations across 13 models
+gave the declared outcomes under pinned `everystate@0.4.12`. The 13 base
+configurations explored 8,361 distinct states in total. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
