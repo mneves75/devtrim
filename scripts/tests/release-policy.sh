@@ -466,8 +466,8 @@ for stale_surface in changelog incidents incidents-missing readme readme-duplica
       expected_error='first CHANGELOG.md release heading is not 1.2.3'
       ;;
     incidents)
-      printf '%s\n' '| D-02 | 1.2.3 | fixture | — | fixture |' '| D-03 | 1.2.3 | fixture | — | fixture |' >> "$fixture/docs/incidents.md"
-      expected_error='docs/incidents.md names no commit for: D-02, D-03'
+      printf '| %s | 1.2.3 | fixture |%b| fixture |\n' D-02 ' — ' D-03 '\t—\t' D-04 '' >> "$fixture/docs/incidents.md"
+      expected_error='docs/incidents.md names no commit for: D-02, D-03, D-04'
       ;;
     incidents-missing)
       rm "$fixture/docs/incidents.md"
