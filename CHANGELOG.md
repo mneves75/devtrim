@@ -2,13 +2,13 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.26.0] - 2026-12-24
 
 ### Changed
 
 - **devtrim asks macOS which programs run, instead of starting `pgrep` and `lsof`.** Every check for a running build, Xcode, Gradle or Codex release now reads the kernel's own answer. On a Mac with about 2,000 processes and a load average above 500, looking for running builds took 15.6 s and gave up 7 times in 8; the same question now takes a fraction of a second and gets an answer (incident D-33). `PATH` no longer decides who answers.
 - **Links, letter case and the `/System/Volumes/Data` spelling cannot hide a folder in use,** because what a process holds and the folder being judged get their names from the same kernel call.
-- **CI:** the MSRV tests and the arm64 release build run beside the tests instead of after them, the planted violations share one build, and the integration tests are one program.
+- **CI:** the MSRV tests and the arm64 release build run beside the tests instead of after them, the planted violations share one build, and the integration tests are one program. A workflow file that no policy rule covers is refused.
 
 ### Fixed
 

@@ -34,7 +34,7 @@ Ratatui interface and its shared safety/release boundaries.
 | [025](025-agentrinse-lessons.md) | Lessons from agentrinse: an empty Git answer is not proof; temporary packs and detached commits in the reports | P1 | M | 024 | DONE on its branch; unreleased |
 | [026](026-0.25-hillclimb.md) | Update dependencies, cut processes, bytes and gate time, fix an audit's findings | P1 | L | 025 | SHIPPED 0.25.0 |
 | [027](027-0.25.2-audit.md) | Audit what 0.25.1 shipped without one, and fix what it finds | P1 | S | 026 | SHIPPED 0.25.3 |
-| [028](028-0.26-overhaul.md) | Read processes from the kernel, one build for every planted fault, fix a second audit's findings | P1 | L | 026 | IN PROGRESS |
+| [028](028-0.26-overhaul.md) | Read processes from the kernel, one build for every planted fault, fix a second audit's findings | P1 | L | 026 | IN RELEASE 0.26.0 |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED | REJECTED
 
