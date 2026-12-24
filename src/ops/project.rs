@@ -265,15 +265,11 @@ pub(crate) fn explaining_keep_marker(
     home: &Path,
     errors: &mut Vec<String>,
 ) -> Option<String> {
-    let start = if path.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
-        path
-    } else {
-        let mut above = path.ancestors().skip(1);
-        above.find(|folder| folder.is_dir()).unwrap_or(path)
-    };
-    let marker = nearest_repo_including(start).and_then(|nearest| {
-        filter_owning_repo(nearest, home).map_or(Ok(None), |owner| keep_marker(&owner))
-    });
+    let marker = nearest_folder(path)
+        .and_then(nearest_repo_including)
+        .and_then(|nearest| {
+            filter_owning_repo(nearest, home).map_or(Ok(None), |owner| keep_marker(&owner))
+        });
     match marker {
         Ok(marker) => marker.map(|marker| marker.display().to_string()),
         Err(error) => {
@@ -284,6 +280,31 @@ pub(crate) fn explaining_keep_marker(
             None
         }
     }
+}
+
+/// `path` itself, or the first folder above it when it is missing, a link or a
+/// file. One that cannot be inspected is an error: it may be a checkout.
+fn nearest_folder(path: &Path) -> Result<&Path> {
+    for folder in path.ancestors() {
+        let entry = if folder == path {
+            folder.symlink_metadata()
+        } else {
+            folder.metadata()
+        };
+        match entry {
+            Ok(entry) if entry.is_dir() => return Ok(folder),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", folder.display()));
+            }
+        }
+    }
+    Ok(path)
 }
 
 /// The nearest repository above `path` that can speak for it. A repository

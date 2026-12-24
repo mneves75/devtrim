@@ -330,6 +330,10 @@ fn preview_digest_binds_the_reviewed_projects_and_actions() {
     let revised = json(&run(&sandbox, &preview));
     let revised_digest = revised["plan_digest"].as_str().unwrap();
     assert_ne!(digest, revised_digest);
+    assert!(
+        !String::from_utf8_lossy(&refused.stdout).contains(revised_digest),
+        "a refusal must not hand over the digest of a plan nobody reviewed"
+    );
     let trash = json(&run(&sandbox, &preview[..4]));
     assert_ne!(trash["plan_digest"].as_str().unwrap(), revised_digest);
     apply.pop();
@@ -403,6 +407,32 @@ fn one_unreadable_cache_does_not_fail_the_caches_category() {
         String::from_utf8_lossy(&healed.stderr)
     );
     assert_eq!(finding_paths(&json(&healed)).len(), 3);
+}
+
+/// "Nothing to clean" with a check mark says that everything was looked at.
+#[test]
+fn an_empty_plan_is_good_news_only_when_the_scan_was_complete() {
+    let sandbox = Sandbox::in_target("empty-plan");
+    let folder = sandbox.path().join(".cache/node/corepack/v1");
+    let clean = |arguments: &[&str]| {
+        let output = run(&sandbox, arguments);
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    let good_news = "✓ nothing actionable to clean";
+    let (code, stdout) = clean(&["clean"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains(good_news), "{stdout}");
+
+    std::fs::create_dir_all(&folder).unwrap();
+    let _locked = ModeGuard::unreadable(folder);
+    for arguments in [&["clean"][..], &["clean", "--apply", "-y"]] {
+        let (code, stdout) = clean(arguments);
+        assert_eq!(code, Some(1), "{stdout}");
+        assert!(!stdout.contains(good_news), "{stdout}");
+    }
 }
 
 /// A tracked-file query that fails is no evidence either way, so the category

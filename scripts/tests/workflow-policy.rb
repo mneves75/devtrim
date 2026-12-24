@@ -148,6 +148,7 @@ def common_errors(name, document)
       errors << "#{label} is not pinned to a full commit SHA" unless uses.match?(%r{\A[\w.-]+/[\w.-]+@[0-9a-f]{40}\z})
       # A restored cache is input no gate reviewed.
       errors << "#{label} uses actions/cache" if uses.match?(%r{\Aactions/cache[/@]}i)
+      errors << "#{label} restores a package cache" if step["with"].to_h.keys.any? { |key| key.to_s.match?(/cache/i) }
       errors << "#{label} must pin an exact Node.js" if uses.match?(%r{\Aactions/setup-node[/@]}i) && !step.dig("with", "node-version").to_s.match?(/\A\d+\.\d+\.\d+\z/)
       next unless uses.match?(%r{\Aactions/checkout[/@]}i)
       (step.keys - %w[name uses with]).each { |key| errors << "#{label} sets #{key}" }
@@ -281,6 +282,7 @@ if ARGV == ["--plant"]
     ["gates", "          fetch-depth: 0\n", "          fetch-depth: 0\n          ref: main\n", "sets ref"],
     ["gates", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7", "full commit SHA"],
     ["gates", "      - name: Format\n", "      - name: Cache\n        uses: actions/cache@#{"0" * 40}\n      - name: Format\n", "uses actions/cache"],
+    ["gates", "          node-version: 26.15.0\n", "          node-version: 26.15.0\n          cache: npm\n", "restores a package cache"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        run: cargo fmt --all -- --check || echo ok\n", "must run: cargo fmt"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        run: echo cargo fmt --all -- --check\n", "must run: cargo fmt"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        run: |\n          cat <<'END'\n          cargo fmt --all -- --check\n          END\n", "must run: cargo fmt"],

@@ -167,26 +167,20 @@ require_fixed "$release_workflow" '[[ "$(jq -r .isImmutable <<<"$release_state")
 require_fixed "$release_workflow" 'handoff_digest: ${{ steps.handoff.outputs.digest }}'
 require_fixed "$release_workflow" 'cp MANUAL.html README.md LICENSE favicon.svg "dist/$out/"'
 # Every attestation check names this repository's release workflow and denies self-hosted runners.
-# The flags sit in argument lists, where a comment would drop one without an error.
+# The flags sit in argument lists, where a comment would drop one without an error,
+# and a list that no call expands checks nothing.
 while read -r checks signer owner; do
   for flag in 'gh attestation verify' '--signer-workflow' "--signer-workflow \"$signer/.github/workflows/release.yml\"" '--deny-self-hosted-runners'; do
     [[ "$(sed -E 's/(^|[[:space:]])#.*//' "$owner" | grep -Fc -- "$flag")" -eq "$checks" ]] || fail "$owner must hold $checks times: $flag"
   done
+  [[ "$(grep -Ec '^[^#]*gh attestation verify [^#]*"\$\{attestation_args\[@\]\}"' "$owner")" -eq "$checks" ]] ||
+    fail "$owner must pass its attestation arguments to every verification"
 done <<OWNERS
 2 \${GITHUB_REPOSITORY} $release_workflow
 1 \$repo $release_script
 1 \$repo $verify_live_script
 1 \$source_repo $homebrew_script
 OWNERS
-# A list that no call expands checks nothing. The Homebrew script names its flags in the call.
-while read -r checks owner; do
-  [[ "$(grep -Ec '^[^#]*gh attestation verify [^#]*"\$\{attestation_args\[@\]\}"' "$owner")" -eq "$checks" ]] ||
-    fail "$owner must pass its attestation arguments to every verification"
-done <<CALLS
-2 $release_workflow
-1 $release_script
-1 $verify_live_script
-CALLS
 # Every tool row carries a full SHA-256, checked before the asset is unpacked, and the secret
 # scanner proves it detects before its directory reaches PATH.
 [[ "$(grep -Ec '^[a-z-]+\|[^|]+\|[^|]+\|[^|]+\|[0-9a-f]{64}\|[^|]+\|[^|]+$' "$tool_installer")" -eq 6 ]] ||

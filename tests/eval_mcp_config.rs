@@ -76,7 +76,14 @@ fn explain_path_reports_the_keep_marker_of_the_nearest_checkout() {
         serde_json::json!({"path": nested.join("target")}),
     );
     let result = &reply["structuredContent"];
-    assert_eq!(result["protected"]["project_keep"], Value::Null, "{reply}");
+    assert_eq!(result["operation"], "explain", "{reply}");
+    assert_eq!(result["protected"]["builtin"], false, "{reply}");
+    assert_eq!(
+        result["protected"].get("project_keep"),
+        Some(&Value::Null),
+        "{reply}"
+    );
+    assert!(result["offers"].is_array(), "{reply}");
     assert!(
         result["errors"].to_string().contains("DISK_SPACE_KEEP"),
         "{reply}"

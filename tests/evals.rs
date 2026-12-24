@@ -1299,6 +1299,35 @@ fn eval_explain_answers_for_paths_it_cannot_list() {
         "{document}"
     );
 
+    // An access rule can hide a checkout from inspection while its parent stays
+    // readable. The outer project's marker must not answer for it.
+    let nested = project.join("nested");
+    write(&nested.join(".git"), "gitdir: missing");
+    let chmod = |arguments: [&str; 2]| {
+        let mut command = std::process::Command::new("/bin/chmod");
+        assert!(
+            command
+                .args(arguments)
+                .arg(&nested)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    chmod(["+a", "group:everyone deny readattr"]);
+    let (complete, document) = explain(&nested);
+    chmod(["-R", "-N"]);
+    assert_eq!(
+        document["protected"]["project_keep"],
+        serde_json::Value::Null,
+        "{document}"
+    );
+    let errors = document["errors"].to_string();
+    assert!(
+        !complete && errors.contains("cannot tell whether DISK_SPACE_KEEP"),
+        "{document}"
+    );
+
     let (complete, document) = explain(&project.join("file/below"));
     assert!(complete, "{document}");
     assert_eq!(
