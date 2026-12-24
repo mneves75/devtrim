@@ -646,6 +646,14 @@ fn eval_scan_human_summarizes_large_categories_and_all_lists_every_target() {
     successful(&summarized);
     let summarized = String::from_utf8(summarized.stdout).unwrap();
     assert!(summarized.contains("devtrim clean installers --apply"));
+    let same_folders = format!(
+        "devtrim purge --root '{}'.",
+        root.canonicalize().unwrap().display()
+    );
+    assert!(
+        summarized.contains(&same_folders),
+        "PV commands/same-roots: {summarized}"
+    );
     for index in 0..10 {
         assert_eq!(
             summarized.contains(&format!("eval-installer-{index}.dmg")),

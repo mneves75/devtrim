@@ -353,7 +353,7 @@ pub(crate) fn scan_all(ctx: &Ctx) -> ScanResult {
 }
 
 pub(crate) fn scan_category(ctx: &Ctx, target: crate::cli::Target) -> ScanResult {
-    scan_operations(ctx, &[for_target(target)], None)
+    scan_operations(ctx, &[for_target(target).as_ref()], None)
 }
 
 /// Previewed multi-category cleanup plan for unified `devtrim clean` / `devtrim clean all`.
@@ -474,12 +474,15 @@ pub(crate) type ScanObserver<'a> = &'a (dyn Fn(CategoryDone) + Sync);
 /// result is the same with or without one: it is still assembled in registry
 /// order after every thread has joined.
 pub(crate) fn scan_all_observed(ctx: &Ctx, observer: Option<ScanObserver<'_>>) -> ScanResult {
-    scan_operations(ctx, &all(), observer)
+    let operations = all();
+    let operations: Vec<&dyn Op> = operations.iter().map(Box::as_ref).collect();
+    scan_operations(ctx, &operations, observer)
 }
 
-fn scan_operations(
+/// [`scan_all_observed`] over the named operations only.
+pub(crate) fn scan_operations(
     ctx: &Ctx,
-    operations: &[Box<dyn Op>],
+    operations: &[&dyn Op],
     observer: Option<ScanObserver<'_>>,
 ) -> ScanResult {
     let observations = project::ScanObservations::default();
@@ -490,8 +493,7 @@ fn scan_operations(
     // serializes each attempt/result pair.
     std::thread::scope(|scope| {
         let mut scans = Vec::with_capacity(operations.len());
-        for operation in operations {
-            let operation = operation.as_ref();
+        for &operation in operations {
             let name = operation.name();
             let observations = &observations;
             scans.push((
@@ -3771,11 +3773,9 @@ mod tests {
                     last_done.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             };
-            let result = scan_operations(
-                &ctx,
-                &fake_operations(&last_done, !observed),
-                observed.then_some(&observer as _),
-            );
+            let operations = fake_operations(&last_done, !observed);
+            let operations: Vec<&dyn Op> = operations.iter().map(Box::as_ref).collect();
+            let result = scan_operations(&ctx, &operations, observed.then_some(&observer as _));
             (
                 result.findings,
                 result.sections,

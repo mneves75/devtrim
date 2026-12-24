@@ -36,52 +36,65 @@ pub(crate) enum Relation {
     Inside,
 }
 
-pub(crate) fn matching_offers<'a>(
-    path: &Path,
-    scan: &'a ops::ScanResult,
-) -> Vec<(&'static str, &'a Finding, &'static str)> {
-    let subject = Subject::of(path);
-    scan.sections
-        .iter()
-        .flat_map(|section| {
-            scan.findings[section.range.clone()]
-                .iter()
-                .filter_map(|finding| {
-                    let target = finding.target()?;
-                    subject.relation(&Target::of(target)).map(|relation| {
-                        let relation_str = match relation {
-                            Relation::Exact => "exact",
-                            Relation::Holds => "holds",
-                            Relation::Inside => "inside",
-                        };
-                        (section.category, finding, relation_str)
-                    })
-                })
-        })
-        .collect()
+impl Relation {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Holds => "holds",
+            Self::Inside => "inside",
+        }
+    }
 }
 
-pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
+/// Everything devtrim knows about one path, for each surface to show.
+pub(crate) struct Explanation {
+    pub(crate) path: PathBuf,
+    /// Why built-in protection refuses it.
+    pub(crate) builtin: Option<String>,
+    /// The configured `protect` entry that refuses it.
+    pub(crate) config: Option<String>,
+    /// The marker that pauses its checkout.
+    pub(crate) project_keep: Option<String>,
+    pub(crate) offers: Vec<(&'static str, Relation, Finding)>,
+    pub(crate) errors: Vec<String>,
+}
+
+pub(crate) fn explain(ctx: &Ctx, path: &Path) -> Result<Explanation> {
     let path = resolve(path)?;
-    let builtin = crate::safety::protection_reason(&path, &ctx.home);
-    let config = crate::safety::config_protect_entry(&path, &ctx.protect).map(Path::to_path_buf);
     let mut scan = ops::scan_all(ctx);
     let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home, &mut scan.errors);
     let subject = Subject::of(&path);
-    let offers = scan
-        .sections
-        .iter()
-        .flat_map(|section| {
-            scan.findings[section.range.clone()]
-                .iter()
-                .filter_map(|finding| {
-                    let target = finding.target()?;
-                    subject
-                        .relation(&Target::of(target))
-                        .map(|relation| (section.category, finding, relation))
-                })
-        })
-        .collect::<Vec<_>>();
+    let mut offers = Vec::new();
+    for section in &scan.sections {
+        for finding in &scan.findings[section.range.clone()] {
+            if let Some(relation) = finding
+                .target()
+                .and_then(|target| subject.relation(&Target::of(target)))
+            {
+                offers.push((section.category, relation, finding.clone()));
+            }
+        }
+    }
+    Ok(Explanation {
+        builtin: crate::safety::protection_reason(&path, &ctx.home),
+        config: crate::safety::config_protect_entry(&path, &ctx.protect)
+            .map(|entry| entry.display().to_string()),
+        project_keep,
+        offers,
+        errors: scan.errors,
+        path,
+    })
+}
+
+pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
+    let Explanation {
+        path,
+        builtin,
+        config,
+        project_keep,
+        offers,
+        errors,
+    } = explain(ctx, path)?;
 
     if ctx.json {
         let document = Document {
@@ -90,10 +103,10 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
             protected: Protected {
                 builtin: builtin.is_some(),
                 project_keep,
-                config: config.as_ref().map(|entry| entry.display().to_string()),
+                config,
             },
-            findings: offers.iter().map(|(_, finding, _)| *finding).collect(),
-            errors: &scan.errors,
+            findings: offers.iter().map(|(_, _, finding)| finding).collect(),
+            errors: &errors,
         };
         let output = serde_json::to_vec(&document).context("cannot serialize the explanation")?;
         report::write_json_line(output)?;
@@ -112,7 +125,7 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
             Some(entry) => format!(
                 "  configured protect: {} (entry {})",
                 "refuses it".red(),
-                report::terminal_safe(&entry.display().to_string())
+                report::terminal_safe(entry)
             ),
             None => "  configured protect: no entry refuses it".to_owned(),
         })?;
@@ -122,7 +135,7 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
                 report::terminal_safe(&marker)
             ))?;
         }
-        for (category, finding, relation) in &offers {
+        for (category, relation, finding) in &offers {
             let relation = match relation {
                 Relation::Exact => "this path",
                 Relation::Holds => "holds this path",
@@ -155,11 +168,11 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
                 ))?;
             }
         }
-        for error in &scan.errors {
+        for error in &errors {
             eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
         }
     }
-    Ok(if scan.errors.is_empty() {
+    Ok(if errors.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

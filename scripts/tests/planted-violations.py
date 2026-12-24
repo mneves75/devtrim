@@ -137,7 +137,7 @@ class Case:
 CASES = (
     Case(
         name="dashboard-preview/inert-roots",
-        relative_path="src/dashboard.rs",
+        relative_path="src/command_text.rs",
         before=r'''        return format!("'{}'", value.replace('\'', "'\\''"));''',
         after=r'''        return format!("\"{value}\"");''',
         tests=("copied_project_preview_preserves_explicit_roots_and_inert_shell_data",),
@@ -395,13 +395,12 @@ CASES = (
     Case(
         name="liveness/repository-identity",
         relative_path="src/liveness.rs",
-        # Liveness compares spellings only, so a root typed through the
-        # data-volume firmlink or in another case offers a busy repository.
+        # Liveness compares spellings only, so a folder reached through a link,
+        # in another case or through the data-volume firmlink reads as idle.
         before="            Held::Named(path) => inside.extend(path.strip_prefix(&name)),\n",
         after="            Held::Named(path) => inside.extend(path.strip_prefix(folder).ok().filter(|_| name.is_absolute())),\n",
-        tests=("eval_build_liveness_matches_the_repository_under_any_spelling",),
-        marker="PV eval/busy-repository-spelling",
-        target="eval_safety",
+        tests=("liveness::tests::a_folder_in_use_is_found_under_every_spelling",),
+        marker="PV liveness/spelling",
     ),
     Case(
         name="liveness/superproject-build",
@@ -815,8 +814,8 @@ CASES = (
         relative_path="src/app.rs",
         # The journal is first opened by the sink, after the apply has begun,
         # so a refused journal reports `applied: true`.
-        before="    if let Err(error) = crate::journal::check_writable(ctx) {\n",
-        after="    if let Err(error) = Ok::<(), anyhow::Error>(()) {\n",
+        before="        if let Err(error) = journal::check_writable(ctx) {\n",
+        after="        if let Err(error) = Ok::<(), anyhow::Error>(()) {\n",
         tests=("eval_an_unwritable_journal_refuses_before_the_apply_starts",),
         marker="PV eval/journal-preflight", target="eval_safety",
     ),
@@ -824,7 +823,7 @@ CASES = (
         name="eval/unconfirmed-journal-preflight",
         relative_path="src/app.rs",
         # An empty or report-only plan has no confirmation to come after.
-        before="    if !actionable && let Err(error) = crate::journal::check_writable(ctx) {\n",
+        before="    if !actionable && let Err(error) = journal::check_writable(ctx) {\n",
         after="    if !actionable && let Err(error) = Ok::<(), anyhow::Error>(()) {\n",
         tests=("eval_an_unwritable_journal_refuses_a_plan_with_nothing_to_confirm",),
         target="eval_safety",
@@ -1655,6 +1654,15 @@ CASES = (
         tests=("ops::xcode::tests::while_xcode_runs_only_old_closed_derived_data_is_offered",),
     ),
     Case(
+        name="xcode/apply-asks-each-time",
+        relative_path="src/ops/xcode.rs",
+        # Xcode is asked once for a whole apply, so a project opened meanwhile
+        # loses its folder.
+        before="                    && let Some(held) = xcode().with_context(|| {\n",
+        after="                    && let Some(held) = (if outcome.summary.items_touched > 0 { Ok(None) } else { xcode() }).with_context(|| {\n",
+        tests=("ops::xcode::tests::while_xcode_runs_only_old_closed_derived_data_is_offered",),
+    ),
+    Case(
         name="xcode/active-empty-folder",
         relative_path="src/ops/xcode.rs",
         before="    if newest == std::time::UNIX_EPOCH {\n",
@@ -1796,8 +1804,8 @@ CASES = (
         relative_path="src/app.rs",
         # Apply rescans after consent (same permanent mode, so the mutant can
         # never reach Finder's Trash) instead of consuming the previewed plan.
-        before="    let danger = safety::plan_danger(&findings);\n    if let Err(error) = safety::gate(danger, ctx, &findings) {\n        return command_error(operation.name(), false, &findings, ctx, error);\n    }\n",
-        after="    let danger = safety::plan_danger(&findings);\n    if let Err(error) = safety::gate(danger, ctx, &findings) {\n        return command_error(operation.name(), false, &findings, ctx, error);\n    }\n    let mut findings = operation.scan(ctx, &ops::project::ScanObservations::default())?;\n    report::effective_actions(&mut findings, cli.shred);\n",
+        before="    run_plan(&plan, cli, ctx, || operation.apply(&findings, ctx))\n",
+        after="    run_plan(&plan, cli, ctx, || {\n        let mut findings = operation.scan(ctx, &ops::project::ScanObservations::default())?;\n        report::effective_actions(&mut findings, cli.shred);\n        operation.apply(&findings, ctx)\n    })\n",
         tests=("eval_apply_ignores_new_targets_and_refuses_swapped_ones_after_preview",),
         target="evals",
     ),
@@ -2636,7 +2644,7 @@ CASES = (
     # dashboard preview commands to GNU Bash 3.2 interactive history expansion.
     Case(
         name="dashboard/bash32-histexpand",
-        relative_path="src/dashboard.rs",
+        relative_path="src/command_text.rs",
         before=r'''            '\'' => quoted.push_str("\\047"),
             '!' => quoted.push_str("\\041"),
 ''',
@@ -2747,10 +2755,64 @@ CASES = (
     Case(
         name="cli/expect-digest-drift",
         relative_path="src/app.rs",
-        before="        && expected_digest != report::plan_digest(operation, findings)\n",
-        after="        && false\n        && expected_digest != report::plan_digest(operation, findings)\n",
+        before="        && reviewed != report::plan_digest(operation, findings)\n",
+        after="        && false\n        && reviewed != report::plan_digest(operation, findings)\n",
         tests=("free_plans_least_regret_and_enforces_expect_digest",),
         target="eval_poo_features",
+    ),
+    Case(
+        name="commands/same-roots",
+        relative_path="src/command_text.rs",
+        # A command handed over scans the default folders, not the ones this
+        # run was given, so its digest can never match.
+        before="    if ctx.roots_origin != RootsOrigin::Flag {\n",
+        after="    if true || ctx.roots_origin != RootsOrigin::Flag {\n",
+        tests=("a_refusal_names_the_command_for_the_same_roots",),
+        target="eval_mcp_config",
+    ),
+    Case(
+        name="mcp/scan-errors",
+        relative_path="src/mcp.rs",
+        before='        "findings": scan.findings,\n        "errors": scan.errors,\n',
+        after='        "findings": scan.findings,\n        "errors": [],\n',
+        tests=("every_scan_tool_reports_what_it_could_not_read",),
+        target="eval_mcp_config",
+    ),
+    Case(
+        name="leftovers/unread-repository",
+        relative_path="src/ops/leftovers.rs",
+        before='                        unread_once(&mut unread, &repository.join(".git"), &error);\n',
+        after="                        let _ = error;\n",
+        tests=("eval_leftovers_names_a_repository_it_cannot_read",),
+        target="evals",
+    ),
+    Case(
+        name="tui/rescanned-row",
+        relative_path="src/tui.rs",
+        before="        self.applied.remove(name);\n",
+        after="",
+        tests=("tui::tests::an_applied_category_asks_for_a_rescan_instead_of_a_stale_size",),
+    ),
+    Case(
+        name="analyze/dead-walk",
+        relative_path="src/analyze.rs",
+        before='                    self.errors.push(format!(\n                        "the walk of',
+        after='                    let _ = (format!(\n                        "the walk of',
+        tests=("analyze::tests::a_walk_that_dies_is_reported",),
+    ),
+    Case(
+        name="analyze/lower-bound",
+        relative_path="src/analyze.rs",
+        before='                if entry.partial { "+ " } else { "  " },\n',
+        after='                "  ",\n',
+        tests=("analyze::tests::a_lower_bound_is_marked_beside_the_longest_name",),
+    ),
+    Case(
+        name="analyze/cursor-kept",
+        relative_path="src/analyze.rs",
+        before="        self.verdicts = state;\n        self.reposition(anchor);\n",
+        after="        self.verdicts = state;\n        let _ = anchor;\n",
+        tests=("analyze::tests::the_filter_keeps_only_offers_and_needs_verdicts",),
     ),
     # A-1: config ancestor directories writable by group or others must be refused.
     Case(

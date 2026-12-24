@@ -1757,11 +1757,6 @@ pub(crate) fn listed_repositories(repos: &[PathBuf]) -> String {
     named
 }
 
-/// Whether `repo` is a linked worktree whose repository is gone: its `.git` is
-/// a regular file naming a `gitdir` that no longer exists. Git fails every
-/// query there, so the scanners leave such a worktree out and name it, rather
-/// than let one orphan — common under `~/.codex/worktrees` once a repository
-/// is deleted — fail the whole category. Nothing in it is offered; apply would
 pub(crate) const MAX_GIT_POINTER_BYTES: u64 = 4096;
 
 /// Reads a Git pointer file (`.git` or `commondir`) without following symlinks
@@ -1831,6 +1826,11 @@ fn read_bounded_pointer_file(file: std::fs::File, display_path: &Path) -> Result
     Ok(Some(buffer))
 }
 
+/// Whether `repo` is a linked worktree whose repository is gone: its `.git` is
+/// a regular file naming a `gitdir` that no longer exists. Git fails every
+/// query there, so the scanners leave such a worktree out and name it, rather
+/// than let one orphan — common under `~/.codex/worktrees` once a repository
+/// is deleted — fail the whole category. Nothing in it is offered; apply would
 /// refuse it anyway, because its activity cannot be read. Any other shape is
 /// not an orphan and goes to Git as before.
 pub(crate) fn orphaned_worktree(repo: &Path) -> Result<bool> {

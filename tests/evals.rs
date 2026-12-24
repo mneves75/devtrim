@@ -2354,6 +2354,38 @@ fn eval_worktrees_reports_dirty_clean_activity_and_in_use_state() {
     );
 }
 
+/// Nobody can tell where a `.git` file leads when it, or the folder it names,
+/// cannot be read: the repository is named, once, not passed over.
+#[test]
+fn eval_leftovers_names_a_repository_it_cannot_read() {
+    let sandbox = Sandbox::in_target("leftovers-sealed");
+    let dev = sandbox.path().canonicalize().unwrap().join("dev");
+    let mut sealed = Vec::new();
+    for (repository, gitdir) in [("file", "open"), ("folder", "sealed")] {
+        let pointer = dev.join(repository).join(".git");
+        let gitdir = dev.join(gitdir);
+        std::fs::create_dir_all(&gitdir).unwrap();
+        write(&pointer, &format!("gitdir: {}\n", gitdir.display()));
+        let shut = if repository == "file" {
+            pointer
+        } else {
+            gitdir
+        };
+        sealed.push(ModeGuard::unreadable(shut));
+    }
+
+    let report = json(&run(&sandbox, &["clean", "leftovers", "--json"]));
+
+    let errors = report["errors"].to_string();
+    for repository in ["dev/file/.git", "dev/folder/.git"] {
+        assert_eq!(
+            errors.matches(repository).count(),
+            1,
+            "PV leftovers/unread-repository: {repository}: {report}"
+        );
+    }
+}
+
 #[test]
 fn eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only() {
     let sandbox = Sandbox::in_target("eval-leftovers-new");

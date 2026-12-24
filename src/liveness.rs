@@ -452,8 +452,8 @@ mod tests {
             },
         );
         assert!(
-            late.unwrap().is_some(),
-            "PV liveness/late-answer: a build that was still starting"
+            matches!(late, Ok(Some(_))),
+            "PV liveness/late-answer: a build that was still starting: {late:?}"
         );
 
         // As `sudo` does, this one is root's by the time it is asked.

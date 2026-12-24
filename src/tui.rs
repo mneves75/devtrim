@@ -534,6 +534,19 @@ impl Overview {
         self.applied.extend(names);
     }
 
+    /// Takes the result of scanning one category again: its findings, or none
+    /// when the scan failed.
+    fn rescanned(&mut self, target: Target, findings: Option<&[Finding]>) {
+        let name = target.as_str();
+        self.applied.remove(name);
+        self.failed.retain(|failed| *failed != name);
+        self.totals.retain(|total| total.category != name);
+        match findings {
+            Some(findings) => self.totals.push(report::CategoryTotal::of(name, findings)),
+            None => self.failed.push(name),
+        }
+    }
+
     fn offers(at_least: u64, bytes: u64, findings: usize) -> RowSize {
         let lower = (at_least < bytes).then_some(at_least);
         RowSize::Offers {
@@ -921,6 +934,13 @@ impl App {
 
     fn finish_load(&mut self, operation: Operation, loaded: Loaded) {
         self.background.finish();
+        if let (Some(overview), Operation::Clean(target)) = (self.overview.as_mut(), operation) {
+            match &loaded {
+                Loaded::Findings(findings, _) => overview.rescanned(target, Some(findings)),
+                Loaded::Failed(..) => overview.rescanned(target, None),
+                Loaded::Scan(..) => {}
+            }
+        }
         match loaded {
             Loaded::Scan(result, warnings) => self.finish_scan(result, warnings),
             Loaded::Findings(findings, warnings) => {
@@ -5126,6 +5146,28 @@ mod tests {
             status_row(&screen_rows(&menu_with(&app, 2), 120, 40)),
             "Changed since the last scan: Enter scans it again."
         );
+        // It does: that category's row is fresh again, or says its scan failed.
+        app.finish_load(
+            Operation::Clean(Target::NodeModules),
+            Loaded::Findings(vec![sized("nm", 3 * GIB, None)], Vec::new()),
+        );
+        app.back_to_menu();
+        app.finish_load(
+            Operation::Clean(Target::Artifacts),
+            Loaded::Failed(anyhow::anyhow!("unreadable"), Vec::new()),
+        );
+        app.back_to_menu();
+        let rows = screen_rows(&menu_with(&app, 0), 120, 40);
+        for (label, now) in [
+            ("node_modules", " 3.0 GB · 1 item "),
+            ("Build artifacts", " failed "),
+            ("Scan everything", " GB · "),
+        ] {
+            assert!(
+                menu_row(&rows, label).contains(now),
+                "PV tui/rescanned-row: {label}: {rows:#?}"
+            );
+        }
         // A new Scan everything replaces the overview, and with it every rescan.
         app.finish_scan(
             ops::ScanResult {

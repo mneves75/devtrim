@@ -4,6 +4,7 @@ use colored::Colorize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::command_text::clean;
 use crate::safety::FileIdentity;
 
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
@@ -979,17 +980,25 @@ fn gb_unit(bytes: u64) -> (u64, usize, &'static str) {
 /// The scan report: one line per category with its size and the command that
 /// acts on it, largest first, then each category's largest findings.
 /// `failed` names the categories whose scan returned an error: they keep a
-/// row so a failure never reads as a category with nothing to offer.
+/// row so a failure never reads as a category with nothing to offer. `roots`
+/// is what a command over the scan roots needs to look where this scan looked.
 pub fn print_scan_human(
     findings: &[Finding],
     sections: &[ScanSection],
     failed: &[&str],
     all: bool,
+    roots: &str,
 ) -> std::io::Result<()> {
-    write_stdout(scan_text(findings, sections, failed, all).as_bytes())
+    write_stdout(scan_text(findings, sections, failed, all, roots).as_bytes())
 }
 
-fn scan_text(findings: &[Finding], sections: &[ScanSection], failed: &[&str], all: bool) -> String {
+fn scan_text(
+    findings: &[Finding],
+    sections: &[ScanSection],
+    failed: &[&str],
+    all: bool,
+    roots: &str,
+) -> String {
     let mut ordered: Vec<(&str, &[Finding])> = sections
         .iter()
         .filter_map(|section| {
@@ -1017,7 +1026,7 @@ fn scan_text(findings: &[Finding], sections: &[ScanSection], failed: &[&str], al
             } else {
                 ""
             };
-            format!("devtrim clean {name} --apply{permanent}").cyan()
+            format!("{} --apply{permanent}", clean(name, roots)).cyan()
         } else {
             "report only".dimmed()
         };
@@ -1036,7 +1045,7 @@ fn scan_text(findings: &[Finding], sections: &[ScanSection], failed: &[&str], al
         output.push_str(&format!(
             "  {name:<13} {:>9}  nothing judged; the error is below. Retry: {}\n",
             "failed".red().bold(),
-            format!("devtrim clean {name}").cyan()
+            clean(name, roots).cyan()
         ));
     }
     for (name, part) in &ordered {
@@ -1061,19 +1070,20 @@ fn scan_text(findings: &[Finding], sections: &[ScanSection], failed: &[&str], al
         }
         output.push_str(&findings_text(&shown));
         output.push_str(&format!(
-            "           … {} more ({}); `devtrim clean {name}` lists them, `devtrim scan --all` lists everything\n",
+            "           … {} more ({}); `{}` lists them, `devtrim scan --all{roots}` lists everything\n",
             rest.len(),
             gb(rest
                 .iter()
-                .fold(0, |total: u64, finding| total.saturating_add(finding.size_bytes)))
+                .fold(0, |total: u64, finding| total.saturating_add(finding.size_bytes))),
+            clean(name, roots)
         ));
     }
     output.push_str(&actionable_total(findings));
     if !ordered.is_empty() {
         output.push_str(&format!(
             "Pick items one by one in the interactive view: {}. Project build output together: {}.\n",
-            "devtrim".cyan(),
-            "devtrim purge".cyan()
+            format!("devtrim{roots}").cyan(),
+            format!("devtrim purge{roots}").cyan()
         ));
     }
     output
@@ -1474,7 +1484,7 @@ mod tests {
             range: 0..findings.len(),
         }];
 
-        let output = scan_text(&findings, &sections, &[], false);
+        let output = scan_text(&findings, &sections, &[], false, "");
 
         assert_eq!(output.matches("/work/alpha").count(), 1, "{output}");
         assert_eq!(output.matches("/work/beta").count(), 1, "{output}");

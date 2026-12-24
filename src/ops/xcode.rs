@@ -1080,7 +1080,8 @@ mod tests {
         let open = derived_data.join("Open-c/Index.noindex/DataStore/v5/db");
         let mut ctx = test_context(home.clone());
         ctx.active_days = 3;
-        let active = || Ok(Some(vec![crate::liveness::held(&open)]));
+        let held = crate::liveness::held(&open);
+        let active = || Ok(Some(vec![held.clone()]));
 
         let findings = Xcode.scan_while(&ctx, active()).unwrap();
 
@@ -1142,11 +1143,26 @@ mod tests {
                 && open.exists(),
             "PV xcode/active-apply: {refused:?}"
         );
+        // Xcode starts, with `Open-c` open, once `Old-a` has been judged.
+        let looks = std::cell::Cell::new(0);
+        let starts_later = || match looks.replace(looks.get() + 1) {
+            0 => Ok(None),
+            _ => active(),
+        };
         let removed = Xcode
-            .apply_while(&[forged(derived_data.join("Old-a"))], &ctx, &active)
+            .apply_while(
+                &[
+                    forged(derived_data.join("Old-a")),
+                    forged(derived_data.join("Open-c")),
+                ],
+                &ctx,
+                &starts_later,
+            )
             .unwrap();
-        assert!(removed.errors.is_empty(), "{removed:?}");
-        assert!(!derived_data.join("Old-a").exists());
+        assert!(
+            !derived_data.join("Old-a").exists() && open.exists() && removed.errors.len() == 1,
+            "PV xcode/apply-asks-each-time: {removed:?}"
+        );
     }
 
     /// A folder whose age cannot be read while Xcode runs blocks only itself

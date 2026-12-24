@@ -133,6 +133,64 @@ fn list_findings_scans_only_the_selected_category() {
     assert!(sandbox.path().join("npm.log").exists());
 }
 
+/// Whichever tool asked, a folder nobody could look into is an error, or the
+/// host reads a short list as a complete one.
+#[test]
+fn every_scan_tool_reports_what_it_could_not_read() {
+    let sandbox = Sandbox::in_target("mcp-scan-errors");
+    let sealed = sandbox.path().join("dev/sealed");
+    std::fs::create_dir_all(&sealed).unwrap();
+    let _sealed = ModeGuard::unreadable(sealed);
+    for tool in ["list_findings", "scan"] {
+        for arguments in [
+            serde_json::json!({}),
+            serde_json::json!({"category": "node-modules"}),
+        ] {
+            let reply = mcp_call_on(&["mcp"], &sandbox, tool, arguments.clone());
+            assert!(
+                reply["structuredContent"]["errors"]
+                    .to_string()
+                    .contains("dev/sealed"),
+                "PV mcp/scan-errors: {tool} {arguments}: {reply}"
+            );
+        }
+    }
+}
+
+/// The command a refusal hands over has to scan the folders the refused plan
+/// came from, or its digest can never match.
+#[test]
+fn a_refusal_names_the_command_for_the_same_roots() {
+    let sandbox = Sandbox::in_target("mcp-hint-roots");
+    let root = sandbox.path().canonicalize().unwrap().join("it's work");
+    std::fs::create_dir_all(&root).unwrap();
+    let quoted = format!("'{}'", root.to_str().unwrap().replace('\'', r"'\''"));
+    let server = ["mcp", "--root", root.to_str().unwrap()];
+    for (arguments, command) in [
+        (
+            serde_json::json!({"operation": "purge"}),
+            format!("`devtrim purge --root {quoted} --apply --expect-digest "),
+        ),
+        (
+            serde_json::json!({"operation": "free", "size": "1GiB"}),
+            format!("`devtrim free 1GiB --root {quoted} --apply --expect-digest "),
+        ),
+        (
+            serde_json::json!({"operation": "agents"}),
+            "`devtrim clean agents --apply --expect-digest ".to_owned(),
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["dry_run"] = false.into();
+        let reply = mcp_call_on(&server, &sandbox, "apply", arguments);
+        let refusal = reply["content"][0]["text"].as_str().unwrap();
+        assert!(
+            refusal.contains(&command),
+            "PV commands/same-roots: {command}: {refusal}"
+        );
+    }
+}
+
 /// A home whose only reclaimable item is one unavailable simulator, deleted by
 /// a typed `xcrun simctl delete` command (permanent).
 fn simulator_home(name: &str) -> Sandbox {

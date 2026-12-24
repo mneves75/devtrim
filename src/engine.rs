@@ -89,6 +89,8 @@ pub struct ExplainSnapshot {
     pub builtin_protected: bool,
     pub builtin_reason: Option<String>,
     pub config_protected: Option<String>,
+    /// The `DISK_SPACE_KEEP` marker that pauses the path's checkout.
+    pub project_keep: Option<String>,
     pub offers: Vec<(String, String, FindingItem)>,
     pub errors: Vec<String>,
 }
@@ -519,28 +521,25 @@ pub fn load_free_plan(
 
 pub fn explain_path(roots: &[String], path: &Path) -> Result<ExplainSnapshot> {
     let ctx = read_only_ctx(roots)?;
-    let resolved = explain::resolve(path)?;
-    let builtin = safety::protection_reason(&resolved, &ctx.home);
-    let config =
-        safety::config_protect_entry(&resolved, &ctx.protect).map(|p| p.display().to_string());
-    let scan = ops::scan_all(&ctx);
-    let offers = explain::matching_offers(&resolved, &scan)
-        .into_iter()
-        .map(|(cat, finding, relation)| {
-            (
-                cat.to_owned(),
-                relation.to_owned(),
-                to_finding_item(cat, finding),
-            )
-        })
-        .collect();
+    let explained = explain::explain(&ctx, path)?;
     Ok(ExplainSnapshot {
-        path: resolved.display().to_string(),
-        builtin_protected: builtin.is_some(),
-        builtin_reason: builtin,
-        config_protected: config,
-        offers,
-        errors: scan.errors,
+        path: explained.path.display().to_string(),
+        builtin_protected: explained.builtin.is_some(),
+        builtin_reason: explained.builtin,
+        config_protected: explained.config,
+        project_keep: explained.project_keep,
+        offers: explained
+            .offers
+            .iter()
+            .map(|(category, relation, finding)| {
+                (
+                    (*category).to_owned(),
+                    relation.as_str().to_owned(),
+                    to_finding_item(category, finding),
+                )
+            })
+            .collect(),
+        errors: explained.errors,
     })
 }
 

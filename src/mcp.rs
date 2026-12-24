@@ -19,8 +19,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::cli::{Cli, Target};
-use crate::ops::Op as _;
-use crate::{explain, free, growth, journal, ops, report, safety, snapshots, suggest, volume};
+use crate::{
+    command_text, explain, free, growth, journal, ops, report, safety, snapshots, suggest, volume,
+};
 
 const SUPPORTED_PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_MCP_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -582,35 +583,29 @@ fn tool_overview(ctx: &safety::Ctx) -> Result<Value> {
 }
 
 fn tool_scan(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
-    if let Some(category) = args.get("category").and_then(Value::as_str) {
-        let Some(target) = target_from_name(category) else {
-            bail!("unknown category `{category}`");
-        };
-        let operation = ops::for_target(target);
-        let mut findings = operation.scan(ctx, &ops::project::ScanObservations::default())?;
-        ops::filter_protected_findings(&mut findings, ctx);
-        let digest = report::plan_digest(operation.name(), &findings);
-        return Ok(json!({
-            "operation": operation.name(),
-            "actionable_bytes": report::actionable_bytes(&findings),
-            "plan_danger": safety::plan_danger(&findings),
-            "plan_digest": digest,
-            "findings": findings,
-        }));
-    }
-    let scan = ops::scan_all(ctx);
-    let digest = report::plan_digest("scan", &scan.findings);
+    let (operation, scan) = match category(args)? {
+        Some(target) => (target.as_str(), ops::scan_category(ctx, target)),
+        None => ("scan", ops::scan_all(ctx)),
+    };
     Ok(json!({
-        "operation": "scan",
+        "operation": operation,
         "actionable_bytes": report::actionable_bytes(&scan.findings),
-        "plan_digest": digest,
+        "plan_danger": safety::plan_danger(&scan.findings),
+        "plan_digest": report::plan_digest(operation, &scan.findings),
         "findings": scan.findings,
         "errors": scan.errors,
     }))
 }
 
+/// The one category a call asks for, or none for all of them.
+fn category(args: &Value) -> Result<Option<Target>> {
+    args.get("category")
+        .and_then(Value::as_str)
+        .map(|name| target_from_name(name).with_context(|| format!("unknown category `{name}`")))
+        .transpose()
+}
+
 fn tool_list_findings(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
-    let category_filter = args.get("category").and_then(Value::as_str);
     let cost_filter = args.get("rebuild_cost").and_then(Value::as_str);
     let min_bytes = args.get("min_bytes").and_then(Value::as_u64).unwrap_or(0);
     let max_danger = args
@@ -629,12 +624,8 @@ fn tool_list_findings(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
         .unwrap_or(100)
         .clamp(1, 200);
 
-    let scan = match category_filter {
-        Some(category) => {
-            let target = target_from_name(category)
-                .with_context(|| format!("unknown category `{category}`"))?;
-            ops::scan_category(ctx, target)
-        }
+    let scan = match category(args)? {
+        Some(target) => ops::scan_category(ctx, target),
         None => ops::scan_all(ctx),
     };
     let mut rows = Vec::new();
@@ -699,38 +690,34 @@ fn tool_explain_path(ctx: &safety::Ctx, args: &Value) -> Result<Value> {
     } else {
         PathBuf::from(raw_path)
     };
-    let path = explain::resolve(&expanded)?;
-    let builtin = safety::protection_reason(&path, &ctx.home);
-    let config = safety::config_protect_entry(&path, &ctx.protect).map(|p| p.display().to_string());
-    let mut scan = ops::scan_all(ctx);
-    let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home, &mut scan.errors);
-    let offers = explain::matching_offers(&path, &scan);
-    let matched: Vec<Value> = offers
-        .into_iter()
-        .map(|(cat, finding, relation)| {
+    let explained = explain::explain(ctx, &expanded)?;
+    let offers: Vec<Value> = explained
+        .offers
+        .iter()
+        .map(|(category, relation, finding)| {
             json!({
-                "category": cat,
-                "relation": relation,
+                "category": category,
+                "relation": relation.as_str(),
                 "finding": finding,
             })
         })
         .collect();
     Ok(json!({
         "operation": "explain",
-        "path": path.display().to_string(),
+        "path": explained.path.display().to_string(),
         "protected": {
-            "builtin": builtin.is_some(),
-            "builtin_reason": builtin,
-            "project_keep": project_keep,
-            "config": config,
+            "builtin": explained.builtin.is_some(),
+            "builtin_reason": explained.builtin,
+            "project_keep": explained.project_keep,
+            "config": explained.config,
         },
-        "offers": matched,
-        "errors": scan.errors,
+        "offers": offers,
+        "errors": explained.errors,
     }))
 }
 
 enum PlannedRoute {
-    Single,
+    Single(Box<dyn ops::Op>),
     Free(free::FreePlan),
     CleanAll(ops::CleanAllPlan),
 }
@@ -756,32 +743,16 @@ fn preview_operation(
         let errors = plan.errors.clone();
         return Ok((findings, PlannedRoute::CleanAll(plan), errors));
     }
-    if operation == "purge" {
-        let mut findings =
-            ops::purge::Purge.scan(ctx, &ops::project::ScanObservations::default())?;
-        ops::filter_protected_findings(&mut findings, ctx);
-        let errors = findings
-            .iter()
-            .filter_map(report::Finding::scan_error)
-            .map(str::to_owned)
-            .collect();
-        return Ok((findings, PlannedRoute::Single, errors));
-    }
-    let Some(target) = target_from_name(operation) else {
-        bail!("unsupported operation `{operation}`");
+    let single: Box<dyn ops::Op> = match target_from_name(operation) {
+        Some(Target::Leftovers) => {
+            bail!("`leftovers` is report-only and cannot be planned for apply")
+        }
+        Some(target) => ops::for_target(target),
+        None if operation == "purge" => Box::new(ops::purge::Purge),
+        None => bail!("unsupported operation `{operation}`"),
     };
-    if target == Target::Leftovers {
-        bail!("`leftovers` is report-only and cannot be planned for apply");
-    }
-    let op = ops::for_target(target);
-    let mut findings = op.scan(ctx, &ops::project::ScanObservations::default())?;
-    ops::filter_protected_findings(&mut findings, ctx);
-    let errors = findings
-        .iter()
-        .filter_map(report::Finding::scan_error)
-        .map(str::to_owned)
-        .collect();
-    Ok((findings, PlannedRoute::Single, errors))
+    let scan = ops::scan_operations(ctx, &[single.as_ref()], None);
+    Ok((scan.findings, PlannedRoute::Single(single), scan.errors))
 }
 
 /// Whether every action in the plan is a Trash move. An allow-list: whatever
@@ -840,7 +811,7 @@ fn tool_free_plan(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<
     let digest = report::plan_digest("free", &findings);
     let (shortfall, target_bytes) = match &route {
         PlannedRoute::Free(plan) => (plan.shortfall_bytes(), plan.target_bytes),
-        PlannedRoute::Single | PlannedRoute::CleanAll(_) => (0, 0),
+        PlannedRoute::Single(_) | PlannedRoute::CleanAll(_) => (0, 0),
     };
     Ok(json!({
         "operation": "free",
@@ -888,18 +859,13 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
     let danger = safety::plan_danger(&findings);
     let trash_only = trash_only(&findings);
     let eligible = unattended_eligible(danger, &findings);
-    let cli_hint = if operation == "free" {
-        format!(
-            "devtrim free {} --apply --expect-digest {fresh_digest}",
-            size.unwrap_or("<SIZE>")
-        )
-    } else if operation == "clean" {
-        format!("devtrim clean --apply --expect-digest {fresh_digest}")
-    } else if operation == "purge" {
-        format!("devtrim purge --apply --expect-digest {fresh_digest}")
-    } else {
-        format!("devtrim clean {operation} --apply --expect-digest {fresh_digest}")
+    let roots = command_text::root_flags_or_gap(ctx);
+    let command = match operation {
+        "free" => format!("devtrim free {}{roots}", size.unwrap_or("<SIZE>")),
+        "clean" | "purge" => format!("devtrim {operation}{roots}"),
+        category => command_text::clean(category, &roots),
     };
+    let cli_hint = format!("{command} --apply --expect-digest {fresh_digest}");
 
     if dry_run {
         return Ok(ToolOutcome::ok(json!({
@@ -971,14 +937,7 @@ fn tool_apply(ctx: &safety::Ctx, allow_apply: bool, args: &Value) -> Result<Tool
     let mut outcome = volume::measure_apply(&ctx.home, || match &route {
         PlannedRoute::Free(free_plan) => free::apply(free_plan, ctx),
         PlannedRoute::CleanAll(clean_plan) => ops::apply_clean_all(clean_plan, ctx),
-        PlannedRoute::Single if operation == "purge" => ops::purge::Purge.apply(&findings, ctx),
-        PlannedRoute::Single => {
-            if let Some(target) = target_from_name(operation) {
-                ops::for_target(target).apply(&findings, ctx)
-            } else {
-                bail!("unsupported operation `{operation}`")
-            }
-        }
+        PlannedRoute::Single(single) => single.apply(&findings, ctx),
     })?;
     outcome.errors.extend(ctx.take_journal_errors());
     let results = report::item_results(&findings, &ctx.take_apply_results());

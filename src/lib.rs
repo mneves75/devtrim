@@ -16,6 +16,7 @@ mod analyze;
 pub mod app;
 mod app_storage;
 mod cli;
+mod command_text;
 mod dashboard;
 pub mod engine;
 mod explain;

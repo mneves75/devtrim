@@ -1,8 +1,8 @@
 //! CLI application flow.
 
 use crate::{
-    analyze, cli, dashboard, explain, free, growth, journal, largest, mcp, ops, process, report,
-    safety, snapshots, status, suggest, tui, uninstall, volume, worktrees,
+    analyze, cli, command_text, dashboard, explain, free, growth, journal, largest, mcp, ops,
+    process, report, safety, snapshots, status, suggest, tui, uninstall, volume, worktrees,
 };
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, ValueEnum as _, error::ErrorKind};
@@ -373,7 +373,13 @@ fn run(mut cli: cli::Cli) -> Result<ExitCode> {
                 report::print_json("scan", false, &scan.findings, None, &scan.errors)?;
             } else {
                 let failed = ops::failed_categories(&scan.sections);
-                report::print_scan_human(&scan.findings, &scan.sections, &failed, all)?;
+                report::print_scan_human(
+                    &scan.findings,
+                    &scan.sections,
+                    &failed,
+                    all,
+                    &command_text::root_flags_or_gap(&ctx),
+                )?;
                 for error in &scan.errors {
                     eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
                 }
@@ -644,113 +650,30 @@ fn clean(target: Option<cli::CleanTarget>, cli: &cli::Cli, ctx: &safety::Ctx) ->
     }
 }
 
-/// Shared preview/confirm/apply flow for every `Op`, whether it is reached
-/// through `clean <target>` or through a command of its own.
+/// Any one category, whether it is reached through `clean <target>` or through
+/// a command of its own.
 fn run_op(operation: &dyn ops::Op, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
+    let name = operation.name();
     if !ctx.json {
-        eprintln!("{} scanning '{}'…", "devtrim".bold(), operation.name());
+        eprintln!("{} scanning '{name}'…", "devtrim".bold());
         if operation.scans_roots() {
             ctx.diagnostic("info", ctx.roots_note());
         }
     }
     let mut findings = match operation.scan(ctx, &ops::project::ScanObservations::default()) {
         Ok(findings) => findings,
-        Err(error) => return command_error(operation.name(), false, &[], ctx, error),
+        Err(error) => return command_error(name, false, &[], ctx, error),
     };
     ops::filter_protected_findings(&mut findings, ctx);
     report::effective_actions(&mut findings, cli.shred);
-    let scan_errors: Vec<_> = findings
-        .iter()
-        .filter_map(report::Finding::scan_error)
-        .map(str::to_owned)
-        .collect();
-    let actionable = findings
-        .iter()
-        .any(|finding| finding.action.is_actionable());
-
-    if !cli.apply {
-        if ctx.json {
-            if operation.name() == "optimize" {
-                report::print_json(operation.name(), false, &findings, None, &scan_errors)?;
-            } else {
-                report::print_plan_json(operation.name(), &findings, &scan_errors)?;
-            }
-        } else if findings.is_empty() {
-            report::print_line(&format!(
-                "{} nothing to clean in '{}'",
-                "✓".green(),
-                operation.name()
-            ))?;
-        } else {
-            report::print_human(&findings)?;
-            if actionable {
-                report::print_line(&format!(
-                    "\n{} no changes made. Re-run with {} to act.",
-                    "dry-run".yellow().bold(),
-                    "--apply".cyan()
-                ))?;
-            }
-        }
-        return Ok(exit_status(&scan_errors));
-    }
-
-    if let Some(expected_digest) = cli.expect_digest.as_deref()
-        && expected_digest != report::plan_digest(operation.name(), &findings)
-    {
-        return command_error(
-            operation.name(),
-            false,
-            &findings,
-            ctx,
-            anyhow::anyhow!(
-                "plan drifted since preview (expected digest {expected_digest}); re-preview before applying"
-            ),
-        );
-    }
-
-    // A plan with nothing to confirm still starts an apply, so it is refused
-    // here; an actionable plan is checked after its confirmation below.
-    if !actionable && let Err(error) = crate::journal::check_writable(ctx) {
-        return command_error(operation.name(), false, &findings, ctx, error);
-    }
-
-    if findings.is_empty() {
-        if ctx.json {
-            let outcome = ops::ApplyOutcome::new(operation.name());
-            return print_outcome(operation.name(), &findings, &outcome, ctx);
-        } else {
-            report::print_line(&format!(
-                "{} nothing to clean in '{}'",
-                "✓".green(),
-                operation.name()
-            ))?;
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    if !ctx.json {
-        report::print_human(&findings)?;
-    }
-    if !actionable {
-        return match operation.apply(&findings, ctx) {
-            Ok(outcome) => print_outcome(operation.name(), &findings, &outcome, ctx),
-            Err(error) => command_error(operation.name(), false, &findings, ctx, error),
-        };
-    }
-
-    let danger = safety::plan_danger(&findings);
-    if let Err(error) = safety::gate(danger, ctx, &findings) {
-        return command_error(operation.name(), false, &findings, ctx, error);
-    }
-    // After the confirmation, so a declined plan creates nothing, and before
-    // the apply: a plan whose first attempt could not be journaled never starts.
-    if let Err(error) = crate::journal::check_writable(ctx) {
-        return command_error(operation.name(), false, &findings, ctx, error);
-    }
-    match volume::measure_apply(&ctx.home, || operation.apply(&findings, ctx)) {
-        Ok(outcome) => print_outcome(operation.name(), &findings, &outcome, ctx),
-        Err(error) => command_error(operation.name(), true, &findings, ctx, error),
-    }
+    let plan = Plan {
+        operation: name,
+        findings: &findings,
+        errors: &[],
+        note: None,
+        empty: format!("nothing to clean in '{name}'"),
+    };
+    run_plan(&plan, cli, ctx, || operation.apply(&findings, ctx))
 }
 
 fn run_clean_all(cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
@@ -758,18 +681,15 @@ fn run_clean_all(cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
         eprintln!("{} scanning all actionable categories…", "devtrim".bold());
         ctx.diagnostic("info", ctx.roots_note());
     }
-    let plan = ops::plan_clean_all(ctx, cli.shred);
-    let findings = plan.findings();
-    run_routed_plan(
-        "clean",
-        &findings,
-        &plan.errors,
-        None,
-        "nothing actionable to clean",
-        cli,
-        ctx,
-        || ops::apply_clean_all(&plan, ctx),
-    )
+    let clean = ops::plan_clean_all(ctx, cli.shred);
+    let plan = Plan {
+        operation: "clean",
+        findings: &clean.findings(),
+        errors: &clean.errors,
+        note: None,
+        empty: "nothing actionable to clean".into(),
+    };
+    run_plan(&plan, cli, ctx, || ops::apply_clean_all(&clean, ctx))
 }
 
 fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<ExitCode> {
@@ -781,124 +701,140 @@ fn run_free(target_bytes: u64, cli: &cli::Cli, ctx: &safety::Ctx) -> Result<Exit
         );
         ctx.diagnostic("info", ctx.roots_note());
     }
-    let plan = free::plan(ctx, target_bytes, cli.shred);
-    let findings = plan.findings();
-    let shortfall_note = (plan.shortfall_bytes() > 0).then(|| {
-        format!(
-            "{} selected {} of {} requested ({} shortfall)",
-            "note:".yellow(),
-            report::gb(plan.selected_bytes),
-            report::gb(plan.target_bytes),
-            report::gb(plan.shortfall_bytes())
-        )
-    });
-    run_routed_plan(
-        "free",
-        &findings,
-        &plan.errors,
-        shortfall_note.as_deref(),
-        "nothing actionable to reclaim",
-        cli,
-        ctx,
-        || free::apply(&plan, ctx),
-    )
+    let free = free::plan(ctx, target_bytes, cli.shred);
+    let shortfall = free.shortfall_bytes();
+    let plan = Plan {
+        operation: "free",
+        findings: &free.findings(),
+        errors: &free.errors,
+        note: (shortfall > 0).then(|| {
+            format!(
+                "{} selected {} of {} requested ({} shortfall)",
+                "note:".yellow(),
+                report::gb(free.selected_bytes),
+                report::gb(free.target_bytes),
+                report::gb(shortfall)
+            )
+        }),
+        empty: "nothing actionable to reclaim".into(),
+    };
+    run_plan(&plan, cli, ctx, || free::apply(&free, ctx))
 }
 
-/// Nothing to clean is good news only when everything was looked at.
-fn print_empty_plan(message: &str, errors: &[String]) -> Result<()> {
-    if errors.is_empty() {
-        report::print_line(&format!("{} {message}", "✓".green()))?;
-    }
-    for error in errors {
-        eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
-    }
-    Ok(())
-}
-
-/// Shared preview, `--expect-digest`, confirmation gate, journal preflight,
-/// and apply driver for multi-category routed commands (`clean` and `free`).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "shared driver keeps multi-category preview/digest/gate/apply invariants identical across clean and free"
-)]
-fn run_routed_plan<F>(
+/// What one command would do, as its preview shows it and its apply takes it.
+struct Plan<'a> {
     operation: &'static str,
-    findings: &[report::Finding],
-    plan_errors: &[String],
-    preview_note: Option<&str>,
-    empty_message: &str,
+    findings: &'a [report::Finding],
+    /// Scan errors that no finding carries.
+    errors: &'a [String],
+    /// Shown under a preview.
+    note: Option<String>,
+    /// What an empty plan says.
+    empty: String,
+}
+
+impl Plan<'_> {
+    fn actionable(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.action.is_actionable())
+    }
+}
+
+/// The one way from a plan to an apply: the preview, the reviewed digest, the
+/// confirmation and the journal check, in that order, for every command.
+fn run_plan(
+    plan: &Plan,
     cli: &cli::Cli,
     ctx: &safety::Ctx,
-    apply_fn: F,
-) -> Result<ExitCode>
-where
-    F: FnOnce() -> Result<ops::ApplyOutcome>,
-{
-    let actionable = findings.iter().any(|f| f.action.is_actionable());
+    apply: impl FnOnce() -> Result<ops::ApplyOutcome>,
+) -> Result<ExitCode> {
     if !cli.apply {
-        if ctx.json {
-            report::print_plan_json(operation, findings, plan_errors)?;
-        } else if findings.is_empty() {
-            print_empty_plan(empty_message, plan_errors)?;
+        return preview_plan(plan, ctx);
+    }
+    let (operation, findings) = (plan.operation, plan.findings);
+    let refused = |error| command_error(operation, false, findings, ctx, error);
+    if let Some(reviewed) = cli.expect_digest.as_deref()
+        && reviewed != report::plan_digest(operation, findings)
+    {
+        return refused(anyhow::anyhow!(
+            "{operation} plan drifted since preview (expected digest {reviewed}); re-preview before applying"
+        ));
+    }
+    // A plan with nothing to confirm still starts an apply, so it is refused
+    // here; an actionable plan is checked after its confirmation below.
+    let actionable = plan.actionable();
+    if !actionable && let Err(error) = journal::check_writable(ctx) {
+        return refused(error);
+    }
+    if !ctx.json {
+        if findings.is_empty() {
+            return preview_plan(plan, ctx);
+        }
+        report::print_human(findings)?;
+    }
+    let applied = if actionable {
+        if let Err(error) = safety::gate(safety::plan_danger(findings), ctx, findings) {
+            return refused(error);
+        }
+        // After the confirmation, so a declined plan creates nothing, and before
+        // the apply: a plan whose first attempt could not be journaled never starts.
+        if let Err(error) = journal::check_writable(ctx) {
+            return refused(error);
+        }
+        volume::measure_apply(&ctx.home, apply)
+    } else if findings.is_empty() {
+        Ok(ops::ApplyOutcome::new(operation))
+    } else {
+        apply()
+    };
+    match applied {
+        Ok(mut outcome) => {
+            outcome.errors.extend_from_slice(plan.errors);
+            print_outcome(operation, findings, &outcome, ctx)
+        }
+        Err(error) => command_error(operation, actionable, findings, ctx, error),
+    }
+}
+
+fn preview_plan(plan: &Plan, ctx: &safety::Ctx) -> Result<ExitCode> {
+    let (operation, findings) = (plan.operation, plan.findings);
+    let carried = findings.iter().filter_map(report::Finding::scan_error);
+    let errors: Vec<String> = plan
+        .errors
+        .iter()
+        .cloned()
+        .chain(carried.map(str::to_owned))
+        .collect();
+    if ctx.json {
+        // `optimize` takes no `--expect-digest`, so its preview hands out none.
+        if operation == "optimize" {
+            report::print_json(operation, false, findings, None, &errors)?;
         } else {
-            report::print_human(findings)?;
-            if let Some(note) = preview_note {
-                report::print_line(note)?;
-            }
+            report::print_plan_json(operation, findings, &errors)?;
+        }
+        return Ok(exit_status(&errors));
+    }
+    if !findings.is_empty() {
+        report::print_human(findings)?;
+        if let Some(note) = &plan.note {
+            report::print_line(note)?;
+        }
+        if plan.actionable() {
             report::print_line(&format!(
                 "\n{} no changes made. Re-run with {} to act.",
                 "dry-run".yellow().bold(),
                 "--apply".cyan()
             ))?;
-            for error in plan_errors {
-                eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
-            }
         }
-        return Ok(exit_status(plan_errors));
+    } else if errors.is_empty() {
+        // Good news only when everything was looked at.
+        report::print_line(&format!("{} {}", "✓".green(), plan.empty))?;
     }
-
-    if let Some(expected_digest) = cli.expect_digest.as_deref()
-        && expected_digest != report::plan_digest(operation, findings)
-    {
-        return command_error(
-            operation,
-            false,
-            findings,
-            ctx,
-            anyhow::anyhow!(
-                "{operation} plan drifted since preview (expected digest {expected_digest}); re-preview before applying"
-            ),
-        );
+    for error in plan.errors {
+        eprintln!("{} {}", "warn".yellow(), report::terminal_safe(error));
     }
-    if !actionable && let Err(error) = journal::check_writable(ctx) {
-        return command_error(operation, false, findings, ctx, error);
-    }
-    if findings.is_empty() {
-        if ctx.json {
-            let mut empty_outcome = ops::ApplyOutcome::new(operation);
-            empty_outcome.errors.extend_from_slice(plan_errors);
-            return print_outcome(operation, findings, &empty_outcome, ctx);
-        }
-        print_empty_plan(empty_message, plan_errors)?;
-        return Ok(exit_status(plan_errors));
-    }
-    if !ctx.json {
-        report::print_human(findings)?;
-    }
-    let danger = safety::plan_danger(findings);
-    if let Err(error) = safety::gate(danger, ctx, findings) {
-        return command_error(operation, false, findings, ctx, error);
-    }
-    if let Err(error) = journal::check_writable(ctx) {
-        return command_error(operation, false, findings, ctx, error);
-    }
-    match volume::measure_apply(&ctx.home, apply_fn) {
-        Ok(mut outcome) => {
-            outcome.errors.extend_from_slice(plan_errors);
-            print_outcome(operation, findings, &outcome, ctx)
-        }
-        Err(error) => command_error(operation, true, findings, ctx, error),
-    }
+    Ok(exit_status(&errors))
 }
 
 fn print_outcome(

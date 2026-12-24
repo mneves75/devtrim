@@ -425,8 +425,8 @@ whatever the cursor was on would swap that evidence for the operator's aim. It
 measures on a worker thread and streams results in, so a directory that takes
 minutes to size never freezes the screen; leaving a directory cancels its walk.
 Symlinks are reported at their own size rather than followed, a different device
-is never measured or entered, and anything unreadable is disclosed as a
-`(partial)` lower bound. A lower bound is a partial result, so `analyze --json`
+is never measured or entered, and a size with an unreadable part is a lower
+bound, marked `+`. A lower bound is a partial result, so `analyze --json`
 lists each one in `errors` and exits nonzero, as quitting the explorer does.
 
 Each folder in the explorer names the chain below it that holds most of its

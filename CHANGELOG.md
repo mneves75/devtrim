@@ -8,11 +8,17 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 - **devtrim asks macOS which programs run, instead of starting `pgrep` and `lsof`.** Every check for a running build, Xcode, Gradle or Codex release now reads the kernel's own answer. On a Mac with about 2,000 processes and a load average above 500, looking for running builds took 15.6 s and gave up 7 times in 8; the same question now takes a fraction of a second and gets an answer (incident D-33). `PATH` no longer decides who answers.
 - **Links, letter case and the `/System/Volumes/Data` spelling cannot hide a folder in use,** because what a process holds and the folder being judged get their names from the same kernel call.
-- **Xcode is asked again before each DerivedData folder is removed,** where it was asked once for the whole apply.
 
 ### Fixed
 
 - **Gradle's caches are kept while a Wrapper of Gradle 8.14 or later runs.** It is started as a jar and no longer names the class devtrim looked for, so its caches were offered (incident D-32).
+- **Xcode is asked again before each DerivedData folder is removed.** It was asked once for the whole apply, so a project opened meanwhile could lose its folder (incident D-41).
+- **A suggested command keeps your `--root`.** The next step that `scan` prints, the commands in `analyze` and the one an MCP refusal gives now look in the folders you named. Without them they looked in the default ones, where the digest could not match (incident D-35).
+- **`clean leftovers` names a repository it cannot read.** It passed over one in silence (incident D-34).
+- **The MCP `scan` tool reports what it could not read when asked for one category,** with the same fields as a full scan. In a plan, a category that fails to scan is listed in `errors` and blocks the apply; it used to fail the whole call (incident D-36).
+- **`analyze` says when the walk of a folder ended early** instead of showing a short list as a whole one (incident D-37). A size that is only a lower bound has a `+` beside it, where a long name cannot push the mark off the screen (incident D-38), and asking for verdicts again keeps the cursor on its entry (incident D-39).
+- **The home menu of the TUI shows a category's new size after you scan it again.** Its row kept saying "rescan" or "failed" (incident D-40).
+- **Desktop app:** the inspector says when a path's project is paused by `DISK_SPACE_KEEP`; it answered "Protected: No".
 
 ## [0.25.2] - 2026-12-24
 

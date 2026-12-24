@@ -934,6 +934,8 @@ fn build_inspector(state: &AppState, kit: &Kit) -> El {
                             "Yes, built-in protection"
                         } else if explain.config_protected.is_some() {
                             "Yes, by your config"
+                        } else if explain.project_keep.is_some() {
+                            "Yes, its project is kept"
                         } else {
                             "No"
                         },

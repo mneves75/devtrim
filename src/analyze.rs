@@ -30,6 +30,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::command_text::{self, clean};
 use crate::explain::{Relation, Subject, Target};
 use crate::report::{self, Action, Finding};
 use crate::safety::Ctx;
@@ -506,7 +507,7 @@ fn measure_child(path: PathBuf, device: u64, cancel: &AtomicBool) -> Result<Opti
         Ok(metadata) => metadata,
         // Only a genuine disappearance between listing and stat is a race
         // worth ignoring. Any other error would otherwise drop a child from
-        // the view with no `(partial)` marker and no error, which
+        // the view with no lower-bound mark and no error, which
         // contradicts this command's lower-bound disclosure.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -719,11 +720,6 @@ fn action_word(action: &Action) -> Option<&'static str> {
     }
 }
 
-/// The command that previews, and with `--apply` acts on, a category.
-fn category_command(category: &str) -> String {
-    format!("devtrim clean {category}")
-}
-
 /// An actionable finding's target, kept only to compare paths with.
 struct Offer {
     target: Target,
@@ -740,6 +736,8 @@ struct Verdicts {
     covered: Vec<Target>,
     home: PathBuf,
     protect: Vec<PathBuf>,
+    /// What a command over the scan roots needs to look where the scan did.
+    roots: String,
     judged: HashMap<PathBuf, Option<Verdict>>,
 }
 
@@ -770,6 +768,7 @@ impl Verdicts {
             covered: folders.iter().map(|folder| Target::of(folder)).collect(),
             home: ctx.home.clone(),
             protect: ctx.protect.clone(),
+            roots: command_text::root_flags_or_gap(ctx),
             judged: HashMap::new(),
         }
     }
@@ -786,7 +785,7 @@ impl Verdicts {
                 Some(Relation::Exact) => {
                     return Some(Verdict::Offered {
                         action: offer.action,
-                        command: category_command(offer.category),
+                        command: clean(offer.category, &self.roots),
                     });
                 }
                 Some(Relation::Inside) => inside.push(offer),
@@ -798,9 +797,9 @@ impl Verdicts {
         // protected and still holds the caches `clean caches` offers.
         if let Some(first) = inside.first() {
             let command = if inside.iter().all(|offer| offer.category == first.category) {
-                category_command(first.category)
+                clean(first.category, &self.roots)
             } else {
-                "devtrim scan".to_string()
+                format!("devtrim scan{}", self.roots)
             };
             return Some(Verdict::Holds {
                 count: inside.len(),
@@ -812,7 +811,7 @@ impl Verdicts {
         }
         if let Some(offer) = holder {
             return Some(Verdict::InOffer {
-                command: category_command(offer.category),
+                command: clean(offer.category, &self.roots),
             });
         }
         if let Some(reason) = crate::safety::protection_reason(&resolved, &self.home) {
@@ -995,11 +994,19 @@ impl Explorer {
             context.take_diagnostics();
             let _ = sender.send((Verdicts::from_scan(&scan, &context), scan.errors));
         });
-        self.verdicts = VerdictState::Loading {
+        self.turn_to(VerdictState::Loading {
             started: Instant::now(),
             receiver,
-        };
-        self.shown_second = Some(0);
+        });
+    }
+
+    /// With the filter on, the rows on screen change with what is known of
+    /// the verdicts, so the cursor's entry is read before and found after.
+    fn turn_to(&mut self, state: VerdictState) {
+        let anchor = self.highlighted_path();
+        self.shown_second = matches!(state, VerdictState::Loading { .. }).then_some(0);
+        self.verdicts = state;
+        self.reposition(anchor);
     }
 
     /// Takes a finished verdict scan, and says whether its clock moved.
@@ -1025,19 +1032,13 @@ impl Explorer {
                         self.verdict_errors.push(error);
                     }
                 }
-                // Read before the swap: with the filter on, the rows on
-                // screen change with the verdicts.
-                let anchor = self.highlighted_path();
-                self.verdicts = VerdictState::Loaded(verdicts);
-                self.shown_second = None;
-                self.reposition(anchor);
+                self.turn_to(VerdictState::Loaded(verdicts));
                 true
             }
             Err(TryRecvError::Disconnected) => {
                 self.verdict_errors
                     .push("verdicts: the scan stopped before it finished".into());
-                self.verdicts = VerdictState::Unloaded;
-                self.shown_second = None;
+                self.turn_to(VerdictState::Unloaded);
                 true
             }
             Err(TryRecvError::Empty) => {
@@ -1138,10 +1139,13 @@ impl Explorer {
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    changed = true;
+                    self.errors.push(format!(
+                        "the walk of {} stopped before it finished; entries may be missing",
+                        self.current().display()
+                    ));
                     self.scanning = false;
                     self.progress = None;
-                    break;
+                    changed = true;
                 }
             }
         }
@@ -1500,7 +1504,7 @@ fn status_line(explorer: &Explorer, partial: bool, shown_empty: bool) -> (String
     }
     if partial {
         return (
-            "(partial) sizes are lower bounds; part was unreadable.".into(),
+            "+ marks a lower bound: part of it was unreadable.".into(),
             Token::Muted,
         );
     }
@@ -1554,8 +1558,13 @@ fn render(frame: &mut Frame, explorer: &Explorer) {
         let entry = &explorer.entries[*index];
         let mut spans = vec![
             Span::styled(
-                format!("{:>9} ", report::gb(entry.size)),
+                format!("{:>9}", report::gb(entry.size)),
                 explorer.theme.style(Token::AccentSecondary),
+            ),
+            // Beside the size, where no name can push it off the screen.
+            Span::styled(
+                if entry.partial { "+ " } else { "  " },
+                explorer.theme.style(Token::Warning),
             ),
             Span::styled(
                 format!(
@@ -1582,10 +1591,6 @@ fn render(frame: &mut Frame, explorer: &Explorer) {
         spans.extend([
             Span::raw(report::terminal_safe(&entry.name())),
             Span::raw(if entry.is_dir { "/" } else { "" }),
-            Span::styled(
-                if entry.partial { "  (partial)" } else { "" },
-                explorer.theme.style(Token::Warning),
-            ),
         ]);
         ListItem::new(Line::from(spans))
     });
@@ -2424,6 +2429,20 @@ mod tests {
         assert!(output.contains("f all"), "{output}");
         explorer.handle_key(key(KeyCode::Char('f')));
         assert_eq!(explorer.shown().len(), 3);
+
+        // Asking for the verdicts again shows every row while the scan runs:
+        // the cursor stays on its entry, which is no longer the first one.
+        explorer.handle_key(key(KeyCode::Char('f')));
+        explorer.entries.swap(0, 1);
+        let (_sender, receiver) = channel();
+        explorer.turn_to(VerdictState::Loading {
+            started: Instant::now(),
+            receiver,
+        });
+        assert!(
+            explorer.shown().len() == 3 && explorer.highlighted().unwrap().path.ends_with("dev"),
+            "PV analyze/cursor-kept"
+        );
     }
 
     /// While the verdict scan runs, the status counts its seconds and the
@@ -2809,6 +2828,43 @@ mod tests {
             1,
             "{warnings:?}"
         );
+    }
+
+    /// A walk that ends without saying so leaves a short listing, which must
+    /// not read as a whole one.
+    #[test]
+    fn a_walk_that_dies_is_reported() {
+        let mut explorer = sized(1);
+        explorer.progress = Some(channel().1);
+        explorer.scanning = true;
+
+        assert!(explorer.drain_progress() && !explorer.scanning);
+
+        let (failed, warnings) = explorer.exit_report();
+        assert!(
+            failed && warnings.iter().any(|warning| warning.contains("/fixture")),
+            "PV analyze/dead-walk: {warnings:?}"
+        );
+    }
+
+    /// The mark stands beside the size, where no name can push it off screen.
+    #[test]
+    fn a_lower_bound_is_marked_beside_the_longest_name() {
+        let mut explorer = sized(2);
+        explorer.entries[0].partial = true;
+        explorer.entries[0].path = PathBuf::from("/fixture").join("long".repeat(30));
+        for (width, height) in [(64, 18), (120, 40)] {
+            let rows = screen(&explorer, width, height);
+            let row = |name: &str| rows.iter().find(|row| row.contains(name)).unwrap();
+            assert!(
+                row("longlong").contains("100 B+") && !row("entry-01").contains('+'),
+                "PV analyze/lower-bound: {rows:#?}"
+            );
+            assert!(
+                rows[usize::from(height) - 1].contains("+ marks a lower bound"),
+                "{rows:#?}"
+            );
+        }
     }
 
     /// The reference lists every key the explorer takes and still fits whole
