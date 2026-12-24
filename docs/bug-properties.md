@@ -2,9 +2,9 @@
 
 Every commit with a subject starting with `fix` through `1e2299e` (71,
 `git log --oneline 1e2299e | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
-and safety invariants (`docs/invariants.md` `F7`, `9cfb9f7` D-13/`lsof`,
+and safety invariants (`docs/invariants.md` `F7`,
 `src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, `src/growth.rs`, `src/engine.rs`, and `src/mcp.rs`), classified by what would catch the bug
-again. The 36 properties live in `src/properties.rs`
+again. The 34 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
 - **property**: a generated case guards a pure part of the change. The red
@@ -28,8 +28,8 @@ exists at HEAD.
 | Class | Commits |
 |---|---|
 | property | 20 |
-| covered | 5 |
-| not-pure | 34 |
+| covered | 6 |
+| not-pure | 33 |
 | docs/ci-only | 12 |
 | **total** | **71** |
 
@@ -50,13 +50,13 @@ exists at HEAD.
 | 0c761f8 | fix(apply): join each item's result by its exact path (#78) | property | apply_results_join_each_item_by_its_exact_path, apply_results_keep_plan_order_and_first_error | exact path and argv joins, repeated results, skipped items and plan order |
 | e6792f3 | fix: sizes on disk, history truncation notice, per-item apply results (#77) | not-pure | sizes_are_allocated_bytes_like_du, eval_apply_json_reports_each_items_result | sizes are allocated blocks of real files; the per-item join it introduced is the property row 0c761f8 |
 | 4d99624 | fix(video): the film's checks catch what they let through (#69) | docs/ci-only | scripts/tests/film-controls.py | film build scripts, not devtrim |
-| b2bf8a2 | fix: bound subprocesses, count agents as builders, Trash via NSFileManager, skip unreadable caches (#31) | not-pure | process/command-timeout, process/descendants, liveness/agent-processes, sink/trash-no-finder, caches/unreadable-cache | timeouts, process groups, `pgrep` and the Trash API |
+| b2bf8a2 | fix: bound subprocesses, count agents as builders, Trash via NSFileManager, skip unreadable caches (#31) | not-pure | process/command-timeout, process/descendants, liveness/agent-processes, sink/trash-no-finder, caches/unreadable-cache | timeouts, process groups, process names and the Trash API |
 | adbadf4 | fix: ship verified cleanup and feature evals for 0.10.9 | not-pure | eval/caches-apply, eval/projects-apply, eval/drift-swapped-target, eval/hostile-repo | the feature evals run the real binary on planted fixtures |
 | c933444 | fix(tui): make every action key explain itself; bump to 0.10.7 | covered | every_scan_category_routes_to_its_menu_entry_within_the_minimum_width, tui/confirmation-feedback | a fixed key table; the test walks every category |
-| b8a6468 | fix: judge Xcode's open files by their device, not their name's shape | not-pure | liveness/xcode-open-file-device, xcode/active-mount-fallback, a_mount_fallback_name_on_the_folders_volume_refuses_the_folder | devices of open files and `statfs` mount sources |
-| f59f326 | fix: match Xcode's open files past an earlier DerivedData component | not-pure | xcode/active-identity-every-component, the_identity_match_looks_past_an_earlier_derived_data_component | device and inode identity of real folders |
-| 5e1275f | fix: keep Terraform state; match Xcode's open files by identity | not-pure | artifacts/terraform-state-scan, artifacts/terraform-state-apply, xcode/active-identity | a walk of real trees and inode identity |
-| a24a2c7 | fix: refuse incomplete evidence in the 0.10.6 guards | not-pure | xcode/active-canonical, liveness/xcode-open-files, caches/brew-entry-repository, trash/incomplete-history | canonical paths, `lsof` output completeness and repository markers on disk |
+| b8a6468 | fix: judge Xcode's open files by their device, not their name's shape | not-pure | eval/xcode-open-file, processes/cut-name, a_held_file_lies_in_a_folder_by_its_name_or_refuses | the kernel's own name for each file has replaced the `lsof` text these three were about |
+| f59f326 | fix: match Xcode's open files past an earlier DerivedData component | not-pure | eval/xcode-open-file, a_held_file_lies_in_a_folder_by_its_name_or_refuses | the walk that compared inodes is gone |
+| 5e1275f | fix: keep Terraform state; match Xcode's open files by identity | not-pure | artifacts/terraform-state-scan, artifacts/terraform-state-apply, a_folder_in_use_is_found_under_every_spelling | a walk of real trees and the kernel's name for a folder |
+| a24a2c7 | fix: refuse incomplete evidence in the 0.10.6 guards | not-pure | a_folder_in_use_is_found_under_every_spelling, liveness/never-answers, caches/brew-entry-repository, trash/incomplete-history | the kernel's answers and repository markers on disk |
 | 78654aa | fix(video): update fast-uri past three high advisories | docs/ci-only | scripts/video-audit.py | npm lockfile of the video |
 | f593b54 | fix: an object listing that complains proves nothing | not-pure | project/unborn-complete-listing | Git's object listing and stderr |
 | e6501bb | fix: a new repository holds no commit object, not no object | not-pure | project/unborn-no-commit | a real Git object store |
@@ -74,15 +74,15 @@ exists at HEAD.
 | 036a760 | fix(tui): wrap the detail pane by grapheme, as the renderer measures | property | wrapping_never_divides_a_grapheme | pure wrapping |
 | 093d67e | fix(tui): show the highlighted finding whole in the detail pane | covered | the_detail_pane_grows_to_show_the_highlighted_finding_whole, a_terminal_too_short_for_the_details_says_how_many_lines_it_hides | layout of one rendered screen; the wrapping it introduced is guarded by the three wrap properties |
 | 55ac10f | fix: address review findings and release 0.10.0 | not-pure | caches/uv-lock-ancestor, purge/misroute-corroboration, sink/uv-marker-regular-file | symlinked ancestors, files beside targets and marker files |
-| d1b2748 | fix(agents): request lsof descriptors in 0.9.8 | not-pure | a_release_a_real_process_executes_is_refused_through_lsof | which fields the installed `lsof` prints unless asked |
-| 9d07549 | fix(agents): name every mapping and recheck liveness per release | property | every_executable_mapping_needs_its_own_name_and_device, liveness/lsof-mapping-names, apply_rechecks_liveness_at_each_release_not_once_per_plan | the parser can be tested separately from the process timing |
-| eb8efdf | fix(agents): never offer a Codex release a process still runs | property | codex_versions_parse_only_canonical_spellings (leading zero); agents/codex-running-release | the canonical-number rule is pure; the running-release check is `lsof` and covered by its planted case |
+| d1b2748 | fix(agents): request lsof descriptors in 0.9.8 | not-pure | a_release_a_real_process_executes_is_refused | what a real process has mapped |
+| 9d07549 | fix(agents): name every mapping and recheck liveness per release | property | a_held_file_lies_in_a_folder_by_its_name_or_refuses, liveness/unnamed-folder, apply_rechecks_liveness_at_each_release_not_once_per_plan | whether a name lies in a folder can be tested apart from the process timing |
+| eb8efdf | fix(agents): never offer a Codex release a process still runs | property | codex_versions_parse_only_canonical_spellings (leading zero); agents/codex-running-release | the canonical-number rule is pure; the running-release check is covered by its planted case |
 | cfd066c | fix: reject malformed Codex release versions | property | codex_versions_parse_only_canonical_spellings | pure version grammar |
 | 038defe | fix: require Codex release integrity manifest | not-pure | a_tampered_main_executable_is_not_a_vendor_package | SHA-256 digests of real vendor files |
 | f1ae56b | fix(simulators): refuse an overflowing disclosure total; prepare 0.9.7 | property | simulator_disclosure_is_the_exact_total_or_absent | pure sum over simctl's JSON; no test at HEAD covered the overflow |
-| 2d00795 | fix(liveness): stop refusing when a build tool exits mid-probe; prepare 0.9.6 | not-pure | liveness/lsof-unreported-running, liveness/lsof-successor, lsof_exit_one_passes_only_when_every_unreported_process_is_gone | a process exiting between `pgrep` and `lsof` |
+| 2d00795 | fix(liveness): stop refusing when a build tool exits mid-probe; prepare 0.9.6 | covered | liveness/moving-build, liveness/never-answers, liveness/another-users | the decision takes the list and each answer as arguments, so a test tries every way a build can move on |
 | d019459 | fix(scan): match what holds the disk on a real low-space Mac; prepare 0.9.5 | not-pure | xcode/non-directory-target, scan_offers_only_real_directories_as_xcode_support_children, apply_refuses_a_non_directory_xcode_support_child | file types of real directory entries |
-| 728ec4f | fix(security): close preview execution and unread approval paths; prepare 0.9.4 | property | lsof_names_decode_to_their_bytes_or_refuse, netstat_totals_are_exact_or_refused, terminal_sanitization_strips_all_controls_and_bidi; git/signature-program, git/lazy-fetch-transport, sink/rename-no-replace | the lsof name decoding, netstat width rule, and terminal escaping are pure; the Git and rename hardening is covered by planted cases (incident D-03) |
+| 728ec4f | fix(security): close preview execution and unread approval paths; prepare 0.9.4 | property | a_held_file_lies_in_a_folder_by_its_name_or_refuses, netstat_totals_are_exact_or_refused, terminal_sanitization_strips_all_controls_and_bidi; git/signature-program, git/lazy-fetch-transport, sink/rename-no-replace | the held-file rule, netstat width rule, and terminal escaping are pure; the Git and rename hardening is covered by planted cases (incident D-03) |
 | d82c8af | fix(safety): the release that required evidence had shipped false evidence | not-pure | `evidence_is_present`, a compile-time assertion | the defect was a vendor fact (where `gh` keeps its cache); only review against vendor sources settles it |
 | af8d7b1 | fix(agents): verify every closed-list entry against its vendor's documentation | not-pure | `evidence_is_present`, a compile-time assertion | as d82c8af: evidence truth is a vendor fact, not logic |
 | ad1047a | fix(agents): retire the ~/.claude/projects root instead of narrowing it | not-pure | the_retired_claude_trees_can_never_become_roots_again | which trees on disk are history roots |
@@ -118,7 +118,6 @@ and security fixes shipped outside `fix:`-prefixed commits:
 |---|---|---|---|
 | `docs/invariants.md` `F7` | `effective_actions` flag gating | `effective_actions_never_widens_or_adds_targets` | upgrades `F7` from `review-only`: `--shred` maps only `Trash -> Shred` (danger >= 9), never adds/widens `Info`/`None`/`Command`, never lowers danger |
 | `9cfb9f7` (D-13) | Git `PATH` confinement | `confine_git_path_keeps_only_absolute_entries` | strips relative/empty `PATH` entries, removes `PATH` when none are absolute, preserves absolute entries in order |
-| `9cfb9f7` | `lsof` open-file parser | `lsof_open_file_parser_refuses_unnamed_and_resets_sets` | refuses unnamed path files and non-zero exits, resets `file_type`/`device` across `p`/`f` records |
 | `src/volume.rs` | CLI byte-size grammar | `volume_size_parsing_roundtrips_and_rejects_malformed` | binary/decimal units round-trip without overflow; negative/blank/malformed/overflowing inputs refuse |
 | `src/safety.rs` | path normalization & `protect` matching | `clean_path_eliminates_parent_and_current_components` | `clean` removes `.`/`..` and preserves root; `is_config_protected` is invariant to ASCII case and NFC/NFD normalization |
 | `src/report.rs` (`A2`) | cryptographic `plan_digest` binding | `plan_digest_detects_any_target_size_danger_or_action_mutation` | deterministic 64-hex SHA-256 that changes on any target path, `(dev, ino, gen)` identity, action, danger, size, or operation mutation |
@@ -162,7 +161,6 @@ counterexamples below are proptest's shrunk minimal inputs.
 | netstat_totals_are_exact_or_refused | `parse_netstat` at 728ec4f^ (any width) | two zero link rows, the first cut to 10 fields | the undocumented-width row was accepted as `(0, 0)` |
 | codex_versions_parse_only_canonical_spellings | cfd066c^: trailing dash allowed | `0.0.0-` | read as release `[0, 0, 0]` |
 | codex_versions_parse_only_canonical_spellings | eb8efdf^: leading zero allowed | `00.0.0` | read as release `[0, 0, 0]` |
-| lsof_names_decode_to_their_bytes_or_refuse | 728ec4f^: lsof name taken as displayed | name byte `[10]` (newline), shown as `\n` | decoded to `[92, 110]` rather than `[10]` |
 | apply_results_join_each_item_by_its_exact_path | 0c761f8^: join by lossy text | three targets ending `aa`, `0xfe`, `0xff`; only the `0xff` one has a result | the `0xfe` item reported `ok` from the `0xff` record, since both are shown as `U+FFFD` |
 | docker_sizes_are_exact_or_refused | `parse_size` at 15bf6af^ (permissive) | `-1B` | a negative size read as a byte count |
 | simulator_disclosure_is_the_exact_total_or_absent | f1ae56b^: saturating total | sizes `[18446744073708551615, 1000001]` | disclosure shown with a saturated total |
@@ -174,7 +172,6 @@ counterexamples below are proptest's shrunk minimal inputs.
 | docker_builder_name_and_local_host_grammar | mutant: `is_local_docker_host` without `CurDir`/`ParentDir` check | `socket_segments = ["0"]` (`"unix:///../0"`) | `non-local or non-normal docker host "unix:///../0" was accepted` |
 | volume_size_parsing_roundtrips_and_rejects_malformed | mutant: `parse_size` clamps overflow via `u64::try_from(scaled).unwrap_or(u64::MAX)` | `whole = 0, fraction_digits = "", unit = ("", 1)` (`"16777216TiB"` check) | `assertion failed: crate::volume::parse_size("16777216TiB").is_err()` |
 | clean_path_eliminates_parent_and_current_components | mutant: `protect_component_matches` without `.nfc()` (raw ASCII case bytes) | `protect_segments = ["Café"], use_nfd_in_protect = false` (`"/nonexistent-devtrim-properties/Cafe\u{301}"`) | `"/nonexistent-devtrim-properties/Cafe\u{301}" failed to match protect entry "/nonexistent-devtrim-properties/Café"` |
-| lsof_open_file_parser_refuses_unnamed_and_resets_sets | `parse_lsof_open_files` at `9cfb9f7^` (omits `refuse_unnamed(file_type)?;` and `device = None;`) | `entries = [PathFile { file_descriptor: 3, kind: "REG", device: 1, segments: ["Users"] }], damage = UnnamedMiddle, target_index = 0` | `damaged lsof listing (UnnamedMiddle) was accepted` |
 | worktree_gitdir_rejects_non_normal_endings | `ends_with_non_normal_component` at `99eb991^` (`/` or `/.` only) | `Path::new(".")` | `assertion failed: crate::worktrees::ends_with_non_normal_component(Path::new("."))` |
 | byte_exact_confirm_renderers_are_injective_and_ascii_safe | pre-0.22 `terminal_safe` / space-joined argv (D-22) | `args_a = ["a b"]`, `args_b = ["a", "b"]` / raw RTL `\u{5d0}` | ambiguous space-joined argv collides and raw RTL violates `reads_left_to_right` |
 | mcp_unattended_eligibility_forbids_non_trash_and_high_danger | pre-0.21.1 `unattended_eligible` allowing `Action::Command` (D-21) | `danger = 4`, `Action::Command` | command action admitted unattended |
@@ -185,8 +182,8 @@ counterexamples below are proptest's shrunk minimal inputs.
 | locale_detection_precedence_and_normalization | mutant: drop `DEVTRIM_LANG` from precedence list | `DEVTRIM_LANG = Some("pt-BR")`, rest `None` | `EnUs != PtBr` |
 
 The raw runs are kept outside the tree: `.scratch/props/red1.txt` (batch 1:
-036a760, 0a1a9c2, 0e4e8aa, d03e320, cfd066c, 728ec4f lsof, 0c761f8, 15bf6af,
-f1ae56b, 43c0438; 12 of 12 red), `red2.txt` (batch 2: acc53f9, d8d54ba,
+036a760, 0a1a9c2, 0e4e8aa, d03e320, cfd066c, 0c761f8, 15bf6af, f1ae56b, 43c0438,
+and one for the `lsof` text devtrim no longer reads; 12 of 12 red), `red2.txt` (batch 2: acc53f9, d8d54ba,
 728ec4f netstat, eb8efdf; those 4 plus the edge-space property red, the other
 7 green) and `red3.txt` (batch 3: b0aa29a; only the edge-space property red).
 In batch 2 the edge-space property also fails, because acc53f9^ predates that
@@ -200,6 +197,8 @@ rule; batch 3 is the isolating run.
 | settings refused in a busy home folder (0.25.0) | not-pure | safety/config-one-state | two reads of a folder another process changes (incident D-25) |
 | Portuguese footer wider than the screen (0.25.0) | covered | every_footer_keeps_how_to_leave_at_the_minimum_size | a fixed set of footers in two languages (incident D-26) |
 | one temporary file per failed `growth --record` (0.25.0) | not-pure | growth_snapshots_suggest_and_skill_honor_read_only_contracts | a write that fails in a real folder (incident D-27) |
+| Gradle's caches offered while a Wrapper runs (0.26.0) | not-pure | caches/gradle-running-scan, caches/gradle-running-apply | what a real process was started with (incident D-32) |
+| project cleanup refused on a busy Mac (0.26.0) | covered | liveness/moving-build, liveness/late-answer | every way a build can move on while it is looked for (incident D-33) |
 | layout shifts and language marks on the pages (0.25.0) | docs/ci-only | `scripts/perf/pageload.mjs --slow-flows` | the site and the dashboard's page, no devtrim logic |
 
 ## Additional generated checks
@@ -212,21 +211,20 @@ rule; batch 3 is the isolating run.
   ID. Two paths render identically, two commands share a program, and a
   report-only row can appear anywhere. An earlier success or a later failure
   must never hide the first error for a target.
-- For `9d07549`, the parser must reproduce the sorted, deduplicated set of
-  device/path pairs. Removing a single device or name must reject the listing,
-  even when another mapping is present. The per-release timing check stays
-  in the process test.
+- For `9d07549`, a held file lies in a folder exactly when its name continues
+  the folder's by whole components, and one without a name refuses its own
+  volume only. The per-release timing check stays in the process test.
 - For `ecbd9c7`, `.GiT` and `Node_Modules` must match while `.GiTignore`
   and `Node_Modules.old` must not. The leaf itself is never its own ancestor.
 
 These additions have no historical red run recorded here. Real filesystem,
-process and race checks remain necessary for the 34 `not-pure` rows.
+process and race checks remain necessary for the 33 `not-pure` rows.
 
 ## Limits
 
 - A property is red only against the pre-fix logic as reconstructed. Where
   the function's signature changed since (Docker `parse_size` now returns
-  `Result`, the lsof decoder did not exist before 728ec4f), the old logic was
+  `Result`), the old logic was
   wrapped in today's signature. That proves the property catches the old
   behaviour, not that the old commit compiles with it.
 - 256 cases per property from one seed. Green is evidence, not proof, over

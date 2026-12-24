@@ -121,8 +121,9 @@ principle. The `protect` config list is enforced inside
 write-ahead journal brackets every deletion with an attempt record and a
 result record; if the journal cannot be written, the apply refuses to run,
 because a safety tool that cannot remember what it did should not act.
-Liveness guards ask `pgrep`/`lsof` whether a build owns the repo before
-touching it, and a probe that fails blocks rather than passes.
+Liveness guards ask the kernel whether a build works in the repo before touching
+it, and no answer blocks rather than passes. Until 0.26.0 they asked `pgrep` and
+`lsof`, whose text cost ten fixes to read right.
 
 0.6.0 attacked the limitation every honest release note had carried: pathname
 TOCTOU. The research trail leads straight through Rust's own CVE-2022-21658 —

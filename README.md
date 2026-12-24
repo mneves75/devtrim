@@ -46,7 +46,7 @@ cp target/release/devtrim /usr/local/bin/
 - **Immutable plans.** Apply consumes only paths shown in the preview; it never rescans for new deletion targets. Xcode and Swift toolchain apply reassert exact direct-child authority — for a DerivedData folder holding Swift package checkouts, its directories but `SourcePackages`; `node_modules` apply reasserts a real authorized directory leaf and rejects symlinks plus `.git`, nested dependency-tree, and non-normal ancestors.
 - **Trash-first.** Filesystem deletions go to macOS Trash. `--shred` explicitly previews permanent deletion and raises danger to critical.
 - **Untrusted repositories stay inert.** devtrim's two Git queries — the activity probe and the tracked-file check — disable every repository-configurable path by which they could run a program: hooks, fsmonitor, signature verification through `gpg.program`, and lazy fetches through a promisor remote's `uploadpack`. Previewing a directory that arrived with a hostile `.git/config` runs nothing. A `git` too old for `--no-lazy-fetch` refuses the repository.
-- **Fail closed.** Unknown Git activity, incomplete size measurement, broken toolchain links, unknown or malformed config fields, symlinked ancestors, failed owner commands, and failed liveness probes block mutation. A failure blocks only what it touches: a repository whose Git query or tree check fails offers nothing and is reported as an error, so the run exits nonzero, while every other repository is still judged; a folder the walk cannot read, a cache whose size cannot be measured, or an Xcode DeviceSupport or DerivedData folder that cannot be read or measured is reported as an error too, and nothing in it is offered while the other caches still are. A failed liveness probe still blocks its whole category. An external command that does not answer in time is a failure too: it is killed and reaped, and the repository, category or probe that asked refuses with an error naming the command and its limit (two minutes for Git, `simctl`, `docker`, `npm`, `brew` and `go` queries, three for the `pgrep` and `lsof` probes, fifteen for the Docker, simulator and maintenance commands an apply runs; a timeout kills the command's whole process group), while the other categories still complete. Interrupting a run with Ctrl-C or SIGTERM kills every command it started before devtrim exits with 130 or 143; the TUI restores its terminal first and then does the same, and `q` or Ctrl-C typed during a TUI scan stops it the same way (exit 130).
+- **Fail closed.** Unknown Git activity, incomplete size measurement, broken toolchain links, unknown or malformed config fields, symlinked ancestors, failed owner commands, and failed liveness probes block mutation. A failure blocks only what it touches: a repository whose Git query or tree check fails offers nothing and is reported as an error, so the run exits nonzero, while every other repository is still judged; a folder the walk cannot read, a cache whose size cannot be measured, or an Xcode DeviceSupport or DerivedData folder that cannot be read or measured is reported as an error too, and nothing in it is offered while the other caches still are. A failed liveness probe still blocks its whole category. An external command that does not answer in time is a failure too: it is killed and reaped, and the repository, category or probe that asked refuses with an error naming the command and its limit (two minutes for Git, `simctl`, `docker`, `npm`, `brew` and `go` queries, fifteen for the Docker, simulator and maintenance commands an apply runs; a timeout kills the command's whole process group), while the other categories still complete. Interrupting a run with Ctrl-C or SIGTERM kills every command it started before devtrim exits with 130 or 143; the TUI restores its terminal first and then does the same, and `q` or Ctrl-C typed during a TUI scan stops it the same way (exit 130).
 - **Liveness guards.** `node-modules` and `artifacts` refuse a repo that is the working directory of a running build or package process; while Xcode, `xcodebuild`, or the build services Xcode.app builds run through are running, `xcode` offers only DerivedData folders untouched for longer than the activity window that no Xcode process holds a file open in, and apply judges each again. A probe that cannot complete blocks instead of passing; a build tool that exited between the process list and the directory lookup is not mistaken for one.
 - **Identity-verified deletion.** Every finding records its target's device/inode at preview (plus file generation on macOS); the sink re-checks that identity through an open parent-directory handle. Every directory action rejects foreign devices and Git repository/worktree markers at any depth before mutation; the one exception is the empty `.git` uv writes into its own source-distribution bucket, which Git itself rejects as an invalid gitfile, tolerated only in that exact shape under a tagged cache root that `clean caches` holds uv's lock on or `trash-empty` finds in the Trash. Permanent deletes additionally quarantine the verified leaf and drive recursion through open handles. A target swapped after preview is refused. Trash remains path-based because macOS has no fd-anchored Trash API; that residual window is documented, not denied.
 - **Write-ahead journal.** Every apply records an attempt before deletion and a result after it in `~/.local/state/devtrim/journal.jsonl` (`$XDG_STATE_HOME` honored). Symlinked path components and journal/lock files with another owner or multiple hard links are refused; complete records are serialized and synced, and an unwritable journal blocks apply. Rotation (10 MiB, keep 3) cannot split an in-flight pair. `devtrim history` is read-only, waits for guarded applies before snapshotting, pairs legacy records across generations, reverse-scans only the bounded newest tail needed for the requested limit, and reports a genuinely unmatched attempt as interrupted.
@@ -359,11 +359,11 @@ manifest is required; packages without one stay untouched. Voice files
 and the main executable must match the manifest's SHA-256 digests. This follows
 the [standalone installer's package checks](https://github.com/openai/codex/blob/0a2eb4696c26ac33204bcd255721ab30220a4774/scripts/install/install.sh). A
 release with the same or a newer major/minor/patch version is kept. Apply checks
-the installer lock, current target, and package shape again. A release reported
-in use by the system-wide `lsof` snapshot is skipped; apply probes again for
-each release. This reduces interruption risk for an agent started before an
-upgrade, but other users' processes may be invisible and a process can start
-after the probe. Trash is the default; moving releases there reduces
+the installer lock, current target, and package shape again. A release one of
+your running processes executes is skipped; apply asks again for each release.
+This reduces interruption risk for an agent started before an upgrade, but
+other users' processes are not seen and a process can start after the check.
+Trash is the default; moving releases there reduces
 `~/.codex` but does not reclaim physical disk space until Trash is emptied.
 If the lock or current package cannot be verified, the preview shows a read-only
 refusal, exits nonzero, and still lists eligible caches and stale history. An
@@ -639,7 +639,7 @@ when there is evidence for it (`comes back with: cargo build`). `Esc` goes back 
 returns to the results, the results, an apply outcome or a failure return to
 the menu, and on the menu `Esc` quits.
 A scan or apply runs while the screen stays live and counts the seconds it has
-taken, since a process probe can take minutes on a loaded machine. Scan
+taken, since measuring a large tree can take minutes on a loaded machine. Scan
 everything lists the ten categories as each finishes, with its size, or why it
 failed; an apply shows the item it is on and how many items and bytes are done.
 During an apply `x` stops after the current item or command: what is in progress
@@ -697,10 +697,10 @@ was absent from the preview.
 
 Localized scan failures remain visible and non-actionable in the TUI and make
 its eventual exit nonzero; a later successful scan does not clear that failure.
-Build-process liveness refuses decoded `lsof` CWD names that are not absolute,
-including diagnostics, at both preview and apply. It probes only your own
-processes: `lsof` cannot read another user's working directory, so a build
-another user (root, say) runs inside your repository is not seen.
+devtrim asks macOS which builds are running and where, at preview and again
+before each removal, and an answer it does not get refuses. It sees only your
+own processes, so a build another user (root, say) runs inside your repository
+is not seen.
 
 `status` uses the Data volume when layout inspection finds its directory.
 A failed or malformed Data metric stays unavailable with a reason and nonzero

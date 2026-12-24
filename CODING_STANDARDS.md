@@ -235,10 +235,9 @@ exactly four:
 
 The only other variable programs in the tree are inside `#[cfg(test)] mod
 tests`: `std::env::current_exe()` re-invoking the test binary in
-`src/journal.rs`, and a uniquely named symlink to `/usr/bin/time` that makes a
-known ancestor of `pgrep` in `src/safety.rs`. Neither takes a shell or a script.
-The bounded-subprocess tests add uniquely named symlinks to `/bin/sleep` in
-`src/safety.rs`, which stand in for the coding agents' process names, and run
+`src/journal.rs`, and links to `/bin/cat` in `src/liveness.rs` and
+`crates/processes`, which stand in for build tools and wait for input that never
+comes. Neither takes a shell or a script. The bounded-subprocess tests run
 literal system programs (`/bin/sleep`, `/usr/bin/seq`, `/bin/cat`,
 `/usr/bin/false`, `/bin/kill`). A shell appears only where it is the thing
 under test: four kinds of script in `src/process.rs` (one records its pid and waits, with

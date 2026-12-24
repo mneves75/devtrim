@@ -2,6 +2,18 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Changed
+
+- **devtrim asks macOS which programs run, instead of starting `pgrep` and `lsof`.** Every check for a running build, Xcode, Gradle or Codex release now reads the kernel's own answer. On a Mac with about 2,000 processes and a load average above 500, looking for running builds took 15.6 s and gave up 7 times in 8; the same question now takes a fraction of a second and gets an answer (incident D-33). `PATH` no longer decides who answers.
+- **Links, letter case and the `/System/Volumes/Data` spelling cannot hide a folder in use,** because what a process holds and the folder being judged get their names from the same kernel call.
+- **Xcode is asked again before each DerivedData folder is removed,** where it was asked once for the whole apply.
+
+### Fixed
+
+- **Gradle's caches are kept while a Wrapper of Gradle 8.14 or later runs.** It is started as a jar and no longer names the class devtrim looked for, so its caches were offered (incident D-32).
+
 ## [0.25.2] - 2026-12-24
 
 ### Fixed
