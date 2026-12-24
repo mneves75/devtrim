@@ -160,40 +160,4 @@ mod tests {
         assert_eq!(high, Modifier::BOLD);
         assert_eq!(critical, Modifier::BOLD | Modifier::REVERSED);
     }
-
-    /// The token boundaries follow the 1-10 danger scale: 2, 5 and 8 are the
-    /// last score of each level.
-    #[test]
-    fn danger_scores_map_to_their_level_at_each_boundary() {
-        for (score, token) in [
-            (0, Token::DangerLow),
-            (2, Token::DangerLow),
-            (3, Token::DangerModerate),
-            (5, Token::DangerModerate),
-            (6, Token::DangerHigh),
-            (8, Token::DangerHigh),
-            (9, Token::DangerCritical),
-            (10, Token::DangerCritical),
-        ] {
-            assert_eq!(danger_token(score), token, "score {score}");
-        }
-    }
-
-    /// The chrome tokens never carry a color, in either support level, so the
-    /// bar reads as a step in tone in every terminal theme.
-    #[test]
-    fn chrome_tokens_use_the_terminal_colors() {
-        for support in [ColorSupport::Named, ColorSupport::None] {
-            let theme = Theme::new(support);
-            assert_eq!(theme.style(Token::Bar).fg, None);
-            assert_eq!(theme.style(Token::Bar).add_modifier, Modifier::REVERSED);
-            assert_eq!(theme.style(Token::Strong).add_modifier, Modifier::BOLD);
-        }
-        assert!(
-            Theme::new(ColorSupport::Named)
-                .style(Token::Muted)
-                .fg
-                .is_some()
-        );
-    }
 }

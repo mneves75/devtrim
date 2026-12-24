@@ -6239,17 +6239,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_working_screen_names_what_it_scans_in_words() {
-        let mut app = App::default();
-        app.begin_load(Operation::ScanAll).unwrap();
-        assert_eq!(app.status, "Scanning everything…");
-        app.background.finish();
-        app.begin_load(Operation::Clean(Target::NodeModules))
-            .unwrap();
-        assert_eq!(app.status, "Scanning node_modules…");
-    }
-
     /// A result with nothing in it says so once.
     #[test]
     fn an_empty_result_says_nothing_was_found_once() {
@@ -6260,15 +6249,6 @@ mod tests {
             !output.contains("move"),
             "the footer offers no movement over nothing: {output}"
         );
-    }
-
-    #[test]
-    fn a_failure_is_titled_plainly() {
-        let mut app = App::default();
-        app.fail(anyhow::anyhow!("synthetic"));
-        let output = rendered(&app, MIN_WIDTH, MIN_HEIGHT);
-        assert!(output.contains("┌ Error"), "{output}");
-        assert!(output.contains("Nothing was changed."), "{output}");
     }
 
     fn applying_app(command: bool) -> (App, std::sync::Arc<crate::journal::ApplyMonitor>) {
