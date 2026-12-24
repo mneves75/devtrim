@@ -478,7 +478,7 @@ fn call_tool(
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(7);
-            let doc = growth::build_report(ctx, since_days, false);
+            let doc = growth::build_report(ctx, &ops::scan_all(ctx), since_days, false);
             Ok(ToolOutcome::ok(
                 serde_json::to_value(doc).context("cannot encode growth report")?,
             ))
@@ -496,7 +496,7 @@ fn call_tool(
                 .get("top")
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok());
-            let result = suggest::scan(ctx, top);
+            let result = suggest::unexplained(ctx, &ops::scan_all(ctx), top);
             Ok(ToolOutcome::ok(json!({
                 "operation": "suggest",
                 "findings": result.findings,

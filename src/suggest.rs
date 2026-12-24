@@ -15,14 +15,14 @@ pub(crate) struct SuggestResult {
     pub(crate) errors: Vec<String>,
 }
 
-pub(crate) fn scan(ctx: &Ctx, top: Option<usize>) -> SuggestResult {
+/// Lists the large directories that `scan`, which must cover every category,
+/// does not account for.
+pub(crate) fn unexplained(ctx: &Ctx, scan: &ops::ScanResult, top: Option<usize>) -> SuggestResult {
     let limit = top.unwrap_or(15).clamp(1, 100);
     // Request all measured directories before filtering covered and protected
     // paths so qualifying entries are never hidden behind covered entries.
     let largest_res = largest::scan(ctx, Some(usize::MAX));
-    let full_scan = ops::scan_all(ctx);
-
-    let offered_paths: Vec<PathBuf> = full_scan
+    let offered_paths: Vec<PathBuf> = scan
         .findings
         .iter()
         .filter(|finding| finding.action.is_actionable())
@@ -30,7 +30,7 @@ pub(crate) fn scan(ctx: &Ctx, top: Option<usize>) -> SuggestResult {
         .collect();
 
     let mut errors = largest_res.errors;
-    errors.extend(full_scan.errors);
+    errors.extend_from_slice(&scan.errors);
 
     let findings = largest_res
         .findings

@@ -424,7 +424,7 @@ fn run(mut cli: cli::Cli) -> Result<ExitCode> {
             if !ctx.json {
                 ctx.diagnostic("info", ctx.roots_note());
             }
-            let result = suggest::scan(&ctx, top);
+            let result = suggest::unexplained(&ctx, &ops::scan_all(&ctx), top);
             report_tail("suggest", &result.findings, &result.errors, &ctx)
         }
         cli::Command::Mcp {

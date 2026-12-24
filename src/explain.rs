@@ -61,8 +61,13 @@ pub(crate) struct Explanation {
 
 pub(crate) fn explain(ctx: &Ctx, path: &Path) -> Result<Explanation> {
     let path = resolve(path)?;
-    let mut scan = ops::scan_all(ctx);
-    let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home, &mut scan.errors);
+    Ok(explain_with(ctx, &ops::scan_all(ctx), path))
+}
+
+/// [`explain`] a resolved path from a scan of every category already made.
+pub(crate) fn explain_with(ctx: &Ctx, scan: &ops::ScanResult, path: PathBuf) -> Explanation {
+    let mut errors = scan.errors.clone();
+    let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home, &mut errors);
     let subject = Subject::of(&path);
     let mut offers = Vec::new();
     for section in &scan.sections {
@@ -75,15 +80,15 @@ pub(crate) fn explain(ctx: &Ctx, path: &Path) -> Result<Explanation> {
             }
         }
     }
-    Ok(Explanation {
+    Explanation {
         builtin: crate::safety::protection_reason(&path, &ctx.home),
         config: crate::safety::config_protect_entry(&path, &ctx.protect)
             .map(|entry| entry.display().to_string()),
         project_keep,
         offers,
-        errors: scan.errors,
+        errors,
         path,
-    })
+    }
 }
 
 pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {

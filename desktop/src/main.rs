@@ -19,7 +19,7 @@ mod worker;
 use model::{AppState, ConfirmPhase, NavSection, ThemePref};
 use rune::AppSpec;
 use tray::TrayAction;
-use worker::WorkerMsg;
+use worker::{WorkerCmd, WorkerMsg};
 
 fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
     let mut dirty = false;
@@ -52,27 +52,11 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
                 }
             }
             WorkerMsg::FreePlan {
-                size_label,
+                gib,
                 shred,
                 selection_epoch,
-                result: Ok(plan),
-            } => {
-                if selection_epoch == state.selection_epoch {
-                    state.open_confirm_free(&plan, size_label, shred);
-                    state.free_plan = Some(plan);
-                }
-            }
-            WorkerMsg::FreePlan {
-                size_label,
-                shred: _,
-                selection_epoch,
-                result: Err(error),
-            } => {
-                if selection_epoch == state.selection_epoch {
-                    state.status_banner =
-                        Some(format!("Cannot build Free {size_label} plan: {error}"));
-                }
-            }
+                result,
+            } => state.show_free_plan(gib, shred, selection_epoch, result),
             WorkerMsg::Explain { path, result } => state.show_explain(&path, result),
             WorkerMsg::Explorer { dir, result } => state.explorer.finish(dir, result),
             WorkerMsg::Growth {
@@ -83,19 +67,13 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
                 state.loading_growth = false;
                 state.snapshots = snapshots;
                 state.suggest = suggest;
-                match growth {
-                    Ok(report) => state.growth = Some(report),
-                    Err(error) => state.status_banner = Some(format!("Growth error: {error}")),
-                }
+                state.growth = growth;
             }
             WorkerMsg::Vitals(report) => {
                 state.loading_vitals = false;
                 state.vitals = Some(report);
             }
-            WorkerMsg::History(Ok(history)) => state.history = Some(history),
-            WorkerMsg::History(Err(error)) => {
-                state.status_banner = Some(format!("History error: {error}"));
-            }
+            WorkerMsg::History(history) => state.history = Some(history),
             WorkerMsg::Config(Ok(config)) => state.config = Some(config),
             WorkerMsg::Config(Err(error)) => {
                 state.status_banner = Some(format!("Config error: {error}"));
@@ -124,17 +102,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
                 state.invalidate_confirmation();
                 state.rescan();
             }
-            TrayAction::Free20G => {
-                if let Some(worker) = &state.worker {
-                    worker.request_free_plan(
-                        state.roots.clone(),
-                        20 * 1024 * 1024 * 1024,
-                        "20GiB".into(),
-                        false,
-                        state.selection_epoch,
-                    );
-                }
-            }
+            TrayAction::Free20G => state.ask_free_plan(20, false),
             TrayAction::OpenExplorer => state.nav = NavSection::Explorer,
             TrayAction::OpenGrowth => state.nav = NavSection::Growth,
             TrayAction::Quit => {
@@ -153,7 +121,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
         && let Some(dir) = state
             .explorer
             .take_request(state.nav == NavSection::Explorer)
-        && !worker.request_explorer(dir)
+        && !worker.send(WorkerCmd::Explorer(dir))
     {
         state.explorer.phase = model::ExplorerPhase::Failed("Worker unavailable.".into());
         dirty = true;
@@ -304,16 +272,7 @@ mod tests {
             .find(|finding| finding.category == "caches")
             .unwrap();
         cache.path_exact = false;
-        let plan = devtrim::engine::FreePlanSnapshot {
-            target_bytes: 1,
-            selected_bytes: 1,
-            total_available_bytes: 1,
-            shortfall_bytes: 0,
-            plan_danger: 2,
-            plan_digest: "b".repeat(64),
-            findings: overview.findings.clone(),
-            errors: Vec::new(),
-        };
+        let plan = free_plan(overview.clone());
         state.open_confirm_category("caches");
         assert!(
             !state.confirm.is_open(),
@@ -436,17 +395,7 @@ mod tests {
             total_bytes: 1,
         };
         let mut state = AppState::sample_fixture();
-        let overview = state.overview.clone().unwrap();
-        let plan = devtrim::engine::FreePlanSnapshot {
-            target_bytes: 1,
-            selected_bytes: 1,
-            total_available_bytes: 1,
-            shortfall_bytes: 0,
-            plan_danger: 2,
-            plan_digest: "b".repeat(64),
-            findings: overview.findings,
-            errors: Vec::new(),
-        };
+        let plan = free_plan(state.overview.clone().unwrap());
 
         state.confirm = applying();
         state.open_confirm_category("caches");
@@ -742,6 +691,34 @@ error: /a\nerror: /b: x\ny",
         state.show_overview(2, Err("disk went away".into()));
         state.open_confirm_category("caches");
         assert!(!state.confirm.is_open(), "a list older than a failed scan");
+
+        let (bridge, asked) = worker::WorkerBridge::silent();
+        state.worker = Some(bridge);
+        state.ask_free_plan(10, false);
+        state.ask_free_plan(10, false);
+        assert_eq!(asked.try_iter().count(), 1, "a second click, a second scan");
+        state.show_free_plan(
+            10,
+            false,
+            state.selection_epoch - 1,
+            Ok(free_plan(overview)),
+        );
+        assert!(!state.confirm.is_open(), "a plan for another selection");
+        state.ask_free_plan(10, false);
+        assert_eq!(asked.try_iter().count(), 1, "the button works again");
+    }
+
+    fn free_plan(overview: devtrim::engine::OverviewSnapshot) -> devtrim::engine::FreePlanSnapshot {
+        devtrim::engine::FreePlanSnapshot {
+            target_bytes: 1,
+            selected_bytes: 1,
+            total_available_bytes: 1,
+            shortfall_bytes: 0,
+            plan_danger: 2,
+            plan_digest: "b".repeat(64),
+            findings: overview.findings,
+            errors: Vec::new(),
+        }
     }
 
     /// No earlier sample, or a probe that failed, is not good news.
@@ -790,6 +767,23 @@ error: /a\nerror: /b: x\ny",
             assert!(page.contains("disk went away") && page.contains("Rescan to try again"));
             assert!(page.contains("Disk not measured") && !page.contains("Scanning"));
         }
+
+        // A plan says what it leaves out before anyone confirms it.
+        let mut short = AppState::sample_fixture();
+        let mut plan = free_plan(short.overview.clone().unwrap());
+        plan.selected_bytes = 3 << 30;
+        plan.shortfall_bytes = 7 << 30;
+        plan.errors = vec!["caches: unreadable".into(), "docker: no answer".into()];
+        short.open_confirm_free(&plan, "10GiB".into(), false);
+        let review = text_on(short, NavSection::Overview);
+        for said in ["3.0 GB of the 10GiB", "caches: unreadable (and 1 more)"] {
+            assert!(review.contains(said), "{said}: {review}");
+        }
+        let mut nothing = AppState::sample_fixture();
+        plan.findings.clear();
+        nothing.open_confirm_free(&plan, "10GiB".into(), false);
+        assert!(!nothing.confirm.is_open());
+        assert!(text_on(nothing, NavSection::Overview).contains("caches: unreadable"));
 
         let mut failed = AppState::sample_fixture();
         failed.snapshots.errors.push("tmutil failed".into());

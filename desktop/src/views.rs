@@ -233,12 +233,8 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
             .label(section_label)
             .on_press(move |s: &mut AppState| {
                 s.nav = section;
-                if section == NavSection::Vitals
-                    && s.vitals.is_none()
-                    && let Some(worker) = &s.worker
-                {
-                    s.loading_vitals = true;
-                    worker.request_vitals();
+                if section == NavSection::Vitals && s.vitals.is_none() && !s.loading_vitals {
+                    s.ask_vitals();
                 }
             })
             .child(
@@ -551,16 +547,14 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
 
     let hero = panel(kit, None, None)
         .gap(14.0)
-        .child(
-            col().w_full().gap(4.0).child(headline).child(muted(
-                kit,
-                format!(
-                    "{} reclaimable across {} categories",
-                    format_bytes(overview.actionable_bytes),
-                    overview.categories.len()
-                ),
-            )),
-        )
+        .child(col().w_full().gap(4.0).child(headline).child(muted(
+            kit,
+            format!(
+                "{} reclaimable across {} categories",
+                format_bytes(overview.actionable_bytes),
+                overview.categories.len()
+            ),
+        )))
         .child(usage)
         .child(
             row()
@@ -585,30 +579,8 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
                 .child(
                     Button::new("Preview: Free 10 GiB")
                         .variant(ButtonVariant::Contrast)
-                        .on_press(|s: &mut AppState| {
-                            if let Some(worker) = &s.worker {
-                                worker.request_free_plan(
-                                    s.roots.clone(),
-                                    10 * 1024 * 1024 * 1024,
-                                    "10GiB".into(),
-                                    s.shred_preview,
-                                    s.selection_epoch,
-                                );
-                            } else if let Some(ov) = &s.overview {
-                                let sample_plan = devtrim::engine::FreePlanSnapshot {
-                                    target_bytes: 10 * 1024 * 1024 * 1024,
-                                    selected_bytes: 9_810_000_000,
-                                    total_available_bytes: ov.actionable_bytes,
-                                    shortfall_bytes: 0,
-                                    plan_danger: 3,
-                                    plan_digest: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90".into(),
-                                    findings: ov.findings.iter().take(3).cloned().collect(),
-                                    errors: Vec::new(),
-                                };
-                                let shred = s.shred_preview;
-                                s.open_confirm_free(&sample_plan, "10GiB".into(), shred);
-                            }
-                        })
+                        .disabled(state.loading_free)
+                        .on_press(|s: &mut AppState| s.ask_free_plan(10, s.shred_preview))
                         .build(kit),
                 ),
         );
@@ -964,13 +936,8 @@ fn build_inspector(state: &AppState, kit: &Kit) -> El {
                                 .variant(ButtonVariant::Outline)
                                 .disabled(path_for_explain.is_none())
                                 .on_press(move |s: &mut AppState| {
-                                    if let (Some(worker), Some(path)) =
-                                        (&s.worker, path_for_explain.as_ref())
-                                    {
-                                        worker.request_explain(
-                                            s.roots.clone(),
-                                            std::path::PathBuf::from(path),
-                                        );
+                                    if let Some(path) = &path_for_explain {
+                                        s.ask_explain(path.into());
                                     }
                                 })
                                 .build(kit),
@@ -1210,11 +1177,10 @@ fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
 fn build_growth(state: &AppState, kit: &Kit, mut page: El) -> El {
     let refresh = Button::new("Refresh Growth")
         .variant(ButtonVariant::Outline)
+        .disabled(state.loading_overview || state.loading_growth)
         .on_press(|s: &mut AppState| {
-            if let Some(worker) = &s.worker {
-                s.loading_growth = true;
-                worker.request_growth(s.roots.clone(), 7);
-            }
+            s.rescan();
+            s.ask_growth();
         })
         .build(kit);
     let record_hint = col()
@@ -1597,6 +1563,7 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
             shred,
             has_permanent_commands,
             targets,
+            gaps,
             requires_typed_gb,
             typed_input,
             ..
@@ -1689,6 +1656,12 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                 .pb(DIALOG_INSET)
                 .gap(12.0)
                 .child(mode_notice)
+                .children(gaps.as_ref().map(|gaps| {
+                    Callout::warning()
+                        .title("This plan leaves something out")
+                        .description(shown(gaps))
+                        .build(kit)
+                }))
                 .child(
                     row()
                         .w_full()
@@ -1846,7 +1819,7 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                     .build(kit)
             } else {
                 Callout::danger()
-                    .title(shown(&format!("Refused or failed '{operation}'")))
+                    .title(shown(&format!("'{operation}' ended with errors")))
                     .description(shown(summary))
                     .build(kit)
             };
