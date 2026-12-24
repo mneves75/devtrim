@@ -103,7 +103,7 @@ impl Process {
 
     /// How it was started.
     pub fn command_line(&self) -> io::Result<CommandLine> {
-        self.own(parse_command_line(&argument_block(self.id)?))
+        self.own(parse_command_line(&argument_block(self.id)?)?)
     }
 
     /// The folder it works in.
@@ -204,6 +204,9 @@ fn list<T: Clone + Default>(
             return Err(io::Error::last_os_error());
         }
         if written < size_of_val(items.as_slice()) {
+            if !written.is_multiple_of(size_of::<T>()) {
+                return Err(io::Error::other("the kernel gave a short answer"));
+            }
             items.truncate(written / size_of::<T>());
             return Ok(items);
         }
@@ -259,20 +262,24 @@ fn argument_block(id: i32) -> io::Result<Vec<u8>> {
 
 /// A `KERN_PROCARGS2` block: how many arguments there are, the path, padding,
 /// each argument, then the environment, every string ended by a zero byte. The
-/// process can overwrite all but the count.
-fn parse_command_line(block: &[u8]) -> CommandLine {
-    let (count, strings) = block.split_first_chunk().unwrap_or((&[0; 4], &[]));
-    let count = usize::try_from(c_int::from_ne_bytes(*count)).unwrap_or(0);
+/// process can overwrite all but the count. A block with fewer strings than it
+/// counts was cut short, and what it lacks may be what is looked for.
+fn parse_command_line(block: &[u8]) -> io::Result<CommandLine> {
+    let short = || io::Error::other("the kernel gave a short command line");
+    let (count, strings) = block.split_first_chunk().ok_or_else(short)?;
+    let count = usize::try_from(c_int::from_ne_bytes(*count)).map_err(|_| short())?;
     let mut strings = strings
         .split(|byte| *byte == 0)
         .map(|string| OsString::from_vec(string.to_vec()));
-    CommandLine {
-        path: strings.next().unwrap_or_default().into(),
-        arguments: strings
-            .skip_while(|string| string.is_empty())
-            .take(count)
-            .collect(),
+    let path = strings.next().unwrap_or_default().into();
+    let arguments: Vec<_> = strings
+        .skip_while(|string| string.is_empty())
+        .take(count)
+        .collect();
+    if arguments.len() < count {
+        return Err(short());
     }
+    Ok(CommandLine { path, arguments })
 }
 
 /// `None` for the one error that only says there is nothing to tell.
@@ -485,26 +492,38 @@ mod tests {
             );
         }
         assert!(list::<c_int>(8, |_, _| 0).is_err());
+        for written in [1, 6] {
+            assert!(
+                list::<c_int>(8, |_, _| written).is_err(),
+                "PV processes/partial-record: {written} bytes"
+            );
+        }
     }
 
     #[test]
-    fn a_command_line_stops_at_its_count_and_never_runs_past_the_block() {
-        let parsed = |count: c_int, strings: &[u8]| {
-            let started = parse_command_line(&[&count.to_ne_bytes(), strings].concat());
+    fn a_command_line_stops_at_its_count_and_refuses_a_block_cut_short() {
+        let block = |count: c_int, strings: &[u8]| [&count.to_ne_bytes(), strings].concat();
+        let parsed = |count, strings| {
+            let started = parse_command_line(&block(count, strings)).unwrap();
             (started.path.into_os_string(), started.arguments)
         };
         let path = OsString::from("/bin/x");
         let both = vec![OsString::from("x"), "-v".into()];
         assert_eq!(
             parsed(2, b"/bin/x\0\0\0\0x\0-v\0HOME=/\0"),
-            (path.clone(), both.clone())
+            (path.clone(), both)
         );
-        assert_eq!(parsed(9, b"/bin/x\0\0x\0-v"), (path.clone(), both));
-        assert_eq!(parsed(-1, b"/bin/x\0x\0"), (path.clone(), vec![]));
-        assert_eq!(parsed(1, b"/bin/x"), (path, vec![]));
-        assert_eq!(
-            parse_command_line(b"\x01").arguments,
-            Vec::<OsString>::new()
-        );
+        assert_eq!(parsed(0, b"/bin/x\0"), (path, vec![]));
+        for cut in [
+            block(9, b"/bin/x\0\0x\0-v"),
+            block(-1, b"/bin/x\0x\0"),
+            block(1, b"/bin/x"),
+            b"\x01".to_vec(),
+        ] {
+            assert!(
+                parse_command_line(&cut).is_err(),
+                "PV processes/cut-command-line: {cut:?}"
+            );
+        }
     }
 }

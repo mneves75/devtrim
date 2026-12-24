@@ -908,6 +908,8 @@ fn build_inspector(state: &AppState, kit: &Kit) -> El {
                             "Yes, by your config"
                         } else if explain.project_keep.is_some() {
                             "Yes, its project is kept"
+                        } else if explain.project_keep_unknown {
+                            "Unknown, its project cannot be read"
                         } else {
                             "No"
                         },

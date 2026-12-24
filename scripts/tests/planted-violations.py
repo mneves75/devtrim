@@ -211,9 +211,25 @@ CASES = (
         name="liveness/moving-build",
         relative_path="src/liveness.rs",
         # The list is read only once, so a build's next step goes unseen.
-        before="                Answer::Exited => moved_on = true,\n",
-        after="                Answer::Exited => {}\n",
+        before="                    moved_on |= gone.insert(id);\n",
+        after="                    gone.insert(id);\n",
         tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
+    ),
+    Case(
+        name="liveness/reused-id",
+        relative_path="src/liveness.rs",
+        # A build given the id of a process that exited meanwhile is never asked.
+        before="            if answered.contains(&id) {\n",
+        after="            if answered.contains(&id) || gone.contains(&id) {\n",
+        tests=("liveness::tests::a_build_given_the_id_of_a_process_that_exited_is_asked",),
+    ),
+    Case(
+        name="liveness/probe-timeout",
+        relative_path="src/liveness.rs",
+        # A reading stuck on a dead mount is waited for without a limit.
+        before="    let Ok(answer) = answer.recv_timeout(limit) else {\n",
+        after="    let Ok(answer) = answer.recv() else {\n",
+        tests=("liveness::tests::a_reading_that_never_ends_refuses",),
     ),
     Case(
         name="liveness/never-answers",
@@ -609,6 +625,15 @@ CASES = (
         before="            if repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
         after="            if false && repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
         tests=("eval_a_build_that_starts_after_the_preview_refuses_apply",),
+        target="eval_system",
+    ),
+    Case(
+        name="eval/build-cwd-lost",
+        relative_path="src/ops/node_modules.rs",
+        # Apply takes a build it cannot place for one that works elsewhere.
+        before="            if repo_has_active_build(&owner, active_cwds, &ctx.home)? {\n",
+        after="            if repo_has_active_build(&owner, active_cwds, &ctx.home).unwrap_or(false) {\n",
+        tests=("eval_a_build_that_cannot_be_placed_after_the_preview_refuses_apply",),
         target="eval_system",
     ),
     Case(

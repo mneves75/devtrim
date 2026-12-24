@@ -484,6 +484,7 @@ mod tests {
             builtin_reason: Some(HOSTILE.into()),
             config_protected: Some(HOSTILE.into()),
             project_keep: Some(HOSTILE.into()),
+            project_keep_unknown: false,
             offers: Vec::new(),
             errors: vec![HOSTILE.into()],
         });
@@ -671,6 +672,7 @@ error: /a\nerror: /b: x\ny",
                 builtin_reason: None,
                 config_protected: None,
                 project_keep: None,
+                project_keep_unknown: false,
                 offers: Vec::new(),
                 errors: Vec::new(),
             })

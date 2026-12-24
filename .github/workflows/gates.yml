@@ -149,6 +149,9 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           rustup run 1.88.0 cargo test --locked --all-targets --all-features
 
+      - name: MSRV job leaves the checkout clean
+        run: scripts/ci/clean-checkout.sh
+
   arm64:
     name: arm64 release build
     runs-on: macos-15
@@ -169,6 +172,9 @@ jobs:
           binary_type="$(file target/aarch64-apple-darwin/release/devtrim)"
           grep -q 'arm64' <<<"$binary_type"
           target/aarch64-apple-darwin/release/devtrim --version
+
+      - name: Release build leaves the checkout clean
+        run: scripts/ci/clean-checkout.sh
 
   # The planted-violation table, split so its tests run side by side. Two shards and the
   # three jobs above are five macOS jobs, the most GitHub runs at once outside Enterprise

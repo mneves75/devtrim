@@ -91,6 +91,8 @@ pub struct ExplainSnapshot {
     pub config_protected: Option<String>,
     /// The `DISK_SPACE_KEEP` marker that pauses the path's checkout.
     pub project_keep: Option<String>,
+    /// Whether a marker pauses it cannot be told; `errors` says why.
+    pub project_keep_unknown: bool,
     pub offers: Vec<(String, String, FindingItem)>,
     pub errors: Vec<String>,
 }
@@ -560,6 +562,7 @@ fn explain_snapshot(explained: explain::Explanation) -> ExplainSnapshot {
         builtin_reason: explained.builtin,
         config_protected: explained.config,
         project_keep: explained.project_keep,
+        project_keep_unknown: explained.project_keep_unknown,
         offers: explained
             .offers
             .iter()

@@ -64,12 +64,14 @@ COMMANDS = {
   "msrv" => [
     ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],
     ["rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features"],
+    ["scripts/ci/clean-checkout.sh"],
   ],
   "arm64" => [
     ["rustup toolchain install"],
     ["cargo build --release --locked --target aarch64-apple-darwin",
      "binary_type=\"$(file target/aarch64-apple-darwin/release/devtrim)\"", "grep -q 'arm64' <<<\"$binary_type\"",
      "target/aarch64-apple-darwin/release/devtrim --version"],
+    ["scripts/ci/clean-checkout.sh"],
   ],
   "planted" => [
     ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],

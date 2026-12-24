@@ -55,6 +55,8 @@ pub(crate) struct Explanation {
     pub(crate) config: Option<String>,
     /// The marker that pauses its checkout.
     pub(crate) project_keep: Option<String>,
+    /// Whether a marker pauses its checkout cannot be told; `errors` says why.
+    pub(crate) project_keep_unknown: bool,
     pub(crate) offers: Vec<(&'static str, Relation, Finding)>,
     pub(crate) errors: Vec<String>,
 }
@@ -68,6 +70,7 @@ pub(crate) fn explain(ctx: &Ctx, path: &Path) -> Result<Explanation> {
 pub(crate) fn explain_with(ctx: &Ctx, scan: &ops::ScanResult, path: PathBuf) -> Explanation {
     let mut errors = scan.errors.clone();
     let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home, &mut errors);
+    let project_keep_unknown = errors.len() > scan.errors.len();
     let subject = Subject::of(&path);
     let mut offers = Vec::new();
     for section in &scan.sections {
@@ -85,6 +88,7 @@ pub(crate) fn explain_with(ctx: &Ctx, scan: &ops::ScanResult, path: PathBuf) -> 
         config: crate::safety::config_protect_entry(&path, &ctx.protect)
             .map(|entry| entry.display().to_string()),
         project_keep,
+        project_keep_unknown,
         offers,
         errors,
         path,
@@ -97,6 +101,7 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
         builtin,
         config,
         project_keep,
+        project_keep_unknown: _,
         offers,
         errors,
     } = explain(ctx, path)?;

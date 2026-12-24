@@ -75,6 +75,25 @@ impl Sandbox {
         StandIn::start(self.tool("node", Path::new("/bin/cat")).current_dir(folder))
     }
 
+    /// A build tool at work in a folder whose path is too long to be named. The
+    /// shell enters it step by step, then becomes the tool.
+    pub fn build_in_a_nameless_folder(&self) -> StandIn {
+        let tool = self.tool("node", Path::new("/bin/cat"));
+        let step = "d".repeat(200);
+        let script = format!(
+            "for _ in 1 2 3 4 5 6 7; do mkdir {step} && cd -P {step} || exit 1; done\n\
+             : >\"$1/entered\"\nexec \"$2\""
+        );
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &script, "sh"]).arg(self.path());
+        shell.arg(tool.get_program()).current_dir(self.path());
+        let build = StandIn::start(shell.stdout(Stdio::null()).stderr(Stdio::null()));
+        while !self.path().join("entered").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        build
+    }
+
     /// A Java process started with `arguments`, as Gradle's are.
     pub fn java(&self, arguments: &[&str]) -> StandIn {
         let mut java = self.tool("java", Path::new("/bin/cat"));

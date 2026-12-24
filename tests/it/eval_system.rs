@@ -282,6 +282,28 @@ fn eval_a_build_that_starts_after_the_preview_refuses_apply() {
     }
 }
 
+/// The kernel gives no name to a folder whose path is too long, so a build that
+/// starts in one after the preview may work anywhere on the volume.
+#[test]
+fn eval_a_build_that_cannot_be_placed_after_the_preview_refuses_apply() {
+    for category in ["node-modules", "artifacts", "purge"] {
+        let (sandbox, project) = build_cwd_fixture("eval-build-cwd-lost");
+        let args = project_args(category, project.to_str().unwrap(), true);
+        let mut build = None;
+        let (result, shown) = drift_session(&sandbox, &args, || {
+            build = Some(sandbox.build_in_a_nameless_folder());
+        });
+        assert!(
+            !result.success()
+                && project.join("node_modules/pkg/file").exists()
+                && project.join(".next/cache/file").exists(),
+            "PV eval/build-cwd-lost: {category} removed output while a build could not be placed"
+        );
+        assert!(shown.contains("has no name"), "{category}: {shown}");
+        assert_no_attempts(&sandbox);
+    }
+}
+
 // ---------- clean toolchains ----------
 
 /// Two unreferenced swift.org toolchains (the positives), the toolchain

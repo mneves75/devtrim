@@ -577,7 +577,7 @@ fn fixture_home_cannot_follow_the_callers_working_directory() {
         .args([
             "--exact",
             "--nocapture",
-            "fixture_home_cannot_follow_the_callers_working_directory",
+            "evals::fixture_home_cannot_follow_the_callers_working_directory",
         ])
         .env_clear()
         .env(CHILD, "1")
@@ -619,7 +619,7 @@ fn fixture_git_cannot_write_into_an_ambient_repository() {
         .args([
             "--exact",
             "--nocapture",
-            "fixture_git_cannot_write_into_an_ambient_repository",
+            "evals::fixture_git_cannot_write_into_an_ambient_repository",
         ])
         .env(CHILD, "1")
         .env("GIT_DIR", &foreign)

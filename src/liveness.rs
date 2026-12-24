@@ -197,27 +197,33 @@ enum Answer {
 ///
 /// A build moves on by starting its next step and exiting, and a list read
 /// before that lacks the step. So a process found gone makes the list be read
-/// again, until a reading finds none gone. Each reading asks only about the ids
-/// that are new, so that they are asked at once: the kernel gives out every
-/// other id before it gives out one again.
+/// again, until a reading finds none newly gone. Each reading asks only about
+/// ids that have not answered, so that new ones are asked at once. One that was
+/// gone and is listed again waits for its parent to collect it, or is a new
+/// process given the same id, so it is asked once more.
 fn gather(
     patience: Duration,
     list: impl Fn() -> io::Result<Vec<i32>>,
     ask: impl Fn(i32) -> io::Result<Answer>,
 ) -> Result<Option<Vec<Held>>> {
-    let mut asked = HashSet::new();
+    let mut answered = HashSet::new();
+    let mut gone = HashSet::new();
     let mut held: Option<Vec<Held>> = None;
     loop {
         let mut moved_on = false;
         for id in list()? {
-            if !asked.insert(id) {
+            if answered.contains(&id) {
                 continue;
             }
             match settled(id, patience, &list, &ask)? {
-                Answer::Exited => moved_on = true,
+                Answer::Exited => {
+                    moved_on |= gone.insert(id);
+                    continue;
+                }
                 Answer::Other => {}
                 Answer::Holds(files) => held.get_or_insert_default().extend(files),
             }
+            answered.insert(id);
         }
         if !moved_on {
             return Ok(held);
@@ -434,6 +440,32 @@ mod tests {
                 "PV liveness/moving-build: missed when it moves as {moves:b}, last bit first"
             );
         }
+    }
+
+    #[test]
+    fn a_build_given_the_id_of_a_process_that_exited_is_asked() {
+        let asked = Cell::new(0);
+        let reused = gather(
+            PATIENCE,
+            || Ok(vec![7]),
+            |_| {
+                Ok(match asked.replace(asked.get() + 1) {
+                    0 => Answer::Exited,
+                    _ => Answer::Holds(vec![Held::Named("/build".into())]),
+                })
+            },
+        );
+        assert!(matches!(reused, Ok(Some(_))), "PV liveness/reused-id");
+    }
+
+    #[test]
+    fn a_reading_that_never_ends_refuses() {
+        let stuck = within(Duration::from_millis(30), || {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(())
+        });
+        let error = stuck.expect_err("PV liveness/probe-timeout");
+        assert!(error.to_string().contains("were not read within"));
     }
 
     #[test]

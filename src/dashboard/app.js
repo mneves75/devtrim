@@ -1,5 +1,6 @@
 "use strict";(()=>{
-const snapshot=JSON.parse(document.getElementById("snapshot").textContent);
+// A direction override in a name would show it reordered, so each is written out, as in the terminal.
+const snapshot=JSON.parse(document.getElementById("snapshot").textContent,(key,value)=>typeof value==="string"?value.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,mark=>`\\u{${mark.charCodeAt(0).toString(16)}}`):value);
 const byId=id=>document.getElementById(id);
 const text=(id,value)=>{const el=byId(id);if(el)el.textContent=value};
 const make=(tag,value,className)=>{const element=document.createElement(tag);if(value!==undefined)element.textContent=value;if(className)element.className=className;return element};
