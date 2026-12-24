@@ -1,6 +1,14 @@
 # Project Memory
 
-## Current production state (0.25.3)
+## Current production state (0.26.0)
+
+[Version 0.26.0](https://github.com/mneves75/devtrim/releases/tag/v0.26.0) shipped on 2026-12-24 at commit `a1d458ffa09306e7bb29b0b2024530c585ce6d72` (tree `f0b8a85ad39d6298bcbb7b8d50434fe1eb3b3e5e`), from PRs [#166](https://github.com/mneves75/devtrim/pull/166) and [#169](https://github.com/mneves75/devtrim/pull/169). Cleanup asks the kernel which programs hold a folder instead of starting `pgrep` and `lsof`, and incidents D-32 to D-41 are fixed.
+
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/51651233515), [beta](https://github.com/mneves75/devtrim/actions/runs/51653143713) and [production](https://github.com/mneves75/devtrim/actions/runs/51656835371) passed. Both immutable releases carry the same arm64 ZIP with SHA-256 `af75e7ff70cde1410c598cc2f3e44d027d84ce2b324d1e2f395764d6a9276751`. The tag records `WAIVED SEC-16 SEC-21`, accepted by the owner for this version until 2026-12-29T23:59:59Z.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/b336fd9222cac576fe5cbb34c3b1795f7202d894) was updated and tested, and `scripts/verify-live.sh 0.26.0` passed. One script tried the published versions on disposable checkouts with a real running build: 0.25.3 failed one of its 19 checks (D-35), 0.26.0 none. See [plan 028](plans/028-0.26-overhaul.md).
+
+## Previous production state (0.25.3)
 
 [Version 0.25.3](https://github.com/mneves75/devtrim/releases/tag/v0.25.3) shipped on 2026-12-24 at commit `2b74b4b00ea64dbb225e690aa7e6659c1a8bb017` (tree `19a680a9ffac934f5a7e70b96fec2e2cfa42f783`), from PRs [#164](https://github.com/mneves75/devtrim/pull/164) and [#167](https://github.com/mneves75/devtrim/pull/167). It fixes incidents D-28 to D-31: `explain` below a folder it cannot list, a growth history its owner could not read back, a repository created around a target during its last check, and a `plan_digest` that left out each item's project.
 

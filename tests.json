@@ -1,66 +1,80 @@
 {
-  "target_version": "0.25.3",
-  "base_commit": "6df696a",
+  "target_version": "0.26.0",
+  "base_commit": "5f117ab",
   "branch": "main",
   "updated_at": "2026-12-24",
-  "note": "Verification for the 0.25.3 release. The 0.25.1 results remain in tests.json at 6df696a.",
+  "note": "Verification for the 0.26.0 release. The 0.25.3 results remain in tests.json at 5f117ab.",
   "checks": [
     {
       "id": "hosted-gates",
-      "what": "GitHub run 51619085079 for PR #167",
-      "commit": "db1d16f",
+      "what": "GitHub runs 51640579885 for PR #166 at 17d002e and 51643475258 for PR #169",
+      "commit": "be28f96",
       "result": "pass",
-      "note": "Six jobs passed. The tested tree is the released tree."
+      "note": "All six jobs passed in both. The tested trees match the merged ones."
     },
     {
       "id": "hosted-main",
-      "what": "GitHub run 51625561284 on main",
-      "commit": "2b74b4b",
+      "what": "GitHub run 51651233515 on main",
+      "commit": "a1d458f",
       "result": "pass",
-      "note": "All six jobs passed: macOS and portable checks, MSRV, and 321 planted-violation runs in four shards."
+      "note": "All six jobs passed: portable and macOS checks, MSRV, arm64 release build and both planted-violation shards."
+    },
+    {
+      "id": "desktop",
+      "what": "GitHub run 51622125001: lint and tests of the desktop app on a hosted Mac",
+      "commit": "37f97b7",
+      "result": "pass",
+      "note": "Passed. No regular job builds this crate; only its version and one line of the shared dashboard page changed since."
     },
     {
       "id": "audit",
-      "what": "Two rounds of independent security audit of the program, then two reviews of the 0.25.3 changes",
-      "commit": "db1d16f",
+      "what": "Code review, a security audit in two halves, a re-check and the release acceptance, all by other models",
+      "commit": "b93353f",
       "result": "pass",
-      "note": "No critical, high or medium finding in the program. The first review of the 0.25.3 changes found a gap in the new ledger guard; it was fixed and accepted. SEC-16 and SEC-21 are waived until 2026-12-29T23:59:59Z."
+      "note": "Five review findings were fixed. The audits found nothing of severity Low or above in the program. The acceptance found one wrong changelog sentence, corrected in the next commit. SEC-16 and SEC-21 are waived until 2026-12-29T23:59:59Z."
+    },
+    {
+      "id": "formal",
+      "what": "74 configurations of 13 bounded models in the pinned everystate",
+      "commit": "6ed9734",
+      "result": "pass",
+      "note": "Each gave the expected result. TLA-ts was not run: its only release was under seven days old."
     },
     {
       "id": "beta",
-      "what": "GitHub run 51628952655 and scripts/verify-live.sh 0.25.3-beta1",
-      "commit": "2b74b4b",
+      "what": "GitHub run 51653143713 and scripts/verify-live.sh 0.26.0-beta1",
+      "commit": "a1d458f",
       "result": "pass",
       "note": "Verified the immutable prerelease, checksum and provenance."
     },
     {
       "id": "trial",
-      "what": "Run the published 0.25.1 and 0.25.3 binaries against disposable checkouts",
-      "commit": "2b74b4b",
+      "what": "Run the published 0.25.3 and 0.26.0-beta1 programs against disposable checkouts with a real running build",
+      "commit": "a1d458f",
       "result": "pass",
-      "note": "0.25.1 failed four of 15 checks: explain below a folder it cannot list, explain and MCP explain_path below a plain file, and the printed digest. 0.25.3 failed none."
+      "note": "0.25.3 failed one of 19 checks: its suggested commands leave out --root. 0.26.0 failed none."
     },
     {
       "id": "production",
-      "what": "GitHub run 51632965953 and scripts/verify-live.sh 0.25.3",
-      "commit": "2b74b4b",
+      "what": "GitHub run 51656835371 and scripts/verify-live.sh 0.26.0",
+      "commit": "a1d458f",
       "result": "pass",
       "note": "The stable ZIP matches the beta byte for byte."
     },
     {
       "id": "homebrew",
-      "what": "scripts/update-homebrew.sh 0.25.3",
-      "commit": "2b74b4b",
+      "what": "scripts/update-homebrew.sh 0.26.0",
+      "commit": "a1d458f",
       "result": "pass",
-      "note": "Formula audit, upgrade and tests passed at tap commit 4301974."
+      "note": "Formula audit, upgrade and tests passed at tap commit b336fd9."
     },
     {
       "id": "installed-cli",
       "what": "The same trial with the installed Homebrew executable",
-      "commit": "2b74b4b",
+      "commit": "a1d458f",
       "result": "pass",
-      "note": "None of the 15 checks failed. The installed file is byte-identical to the one in the beta, and both login shells find only /opt/homebrew/bin/devtrim, at 0.25.3."
+      "note": "None of the 19 checks failed. The installed file is byte-identical to the one in the beta, and both login shells find only /opt/homebrew/bin/devtrim, at 0.26.0."
     }
   ],
-  "released_commit": "2b74b4b"
+  "released_commit": "a1d458f"
 }

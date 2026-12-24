@@ -1,10 +1,27 @@
-# Progress — 0.25.3
+# Progress — 0.26.0
 
-**In production since 2026-12-24.** PRs [#164](https://github.com/mneves75/devtrim/pull/164) and
+**In production since 2026-12-24.** PRs [#166](https://github.com/mneves75/devtrim/pull/166) and [#169](https://github.com/mneves75/devtrim/pull/169)
+shipped as [v0.26.0](https://github.com/mneves75/devtrim/releases/tag/v0.26.0) at `a1d458f`.
+Homebrew installs the verified release. See [release checks](tests.json),
+[what was done and left out](plans/028-0.26-overhaul.md),
+[measurements](docs/performance.md) and [production history](MEMORY.md).
+
+- Cleanup asks macOS which programs run. On a busy Mac `purge` took a median of 0.34 s
+  instead of 7.93 s, and no longer gave up (D-33).
+- Gradle's caches and an open Xcode project's DerivedData are kept while in use
+  (D-32, D-41).
+- Suggested commands keep `--root` (D-35), and what a scan could not read is said
+  everywhere (D-34, D-36, D-37).
+- The dashboard keeps a picked file when the language changes.
+- Every planted fault shares one build: two hosted jobs of about 140 s instead of four
+  of 374 to 499 s.
+
+## Previous release (0.25.3)
+
+Released on 2026-12-24. PRs [#164](https://github.com/mneves75/devtrim/pull/164) and
 [#167](https://github.com/mneves75/devtrim/pull/167) shipped as
 [v0.25.3](https://github.com/mneves75/devtrim/releases/tag/v0.25.3) at `2b74b4b`.
-Homebrew installs the verified release. See [release checks](tests.json),
-[what the audit found](plans/027-0.25.2-audit.md) and [production history](MEMORY.md).
+See [what the audit found](plans/027-0.25.2-audit.md).
 
 - `explain` answers again for a path below a folder it cannot list (D-28).
 - The last check before a removal looks for the owning repository again, so a checkout
