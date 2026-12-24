@@ -43,6 +43,13 @@ lto = true
 codegen-units = 1
 strip = true
 
+[profile.fast-release]
+inherits = "release"
+opt-level = 2
+codegen-units = 256
+lto = false
+incremental = true
+
 [workspace]
 members = ["crates/*"]
 default-members = [".", "crates/*"]

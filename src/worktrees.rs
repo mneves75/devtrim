@@ -4,7 +4,7 @@
 //! hold uncommitted or ignored work and leave no date behind. So this report
 //! measures and names, and never says safe, stale or removable.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -226,7 +226,7 @@ fn list_repository(
     let common = project::git_common_dir(repository)?;
     let common = identity(&common)
         .with_context(|| format!("cannot inspect the Git directory {}", common.display()))?;
-    let paths: BTreeSet<PathBuf> = records.iter().map(|record| record.path.clone()).collect();
+    let paths: HashSet<PathBuf> = records.iter().map(|record| record.path.clone()).collect();
     let mut rows = Vec::new();
     for (index, record) in records.iter().enumerate() {
         if index == 0 {
@@ -301,7 +301,7 @@ fn list_repository(
                 if let Some(activity) = activity {
                     note.push_str(&format!("; {activity}"));
                 }
-                let nested: BTreeSet<PathBuf> = paths
+                let nested: HashSet<PathBuf> = paths
                     .iter()
                     .filter(|path| *path != &record.path)
                     .cloned()

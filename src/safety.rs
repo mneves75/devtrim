@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -2716,7 +2716,7 @@ impl Measured {
     }
 }
 
-pub(crate) fn measure_lenient(path: &Path, skip: &BTreeSet<PathBuf>) -> Measured {
+pub(crate) fn measure_lenient(path: &Path, skip: &HashSet<PathBuf>) -> Measured {
     use std::os::unix::fs::MetadataExt;
 
     let metadata = match std::fs::symlink_metadata(path) {
@@ -2752,7 +2752,7 @@ pub(crate) fn measure_lenient(path: &Path, skip: &BTreeSet<PathBuf>) -> Measured
     }
 }
 
-fn measure_lenient_bulk(path: &Path, root_dev: u64, skip: &BTreeSet<PathBuf>) -> Option<Measured> {
+fn measure_lenient_bulk(path: &Path, root_dev: u64, skip: &HashSet<PathBuf>) -> Option<Measured> {
     let mut measured = Measured {
         bytes: 0,
         unread: 0,
@@ -2806,7 +2806,7 @@ fn measure_lenient_bulk(path: &Path, root_dev: u64, skip: &BTreeSet<PathBuf>) ->
     Some(measured)
 }
 
-fn measure_lenient_walkdir(path: &Path, skip: &BTreeSet<PathBuf>) -> Measured {
+fn measure_lenient_walkdir(path: &Path, skip: &HashSet<PathBuf>) -> Measured {
     let mut measured = Measured {
         bytes: 0,
         unread: 0,
@@ -3196,10 +3196,7 @@ mod tests {
             "two links to 1 MiB measured {linked_size} bytes"
         );
         assert_eq!(linked_size, du_bytes(&linked));
-        assert_eq!(
-            measure_lenient(&linked, &BTreeSet::new()).bytes,
-            linked_size
-        );
+        assert_eq!(measure_lenient(&linked, &HashSet::new()).bytes, linked_size);
     }
 
     use crate::ops::{CLONED_FILE, clone_file, write_incompressible};
@@ -3237,7 +3234,7 @@ mod tests {
         );
         assert_eq!(dir_size(&tree).unwrap(), size.allocated);
         assert_eq!(
-            measure_lenient(&tree, &BTreeSet::new()).bytes,
+            measure_lenient(&tree, &HashSet::new()).bytes,
             size.allocated
         );
         let installed = tree.join("installed");
@@ -3274,7 +3271,7 @@ mod tests {
         std::fs::write(skipped.join("ignored.bin"), vec![b's'; 256 * 1024]).unwrap();
         let _sealed = crate::ops::Unreadable::new(&root.join("locked"), 0o000);
 
-        let mut skip = BTreeSet::new();
+        let mut skip = HashSet::new();
         skip.insert(skipped);
         let measured = measure_lenient(&root, &skip);
         let expected_bytes =
@@ -3284,7 +3281,7 @@ mod tests {
 
         let link = fixture.path().join("tree-link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        let mut skip_via_link = BTreeSet::new();
+        let mut skip_via_link = HashSet::new();
         skip_via_link.insert(link.join("nested-worktree"));
         assert_eq!(measure_lenient(&link, &skip_via_link).bytes, expected_bytes);
     }
