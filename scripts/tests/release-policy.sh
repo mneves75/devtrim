@@ -416,7 +416,7 @@ origin="$test_root/origin.git"
 seed="$test_root/seed"
 subject="$test_root/subject"
 fake_bin="$test_root/bin"
-mkdir -p "$seed/scripts" "$fake_bin"
+mkdir -p "$seed/scripts" "$seed/docs" "$fake_bin"
 git init --bare --initial-branch=main "$origin" >/dev/null
 git -C "$seed" init -b main >/dev/null
 git -C "$seed" config user.name release-policy
@@ -434,10 +434,11 @@ EOF
 chmod +x "$seed/scripts/update-homebrew.sh"
 printf '%s\n' '[package]' 'name = "fixture"' 'version = "1.2.3"' > "$seed/Cargo.toml"
 printf '%s\n' '# Changelog' '## [1.2.3] - 2099-01-01' '- fixture' > "$seed/CHANGELOG.md"
+printf '%s\n' '| ID | Shipped | Class | Commit | Catcher |' '|---|---|---|---|---|' '| D-01 | 1.2.3 | fixture | 0123abc | fixture |' > "$seed/docs/incidents.md"
 printf '%s\n' 'This source tree and its packaged documentation describe devtrim v1.2.3.' > "$seed/README.md"
 printf '%s\n' '    <span class="chip g">v1.2.3</span>' '  <span>devtrim <b>v1.2.3</b></span>' > "$seed/MANUAL.html"
 printf '%s\n' '/.scratch/' > "$seed/.gitignore"
-git -C "$seed" add .gitignore Cargo.toml CHANGELOG.md README.md MANUAL.html scripts/release.sh scripts/update-homebrew.sh
+git -C "$seed" add .gitignore Cargo.toml CHANGELOG.md docs/incidents.md README.md MANUAL.html scripts/release.sh scripts/update-homebrew.sh
 git -C "$seed" commit -m 'fixture: release candidate' >/dev/null
 git -C "$seed" remote add origin "$origin"
 git -C "$seed" push -u origin main >/dev/null
@@ -450,18 +451,27 @@ for tool in gh sleep cargo npm npx rustup ast-grep gitleaks trufflehog shellchec
   ln -s "$script_dir/release-policy.sh" "$fake_bin/$tool"
 done
 
-for stale_surface in changelog readme readme-duplicate manual-chip manual-chip-duplicate manual-footer manual-footer-duplicate; do
+for stale_surface in changelog incidents incidents-missing readme readme-duplicate manual-chip manual-chip-duplicate manual-footer manual-footer-duplicate; do
   fixture="$test_root/version-$stale_surface"
-  mkdir -p "$fixture/scripts"
+  mkdir -p "$fixture/scripts" "$fixture/docs"
   cp "$release_script" "$fixture/scripts/release.sh"
   printf '%s\n' '[package]' 'name = "fixture"' 'version = "1.2.3"' > "$fixture/Cargo.toml"
   printf '%s\n' '# Changelog' '## [1.2.3] - 2099-01-01' '- fixture' > "$fixture/CHANGELOG.md"
+  printf '%s\n' '| ID | Shipped | Class | Commit | Catcher |' '|---|---|---|---|---|' '| D-01 | 1.2.3 | fixture | 0123abc | fixture |' > "$fixture/docs/incidents.md"
   printf '%s\n' 'This source tree and its packaged documentation describe devtrim v1.2.3.' > "$fixture/README.md"
   printf '%s\n' '    <span class="chip g">v1.2.3</span>' '  <span>devtrim <b>v1.2.3</b></span>' > "$fixture/MANUAL.html"
   case "$stale_surface" in
     changelog)
       printf '%s\n' '# Changelog' '## [1.2.2] - 2099-01-01' 'mentions v1.2.3 later' '## [1.2.3] - 2099-01-02' > "$fixture/CHANGELOG.md"
       expected_error='first CHANGELOG.md release heading is not 1.2.3'
+      ;;
+    incidents)
+      printf '%s\n' '| D-02 | 1.2.3 | fixture | — | fixture |' '| D-03 | 1.2.3 | fixture | — | fixture |' >> "$fixture/docs/incidents.md"
+      expected_error='docs/incidents.md names no commit for: D-02, D-03'
+      ;;
+    incidents-missing)
+      rm "$fixture/docs/incidents.md"
+      expected_error='cannot read docs/incidents.md'
       ;;
     readme)
       printf '%s\n' 'This source tree and its packaged documentation describe devtrim v1.2.2.' 'incidental v1.2.3 mention' > "$fixture/README.md"
