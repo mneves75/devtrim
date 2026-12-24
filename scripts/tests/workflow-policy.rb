@@ -262,6 +262,11 @@ def release_errors(release)
   errors
 end
 
+# A workflow no rule here reads could take any permission or run any action.
+def stray_errors(files)
+  (files - WORKFLOWS.map { |name| "#{name}.yml" }).map { |file| "no rule covers .github/workflows/#{file}" }
+end
+
 def workflow_errors(texts)
   documents = WORKFLOWS.map { |name| [name, load(texts.fetch(name))] }.to_h
   errors = documents.flat_map { |name, document| common_errors(name, document) }
@@ -270,10 +275,11 @@ def workflow_errors(texts)
 end
 
 TEXTS = WORKFLOWS.map { |name| [name, File.read(File.join(ROOT, ".github/workflows/#{name}.yml"))] }.to_h.freeze
-errors = workflow_errors(TEXTS)
+errors = workflow_errors(TEXTS) + stray_errors(Dir.children(File.join(ROOT, ".github/workflows")))
 abort errors.map { |error| "workflow-policy: #{error}" }.join("\n") if errors.any?
 
 if ARGV == ["--plant"]
+  abort "workflow-policy: a fourth workflow is not refused" unless stray_errors(["ci.yml", "extra.yaml"]).size == 1
   # [workflow, text replaced, replacement, the refusal it must cause]
   [
     ["ci", "  pull_request:\n", "  pull_request:\n    paths: [src/**]\n", "ci.yml differs"],

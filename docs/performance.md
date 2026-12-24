@@ -1,5 +1,41 @@
 # devtrim performance measurements
 
+## 0.26.0 measurements (2026-12-24)
+
+`purge --json` on a disposable home with 241 projects, the released 0.25.1 and a debug
+build of this version run in turn, nine times each, on a Mac with about 2,000 processes
+and a load average above 800:
+
+| | 0.25.1 | 0.26.0 |
+|---|---:|---:|
+| Median time | 7.93 s | 0.34 s |
+| Slowest | 12.19 s | 0.61 s |
+| Gave up because processes kept changing | 9 of 9 | 0 of 9 |
+
+The difference is one question, which builds are running. 0.25.1 started `pgrep` and
+`lsof` for it, and started over when a process had come or gone meanwhile; 0.26.0 asks the
+kernel (incident D-33). The rest of a scan costs what it did.
+
+| Checks, on GitHub's runners | 0.25.2 | 0.26.0 |
+|---|---:|---:|
+| Planted violations | four jobs of 499, 399, 463 and 374 s | two jobs of 131 and 151 s |
+| macOS checks, MSRV tests and release build | one job of 394 s | three jobs side by side, 146, 92 and 142 s |
+
+Every planted fault is now compiled into one build and chosen at run time, instead of one
+build for each of 321 runs. The MSRV tests and the release build no longer wait for the
+tests, and the integration tests are linked once instead of twelve times.
+
+| Size | 0.25.2 | 0.26.0 |
+|---|---:|---:|
+| `src` and `crates`, lines added and removed | | +2,203, −3,347 |
+| `tests` and `scripts`, lines added and removed | | +1,317, −1,911 |
+| `index.html`, gzip-6 | 11,996 B | 12,014 B |
+| `MANUAL.html`, gzip-6 | 32,887 B | 32,926 B |
+
+`pageload.mjs --slow-flows` (cache off, 400 ms round trip, 500 kbit/s) reports no layout
+shift on load or after interaction for `index.html`, `MANUAL.html` and a 241-child
+dashboard, at desktop and phone width, in English and Portuguese.
+
 ## 0.25.0 measurements (2026-12-22)
 
 Other work kept the measuring machine's load average above 300, so nothing here

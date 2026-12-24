@@ -353,6 +353,14 @@ mod tests {
         (fixture, root, tools)
     }
 
+    /// These tests see every process on the machine. One in a folder without a
+    /// name, as another test may start, says nothing about theirs.
+    fn named_build_folders() -> Vec<Held> {
+        let mut held = build_folders().unwrap();
+        held.retain(|held| matches!(held, Held::Named(_)));
+        held
+    }
+
     #[test]
     fn the_folder_of_each_build_tool_is_found_and_of_no_other_program() {
         let (_fixture, root, tools) = folders("liveness-names");
@@ -387,7 +395,7 @@ mod tests {
             Command::new("/bin/cat").arg0("node").current_dir(&renamed),
         ));
 
-        let held = build_folders().unwrap();
+        let held = named_build_folders();
 
         let in_use = |name: &str| !inside(&held, &root.join(name)).unwrap().is_empty();
         for (name, expected) in names {
@@ -405,11 +413,7 @@ mod tests {
         symlink(&project, &link).unwrap();
         symlink("/bin/cat", tools.join("cargo")).unwrap();
         let _running = StandIn::start(Command::new(tools.join("cargo")).current_dir(&link));
-        let in_use = |folder: &Path| {
-            !inside(&build_folders().unwrap(), folder)
-                .unwrap()
-                .is_empty()
-        };
+        let in_use = |folder: &Path| !inside(&named_build_folders(), folder).unwrap().is_empty();
 
         let firmlink = Path::new("/System/Volumes/Data").join(project.strip_prefix("/").unwrap());
         for spelling in [&project, &link, &root.join("pROJECT"), &firmlink] {

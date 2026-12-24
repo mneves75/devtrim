@@ -228,6 +228,7 @@ fn copied_project_preview_preserves_explicit_roots_and_inert_shell_data() {
         .env("HOME", sandbox.path())
         .env("PATH", sandbox.bin())
         .env("DEVTRIM_BIN", env!("CARGO_BIN_EXE_devtrim"))
+        .env("DEVTRIM_TEST_TOOLS", sandbox.tools())
         .output()
         .unwrap();
     assert!(
@@ -271,6 +272,7 @@ fn copied_project_preview_preserves_explicit_roots_and_inert_shell_data() {
         .env("HOME", sandbox.path())
         .env("PATH", sandbox.bin())
         .env("DEVTRIM_BIN", env!("CARGO_BIN_EXE_devtrim"))
+        .env("DEVTRIM_TEST_TOOLS", sandbox.tools())
         .output()
         .unwrap();
     assert!(copied_cache.status.success());
@@ -1080,6 +1082,7 @@ fn copied_project_preview_neutralizes_bash32_interactive_history_expansion() {
             .env("PATH", sandbox.bin())
             .env("HISTFILE", "/dev/null")
             .env("DEVTRIM_BIN", env!("CARGO_BIN_EXE_devtrim"))
+            .env("DEVTRIM_TEST_TOOLS", sandbox.tools())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

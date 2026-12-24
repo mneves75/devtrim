@@ -909,8 +909,10 @@ fn document(snapshot: &Snapshot) -> Result<String> {
     // Script data is inert, but its HTML raw-text terminator still needs escaping.
     let raw = serde_json::to_string(&compact)?;
     let data = escape_script_json(&raw);
-    let root_html = html_escape(&snapshot.root);
-    let current_name_html = html_escape(&snapshot.inventory.name);
+    // Shown until the script has run, so controls are written out here too.
+    let shown = |name: &str| html_escape(&report::terminal_safe(name));
+    let root_html = shown(&snapshot.root);
+    let current_name_html = shown(&snapshot.inventory.name);
     let banner_text = banner_message(snapshot);
     let banner_attrs = if banner_text.is_empty() {
         " hidden"
