@@ -222,16 +222,7 @@ impl Op for Artifacts {
         for (owner, mut judged, result) in evaluated {
             match result {
                 Ok(ArtifactRepoOutcome::Kept) => {
-                    if !ctx.json {
-                        ctx.diagnostic(
-                            "info",
-                            format!(
-                                "skipping {} in {} because of DISK_SPACE_KEEP",
-                                self.name(),
-                                owner.display()
-                            ),
-                        );
-                    }
+                    super::project::note_kept(ctx, self.name(), &owner)
                 }
                 Ok(ArtifactRepoOutcome::Orphaned(count)) => {
                     orphaned = orphaned.saturating_add(count);
@@ -464,7 +455,7 @@ impl Artifacts {
                 ),
                 _ => {}
             }
-            super::project::check_project_removal(&owner)
+            super::project::refuse_kept(path, &owner, &ctx.home)
         };
         let mut ready = Vec::new();
         for finding in findings {

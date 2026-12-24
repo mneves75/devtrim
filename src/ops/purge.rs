@@ -204,16 +204,13 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(probes.get(), 2, "{name}: {:?}", outcome.errors);
+            assert!(target.is_dir(), "PV project/keep-recheck: {name}");
             assert_eq!(outcome.summary.items_touched, 0);
+            let refusal = outcome.errors.join("\n");
             assert!(
-                outcome
-                    .errors
-                    .iter()
-                    .any(|error| error.contains("DISK_SPACE_KEEP")),
-                "{name}: {:?}",
-                outcome.errors
+                refusal.contains("DISK_SPACE_KEEP") && refusal.contains(target.to_str().unwrap()),
+                "{name}: {refusal}"
             );
-            assert!(target.is_dir());
         }
     }
 

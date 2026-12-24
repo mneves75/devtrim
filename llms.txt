@@ -1,6 +1,6 @@
 # devtrim
 
-> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.25.1`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
+> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.25.2`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
 
 - Website: https://mneves75.github.io/devtrim/
 - Full Manual: https://mneves75.github.io/devtrim/MANUAL.html
@@ -134,7 +134,7 @@ Cleanup and finding-list `--json` responses (`clean`, `purge`, `trash-empty`, `o
 
 Specialized read-only `--json` documents (on normal execution; CLI/flag refusals on these commands can still return the generic `{ operation, applied: false, findings: [], errors }` error envelope):
 - `disk --json`: `{ operation, available_bytes, total_bytes, warn_below_bytes, below, errors }`
-- `explain <PATH> --json`: `{ operation, path, protected: { builtin, config }, findings, errors }`
+- `explain <PATH> --json`: `{ operation, path, protected: { builtin, project_keep, config }, findings, errors }`
 - `history --json`: `{ operation, entries, truncated, errors }`
 - `dashboard --json`: offline dashboard inventory snapshot JSON
 - `status --json`: system vitals snapshot object (including `unavailable` for probes that could not run; does not emit `operation` or `errors`)

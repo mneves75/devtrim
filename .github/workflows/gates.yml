@@ -30,8 +30,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
-          cache: npm
-          cache-dependency-path: video/package-lock.json
 
       - name: Install checksum-verified tools
         env:
@@ -65,6 +63,7 @@ jobs:
           python3 -B scripts/site/csp.py --check index.html MANUAL.html
           python3 -B scripts/tests/csp-controls.py
           python3 -B scripts/tests/video-audit-controls.py
+          python3 -B video/film/scripts/facts.py --check video/film/facts.json https://mneves75.github.io/devtrim/ index.html MANUAL.html
 
       - name: Video install, audit, lint, format, and build
         working-directory: video

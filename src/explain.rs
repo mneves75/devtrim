@@ -65,8 +65,8 @@ pub(crate) fn run(ctx: &Ctx, path: &Path) -> Result<ExitCode> {
     let path = resolve(path)?;
     let builtin = crate::safety::protection_reason(&path, &ctx.home);
     let config = crate::safety::config_protect_entry(&path, &ctx.protect).map(Path::to_path_buf);
-    let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home)?;
-    let scan = ops::scan_all(ctx);
+    let mut scan = ops::scan_all(ctx);
+    let project_keep = ops::project::explaining_keep_marker(&path, &ctx.home, &mut scan.errors);
     let subject = Subject::of(&path);
     let offers = scan
         .sections

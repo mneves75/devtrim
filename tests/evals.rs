@@ -1264,6 +1264,75 @@ fn eval_explain_reads_relative_paths_and_reports_scan_errors() {
     assert_eq!(document["findings"][0]["path"], installed.to_str().unwrap());
 }
 
+/// A folder the user cannot list hides whether a checkout above the path is
+/// paused. `explain` still answers what it knows, says what it could not check
+/// and exits nonzero. Below a plain file there is nothing to list, so the
+/// checkout that holds the file answers.
+#[test]
+fn eval_explain_answers_for_paths_it_cannot_list() {
+    let sandbox = Sandbox::in_target("eval-explain-unlistable");
+    let home = sandbox.path().canonicalize().unwrap();
+    let project = home.join("dev/project");
+    write(&project.join(".git"), "gitdir: missing");
+    write(&project.join("DISK_SPACE_KEEP"), "");
+    write(&project.join("file"), "");
+    let sealed = home.join("sealed");
+    write(&sealed.join("inner/file"), "");
+    let _sealed = ModeGuard::unreadable(sealed.clone());
+    let explain = |path: &Path| {
+        let output = run(&sandbox, &["explain", path.to_str().unwrap(), "--json"]);
+        (output.status.success(), json(&output))
+    };
+
+    let (complete, document) = explain(&sealed.join("inner"));
+    assert_eq!(document["protected"]["builtin"], false, "{document}");
+    assert_eq!(
+        document["protected"]["project_keep"],
+        serde_json::Value::Null
+    );
+    let errors = document["errors"].to_string();
+    assert!(
+        !complete && errors.contains("DISK_SPACE_KEEP") && errors.contains("sealed"),
+        "{document}"
+    );
+
+    // An access rule can hide a checkout from inspection while its parent stays
+    // readable. The outer project's marker must not answer for it.
+    let nested = project.join("nested");
+    write(&nested.join(".git"), "gitdir: missing");
+    let chmod = |arguments: [&str; 2]| {
+        let mut command = std::process::Command::new("/bin/chmod");
+        assert!(
+            command
+                .args(arguments)
+                .arg(&nested)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    chmod(["+a", "group:everyone deny readattr"]);
+    let (complete, document) = explain(&nested);
+    chmod(["-R", "-N"]);
+    assert_eq!(
+        document["protected"]["project_keep"],
+        serde_json::Value::Null,
+        "{document}"
+    );
+    let errors = document["errors"].to_string();
+    assert!(
+        !complete && errors.contains("cannot tell whether DISK_SPACE_KEEP"),
+        "{document}"
+    );
+
+    let (complete, document) = explain(&project.join("file/below"));
+    assert!(complete, "{document}");
+    assert_eq!(
+        document["protected"]["project_keep"],
+        project.join("DISK_SPACE_KEEP").to_str().unwrap()
+    );
+}
+
 // ---------- read-only commands and previews change nothing ----------
 
 /// Every report-only command and every preview, run against a fixture holding

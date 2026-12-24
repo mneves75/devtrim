@@ -284,6 +284,11 @@ fn stage_snapshots<'a>(
             path.display()
         );
     }
+    // The folder can hand a new file a rule that denies its owner the read.
+    let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    openat(dir, STAGING_FILE, read, Mode::empty())
+        .map_err(io::Error::from)
+        .with_context(|| format!("cannot read {} back", path.display()))?;
     let mut records = String::new();
     for sample in samples {
         records.push_str(&serde_json::to_string(sample).context("cannot serialize snapshot")?);

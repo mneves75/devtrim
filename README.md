@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.25.1.
+This source tree and its packaged documentation describe devtrim v0.25.2.
 
 ## Install
 
@@ -816,7 +816,7 @@ is interactive and rejects `--json`.
 `{"operation":"disk","available_bytes":…,"total_bytes":…,"warn_below_bytes":…|null,"below":bool,"errors":[]}`;
 an unreadable volume uses the standard error envelope with exit 1.
 `devtrim explain <PATH> --json` emits
-`{"operation":"explain","path":…,"protected":{"builtin":bool,"config":entry|null},"findings":[…],"errors":[…]}`.
+`{"operation":"explain","path":…,"protected":{"builtin":bool,"config":entry|null,"project_keep":marker|null},"findings":[…],"errors":[…]}`.
 
 `devtrim dashboard --json --no-open` emits its snapshot metadata: `root`,
 `output_file`, `inventory`, `coverage`, `volume`, `recommendations` and `errors`,
