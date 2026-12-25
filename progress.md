@@ -1,9 +1,21 @@
-# Progress — 0.26.0
+# Progress — 0.26.1
 
-**In production since 2026-12-24.** PRs [#166](https://github.com/mneves75/devtrim/pull/166) and [#169](https://github.com/mneves75/devtrim/pull/169)
+**In production since 2026-12-25.** PRs [#171](https://github.com/mneves75/devtrim/pull/171), [#172](https://github.com/mneves75/devtrim/pull/172)
+and [#173](https://github.com/mneves75/devtrim/pull/173) shipped as
+[v0.26.1](https://github.com/mneves75/devtrim/releases/tag/v0.26.1) at `51a1aa8`.
+Homebrew installs the verified release. See [release checks](tests.json) and
+[production history](MEMORY.md).
+
+- A shell that turns into a build's next step is asked again (D-42).
+- Gradle's caches are kept while its Wrapper runs without its script (D-43).
+- `scripts/release.sh` refuses to tag without the status file of a finished code
+  review. 0.26.0 was tagged before its review had run.
+
+## Previous release (0.26.0)
+
+Released on 2026-12-24. PRs [#166](https://github.com/mneves75/devtrim/pull/166) and [#169](https://github.com/mneves75/devtrim/pull/169)
 shipped as [v0.26.0](https://github.com/mneves75/devtrim/releases/tag/v0.26.0) at `a1d458f`.
-Homebrew installs the verified release. See [release checks](tests.json),
-[what was done and left out](plans/028-0.26-overhaul.md),
+See [what was done and left out](plans/028-0.26-overhaul.md),
 [measurements](docs/performance.md) and [production history](MEMORY.md).
 
 - Cleanup asks macOS which programs run. On a busy Mac `purge` took a median of 0.34 s

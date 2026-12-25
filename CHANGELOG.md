@@ -2,6 +2,12 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Documentation
+
+- The homepage and the manual link to v0.26.1, and the homepage's terminal screens are captured from its published program.
+
 ## [0.26.1] - 2026-12-25
 
 ### Fixed
