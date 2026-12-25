@@ -902,37 +902,37 @@ fn agents_fixture(sandbox: &Sandbox) -> (Vec<PathBuf>, StandIn) {
     let home = sandbox.path();
     write(
         &home.join(".config/devtrim.toml"),
-        "active_days = 1\ncodex_homes = [\"~/.codex-berlin\"]\n",
+        "active_days = 1\ncodex_homes = [\"~/.codex-work\"]\n",
     );
     let mut targets = Vec::new();
 
     // A Codex home `codex_homes` names is judged exactly as `~/.codex` is.
     for (relative, days) in [
-        (".codex-berlin/cache/catalog.json", 0),
-        (".codex-berlin/shell_snapshots/stale.sh", 400),
-        (".codex-berlin/archived_sessions/rollout-stale.jsonl", 400),
-        (".codex-berlin/sessions/2024/05/17/rollout-a.jsonl", 400),
+        (".codex-work/cache/catalog.json", 0),
+        (".codex-work/shell_snapshots/stale.sh", 400),
+        (".codex-work/archived_sessions/rollout-stale.jsonl", 400),
+        (".codex-work/sessions/2024/05/17/rollout-a.jsonl", 400),
     ] {
-        write_aged(&home.join(relative), "berlin", days);
+        write_aged(&home.join(relative), "work", days);
     }
     targets.extend(
         [
-            ".codex-berlin/cache",
-            ".codex-berlin/shell_snapshots/stale.sh",
-            ".codex-berlin/archived_sessions/rollout-stale.jsonl",
-            ".codex-berlin/sessions/2024/05/17",
+            ".codex-work/cache",
+            ".codex-work/shell_snapshots/stale.sh",
+            ".codex-work/archived_sessions/rollout-stale.jsonl",
+            ".codex-work/sessions/2024/05/17",
         ]
         .map(|relative| home.join(relative)),
     );
-    let berlin = home.join(".codex-berlin/packages/standalone");
-    let berlin_old = codex_release(&berlin.join("releases"), "0.155.1");
-    let berlin_current = codex_release(&berlin.join("releases"), "0.156.1");
-    write(&berlin.join("install.lock"), "");
-    symlink(&berlin_current, berlin.join("current")).unwrap();
-    targets.push(berlin_old);
+    let work = home.join(".codex-work/packages/standalone");
+    let work_old = codex_release(&work.join("releases"), "0.155.1");
+    let work_current = codex_release(&work.join("releases"), "0.156.1");
+    write(&work.join("install.lock"), "");
+    symlink(&work_current, work.join("current")).unwrap();
+    targets.push(work_old);
     for relative in [
-        ".codex-berlin/auth.json", // credentials and configuration stay there too
-        ".codex-berlin/config.toml",
+        ".codex-work/auth.json", // credentials and configuration stay there too
+        ".codex-work/config.toml",
         ".codex-other/cache/catalog.json", // a home no `codex_homes` entry names
         ".codex-other/sessions/2024/05/17/rollout.jsonl",
     ] {
@@ -1097,11 +1097,8 @@ fn eval_clean_agents_removes_only_regenerable_caches_and_stale_history() {
 #[test]
 fn eval_a_malformed_codex_homes_setting_refuses_the_run() {
     let cases = [
-        (
-            "not a list of strings",
-            r#"codex_homes = "~/.codex-berlin""#,
-        ),
-        ("a relative path", r#"codex_homes = [".codex-berlin"]"#),
+        ("not a list of strings", r#"codex_homes = "~/.codex-work""#),
+        ("a relative path", r#"codex_homes = [".codex-work"]"#),
         (
             "a folder that does not exist",
             r#"codex_homes = ["~/.codex-missing"]"#,
@@ -1127,12 +1124,9 @@ fn eval_a_malformed_codex_homes_setting_refuses_the_run() {
             &home.join(".codex/profile/cache/catalog.json"),
             "regenerable",
         );
-        write(
-            &home.join(".codex-berlin/cache/catalog.json"),
-            "regenerable",
-        );
+        write(&home.join(".codex-work/cache/catalog.json"), "regenerable");
         write(&home.join(".codex-file"), "not a folder");
-        symlink(home.join(".codex-berlin"), home.join(".codex-link")).unwrap();
+        symlink(home.join(".codex-work"), home.join(".codex-link")).unwrap();
         write(&home.join(".config/devtrim.toml"), setting);
         sandbox
     };

@@ -333,7 +333,7 @@ pub(crate) fn held(path: &Path) -> Held {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::io::Read as _;
+    use std::io::{Read as _, Write as _};
     use std::os::unix::fs::symlink;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
@@ -519,6 +519,50 @@ mod tests {
             },
         );
         assert!(matches!(reused, Ok(Some(_))), "PV liveness/reused-id");
+    }
+
+    #[test]
+    #[ignore = "helper process for a_program_that_becomes_a_build_is_asked_again"]
+    fn becomes_cat_after_a_line() {
+        if std::env::var_os("DEVTRIM_TEST_BECOMES_CAT").is_some() {
+            io::stdin().read_line(&mut String::new()).unwrap();
+            panic!("{}", Command::new("/bin/cat").exec());
+        }
+    }
+
+    /// A real process, with the numbers macOS gives its programs. It becomes the
+    /// build after it was asked, when the step before it is found gone.
+    #[test]
+    fn a_program_that_becomes_a_build_is_asked_again() {
+        const STEP: i32 = 0;
+        let program = StandIn::start(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "liveness::tests::becomes_cat_after_a_line"])
+                .args(["--ignored", "--nocapture"])
+                .env("DEVTRIM_TEST_BECOMES_CAT", "1")
+                .stdout(Stdio::null()),
+        );
+        let program_id = i32::try_from(program.0.id()).unwrap();
+        let is_build =
+            || matches!(Process::read(program_id), Ok(Some(process)) if process.name == "cat");
+        let ask = |id, _| {
+            if id == STEP {
+                let mut input = program.0.stdin.as_ref().unwrap();
+                input.write_all(b"\n").unwrap();
+                while !is_build() {}
+                return Ok(Answer::Exited);
+            }
+            Ok(match is_build() {
+                true => Answer::Holds(vec![Held::Named("/build".into())]),
+                false => Answer::Other,
+            })
+        };
+        let list = || Ok(vec![program_id, STEP]);
+        let held = gather(PATIENCE, list, processes::version, ask);
+        assert!(
+            matches!(held, Ok(Some(_))),
+            "PV processes/version: {held:?}"
+        );
     }
 
     #[test]

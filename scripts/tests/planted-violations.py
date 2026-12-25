@@ -417,6 +417,14 @@ CASES = (
         package="processes",
     ),
     Case(
+        name="processes/version",
+        relative_path="crates/processes/src/lib.rs",
+        # Every program gets one number, so a shell that became a build is not asked.
+        before="        .map(|identity| identity.version)\n",
+        after="        .map(|identity| identity.version & 0)\n",
+        tests=("liveness::tests::a_program_that_becomes_a_build_is_asked_again",),
+    ),
+    Case(
         name="processes/deleted-file",
         relative_path="crates/processes/src/lib.rs",
         # A deleted file with a long name refuses every cleanup on its volume.

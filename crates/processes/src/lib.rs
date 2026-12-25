@@ -345,7 +345,6 @@ fn text(characters: &[c_char]) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
     use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
@@ -407,24 +406,6 @@ mod tests {
         assert_eq!(process.folder().unwrap(), Held::Named(after.clone()));
         std::fs::remove_dir_all(&after).unwrap();
         assert_eq!(process.folder().unwrap(), Held::Named(after));
-    }
-
-    /// A shell waits for a line, then becomes `cat` under the same id.
-    #[test]
-    fn a_process_that_becomes_another_program_has_another_version() {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", "read line; exec cat"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
-        let id = i32::try_from(child.id()).unwrap();
-        let _child = Running(child, tempfile::tempdir().unwrap());
-        let shell = version(id);
-        assert!(shell.is_some() && shell == version(id));
-        input.write_all(b"\n").unwrap();
-        while Process::read(id).unwrap().unwrap().name != "cat" {}
-        assert!(version(id).is_some_and(|now| Some(now) != shell));
     }
 
     /// Eight folders of 200 bytes, entered one by one, as no call takes a path

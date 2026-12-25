@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.26.0.
+This source tree and its packaged documentation describe devtrim v0.26.1.
 
 ## Install
 
@@ -714,7 +714,7 @@ roots = ["~/dev", "~/sandbox"]    # scan roots (default: the project folders abo
 active_days = 30                  # project build output: repos with newer Git activity are active (0 means 1)
 retain_days = 30                  # agent history and installers: offered only after this many days untouched
 protect = ["~/dev/keep"]          # never delete these paths or their children
-codex_homes = ["~/.codex-berlin"] # more Codex homes, judged by `agents` like ~/.codex
+codex_homes = ["~/.codex-work"]   # more Codex homes, judged by `agents` like ~/.codex
 ```
 
 The file must be a regular file owned by you or by root, and only its owner may

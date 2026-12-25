@@ -2,7 +2,7 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.26.1] - 2026-12-25
 
 ### Fixed
 
@@ -12,10 +12,13 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 ### Changed
 
 - **`scripts/release.sh` needs the status file of a finished code review,** not only its acknowledgment: 0.26.0 was tagged before the review had run. The review then found the two defects above and six checks that proved less than they said, now corrected.
+- **Local builds have a second release profile.** `cargo build --profile fast-release` leaves out link-time optimization and compiles again only what changed. Published programs are still built with `--release`.
+- Lookups by path in `largest`, the project commands and `worktrees` use hash tables. What they find, and its order, are the same.
 
 ### Documentation
 
 - The homepage and the manual link to v0.26.0, and the homepage's terminal screens are captured from its published program.
+- The example for `codex_homes` in the README and the manual names a neutral folder.
 
 ## [0.26.0] - 2026-12-24
 
