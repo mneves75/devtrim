@@ -438,9 +438,9 @@ Non-negotiable boundaries:
 - No answer is never "nothing is running". A build moves on while it is read: a
   process starts its next step and exits, or itself becomes another program. So
   the list is read again until a reading finds no program that has not answered
-  and no process newly gone. One that does not answer, as while its program is being loaded, is waited for
-  up to 30 s and then refuses, and a sandbox that forbids the question refuses
-  at once. A process that tells which files it holds but not how it was started,
+  and no process newly gone. One that does not answer, as while its program is
+  being loaded, is waited for up to 30 s and then refuses, and a sandbox that
+  forbids the question refuses at once. A process that tells which files it holds but not how it was started,
   as one that is swapped out may, is taken after 1 s for a build tool and for
   Xcode, so what it holds is kept; whether it is Gradle cannot be told, and
   that refuses. A list or command line the kernel cut short is no answer. The

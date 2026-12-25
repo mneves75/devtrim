@@ -60,8 +60,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "fa0810722",
-  "text": " devtrim v0.26.0 · Scan everything",
+  "id": "f6b75a0a0",
+  "text": " devtrim v0.26.1 · Scan everything",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -75,13 +75,13 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f8938edc5",
-  "text": "│                                   ████████████████▊······· 70%                                   │",
+  "id": "ff17884b2",
+  "text": "│                                   ███████████████████▏···· 80%                                   │",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "fd82692b9",
-  "text": "│                               0 s elapsed · 7 of 10 categories done                              │",
+  "id": "fa752b996",
+  "text": "│                               0 s elapsed · 8 of 10 categories done                              │",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -110,8 +110,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f15d732b8",
-  "text": "│                                   docker       waiting                                           │",
+  "id": "f9b4ea6d5",
+  "text": "│                                   docker       0 B · 0 findings                                  │",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -160,8 +160,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
-  "id": "f5736f8ec",
-  "text": " devtrim v0.26.0 · Menu",
+  "id": "f873edaba",
+  "text": " devtrim v0.26.1 · Menu",
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
@@ -425,8 +425,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "f74b4357a",
-  "text": " devtrim v0.26.0 · Project purge",
+  "id": "f7bb80f7e",
+  "text": " devtrim v0.26.1 · Project purge",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -595,8 +595,8 @@
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
-  "id": "f04c58ec7",
-  "text": " devtrim v0.26.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
+  "id": "fda08a126",
+  "text": " devtrim v0.26.1 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
@@ -1305,8 +1305,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "f467167db",
-  "text": "Install v0.26.0.",
+  "id": "fb611f48d",
+  "text": "Install v0.26.1.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1385,8 +1385,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "f3c1ec554",
-  "text": "devtrim v0.26.0",
+  "id": "fc1c3e1be",
+  "text": "devtrim v0.26.1",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -2887,11 +2887,6 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
- },
- {
-  "id": "fc1c3e1be",
-  "text": "devtrim v0.26.1",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
