@@ -426,8 +426,8 @@ Non-negotiable boundaries:
   processes. That refusal, like a folder whose age cannot be read, is an error
   entry that blocks only DerivedData or that folder.
 - Gradle's caches are refused while any process of this user was started with an
-  argument holding `org.gradle.`, which its start scripts, wrapper and daemon
-  all pass.
+  argument that holds `org.gradle.`, as its start scripts and daemon pass, or
+  that names `gradle-wrapper.jar`, as a Wrapper started without its script does.
 - What a process holds and the folder being judged are named by the same kernel
   call, so a link, another case or the `/System/Volumes/Data` firmlink cannot
   hide one inside the other. A folder deleted under a running process keeps its
@@ -435,9 +435,10 @@ Non-negotiable boundaries:
   it, so one of 258 bytes or more counts only when it leads back to the same
   file; a folder or file it cannot name refuses every folder on that volume. A
   deleted file it cannot name lies in no folder and is left out.
-- No answer is never "nothing is running". A process found gone may have
-  started its build's next step, so the list is read again until none has gone.
-  One that does not answer, as while its program is being loaded, is waited for
+- No answer is never "nothing is running". A build moves on while it is read: a
+  process starts its next step and exits, or itself becomes another program. So
+  the list is read again until a reading finds no program that has not answered
+  and no process newly gone. One that does not answer, as while its program is being loaded, is waited for
   up to 30 s and then refuses, and a sandbox that forbids the question refuses
   at once. A process that tells which files it holds but not how it was started,
   as one that is swapped out may, is taken after 1 s for a build tool and for
@@ -448,7 +449,8 @@ Non-negotiable boundaries:
   because the kernel describes no others: a build another user runs inside this
   user's repository is not seen. It is a point-in-time check, made for the
   preview, for the plan and again just before each target is removed; a build
-  that starts after the last one is not seen.
+  that starts after the last one is not seen. Each program is asked once in a
+  check, so one that changes to another folder after that is seen by the next.
 - User-configured `protect` paths are refused at the deletion sink (literal and
   resolved, ASCII-case-insensitive and Unicode-normalization-insensitive, so
   NFC config text still protects NFD on-disk names) and filtered from previews;
