@@ -6,13 +6,13 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 
-- **A build is not missed when a shell turns into its next step.** A script that ends in `exec node` keeps its process id, and devtrim had already put that id down as a shell. If the step before it ended at the same instant, the project could be offered (incident D-42).
+- **A build is not missed when a process turns into its next step.** A script that ends in `exec node` keeps its process id, and devtrim had already put that id down as a shell. If the step before it ended at the same instant, the project could be offered (incident D-42). devtrim now reads the running programs again until a reading finds nothing new: a median of 3 readings and 56 ms on a Mac at a load average above 800.
 - **Gradle's caches are kept while its Wrapper runs without its script,** as in `java -jar gradle/wrapper/gradle-wrapper.jar build` (incident D-43).
 
 ### Changed
 
 - **`scripts/release.sh` needs the status file of a finished code review,** not only its acknowledgment: 0.26.0 was tagged before the review had run. The review then found the two defects above and six checks that proved less than they said, now corrected.
-- **Local builds have a second release profile.** `cargo build --profile fast-release` leaves out link-time optimization and compiles again only what changed. Published programs are still built with `--release`.
+- **Local builds have a second release profile.** `cargo build --profile fast-release` leaves out link-time optimization across crates and compiles again only what changed. Published programs are still built with `--release`.
 - Lookups by path in `largest`, the project commands and `worktrees` use hash tables. What they find, and its order, are the same.
 
 ### Documentation

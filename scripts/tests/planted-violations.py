@@ -216,6 +216,15 @@ CASES = (
         tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
     ),
     Case(
+        name="liveness/new-program",
+        relative_path="src/liveness.rs",
+        # A build's step that becomes another program, not exiting, hides the next one.
+        before="            moved_on |= program.is_some_and(|program| answered.insert(program));\n",
+        after="            answered.extend(program);\n",
+        tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
+        marker="PV liveness/moving-build",
+    ),
+    Case(
         name="liveness/reused-id",
         relative_path="src/liveness.rs",
         # A build given the id of a process that exited meanwhile is never asked.

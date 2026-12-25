@@ -227,14 +227,14 @@ fn judged(
 
 /// Asks every process on the list and collects what they hold.
 ///
-/// A build moves on by starting its next step and exiting, and a list read
-/// before that lacks the step. So a process found gone makes the list be read
-/// again, until a reading finds none newly gone. Each reading asks only about
-/// processes that have not answered, so that new ones are asked at once. One that
-/// became another program since it answered counts as new, by its `version` from
-/// before it was asked: a shell can itself become a build's next step. One that
-/// was gone and is listed again waits for its parent to collect it, or is a new
-/// process given the same id, so it is asked once more.
+/// A build moves on while it is being read: a process starts the next step and
+/// exits, or itself becomes another program under the same id. So the list is
+/// read again, asking only the programs that have not answered, until a reading
+/// finds none and nobody newly gone. Every program on that last list had answered
+/// before it was read and was still running after, so the answers together are
+/// true of one moment. A program is told by its `version` from before it was
+/// asked. A process that was gone and is listed again waits for its parent to
+/// collect it, or is a new one given the same id, so it is asked once more.
 fn gather(
     patience: Duration,
     list: impl Fn() -> io::Result<Vec<i32>>,
@@ -259,7 +259,7 @@ fn gather(
                 Answer::Other => {}
                 Answer::Holds(files) => held.get_or_insert_default().extend(files),
             }
-            answered.extend(program);
+            moved_on |= program.is_some_and(|program| answered.insert(program));
         }
         if !moved_on {
             return Ok(held);
@@ -333,6 +333,7 @@ pub(crate) fn held(path: &Path) -> Held {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::cmp::Ordering;
     use std::io::{Read as _, Write as _};
     use std::os::unix::fs::symlink;
     use std::os::unix::process::CommandExt as _;
@@ -452,15 +453,19 @@ mod tests {
         );
     }
 
-    /// Each step of this build starts the next and exits. It may move on before
-    /// any look at the list or at a process, and every way it can is tried. The
-    /// shell that started it, process 1, may itself become the second step.
+    /// This build may move on to its next step before any look at the list or at a
+    /// process, and every way it can is tried. The step it leaves exits or `stays`
+    /// as another program, and the shell that started it, process 1, may itself
+    /// become the second step.
     #[test]
     fn a_build_that_moves_from_process_to_process_is_never_missed() {
         const LOOKS: u32 = 14;
         const SHELL: i32 = 1;
-        for (moves, becomes) in
-            (0_u32..1 << LOOKS).flat_map(|moves| [(moves, false), (moves, true)])
+        const SECOND: i32 = 101;
+        let ways = [(false, false), (false, true), (true, false), (true, true)];
+        for ((becomes, stays), moves) in ways
+            .into_iter()
+            .flat_map(|way| (0_u32..1 << LOOKS).map(move |moves| (way, moves)))
         {
             let (step, look) = (Cell::new(100), Cell::new(0));
             let pass = || {
@@ -468,28 +473,35 @@ mod tests {
                 step.set(step.get() + now.cast_signed());
                 look.set(look.get() + 1);
             };
-            let runs_step = |id| match step.get() {
-                101 if becomes => id == SHELL,
-                step => id == step,
+            // The shell is 0, a step 1 and what it leaves behind 2; none has exited.
+            let program = |id| {
+                let its_step = match id {
+                    SHELL if becomes => SECOND,
+                    SHELL => i32::MAX,
+                    SECOND if becomes => return None,
+                    id => id,
+                };
+                match step.get().cmp(&its_step) {
+                    Ordering::Less => (id == SHELL).then_some(0),
+                    Ordering::Equal => Some(1),
+                    Ordering::Greater => stays.then_some(2),
+                }
             };
-            let is_shell = |id| id == SHELL && (!becomes || step.get() < 101);
             let list = || {
                 pass();
-                let mut ids = vec![SHELL, step.get()];
-                ids.retain(|id| *id != 101 || !becomes);
-                Ok(ids)
+                let ids = std::iter::once(SHELL).chain(100..=step.get());
+                Ok(ids.filter(|id| program(*id).is_some()).collect())
             };
             let version = |id| {
                 pass();
-                // The kernel numbers no process that has exited.
-                (is_shell(id) || runs_step(id)).then(|| i32::from(!is_shell(id)))
+                program(id)
             };
             let ask = |id, _| {
                 pass();
-                Ok(match id {
-                    id if runs_step(id) => Answer::Holds(vec![Held::Named("/build".into())]),
-                    id if is_shell(id) => Answer::Other,
-                    _ => Answer::Exited,
+                Ok(match program(id) {
+                    Some(1) => Answer::Holds(vec![Held::Named("/build".into())]),
+                    Some(_) => Answer::Other,
+                    None => Answer::Exited,
                 })
             };
             let missed = gather(PATIENCE, list, version, ask).unwrap().is_none();
@@ -531,10 +543,9 @@ mod tests {
     }
 
     /// A real process, with the numbers macOS gives its programs. It becomes the
-    /// build after it was asked, when the step before it is found gone.
+    /// build once it has been asked.
     #[test]
     fn a_program_that_becomes_a_build_is_asked_again() {
-        const STEP: i32 = 0;
         let program = StandIn::start(
             Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "liveness::tests::becomes_cat_after_a_line"])
@@ -545,20 +556,19 @@ mod tests {
         let program_id = i32::try_from(program.0.id()).unwrap();
         let is_build =
             || matches!(Process::read(program_id), Ok(Some(process)) if process.name == "cat");
-        let ask = |id, _| {
-            if id == STEP {
-                let mut input = program.0.stdin.as_ref().unwrap();
-                input.write_all(b"\n").unwrap();
-                while !is_build() {}
-                return Ok(Answer::Exited);
+        let ask = |_, _| {
+            if is_build() {
+                return Ok(Answer::Holds(vec![Held::Named("/build".into())]));
             }
-            Ok(match is_build() {
-                true => Answer::Holds(vec![Held::Named("/build".into())]),
-                false => Answer::Other,
-            })
+            let mut input = program.0.stdin.as_ref().unwrap();
+            input.write_all(b"\n").unwrap();
+            let told = Instant::now();
+            while !is_build() {
+                assert!(told.elapsed() < PATIENCE, "it never became the build");
+            }
+            Ok(Answer::Other)
         };
-        let list = || Ok(vec![program_id, STEP]);
-        let held = gather(PATIENCE, list, processes::version, ask);
+        let held = gather(PATIENCE, || Ok(vec![program_id]), processes::version, ask);
         assert!(
             matches!(held, Ok(Some(_))),
             "PV processes/version: {held:?}"
