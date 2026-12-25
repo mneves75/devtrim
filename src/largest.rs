@@ -1,6 +1,6 @@
 //! Read-only visibility into the largest shallow directory trees.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -36,7 +36,7 @@ pub(crate) fn scan(ctx: &Ctx, top: Option<usize>) -> LargestResult {
 }
 
 fn scan_roots(roots: &[PathBuf], top: Option<usize>) -> LargestResult {
-    let mut totals = BTreeMap::<PathBuf, u64>::new();
+    let mut totals = HashMap::<PathBuf, u64>::new();
     let mut skipped = 0usize;
     let mut extra_errors = Vec::new();
     let mut usage = crate::safety::DiskUsage::default();
@@ -85,7 +85,7 @@ fn scan_roots(roots: &[PathBuf], top: Option<usize>) -> LargestResult {
 
 fn scan_root(
     root: &Path,
-    totals: &mut BTreeMap<PathBuf, u64>,
+    totals: &mut HashMap<PathBuf, u64>,
     skipped: &mut usize,
     extra_errors: &mut Vec<String>,
     usage: &mut crate::safety::DiskUsage,
@@ -114,7 +114,7 @@ fn scan_root(
 fn scan_root_bulk(
     root: &Path,
     root_dev: u64,
-    totals: &mut BTreeMap<PathBuf, u64>,
+    totals: &mut HashMap<PathBuf, u64>,
     skipped: &mut usize,
     extra_errors: &mut Vec<String>,
     usage: &mut crate::safety::DiskUsage,
@@ -365,7 +365,7 @@ fn measure_sub_dir(
 
 fn merge_top_measurement(
     mut measurement: TopDirMeasurement,
-    totals: &mut BTreeMap<PathBuf, u64>,
+    totals: &mut HashMap<PathBuf, u64>,
     skipped: &mut usize,
     usage: &mut crate::safety::DiskUsage,
 ) {
@@ -399,7 +399,7 @@ fn merge_top_measurement(
 
 fn scan_root_walkdir(
     root: &Path,
-    totals: &mut BTreeMap<PathBuf, u64>,
+    totals: &mut HashMap<PathBuf, u64>,
     skipped: &mut usize,
     usage: &mut crate::safety::DiskUsage,
 ) {
@@ -445,7 +445,7 @@ fn add_to_shallow_ancestors(
     root: &Path,
     file: &Path,
     bytes: u64,
-    totals: &mut BTreeMap<PathBuf, u64>,
+    totals: &mut HashMap<PathBuf, u64>,
 ) {
     let Ok(relative) = file.strip_prefix(root) else {
         return;
@@ -529,7 +529,7 @@ mod tests {
         let _sealed = crate::ops::Unreadable::new(&root.join("beta/locked"), 0o000);
 
         let result = scan_roots(std::slice::from_ref(&root), Some(100));
-        let mut walkdir_totals = BTreeMap::new();
+        let mut walkdir_totals = HashMap::new();
         let mut walkdir_skipped = 0usize;
         let mut walkdir_usage = crate::safety::DiskUsage::default();
         scan_root_walkdir(
@@ -551,7 +551,7 @@ mod tests {
             &nested_first,
         )
         .unwrap();
-        let bulk_totals: BTreeMap<PathBuf, u64> = result
+        let bulk_totals: HashMap<PathBuf, u64> = result
             .findings
             .iter()
             .map(|finding| {

@@ -1,7 +1,7 @@
 //! Shared Git-project activity and ownership checks for project cleanup ops.
 
 use anyhow::{Context, Result};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,7 +78,7 @@ impl ProjectRootScan {
 }
 
 fn observation_slot<T>(
-    observations: &Mutex<BTreeMap<PathBuf, Arc<OnceLock<T>>>>,
+    observations: &Mutex<HashMap<PathBuf, Arc<OnceLock<T>>>>,
     key: &Path,
 ) -> Arc<OnceLock<T>> {
     let mut map = observations
@@ -94,12 +94,12 @@ fn observation_slot<T>(
 #[derive(Default)]
 pub(crate) struct ScanObservations {
     process_cwds: OnceLock<std::result::Result<Vec<Held>, String>>,
-    commits: Mutex<BTreeMap<PathBuf, ActivityObservation>>,
-    project_roots: Mutex<BTreeMap<PathBuf, ProjectRootObservation>>,
-    tracked: Mutex<BTreeMap<PathBuf, TrackedObservation>>,
-    nearest_repos: Mutex<BTreeMap<PathBuf, DirOwnerObservation>>,
-    orphaned: Mutex<BTreeMap<PathBuf, BoolObservation>>,
-    active_builds: Mutex<BTreeMap<PathBuf, BoolObservation>>,
+    commits: Mutex<HashMap<PathBuf, ActivityObservation>>,
+    project_roots: Mutex<HashMap<PathBuf, ProjectRootObservation>>,
+    tracked: Mutex<HashMap<PathBuf, TrackedObservation>>,
+    nearest_repos: Mutex<HashMap<PathBuf, DirOwnerObservation>>,
+    orphaned: Mutex<HashMap<PathBuf, BoolObservation>>,
+    active_builds: Mutex<HashMap<PathBuf, BoolObservation>>,
 }
 
 impl ScanObservations {

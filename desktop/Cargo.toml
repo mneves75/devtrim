@@ -38,6 +38,13 @@ opt-level = 2
 [profile.test.package."*"]
 opt-level = 2
 
+[profile.fast-release]
+inherits = "release"
+opt-level = 2
+codegen-units = 256
+lto = false
+incremental = true
+
 [lints.rust]
 unsafe_code = "forbid"
 
