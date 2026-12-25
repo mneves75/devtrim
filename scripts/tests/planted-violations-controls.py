@@ -282,7 +282,7 @@ def main() -> int:
 
     missing = [label for label, held in expectations if not held]
     if missing:
-        print(f"--- stdout\n{output}--- stderr\n{errors}", file=sys.stderr)
+        print(f"--- status {status}\n--- stdout\n{output}--- stderr\n{errors}", file=sys.stderr)
         for label in missing:
             print(f"FAIL: {label}", file=sys.stderr)
         return 1

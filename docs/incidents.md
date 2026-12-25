@@ -64,5 +64,5 @@ nothing noticed until this ledger.
 | D-39 | 0.26.0 | Asking `analyze` for verdicts again with the filter on moved the cursor to another entry | 5cec3b4 | analyze/cursor-kept |
 | D-40 | 0.26.0 | A row of the TUI's menu kept saying "rescan" or "failed" after its category had been scanned again | 5cec3b4 | tui/rescanned-row |
 | D-41 | 0.26.0 | Xcode was asked once for a whole apply, so a project opened while it ran could lose its DerivedData folder | 5cec3b4 | xcode/apply-asks-each-time |
-| D-42 | Unreleased | A shell that became a build's next step under the same process id was not asked again, so in that instant the build's project could be offered | — | liveness/same-id |
-| D-43 | Unreleased | Gradle's `caches` and Wrapper distributions were offered while a Wrapper started by `java -jar`, without its script, ran | — | eval_gradle_caches_are_kept_while_gradle_runs |
+| D-42 | 0.26.1 | A shell that became a build's next step under the same process id was not asked again, so in that instant the build's project could be offered | 909949d | liveness/same-id |
+| D-43 | 0.26.1 | Gradle's `caches` and Wrapper distributions were offered while a Wrapper started by `java -jar`, without its script, ran | 909949d | eval_gradle_caches_are_kept_while_gradle_runs |

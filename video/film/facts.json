@@ -1420,8 +1420,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
-  "id": "f76b8ffc2",
-  "text": "v0.26.0 Filter sections Theme: Dark",
+  "id": "f059fde12",
+  "text": "v0.26.1 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -2550,8 +2550,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
-  "id": "f9c1c1019",
-  "text": "codex_homes = [\"~/.codex-berlin\"] # more Codex homes, judged by agents like ~/.codex",
+  "id": "f5dea10e2",
+  "text": "codex_homes = [\"~/.codex-work\"]  # more Codex homes, judged by agents like ~/.codex",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
@@ -2887,6 +2887,11 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
+ },
+ {
+  "id": "fc1c3e1be",
+  "text": "devtrim v0.26.1",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {

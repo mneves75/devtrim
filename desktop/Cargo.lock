@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "devtrim"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "anyhow",
  "apfs-size",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "devtrim-desktop"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "anyhow",
  "devtrim",

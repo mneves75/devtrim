@@ -216,6 +216,15 @@ CASES = (
         tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
     ),
     Case(
+        name="liveness/new-program",
+        relative_path="src/liveness.rs",
+        # A build's step that becomes another program, not exiting, hides the next one.
+        before="            moved_on |= program.is_some_and(|program| answered.insert(program));\n",
+        after="            answered.extend(program);\n",
+        tests=("liveness::tests::a_build_that_moves_from_process_to_process_is_never_missed",),
+        marker="PV liveness/moving-build",
+    ),
+    Case(
         name="liveness/reused-id",
         relative_path="src/liveness.rs",
         # A build given the id of a process that exited meanwhile is never asked.
@@ -415,6 +424,14 @@ CASES = (
         after="        if written <= size_of_val(items.as_slice()) {\n",
         tests=("tests::a_list_that_fills_its_room_is_asked_for_again",),
         package="processes",
+    ),
+    Case(
+        name="processes/version",
+        relative_path="crates/processes/src/lib.rs",
+        # Every program gets one number, so a shell that became a build is not asked.
+        before="        .map(|identity| identity.version)\n",
+        after="        .map(|identity| identity.version & 0)\n",
+        tests=("liveness::tests::a_program_that_becomes_a_build_is_asked_again",),
     ),
     Case(
         name="processes/deleted-file",
