@@ -207,21 +207,22 @@ fn claude_native_versions_are_reported_read_only_never_deleted() {
         })
         .filter_map(|finding| finding["path"].as_str())
         .collect();
-    let claude_trash: Vec<&str> = findings
-        .iter()
-        .filter(|finding| {
-            finding["action"]["type"] == "trash"
-                && finding["path"]
+    let permanent = json(&run(&sandbox, &["clean", "agents", "--shred", "--json"]));
+    for document in [&document, &permanent] {
+        let mut versions = document["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| {
+                finding["path"]
                     .as_str()
-                    .is_some_and(|p| p.contains(".local/share/claude/versions"))
-        })
-        .filter_map(|finding| finding["path"].as_str())
-        .collect();
-
-    assert!(
-        claude_trash.is_empty(),
-        "Claude native versions must never receive deletion authority: {claude_trash:?}"
-    );
+                    .is_some_and(|path| path.contains(".local/share/claude/versions"))
+            });
+        assert!(
+            versions.all(|finding| finding["action"]["type"] == "info"),
+            "Claude native versions must never receive deletion authority: {document}"
+        );
+    }
     assert!(
         claude_info.iter().any(|path| path.ends_with("/2.1.334")),
         "expected superseded 2.1.334 reported read-only: {claude_info:?}"

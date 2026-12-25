@@ -85,13 +85,18 @@ pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
 }
 
 /// Whether a Gradle daemon, client or wrapper runs. Its start scripts pass
-/// `-Dorg.gradle.appname`, and a daemon's main class is in `org.gradle`; since
-/// Gradle 8.14 the wrapper is started as a jar and names no class.
+/// `-Dorg.gradle.appname`, and a daemon's main class is in `org.gradle`. The
+/// wrapper's jar can also be started without its script, and names neither.
 pub(crate) fn gradle_runs() -> Result<bool> {
     let held = held_by(
         |_, started| {
             let mut arguments = started.arguments.iter();
-            arguments.any(|argument| argument.to_string_lossy().contains("org.gradle."))
+            arguments.any(|argument| {
+                argument.to_string_lossy().contains("org.gradle.")
+                    || Path::new(argument)
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("gradle-wrapper.jar"))
+            })
         },
         // One that does not say how it was started may be Gradle.
         |process| process.command_line().map(|_| Vec::new()),
@@ -184,7 +189,12 @@ fn held_by(
         judged(process.command_line(), waited, picks, || question(&process))
     };
     within(LIMIT, move || {
-        gather(PATIENCE, || processes::running_as(user), ask)
+        gather(
+            PATIENCE,
+            || processes::running_as(user),
+            processes::version,
+            ask,
+        )
     })
 }
 
@@ -220,12 +230,15 @@ fn judged(
 /// A build moves on by starting its next step and exiting, and a list read
 /// before that lacks the step. So a process found gone makes the list be read
 /// again, until a reading finds none newly gone. Each reading asks only about
-/// ids that have not answered, so that new ones are asked at once. One that was
-/// gone and is listed again waits for its parent to collect it, or is a new
+/// processes that have not answered, so that new ones are asked at once. One that
+/// became another program since it answered counts as new, by its `version` from
+/// before it was asked: a shell can itself become a build's next step. One that
+/// was gone and is listed again waits for its parent to collect it, or is a new
 /// process given the same id, so it is asked once more.
 fn gather(
     patience: Duration,
     list: impl Fn() -> io::Result<Vec<i32>>,
+    version: impl Fn(i32) -> Option<i32>,
     ask: impl Fn(i32, Duration) -> io::Result<Answer>,
 ) -> Result<Option<Vec<Held>>> {
     let mut answered = HashSet::new();
@@ -234,7 +247,8 @@ fn gather(
     loop {
         let mut moved_on = false;
         for id in list()? {
-            if answered.contains(&id) {
+            let program = version(id).map(|version| (id, version));
+            if program.is_some_and(|program| answered.contains(&program)) {
                 continue;
             }
             match settled(id, patience, &list, &ask)? {
@@ -245,7 +259,7 @@ fn gather(
                 Answer::Other => {}
                 Answer::Holds(files) => held.get_or_insert_default().extend(files),
             }
-            answered.insert(id);
+            answered.extend(program);
         }
         if !moved_on {
             return Ok(held);
@@ -439,31 +453,52 @@ mod tests {
     }
 
     /// Each step of this build starts the next and exits. It may move on before
-    /// any look at the list or at a process, and every way it can is tried.
+    /// any look at the list or at a process, and every way it can is tried. The
+    /// shell that started it, process 1, may itself become the second step.
     #[test]
     fn a_build_that_moves_from_process_to_process_is_never_missed() {
-        const LOOKS: u32 = 12;
-        for moves in 0_u32..1 << LOOKS {
+        const LOOKS: u32 = 14;
+        const SHELL: i32 = 1;
+        for (moves, becomes) in
+            (0_u32..1 << LOOKS).flat_map(|moves| [(moves, false), (moves, true)])
+        {
             let (step, look) = (Cell::new(100), Cell::new(0));
             let pass = || {
                 let now = moves.checked_shr(look.get()).unwrap_or(0) & 1;
                 step.set(step.get() + now.cast_signed());
                 look.set(look.get() + 1);
             };
+            let runs_step = |id| match step.get() {
+                101 if becomes => id == SHELL,
+                step => id == step,
+            };
+            let is_shell = |id| id == SHELL && (!becomes || step.get() < 101);
             let list = || {
                 pass();
-                Ok(vec![step.get(), 1])
+                let mut ids = vec![SHELL, step.get()];
+                ids.retain(|id| *id != 101 || !becomes);
+                Ok(ids)
+            };
+            let version = |id| {
+                pass();
+                // The kernel numbers no process that has exited.
+                (is_shell(id) || runs_step(id)).then(|| i32::from(!is_shell(id)))
             };
             let ask = |id, _| {
                 pass();
                 Ok(match id {
-                    1 => Answer::Other,
-                    id if id == step.get() => Answer::Holds(vec![Held::Named("/build".into())]),
+                    id if runs_step(id) => Answer::Holds(vec![Held::Named("/build".into())]),
+                    id if is_shell(id) => Answer::Other,
                     _ => Answer::Exited,
                 })
             };
+            let missed = gather(PATIENCE, list, version, ask).unwrap().is_none();
             assert!(
-                gather(PATIENCE, list, ask).unwrap().is_some(),
+                !(missed && becomes),
+                "PV liveness/same-id: missed in the shell's own process when it moves as {moves:b}"
+            );
+            assert!(
+                !missed,
                 "PV liveness/moving-build: missed when it moves as {moves:b}, last bit first"
             );
         }
@@ -475,6 +510,7 @@ mod tests {
         let reused = gather(
             PATIENCE,
             || Ok(vec![7]),
+            |_| None,
             |_, _| {
                 Ok(match asked.replace(asked.get() + 1) {
                     0 => Answer::Exited,
@@ -530,6 +566,7 @@ mod tests {
         let late = gather(
             PATIENCE,
             || Ok(vec![7]),
+            |_| None,
             |_, _| match asked.replace(asked.get() + 1) {
                 0..3 => loading(),
                 _ => build(),
@@ -542,13 +579,18 @@ mod tests {
 
         // As `sudo` does, this one is root's by the time it is asked.
         let listed = Cell::new(vec![7]);
-        let left = gather(PATIENCE, || Ok(listed.take()), |_, _| refused());
+        let left = gather(PATIENCE, || Ok(listed.take()), |_| None, |_, _| refused());
         assert!(
             matches!(left, Ok(None)),
             "PV liveness/another-users: it is not this user's to ask"
         );
 
-        let never = gather(Duration::from_millis(30), || Ok(vec![7]), |_, _| loading());
+        let never = gather(
+            Duration::from_millis(30),
+            || Ok(vec![7]),
+            |_| None,
+            |_, _| loading(),
+        );
         assert!(
             never.is_err(),
             "PV liveness/never-answers: what it holds is unknown"
@@ -558,6 +600,7 @@ mod tests {
         let forbidden = gather(
             Duration::from_millis(30),
             || Ok(vec![7]),
+            |_| None,
             |_, _| {
                 asked.set(asked.get() + 1);
                 refused()

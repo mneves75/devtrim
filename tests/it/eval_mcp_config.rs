@@ -291,8 +291,8 @@ fn review_missing_or_stale_digest_refusal_carries_no_fresh_digest() {
     assert_eq!(missing["isError"], true, "{missing}");
     assert!(text.contains("missing `plan_digest`"), "{text}");
     assert!(
-        !has_hex_digest(text),
-        "missing-digest refusal leaked a digest: {text}"
+        !has_hex_digest(&missing.to_string()),
+        "missing-digest refusal leaked a digest: {missing}"
     );
 
     let stale = "0".repeat(63) + "1";
@@ -308,8 +308,8 @@ fn review_missing_or_stale_digest_refusal_carries_no_fresh_digest() {
     assert_eq!(drifted["isError"], true, "{drifted}");
     assert!(text.contains("plan drifted"), "{text}");
     assert!(
-        !text.contains(&digest),
-        "stale-digest refusal leaked the fresh digest: {text}"
+        !drifted.to_string().contains(&digest),
+        "stale-digest refusal leaked the fresh digest: {drifted}"
     );
 }
 

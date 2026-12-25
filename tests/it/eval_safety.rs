@@ -702,17 +702,20 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
     let gradle = cache(&sandbox, ".gradle/caches");
     write(&gradle.join("modules-2/files-2.1/x.jar"), "module");
     let other = cache(&sandbox, ".cache/gh");
-    // Since Gradle 8.14 its wrapper is started as a jar and names no class.
+    // Since Gradle 8.14 its wrapper is started as a jar and names no class. Its
+    // script passes the property; whoever starts the jar without it does not.
     for arguments in [
         ["org.gradle.launcher.daemon.bootstrap.GradleDaemon", "9.1"].as_slice(),
-        &["-Dorg.gradle.appname=gradlew", "-jar", "gradle-wrapper.jar"],
+        &["-Dorg.gradle.appname=gradle", "-jar", "gradle-cli-main.jar"],
+        &["-jar", "gradle/wrapper/gradle-wrapper.jar", "build"],
+        &["-jar", "gradle/wrapper/Gradle-Wrapper.jar", "build"],
     ] {
         let _gradle = sandbox.java(arguments);
         let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);
         assert_eq!(
             actionable_targets(&json(&preview)),
             std::slice::from_ref(&other),
-            "PV eval/gradle-running-scan: Gradle's caches were offered while Gradle runs"
+            "PV eval/gradle-running-scan: Gradle's caches were offered while it runs as {arguments:?}"
         );
         assert!(preview.status.success(), "{}", json(&preview));
     }
@@ -1447,8 +1450,12 @@ fn eval_build_liveness_matches_the_repository_under_any_spelling() {
         "no data-volume firmlink at {}",
         firmlink.display()
     );
+    // On a case-sensitive volume the other case names nothing.
     let upper = dev.parent().unwrap().join("DEV");
-    assert!(upper.is_dir(), "case-sensitive volume: {}", upper.display());
+    let roots: Vec<&PathBuf> = [&dev, &upper]
+        .into_iter()
+        .filter(|root| root.is_dir())
+        .collect();
     let preview = |root: &Path| {
         run(
             &sandbox,
@@ -1462,7 +1469,7 @@ fn eval_build_liveness_matches_the_repository_under_any_spelling() {
         )
     };
     let build = sandbox.build_in(&firmlink.join("busy/src"));
-    for root in [&dev, &upper] {
+    for root in &roots {
         let preview = preview(root);
         assert_eq!(
             actionable_targets(&json(&preview)),
@@ -1474,7 +1481,7 @@ fn eval_build_liveness_matches_the_repository_under_any_spelling() {
         assert!(preview.status.success(), "{}", json(&preview));
     }
     drop(build);
-    for root in [&dev, &upper] {
+    for root in &roots {
         let idle = json(&preview(root));
         assert_eq!(
             actionable_targets(&idle),

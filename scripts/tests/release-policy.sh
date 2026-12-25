@@ -584,6 +584,18 @@ expect_gate_refusal() {
   [[ -z "$(git -C "$subject" tag --list "v$1")" ]] || fail "release with $3 created a tag"
 }
 
+# An acknowledged commit still needs the status of a finished review of its tree.
+review_status="$subject/.scratch/security-gate/$current_head/autoreview-$(git -C "$subject" rev-parse "$current_head^{tree}").json"
+mkdir -p "${review_status%/*}"
+expect_gate_refusal 1.2.3-beta1 'manual local autoreview' 'an acknowledgment without a review'
+for status in '"reviewer_unavailable", "report_produced": false' '"incomplete", "report_produced": true' 'null, "report_produced": true'; do
+  printf '{"schema_version": 1, "status": %s}\n' "$status" > "$review_status"
+  expect_gate_refusal 1.2.3-beta1 'manual local autoreview' "a review that ended as $status"
+done
+printf '{"schema_version": 1, "status": "findings", "report_produced": true}\n' > "$review_status"
+mv "$review_status" "${review_status%/*}/autoreview-another-tree.json"
+expect_gate_refusal 1.2.3-beta1 'manual local autoreview' 'a review of another tree'
+mv "${review_status%/*}/autoreview-another-tree.json" "$review_status"
 expect_gate_refusal 1.2.3-beta1 'no security-gate record for commit' 'no gate record'
 write_gate_record staging block blocked '[]'
 expect_gate_refusal 1.2.3-beta1 'does not clear' 'a blocking verdict'
