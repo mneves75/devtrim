@@ -1473,16 +1473,19 @@ fn eval_a_paused_superproject_keeps_its_submodules() {
         assert_eq!(named.map(Path::new), pausing, "{explained}");
     }
 
-    // The worktree is paused while `outer` answers that it does not record it.
-    let worktree_marker = outer.join("wt/DISK_SPACE_KEEP");
-    answer_for_outer(&format!(": >'{}'", worktree_marker.display()));
-    let paused_meanwhile = json(&preview(&outer.join("wt/deep")));
-    assert!(worktree_marker.is_file());
-    assert!(
-        actionable_targets(&paused_meanwhile).is_empty(),
-        "{paused_meanwhile}"
-    );
-    std::fs::remove_file(worktree_marker).unwrap();
+    // While `outer` answers that it does not record the worktree, the worktree is
+    // paused, or a checkout above `outer`, which was not asked.
+    for paused in [outer.join("wt"), outer.parent().unwrap().to_owned()] {
+        let marker = paused.join("DISK_SPACE_KEEP");
+        answer_for_outer(&format!(": >'{}'", marker.display()));
+        let paused_meanwhile = json(&preview(&outer.join("wt/deep")));
+        assert!(marker.is_file());
+        assert!(
+            actionable_targets(&paused_meanwhile).is_empty(),
+            "PV project/superproject-meanwhile: {paused_meanwhile}"
+        );
+        std::fs::remove_file(marker).unwrap();
+    }
 
     answer_for_outer(unreadable);
     let unknown = preview(&outer);

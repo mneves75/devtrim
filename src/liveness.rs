@@ -93,19 +93,24 @@ pub(crate) fn gradle_runs() -> Result<bool> {
             let java = names(program, started).any(|name| name == "java");
             names_gradle(started) || (java && started_jar(started).is_some())
         },
-        |process, started| {
-            let folder = process.folder()?;
-            let unnamed = started.filter(|started| !names_gradle(started));
-            // One that does not say how it was started may be Gradle.
-            let runs = match unnamed.and_then(started_jar) {
-                Some(jar) => is_gradle_wrapper(&folder, jar)?,
-                None => true,
-            };
-            Ok(if runs { vec![folder] } else { Vec::new() })
-        },
+        held_by_gradle,
     );
     let folders = folders.context("cannot tell whether Gradle is running")?;
     Ok(folders.is_some_and(|folders| !folders.is_empty()))
+}
+
+/// The folder a Gradle process works in, or none when it is another program. One
+/// that does not say how it was started may be either.
+fn held_by_gradle(process: &Process, started: Option<&CommandLine>) -> io::Result<Vec<Held>> {
+    let Some(started) = started else {
+        return Err(io::Error::other("it does not say how it was started"));
+    };
+    let folder = process.folder()?;
+    let runs = match started_jar(started) {
+        Some(jar) if !names_gradle(started) => is_gradle_wrapper(&folder, jar)?,
+        _ => true,
+    };
+    Ok(if runs { vec![folder] } else { Vec::new() })
 }
 
 fn names_gradle(started: &CommandLine) -> bool {
@@ -660,6 +665,12 @@ mod tests {
             )
             .is_err(),
             "what it holds is unknown too"
+        );
+        let this = i32::try_from(std::process::id()).unwrap();
+        let this = Process::read(this).unwrap().unwrap();
+        assert!(
+            held_by_gradle(&this, None).is_err(),
+            "PV liveness/silent-gradle: whether it is Gradle cannot be told"
         );
     }
 

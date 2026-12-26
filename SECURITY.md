@@ -430,7 +430,9 @@ Non-negotiable boundaries:
   that names `gradle-wrapper.jar`, as a Wrapper started without its script does.
   A Wrapper jar under another name is told by the class it holds. When a jar that
   `java` was started with cannot be read, whether Gradle runs is unknown: its
-  caches are withheld and the run fails.
+  caches are withheld and the run fails. Not told apart from other programs: such
+  a renamed Wrapper started through a Java argument file (`java @file`) or by a
+  program not named `java`, and one whose jar's path names another file by now.
 - What a process holds and the folder being judged are named by the same kernel
   call, so a link, another case or the `/System/Volumes/Data` firmlink cannot
   hide one inside the other. A folder deleted under a running process keeps its

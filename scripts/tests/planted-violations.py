@@ -249,6 +249,15 @@ CASES = (
         tests=("liveness::tests::a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in",),
     ),
     Case(
+        name="liveness/silent-gradle",
+        relative_path="src/liveness.rs",
+        # A process that may be Gradle and does not say so counts as another.
+        before="        return Err(io::Error::other(\"it does not say how it was started\"));\n",
+        after="        return Ok(Vec::new());\n",
+        tests=("liveness::tests::a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in",),
+        marker="PV liveness/silent-gradle",
+    ),
+    Case(
         name="liveness/probe-timeout",
         relative_path="src/liveness.rs",
         # A reading stuck on a dead mount is waited for without a limit.
@@ -1200,6 +1209,15 @@ CASES = (
         after="        let recorded = pausing.iter().map(|below| Ok(records_submodule(root, below).unwrap_or(false)));\n",
         tests=("eval_a_paused_superproject_keeps_its_submodules",),
         marker="PV project/unread-superproject", target="eval_safety",
+    ),
+    Case(
+        name="project/superproject-meanwhile",
+        relative_path="src/ops/project.rs",
+        # A checkout paused above the others while Git answers is not noticed.
+        before="        above == repositories_up_to_marker(owner)?,\n",
+        after="        above == repositories_up_to_marker(owner)? || true,\n",
+        tests=("eval_a_paused_superproject_keeps_its_submodules",),
+        marker="PV project/superproject-meanwhile", target="eval_safety",
     ),
     Case(
         name="project/owner-recheck",
@@ -2168,8 +2186,8 @@ CASES = (
         name="caches/gradle-unknown",
         relative_path="src/liveness.rs",
         # A jar nobody can tell anything about is taken for no Wrapper.
-        before="                Some(jar) => is_gradle_wrapper(&folder, jar)?,\n",
-        after="                Some(jar) => is_gradle_wrapper(&folder, jar).unwrap_or(false),\n",
+        before="        Some(jar) if !names_gradle(started) => is_gradle_wrapper(&folder, jar)?,\n",
+        after="        Some(jar) if !names_gradle(started) => is_gradle_wrapper(&folder, jar).unwrap_or(false),\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-renamed",
         target="eval_safety",
