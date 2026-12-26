@@ -9,6 +9,9 @@ checks that every row names a commit, which `scripts/release.sh` asks before it
 tags: the full audit lets a row wait for one until its version is tagged.
 """
 
+# `scripts/release.sh` may find the `python3` of macOS, 3.9, which cannot evaluate `str | None`.
+from __future__ import annotations
+
 import concurrent.futures
 from collections import Counter
 import json

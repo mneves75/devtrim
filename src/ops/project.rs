@@ -227,13 +227,20 @@ pub(super) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
         return Ok(Some(marker));
     }
     let mut pausing = vec![owner];
-    for root in repositories_up_to_marker(owner)? {
+    let above = repositories_up_to_marker(owner)?;
+    for &root in &above {
         let recorded = pausing.iter().map(|below| records_submodule(root, below));
         if recorded.collect::<Result<Vec<_>>>()?.contains(&true) {
             pausing.push(root);
         }
     }
-    // Read last: a marker can appear while Git answers.
+    // Git takes time to answer: a marker created farther up meanwhile was not
+    // asked about, and one on a checkout that was is read here.
+    anyhow::ensure!(
+        above == repositories_up_to_marker(owner)?,
+        "the checkouts above {} changed while they were checked for {KEEP_MARKER}",
+        owner.display()
+    );
     let markers = pausing.into_iter().map(marker_at);
     Ok(markers
         .collect::<Result<Vec<_>>>()?
@@ -287,7 +294,7 @@ pub(super) fn note_kept(ctx: &crate::safety::Ctx, category: &str, owner: &Path, 
 
 /// The last check before a removal. The Git queries that judged `owner`, and those
 /// that ask what a paused superproject records, take time, so a repository created
-/// above the target since then is looked for again.
+/// above the target since then is looked for again, and the owner's marker last.
 pub(super) fn refuse_kept(target: &Path, owner: &Path, home: &Path) -> Result<()> {
     let kept = keep_marker(owner)?;
     if owning_repo(target, home)?.as_deref() != Some(owner) {
@@ -296,7 +303,7 @@ pub(super) fn refuse_kept(target: &Path, owner: &Path, home: &Path) -> Result<()
             target.display()
         );
     }
-    if let Some(marker) = kept {
+    if let Some(marker) = kept.or(marker_at(owner)?) {
         anyhow::bail!(
             "refusing {}: its project is kept by {}",
             target.display(),

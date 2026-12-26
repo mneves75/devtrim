@@ -1178,8 +1178,8 @@ CASES = (
         name="project/keep-recheck",
         relative_path="src/ops/project.rs",
         # A checkout paused after the preview still loses its output.
-        before="    if let Some(marker) = kept {\n",
-        after="    if let Some(marker) = kept.filter(|_| false) {\n",
+        before="    if let Some(marker) = kept.or(marker_at(owner)?) {\n",
+        after="    if let Some(marker) = kept.or(marker_at(owner)?).filter(|_| false) {\n",
         tests=("ops::purge::tests::a_keep_marker_added_after_preflight_spares_each_project_target",),
         marker="PV project/keep-recheck",
     ),
