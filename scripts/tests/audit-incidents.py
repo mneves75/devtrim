@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Check docs/incidents.md: every row's version, commit and catcher must exist.
 
-usage: audit-incidents.py [--ledger PATH]
+usage: audit-incidents.py [--ledger PATH | --commits]
 
 Run from the repository root; it needs full Git history. The ledger defaults
-to docs/incidents.md, and the controls pass a planted copy.
+to docs/incidents.md, and the controls pass a planted copy. `--commits` only
+checks that every row names a commit, which `scripts/release.sh` asks before it
+tags: the full audit lets a row wait for one until its version is tagged.
 """
 
 import concurrent.futures
@@ -17,13 +19,15 @@ from pathlib import Path
 
 HEADER = ["ID", "Shipped", "Class", "Commit", "Catcher"]
 NO_COMMIT = "—"
+COMMIT = r"[0-9a-f]{7,40}"
 
 
 def rows(ledger: str) -> list[list[str]]:
     body = ledger.split("\n## Ledger\n", 1)
     if len(body) != 2:
         raise ValueError("no `## Ledger` section")
-    table = [line for line in body[1].splitlines() if line.startswith("|")]
+    # Every line, so a row without its first pipe is judged instead of passed over.
+    table = [line for line in body[1].splitlines() if line.strip()]
     if len(table) < 3:
         raise ValueError("the ledger table has no rows")
     cells = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in table]
@@ -154,7 +158,7 @@ def head_commits() -> list[str]:
 
 
 def reachable(commit: str, commits: list[str] | None = None) -> bool:
-    if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+    if not re.fullmatch(COMMIT, commit):
         return False
     if commits:
         matches = [sha for sha in commits if sha.startswith(commit)]
@@ -220,9 +224,26 @@ def audit(ledger: str) -> list[str]:
     return failures
 
 
+def rows_without_commit(ledger: str) -> list[str]:
+    return [
+        cells[0] or f"row {number}"
+        for number, cells in enumerate(rows(ledger), start=1)
+        if len(cells) != len(HEADER) or not re.fullmatch(COMMIT, cells[3])
+    ]
+
+
 def main() -> int:
     args = sys.argv[1:]
     ledger = Path("docs/incidents.md")
+    if args == ["--commits"]:
+        try:
+            missing = rows_without_commit(ledger.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            print(f"ERROR: cannot read {ledger}: {error}")
+            return 1
+        if missing:
+            print(f"ERROR: {ledger} names no commit for: {', '.join(missing)}")
+        return 1 if missing else 0
     if args[:1] == ["--ledger"] and len(args) == 2:
         ledger = Path(args[1])
     elif args:
