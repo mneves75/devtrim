@@ -35,24 +35,17 @@
     },
     {
       "id": "review",
-      "what": "Code review of 8ee057e..b08298b by gpt-6.3-astra, before the tag",
+      "what": "Code review of 51a1aa8..b08298b by gpt-6.3-astra, before the tag",
       "commit": "b08298b",
       "result": "pass",
-      "note": "Two rounds on PR #176, then two on the release. The first two found 16 defects, which were fixed. The last two found four P2, declined as known limits of Gradle detection and of a superproject whose index changes during the check."
+      "note": "Two rounds on PR #176 found 16 defects: 15 were fixed there, and one, first declined, before the release. Two rounds on the release found four P2, declined as known limits of Gradle detection and of a superproject whose index changes during the check."
     },
     {
       "id": "audit",
       "what": "Security audit and release acceptance by claude-fable-5-2",
       "commit": "b08298b",
       "result": "pass",
-      "note": "The audit of 9a45859 passed, but acceptance failed: the manual still named 0.26.1. It also showed that a process which never says how it was started no longer stopped the Gradle check, as it did in 0.26.1. Both were fixed, and the re-check of this tree passed."
-    },
-    {
-      "id": "gradle",
-      "what": "A real Gradle 9.2 Wrapper, renamed and held during its download",
-      "commit": "b08298b",
-      "result": "pass",
-      "note": "0.26.1 offered Gradle's caches while it ran. 0.26.2 kept them, and offered them again after it ended."
+      "note": "The audit of 9a45859 passed, but acceptance failed: the manual still named 0.26.1, a guard from PR #175 had no test, and a process that never says how it was started no longer stopped the Gradle check, as it did in 0.26.1. All three were fixed, and the re-check of this tree passed."
     },
     {
       "id": "beta",
@@ -67,6 +60,13 @@
       "commit": "c0a869c",
       "result": "pass",
       "note": "0.26.1 failed four of 27 checks, one for each of D-44 to D-47. 0.26.2 failed none."
+    },
+    {
+      "id": "gradle",
+      "what": "A real Gradle 9.2 Wrapper, renamed and held during its download, against the published 0.26.1 and 0.26.2 programs",
+      "commit": "c0a869c",
+      "result": "pass",
+      "note": "0.26.1 offered Gradle's caches while it ran. 0.26.2 kept them, also after the Wrapper's settings were deleted, and offered them again after it ended."
     },
     {
       "id": "production",
