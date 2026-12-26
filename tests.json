@@ -1,80 +1,94 @@
 {
-  "target_version": "0.26.1",
-  "base_commit": "a1d458f",
+  "target_version": "0.26.2",
+  "base_commit": "8ee057e",
   "branch": "main",
-  "updated_at": "2026-12-25",
-  "note": "Verification for the 0.26.1 release. The 0.26.0 results remain in tests.json at 3a50434.",
+  "updated_at": "2026-12-26",
+  "note": "Verification for the 0.26.2 release. The 0.26.1 results remain in tests.json at 8ee057e.",
   "checks": [
     {
+      "id": "local-gates",
+      "what": "scripts/verify.sh offline on the development Mac",
+      "commit": "b08298b",
+      "result": "pass",
+      "note": "Exit 0 on the released tree."
+    },
+    {
       "id": "hosted-gates",
-      "what": "GitHub run 51817135212 for PR #173",
-      "commit": "3fdb531",
+      "what": "GitHub run 52014379428 for PR #178",
+      "commit": "b08298b",
       "result": "pass",
       "note": "All six jobs passed. The tested tree matches the merged one."
     },
     {
       "id": "hosted-main",
-      "what": "GitHub run 51818659624 on main",
-      "commit": "51a1aa8",
+      "what": "GitHub run 52015403102 on main",
+      "commit": "c0a869c",
       "result": "pass",
       "note": "All six jobs passed: portable and macOS checks, MSRV, arm64 release build and both planted-violation shards."
     },
     {
       "id": "desktop",
       "what": "Lint and tests of the desktop app on the development Mac",
-      "commit": "3fdb531",
+      "commit": "b08298b",
       "result": "pass",
-      "note": "Clippy found nothing and all 14 tests passed on the same desktop code. No hosted job builds it."
+      "note": "Clippy found nothing and all 14 tests passed. No hosted job builds it."
     },
     {
       "id": "review",
-      "what": "Code review of a1d458f..3fdb531 by gpt-6.3-astra, before the tag",
-      "commit": "3fdb531",
+      "what": "Code review of 8ee057e..b08298b by gpt-6.3-astra, before the tag",
+      "commit": "b08298b",
       "result": "pass",
-      "note": "Three runs. The first found four defects, of which three were fixed and one declined. The second named three candidates, which the security audit then judged. The last found one P2, declined as a known limit: a renamed Wrapper jar started without its script is not recognized."
+      "note": "Two rounds on PR #176, then two on the release. The first two found 16 defects, which were fixed. The last two found four P2, declined as known limits of Gradle detection and of a superproject whose index changes during the check."
     },
     {
       "id": "audit",
       "what": "Security audit and release acceptance by claude-fable-5-2",
-      "commit": "3fdb531",
+      "commit": "b08298b",
       "result": "pass",
-      "note": "Full audit of 17e0961 and a fresh check of the changes after it: both passed with nothing open at Medium or above. One line of gather changed after the full audit, so the two together cover this tree."
+      "note": "The audit of 9a45859 passed, but acceptance failed: the manual still named 0.26.1. It also showed that a process which never says how it was started no longer stopped the Gradle check, as it did in 0.26.1. Both were fixed, and the re-check of this tree passed."
+    },
+    {
+      "id": "gradle",
+      "what": "A real Gradle 9.2 Wrapper, renamed and held during its download",
+      "commit": "b08298b",
+      "result": "pass",
+      "note": "0.26.1 offered Gradle's caches while it ran. 0.26.2 kept them, and offered them again after it ended."
     },
     {
       "id": "beta",
-      "what": "GitHub run 51819286275 and scripts/verify-live.sh 0.26.1-beta1",
-      "commit": "51a1aa8",
+      "what": "GitHub run 52015798136 and scripts/verify-live.sh 0.26.2-beta1",
+      "commit": "c0a869c",
       "result": "pass",
       "note": "Verified the immutable prerelease, checksum and provenance."
     },
     {
       "id": "trial",
-      "what": "Run the published 0.26.0 and 0.26.1-beta1 programs against disposable checkouts with real running processes",
-      "commit": "51a1aa8",
+      "what": "Run the published 0.26.1 and 0.26.2-beta1 programs against disposable checkouts with real running processes",
+      "commit": "c0a869c",
       "result": "pass",
-      "note": "0.26.0 failed one of 21 checks: it offered Gradle's caches while its Wrapper ran without its script. 0.26.1 failed none."
+      "note": "0.26.1 failed four of 27 checks, one for each of D-44 to D-47. 0.26.2 failed none."
     },
     {
       "id": "production",
-      "what": "GitHub run 51820698848 and scripts/verify-live.sh 0.26.1",
-      "commit": "51a1aa8",
+      "what": "GitHub run 52017099814 and scripts/verify-live.sh 0.26.2",
+      "commit": "c0a869c",
       "result": "pass",
       "note": "The stable ZIP matches the beta byte for byte."
     },
     {
       "id": "homebrew",
-      "what": "scripts/update-homebrew.sh 0.26.1",
-      "commit": "51a1aa8",
+      "what": "scripts/update-homebrew.sh 0.26.2",
+      "commit": "c0a869c",
       "result": "pass",
-      "note": "Formula audit, upgrade and tests passed at tap commit c8f8835."
+      "note": "Formula audit, upgrade and tests passed at tap commit cbd5bb4."
     },
     {
       "id": "installed-cli",
-      "what": "The same trial with the installed Homebrew executable",
-      "commit": "51a1aa8",
+      "what": "The same trial with the installed executable on two Macs",
+      "commit": "c0a869c",
       "result": "pass",
-      "note": "None of the 21 checks failed. The installed file is byte-identical to the one in the beta, and both login shells find only /opt/homebrew/bin/devtrim, at 0.26.1."
+      "note": "None of the 27 checks failed on the development Mac (Homebrew) or on the Mac mini. Both programs are byte-identical to the one in the beta, and both login shells on each Mac run 0.26.2."
     }
   ],
-  "released_commit": "51a1aa8"
+  "released_commit": "c0a869c"
 }

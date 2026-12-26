@@ -1,10 +1,22 @@
-# Progress — 0.26.1
+# Progress — 0.26.2
 
-**In production since 2026-12-25.** PRs [#171](https://github.com/mneves75/devtrim/pull/171), [#172](https://github.com/mneves75/devtrim/pull/172)
-and [#173](https://github.com/mneves75/devtrim/pull/173) shipped as
-[v0.26.1](https://github.com/mneves75/devtrim/releases/tag/v0.26.1) at `51a1aa8`.
+**In production since 2026-12-26.** PRs [#175](https://github.com/mneves75/devtrim/pull/175), [#176](https://github.com/mneves75/devtrim/pull/176)
+and [#178](https://github.com/mneves75/devtrim/pull/178) shipped as
+[v0.26.2](https://github.com/mneves75/devtrim/releases/tag/v0.26.2) at `c0a869c`.
 Homebrew installs the verified release. See [release checks](tests.json) and
 [production history](MEMORY.md).
+
+- `DISK_SPACE_KEEP` also pauses the submodules a checkout records (D-44).
+- `scan` and `clean agents` read Claude Code's app bundles (D-45).
+- Simulators outside this home are left alone (D-46).
+- Gradle's caches are kept while a Wrapper under another name runs (D-47).
+
+## Previous release (0.26.1)
+
+Released on 2026-12-25. PRs [#171](https://github.com/mneves75/devtrim/pull/171), [#172](https://github.com/mneves75/devtrim/pull/172)
+and [#173](https://github.com/mneves75/devtrim/pull/173) shipped as
+[v0.26.1](https://github.com/mneves75/devtrim/releases/tag/v0.26.1) at `51a1aa8`.
+See [production history](MEMORY.md).
 
 - A shell that turns into a build's next step is asked again (D-42).
 - Gradle's caches are kept while its Wrapper runs without its script (D-43).
