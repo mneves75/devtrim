@@ -6,9 +6,14 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 
+- **`DISK_SPACE_KEEP` at the top of a checkout also pauses the submodules it records,** at any depth. Their `node_modules` and build artifacts were still offered, because each submodule was judged by its own root alone (incident D-44). If Git cannot say what the paused checkout records, what lies below it is kept and the failure is reported. `explain` names the marker that pauses a path. Worktrees, and repositories the checkout does not record, still have their own roots.
 - **`scan` and `clean agents` work with current Claude Code installs.** Claude Code now keeps each version in an app bundle behind a link, which devtrim refused as a version outside its folder. Every scan on such a Mac ended in an error, and `clean agents --json` gave no `plan_digest` to apply (incident D-45). Superseded versions are listed again, with the size of their bundle.
 - **Simulators of another home are left alone.** macOS keeps the devices of the account that asks, whatever `HOME` says. With `HOME` set to another folder, devtrim offered the account's unavailable devices as if they were in that folder, and could delete them (incident D-46).
-- **Gradle's caches are kept while a Wrapper whose jar has another name runs** (incident D-47).
+- **Gradle's caches are kept while a Wrapper whose jar has another name runs** (incident D-47). devtrim looks for the Wrapper's class in the jar `java` was started with. When it cannot read that jar, it keeps the caches and reports it.
+
+### Changed
+
+- **Release:** `scripts/release.sh` asks the incident ledger's own checker whether every row names a commit. The script read the table by itself, so a row with a stray or missing pipe could pass without one.
 
 ### Documentation
 

@@ -1990,8 +1990,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-purge"
  },
  {
-  "id": "fdb54fc4e",
-  "text": "Pause project cleanup by placing DISK_SPACE_KEEP at the Git checkout or linked worktree root. Its presence keeps that checkout’s node_modules and build artifacts. Use devtrim explain PATH to see the marker.",
+  "id": "fd0870876",
+  "text": "Pause project cleanup by placing DISK_SPACE_KEEP at the Git checkout or linked worktree root. Its presence keeps the node_modules and build artifacts of that checkout and of the submodules it records. Use devtrim explain PATH to see the marker.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-purge"
  },
  {
