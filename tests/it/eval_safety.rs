@@ -721,24 +721,48 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
     }
 
     // A Wrapper under another name is told by its settings, which lie beside
-    // it under the same name. Another program's settings make it none.
+    // it under the same name, wherever a link to it is. Another program's
+    // settings make it none, and what cannot be read says nothing.
     let project = sandbox.path().join("dev/app");
-    let url = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9-bin.zip";
-    write(&project.join("tools/build.properties"), url);
-    write(&project.join("tools/server.properties"), "port=8080");
-    for (jar, offered) in [
-        ("tools/build.jar", vec![other.clone()]),
-        ("tools/server.jar", vec![other.clone(), gradle.clone()]),
-        ("tools/alone.jar", vec![other.clone(), gradle.clone()]),
+    let tools = project.join("tools");
+    for jar in ["build", "escaped", "joined", "server", "alone", "pipe"] {
+        write(&tools.join(jar).with_extension("jar"), "jar");
+    }
+    let url = "https\\://services.gradle.org/distributions/gradle-9.9-bin.zip";
+    for (settings, text) in [
+        ("build", format!("distributionUrl={url}")),
+        ("escaped", format!("distribution\\u0055rl={url}")),
+        ("joined", format!("distri\\\n  butionUrl={url}")),
+        ("server", "port=8080\\u0021".to_owned()),
+    ] {
+        write(&tools.join(settings).with_extension("properties"), &text);
+    }
+    let pipe = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(tools.join("pipe.properties"))
+        .status();
+    assert!(pipe.unwrap().success());
+    std::os::unix::fs::symlink("tools/build.jar", project.join("linked.jar")).unwrap();
+    let kept = vec![other.clone()];
+    let both = vec![other.clone(), gradle.clone()];
+    for (jar, offered, judged) in [
+        ("tools/build.jar", &kept, true),
+        ("linked.jar", &kept, true),
+        ("tools/escaped.jar", &kept, true),
+        ("tools/joined.jar", &kept, true),
+        ("tools/server.jar", &both, true),
+        ("tools/alone.jar", &both, true),
+        ("tools/pipe.jar", &kept, false),
+        ("tools/removed.jar", &kept, false),
     ] {
         let mut java = sandbox.tool("java", std::path::Path::new("/bin/cat"));
         java.current_dir(&project).args(["-", "-jar", jar]);
         let _java = support::StandIn::start(&mut java);
-        let preview = json(&run(&sandbox, &["clean", "caches", "--shred", "--json"]));
+        let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);
+        let document = json(&preview);
         assert_eq!(
-            actionable_targets(&preview),
-            offered,
-            "PV eval/gradle-renamed: {jar}: {preview}"
+            (&actionable_targets(&document), preview.status.success()),
+            (offered, judged),
+            "PV eval/gradle-renamed: {jar}: {document}"
         );
     }
 

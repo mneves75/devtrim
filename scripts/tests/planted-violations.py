@@ -276,7 +276,7 @@ CASES = (
         name="liveness/late-answer",
         relative_path="src/liveness.rs",
         # A program that is still being loaded refuses every cleanup.
-        before="        if error.kind() == io::ErrorKind::PermissionDenied || asked.elapsed() >= patience {\n",
+        before="        if for_good.contains(&error.kind()) || asked.elapsed() >= patience {\n",
         after="        if error.kind() != io::ErrorKind::NotFound || asked.elapsed() >= patience {\n",
         tests=("liveness::tests::a_process_that_does_not_answer_is_waited_for_while_it_is_this_users",),
     ),
@@ -2030,8 +2030,8 @@ CASES = (
         name="simulators/moved-home",
         relative_path="src/ops/simulators.rs",
         # Apply deletes a device that lies in another home by now.
-        before="                    Some(device) if !kept_in(&device_root, &device.data_path) => anyhow::bail!(\n",
-        after="                    Some(device) if !kept_in(&device_root, &device.data_path) && false => anyhow::bail!(\n",
+        before="                    Some(device) if !kept_in(&device_root, udid, &device.data_path)? => {\n",
+        after="                    Some(device) if !kept_in(&device_root, udid, &device.data_path)? && false => {\n",
         tests=("eval_simulators_apply_refuses_a_device_that_changed_after_preview",),
         marker="PV eval/simulators-recheck",
         target="eval_system",
@@ -2040,10 +2040,31 @@ CASES = (
         name="simulators/other-home",
         relative_path="src/ops/simulators.rs",
         # Under another `HOME`, the devices of the account are offered as its own.
-        before="        .partition(|(_, device)| kept_in(&device_root, &device.data_path));\n",
-        after="        .partition(|(_, device)| kept_in(&device_root, &device.data_path) || true);\n",
+        before="        match kept_in(&device_root, &udid, &device.data_path) {\n",
+        after="        match kept_in(&device_root, &udid, &device.data_path).map(|_| true) {\n",
         tests=("eval_simulators_of_another_home_are_not_this_homes",),
         marker="PV eval/simulators-other-home",
+        target="eval_system",
+    ),
+    Case(
+        name="simulators/linked-device",
+        relative_path="src/ops/simulators.rs",
+        # Only the folder all devices are in is compared, not where each leads.
+        before="    Ok(resolved(data_path)? == resolved(device_root)?.join(own))\n",
+        after="    Ok(resolved(data_path.ancestors().nth(2).unwrap())? == resolved(device_root)?)\n",
+        tests=("eval_a_simulator_outside_its_own_folder_is_not_offered",),
+        marker="PV eval/simulators-own-folder",
+        target="eval_system",
+    ),
+    Case(
+        name="simulators/strange-folder",
+        relative_path="src/ops/simulators.rs",
+        # A device said to keep its data in another's folder passes for one
+        # that is merely in another home.
+        before="        anyhow::bail!(\"simctl names it as the data folder of device {udid}\");\n",
+        after="        return Ok(false);\n",
+        tests=("eval_a_simulator_outside_its_own_folder_is_not_offered",),
+        marker="PV eval/simulators-own-folder",
         target="eval_system",
     ),
     Case(
@@ -2109,8 +2130,29 @@ CASES = (
         name="caches/gradle-renamed",
         relative_path="src/liveness.rs",
         # A Gradle Wrapper under another name is taken for any other jar.
-        before="        Ok(settings) => String::from_utf8_lossy(&settings).contains(\"distributionUrl\"),\n",
-        after="        Ok(settings) => String::from_utf8_lossy(&settings).contains(\"distributionUrl\") && false,\n",
+        before="    plain.contains(\"distributionUrl\")\n",
+        after="    plain.contains(\"distributionUrl\") && false\n",
+        tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
+        marker="PV eval/gradle-renamed",
+        target="eval_safety",
+    ),
+    Case(
+        name="caches/gradle-linked",
+        relative_path="src/liveness.rs",
+        # The settings of a Wrapper started through a link are looked for
+        # beside the link.
+        before="    let settings = jar.canonicalize()?.with_extension(\"properties\");\n",
+        after="    let settings = jar.canonicalize().map(|_| jar)?.with_extension(\"properties\");\n",
+        tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
+        marker="PV eval/gradle-renamed",
+        target="eval_safety",
+    ),
+    Case(
+        name="caches/gradle-unknown",
+        relative_path="src/liveness.rs",
+        # A jar nobody can tell anything about is taken for no Wrapper.
+        before="                    Some(jar) => is_gradle_wrapper(&folder, jar)?,\n",
+        after="                    Some(jar) => is_gradle_wrapper(&folder, jar).unwrap_or(false),\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-renamed",
         target="eval_safety",

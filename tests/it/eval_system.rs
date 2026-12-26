@@ -1422,6 +1422,38 @@ fn eval_simulators_of_another_home_are_not_this_homes() {
     assert_eq!(command_plan(&document), vec![delete], "{document}");
 }
 
+/// A device is this home's by where its own folder leads. One that leads out is
+/// left out, and one said to keep its data in another's folder is an error.
+#[test]
+fn eval_a_simulator_outside_its_own_folder_is_not_offered() {
+    let sandbox = Sandbox::in_target("eval-simulators-own-folder");
+    let devices = simulator_devices(&sandbox);
+    let moved = sandbox.path().join("moved");
+    std::fs::rename(devices.join(GONE_ONE), &moved).unwrap();
+    symlink(&moved, devices.join(GONE_ONE)).unwrap();
+    let listing = simctl_list(sandbox.path(), &[(GONE_ONE, false), (GONE_TWO, false)]);
+    let own = format!("{GONE_TWO}/data");
+    let strange = listing.replace(&own, &format!("{WORKING}/data"));
+    simulator_stub(&sandbox, &listing, &strange);
+
+    let preview = run(&sandbox, &["clean", "simulators", "--json"]);
+    let document = json(&preview);
+    assert_eq!(
+        command_plan(&document),
+        vec![argv(&["xcrun", "simctl", "delete", GONE_TWO])],
+        "PV eval/simulators-own-folder: {document}"
+    );
+    assert!(preview.status.success(), "{document}");
+
+    let preview = run(&sandbox, &["clean", "simulators", "--json"]);
+    let document = json(&preview);
+    assert!(command_plan(&document).is_empty(), "{document}");
+    assert!(
+        !preview.status.success() && error_text(&document).contains(GONE_TWO),
+        "PV eval/simulators-own-folder: {document}"
+    );
+}
+
 /// Configured `protect` entries cover simulator device folders too: a protected
 /// unavailable device is omitted from preview and never reaches `simctl delete`.
 #[test]

@@ -198,9 +198,17 @@ fn claude_native_versions_are_reported_read_only_never_deleted() {
             }
             write(&program, &"b".repeat(4096));
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if bundled {
+                let app = versions.join(bundle(version)).join("claude.app");
+                write(&app.join("Contents/Resources/icon"), &"i".repeat(4096));
+            }
         }
         // The updater removes an old bundle and leaves the link to it behind.
+        // A link to itself or to another version's bundle is no version either.
         symlink(bundle("2.1.330"), versions.join("2.1.330")).unwrap();
+        symlink("2.1.331", versions.join("2.1.331")).unwrap();
+        let another = Path::new(&bundle("2.1.334")).join("claude.app/Contents/MacOS/claude");
+        symlink(another, versions.join("2.1.332")).unwrap();
         let link = sandbox.path().join(".local/bin/claude");
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(versions.join("2.1.337"), &link).unwrap();
@@ -227,7 +235,8 @@ fn claude_native_versions_are_reported_read_only_never_deleted() {
             );
             for finding in findings {
                 assert_eq!(finding["action"]["type"], "info", "{document}");
-                assert_eq!(finding["size_bytes"], 4096, "{document}");
+                let size = if bundled { 2 * 4096 } else { 4096 };
+                assert_eq!(finding["size_bytes"], size, "{document}");
             }
             assert!(preview.status.success(), "{document}");
         }

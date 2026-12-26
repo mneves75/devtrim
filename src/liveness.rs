@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result, bail};
 pub(crate) use processes::Held;
 use processes::{CommandLine, Process};
 use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 
 /// How long the kernel may take to answer one question. Every file mapped into
 /// 2,000 processes took 2 s to list at a load average of 700, and the folders
@@ -71,7 +72,7 @@ const XCODE: [&str; 4] = ["SWBBuildService", "XCBBuildService", "Xcode", "xcodeb
 pub(crate) fn build_folders() -> Result<Vec<Held>> {
     let held = held_by(
         |program, started| names(program, started).any(is_build_tool),
-        |process| Ok(vec![process.folder()?]),
+        |process, _| Ok(vec![process.folder()?]),
     )?;
     Ok(held.unwrap_or_default())
 }
@@ -80,7 +81,7 @@ pub(crate) fn build_folders() -> Result<Vec<Held>> {
 pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
     held_by(
         |program, started| names(program, started).any(|name| XCODE.contains(&name)),
-        Process::files,
+        |process, _| process.files(),
     )
 }
 
@@ -90,15 +91,13 @@ pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
 pub(crate) fn gradle_runs() -> Result<bool> {
     let folders = held_by(
         |_, started| names_gradle(started) || started_jar(started).is_some(),
-        |process| {
-            // One that does not say how it was started may be Gradle, and so may
-            // a jar whose folder has no name.
-            let started = process.command_line()?;
+        |process, started| {
             let folder = process.folder()?;
-            let runs = names_gradle(&started)
-                || match (&folder, started_jar(&started)) {
-                    (Held::Named(folder), Some(jar)) => is_gradle_wrapper(&folder.join(jar)),
-                    _ => true,
+            // One that does not say how it was started may be Gradle.
+            let runs = started.is_none_or(names_gradle)
+                || match started.and_then(started_jar) {
+                    Some(jar) => is_gradle_wrapper(&folder, jar)?,
+                    None => false,
                 };
             Ok(if runs { vec![folder] } else { Vec::new() })
         },
@@ -123,21 +122,72 @@ fn started_jar(started: &CommandLine) -> Option<&Path> {
     arguments.next().map(Path::new)
 }
 
-/// Whether `jar` is Gradle's wrapper under a name of the project's choosing. It
-/// reads where to get Gradle from the file beside it that has its name and ends
-/// in `.properties` (`GradleWrapperMain`, Gradle 9.9). One that cannot be read
-/// may say so.
-fn is_gradle_wrapper(jar: &Path) -> bool {
-    match std::fs::read(jar.with_extension("properties")) {
-        Ok(settings) => String::from_utf8_lossy(&settings).contains("distributionUrl"),
-        Err(error) => error.kind() != io::ErrorKind::NotFound,
+/// Whether `jar`, started from `folder`, is Gradle's wrapper under a name of the
+/// project's choosing. It reads where to get Gradle from the file beside it that
+/// has its name and ends in `.properties` (`GradleWrapperMain`, Gradle 9.9). One
+/// that cannot be read may say so, and asking again changes nothing.
+fn is_gradle_wrapper(folder: &Held, jar: &Path) -> io::Result<bool> {
+    let jar = match folder {
+        Held::Named(folder) => folder.join(jar),
+        Held::Unnamed { .. } => jar.to_path_buf(),
+    };
+    wrapper_settings(&jar)
+        .map(|settings| settings.is_some_and(|settings| names_distribution(&settings)))
+        .map_err(|error| {
+            let unknown = format!("whether {} is Gradle's is unknown: {error}", jar.display());
+            io::Error::new(io::ErrorKind::InvalidData, unknown)
+        })
+}
+
+/// More than the settings of any wrapper take.
+const MAX_WRAPPER_SETTINGS: u64 = 1024 * 1024;
+
+/// The settings a wrapper at `jar` would read, if they exist. Java follows a
+/// link to the jar before the wrapper looks beside it.
+fn wrapper_settings(jar: &Path) -> io::Result<Option<String>> {
+    if jar.is_relative() {
+        return Err(io::Error::other(
+            "the folder it was started from has no name",
+        ));
     }
+    let settings = jar.canonicalize()?.with_extension("properties");
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match rustix::fs::open(&settings, flags, Mode::empty()) {
+        Err(Errno::NOENT) => return Ok(None),
+        opened => File::from(opened?),
+    };
+    let regular = file.metadata()?.is_file();
+    let mut text = Vec::new();
+    if regular {
+        file.take(MAX_WRAPPER_SETTINGS + 1).read_to_end(&mut text)?;
+    }
+    if !regular || text.len() as u64 > MAX_WRAPPER_SETTINGS {
+        let unlike = format!("{} is no settings file", settings.display());
+        return Err(io::Error::other(unlike));
+    }
+    Ok(Some(String::from_utf8_lossy(&text).into_owned()))
+}
+
+/// Whether `settings` can say where to get Gradle. Java reads `\u0055` in them
+/// as `U`, skips any other `\`, and joins a line that ends in one with the next.
+fn names_distribution(settings: &str) -> bool {
+    let mut parts = settings.split("\\u");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let code = part.get(..4).map(|code| u32::from_str_radix(code, 16));
+        match code.and_then(|code| char::from_u32(code.ok()?)) {
+            Some(letter) => plain.extend([letter.encode_utf8(&mut [0; 4]), &part[4..]]),
+            None => plain.push_str(part),
+        }
+    }
+    plain.retain(|letter| letter != '\\' && !letter.is_whitespace());
+    plain.contains("distributionUrl")
 }
 
 /// Every file mapped into a process of this user: the program each runs and
 /// the libraries it loaded.
 pub(crate) fn mapped_files() -> Result<Vec<Held>> {
-    let held = held_by(|_, _| true, Process::mapped)?;
+    let held = held_by(|_, _| true, |process, _| process.mapped())?;
     Ok(held.unwrap_or_default())
 }
 
@@ -206,7 +256,7 @@ fn is_version(name: &str) -> bool {
 /// when it chooses none.
 fn held_by(
     picks: fn(&OsStr, &CommandLine) -> bool,
-    question: fn(&Process) -> io::Result<Vec<Held>>,
+    question: fn(&Process, Option<&CommandLine>) -> io::Result<Vec<Held>>,
 ) -> Result<Option<Vec<Held>>> {
     let user = rustix::process::geteuid().as_raw();
     let ask = move |id, waited| {
@@ -214,7 +264,9 @@ fn held_by(
             return Ok(Answer::Exited);
         };
         let picks = |started: &CommandLine| picks(&process.name, started);
-        judged(process.command_line(), waited, picks, || question(&process))
+        judged(process.command_line(), waited, picks, |started| {
+            question(&process, started)
+        })
     };
     within(LIMIT, move || {
         gather(
@@ -240,14 +292,14 @@ fn judged(
     started: io::Result<CommandLine>,
     waited: Duration,
     picks: impl Fn(&CommandLine) -> bool,
-    question: impl Fn() -> io::Result<Vec<Held>>,
+    question: impl Fn(Option<&CommandLine>) -> io::Result<Vec<Held>>,
 ) -> io::Result<Answer> {
     let started = match started {
         Err(error) if waited < HESITATION => return Err(error),
         started => started.ok(),
     };
     if counts(started.as_ref()) && started.as_ref().is_none_or(picks) {
-        question().map(Answer::Holds)
+        question(started.as_ref()).map(Answer::Holds)
     } else {
         Ok(Answer::Other)
     }
@@ -298,7 +350,8 @@ fn gather(
 /// The answer of process `id` once it gives one. It gives none while it starts
 /// a program or exits, which is soon over, nor once it runs as another user, as
 /// `sudo` and `ps` do from their start: that one has left the list. A sandbox
-/// that forbids the question forbids it for good.
+/// that forbids the question forbids it for good, and a file that does not tell
+/// what the process is will not tell later either.
 fn settled(
     id: i32,
     patience: Duration,
@@ -314,7 +367,8 @@ fn settled(
         if !list()?.contains(&id) {
             return Ok(Answer::Exited);
         }
-        if error.kind() == io::ErrorKind::PermissionDenied || asked.elapsed() >= patience {
+        let for_good = [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidData];
+        if for_good.contains(&error.kind()) || asked.elapsed() >= patience {
             bail!("cannot read process {id}: {error}");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -362,7 +416,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::cmp::Ordering;
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     use std::os::unix::fs::symlink;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
@@ -606,7 +660,7 @@ mod tests {
     #[test]
     fn a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in() {
         let silent = || Err(io::Error::from_raw_os_error(5));
-        let folder = || Ok(vec![Held::Named("/project".into())]);
+        let folder = |_: Option<&_>| Ok(vec![Held::Named("/project".into())]);
         let late = judged(silent(), HESITATION, |_| false, folder);
         assert!(
             matches!(&late, Ok(Answer::Holds(held)) if held.len() == 1),
@@ -621,7 +675,7 @@ mod tests {
                 silent(),
                 HESITATION,
                 |_| false,
-                || silent().map(|_: CommandLine| vec![])
+                |_| silent().map(|_: CommandLine| vec![])
             )
             .is_err(),
             "what it holds is unknown too"

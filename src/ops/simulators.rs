@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -88,16 +89,26 @@ fn device_folder(home: &Path) -> PathBuf {
     home.join("Library/Developer/CoreSimulator/Devices")
 }
 
-/// Whether a device with its data at `data_path` is kept in `device_root`, by
-/// that name or through a link. `simctl` asks a service that keeps the devices
-/// of the account that runs it, whatever `HOME` says, so under another `HOME`
-/// it lists devices that are not this home's.
-fn kept_in(device_root: &Path, data_path: &Path) -> bool {
-    let Some(root) = data_path.ancestors().nth(2) else {
-        return false;
-    };
-    let resolved = |path: &Path| path.canonicalize().ok();
-    root == device_root || resolved(root).is_some_and(|root| Some(root) == resolved(device_root))
+/// Whether the device `udid`, with its data at `data_path`, is kept in
+/// `device_root`, which may be a link. `simctl` asks a service that keeps the
+/// devices of the account that runs it, whatever `HOME` says, so under another
+/// `HOME` it lists devices that are not this home's.
+fn kept_in(device_root: &Path, udid: &str, data_path: &Path) -> Result<bool> {
+    let own = Path::new(udid).join("data");
+    if !data_path.is_absolute() || !data_path.ends_with(&own) {
+        anyhow::bail!("simctl names it as the data folder of device {udid}");
+    }
+    Ok(resolved(data_path)? == resolved(device_root)?.join(own))
+}
+
+/// `path` with every link in the part of it that exists followed.
+fn resolved(path: &Path) -> Result<PathBuf> {
+    match (path.canonicalize(), path.parent(), path.file_name()) {
+        (Err(error), Some(parent), Some(name)) if error.kind() == ErrorKind::NotFound => {
+            Ok(resolved(parent)?.join(name))
+        }
+        (found, ..) => found.with_context(|| format!("cannot resolve {}", path.display())),
+    }
 }
 
 /// Every device `simctl` lists, by its UDID.
@@ -119,26 +130,24 @@ fn simulator_devices(output: &str) -> Result<BTreeMap<String, Device>> {
 
 fn findings_from_simctl(output: &str, ctx: &Ctx) -> Result<Vec<Finding>> {
     let device_root = device_folder(&ctx.home);
-    let (devices, elsewhere): (BTreeMap<_, _>, BTreeMap<_, _>) = simulator_devices(output)?
-        .into_iter()
-        .partition(|(_, device)| kept_in(&device_root, &device.data_path));
-    if let Some(device) = elsewhere.values().next() {
-        ctx.diagnostic(
-            "info",
-            format!(
-                "leaving out simulator devices that are not in this home, such as {}",
-                device.data_path.display()
-            ),
-        );
-    }
     let mut findings = Vec::new();
-    // A device whose data cannot be measured offers nothing and is named in
-    // one error finding (S8); the other devices are still offered. A malformed
-    // identifier is not a measurement and still fails the category.
+    // A device whose data cannot be found or measured offers nothing and is
+    // named in one error finding (S8); the other devices are still offered. A
+    // malformed identifier is not a measurement and still fails the category.
     let mut unread = Vec::new();
-    for (udid, device) in devices {
-        if device.is_available {
-            continue;
+    let mut elsewhere = None;
+    for (udid, device) in simulator_devices(output)? {
+        match kept_in(&device_root, &udid, &device.data_path) {
+            Ok(true) if device.is_available => continue,
+            Ok(true) => {}
+            Ok(false) => {
+                elsewhere.get_or_insert(device.data_path);
+                continue;
+            }
+            Err(error) => {
+                unread.push(UnreadFolder::new(&device.data_path, &error));
+                continue;
+            }
         }
         let path = simulator_device_path(&device_root, &udid)?;
         let protected = crate::safety::is_config_protected(&path, &ctx.protect)
@@ -175,6 +184,15 @@ fn findings_from_simctl(output: &str, ctx: &Ctx) -> Result<Vec<Finding>> {
     if !unread.is_empty() {
         findings.push(unread_folders_finding("simulator devices", &unread));
     }
+    if let Some(data_path) = elsewhere {
+        ctx.diagnostic(
+            "info",
+            format!(
+                "leaving out simulator devices that are not in this home, such as {}",
+                data_path.display()
+            ),
+        );
+    }
     findings.extend(available_device_disclosure(output, device_root, ctx));
     Ok(findings)
 }
@@ -206,8 +224,13 @@ pub(crate) fn available_device_disclosure(
     };
     let mut available = Vec::new();
     for device in devices.devices.values().flatten() {
-        if !device.is_available || !kept_in(&device_root, &device.data_path) {
+        if !device.is_available {
             continue;
+        }
+        match kept_in(&device_root, &device.udid, &device.data_path) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => return omitted(format!("{error:#}")),
         }
         let Some(size) = device.data_path_size else {
             return omitted(format!(
@@ -375,10 +398,12 @@ impl Op for Simulators {
                     Some(device) if device.is_available => anyhow::bail!(
                         "simulator device became available after preview; refusing `{udid}`"
                     ),
-                    Some(device) if !kept_in(&device_root, &device.data_path) => anyhow::bail!(
-                        "simulator device is not in this home but at {}; refusing `{udid}`",
-                        device.data_path.display()
-                    ),
+                    Some(device) if !kept_in(&device_root, udid, &device.data_path)? => {
+                        anyhow::bail!(
+                            "simulator device is not in this home but at {}; refusing `{udid}`",
+                            device.data_path.display()
+                        )
+                    }
                     Some(_) => {}
                 }
                 super::run_command_authority(

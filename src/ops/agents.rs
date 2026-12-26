@@ -36,6 +36,7 @@
 
 use anyhow::{Context, Result};
 use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -228,11 +229,13 @@ fn superseded_claude_versions(home: &Path) -> Result<Vec<ClaudeVersion>> {
     Ok(versions)
 }
 
+/// Where the folder of a version's bundle holds its program.
+const CLAUDE_BUNDLED: &str = "claude.app/Contents/MacOS/claude";
+
 /// The version at `path` in `root`: a program named by its number or, as
-/// observed from 2.1.352 to 2.1.358, a link of that name to the program at
-/// `bundles/<number>@<build>/claude.app/Contents/MacOS/claude`. The updater
-/// leaves the link behind when it removes a bundle, so one that leads nowhere
-/// is no version.
+/// observed from 2.1.352 to 2.1.358, a link of that name to the one in
+/// `bundles/<number>@<build>`. The updater leaves the link behind when it
+/// removes a bundle, so one that leads nowhere is no version.
 fn claude_version(root: &Path, path: &Path) -> Result<Option<ClaudeVersion>> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let Some(number) = codex_version_core(&name) else {
@@ -242,8 +245,11 @@ fn claude_version(root: &Path, path: &Path) -> Result<Option<ClaudeVersion>> {
         return Ok(None);
     }
     let program = match path.canonicalize() {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        program => program.with_context(|| format!("cannot resolve {}", path.display()))?,
+        Ok(program) => program,
+        Err(error) => match Errno::from_io_error(&error) {
+            Some(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
+            _ => return Err(error).with_context(|| format!("cannot resolve {}", path.display())),
+        },
     };
     let metadata =
         fs::metadata(&program).with_context(|| format!("cannot inspect {}", program.display()))?;
@@ -254,7 +260,9 @@ fn claude_version(root: &Path, path: &Path) -> Result<Option<ClaudeVersion>> {
         let bundles = root.join("bundles");
         let bundle = bundles.canonicalize().ok().and_then(|resolved| {
             let inside = program.strip_prefix(resolved).ok()?;
-            Some(bundles.join(inside.components().next()?))
+            let bundle = inside.ancestors().nth(4)?;
+            let own = bundle.to_str()?.strip_prefix(&*name)?.starts_with('@');
+            (own && inside == bundle.join(CLAUDE_BUNDLED)).then(|| bundles.join(bundle))
         });
         let Some(bundle) = bundle else {
             return Ok(None);
@@ -554,7 +562,7 @@ fn codex_regular_file(path: &Path) -> Result<Option<File>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let fd = match open(path, flags, Mode::empty()) {
         Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(None),
+        Err(Errno::NOENT | Errno::LOOP) => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("cannot open {}", path.display())),
     };
     let file = File::from(fd);
@@ -1627,7 +1635,7 @@ mod tests {
         for _ in 0..200 {
             match flock(lock, FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => return,
-                Err(rustix::io::Errno::WOULDBLOCK) => {
+                Err(Errno::WOULDBLOCK) => {
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 Err(error) => panic!("cannot take the fixture installer lock: {error}"),
