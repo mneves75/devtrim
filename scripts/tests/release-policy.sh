@@ -467,7 +467,8 @@ for stale_surface in changelog incidents incidents-missing readme readme-duplica
       ;;
     incidents)
       printf '| %s | 1.2.3 | fixture |%b| fixture |\n' D-02 ' — ' D-03 '\t—\t' D-04 '' >> "$fixture/docs/incidents.md"
-      expected_error='docs/incidents.md names no commit for: D-02, D-03, D-04'
+      printf '%s\n' '|| D-05 | 1.2.3 | fixture | — | fixture |' '| D-٠٦ | 1.2.3 | fixture | — | fixture |' >> "$fixture/docs/incidents.md"
+      expected_error='docs/incidents.md names no commit for: D-02, D-03, D-04, line 7, D-٠٦'
       ;;
     incidents-missing)
       rm "$fixture/docs/incidents.md"

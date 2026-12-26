@@ -66,3 +66,4 @@ nothing noticed until this ledger.
 | D-41 | 0.26.0 | Xcode was asked once for a whole apply, so a project opened while it ran could lose its DerivedData folder | 5cec3b4 | xcode/apply-asks-each-time |
 | D-42 | 0.26.1 | A shell that became a build's next step under the same process id was not asked again, so in that instant the build's project could be offered | 909949d | liveness/same-id |
 | D-43 | 0.26.1 | Gradle's `caches` and Wrapper distributions were offered while a Wrapper started by `java -jar`, without its script, ran | 909949d | eval_gradle_caches_are_kept_while_gradle_runs |
+| D-44 | Unreleased | `node_modules` and build artifacts of a submodule were offered while `DISK_SPACE_KEEP` paused the checkout that records it | — | project/superproject-keep |

@@ -214,12 +214,35 @@ fn filter_owning_repo(nearest: Option<PathBuf>, home: &Path) -> Option<PathBuf> 
     nearest.filter(|repo| !crate::safety::holds_home(repo, home))
 }
 
-/// An entry with this name at a checkout root pauses cleanup of its output.
+/// An entry with this name at a checkout root pauses cleanup of its output and
+/// of the submodules it records.
 const KEEP_MARKER: &str = "DISK_SPACE_KEEP";
 
+/// The marker that pauses `owner`: its own, or the nearest one of a superproject
+/// that records it, directly or through the submodules between them. A nested
+/// repository the superproject does not record is its own project. Git is asked
+/// only once a marker is found above, and a failure to answer is an error.
+pub(super) fn keep_marker(owner: &Path, home: &Path) -> Result<Option<PathBuf>> {
+    let mut chain = vec![owner.to_path_buf()];
+    let mut marker = marker_at(owner)?;
+    while marker.is_none() {
+        let Some(superproject) = owning_repo(&chain[chain.len() - 1], home)? else {
+            return Ok(None);
+        };
+        marker = marker_at(&superproject)?;
+        chain.push(superproject);
+    }
+    for link in chain.windows(2) {
+        if !records_submodule(&link[1], &link[0])? {
+            return Ok(None);
+        }
+    }
+    Ok(marker)
+}
+
 /// Only the entry's presence matters. Even a dangling link means keep.
-pub(super) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
-    let marker = owner.join(KEEP_MARKER);
+fn marker_at(root: &Path) -> Result<Option<PathBuf>> {
+    let marker = root.join(KEEP_MARKER);
     match std::fs::symlink_metadata(&marker) {
         Ok(_) => Ok(Some(marker)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -227,28 +250,31 @@ pub(super) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-pub(super) fn note_kept(ctx: &crate::safety::Ctx, category: &str, owner: &Path) {
+pub(super) fn note_kept(ctx: &crate::safety::Ctx, category: &str, owner: &Path, marker: &Path) {
     if !ctx.json {
         ctx.diagnostic(
             "info",
             format!(
-                "skipping {category} in {} because of {KEEP_MARKER}",
-                owner.display()
+                "skipping {category} in {} because of {}",
+                owner.display(),
+                marker.display()
             ),
         );
     }
 }
 
-/// The last check before a removal. The Git queries that judged `owner` take time,
-/// so a repository created above the target since then is looked for again.
+/// The last check before a removal. The Git queries that judged `owner`, and the
+/// one that may ask a paused superproject, take time, so a repository or a marker
+/// created at the target's own checkout since then is looked for again.
 pub(super) fn refuse_kept(target: &Path, owner: &Path, home: &Path) -> Result<()> {
+    let kept = keep_marker(owner, home)?;
     if owning_repo(target, home)?.as_deref() != Some(owner) {
         anyhow::bail!(
             "refusing {}: its repository changed while it was checked",
             target.display()
         );
     }
-    if let Some(marker) = keep_marker(owner)? {
+    if let Some(marker) = marker_at(owner)?.or(kept) {
         anyhow::bail!(
             "refusing {}: its project is kept by {}",
             target.display(),
@@ -258,8 +284,8 @@ pub(super) fn refuse_kept(target: &Path, owner: &Path, home: &Path) -> Result<()
     Ok(())
 }
 
-/// The marker that pauses the checkout `path` is or lies in, never following a
-/// link at `path` itself. A folder that cannot be read may hide one, so that
+/// The marker that pauses the checkout `path` is or lies in, which a superproject
+/// may hold, never following a link at `path` itself. A folder that cannot be read may hide one, so that
 /// goes to `errors` and the rest of the explanation still stands.
 pub(crate) fn explaining_keep_marker(
     path: &Path,
@@ -269,7 +295,7 @@ pub(crate) fn explaining_keep_marker(
     let marker = nearest_folder(path)
         .and_then(nearest_repo_including)
         .and_then(|nearest| {
-            filter_owning_repo(nearest, home).map_or(Ok(None), |owner| keep_marker(&owner))
+            filter_owning_repo(nearest, home).map_or(Ok(None), |owner| keep_marker(&owner, home))
         });
     match marker {
         Ok(marker) => marker.map(|marker| marker.display().to_string()),

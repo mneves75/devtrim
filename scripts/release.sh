@@ -25,7 +25,9 @@ first_release_heading=$(grep -m1 '^## \[' CHANGELOG.md || true)
 }
 # The hosted ledger check accepts a row without a commit until the stable tag exists,
 # so the beta would pass and the stable run fail with its tag already pushed.
-unnamed_commits=$(awk -F'|' '$2 ~ /D-[0-9]/ && $5 !~ /[0-9a-f]/ { gsub(/[[:space:]]/, "", $2); printf "%s%s", sep, $2; sep = ", " }' docs/incidents.md) || {
+# Every row below the table's header must have five cells and a commit; one without
+# an ID in its first cell is named by its line.
+unnamed_commits=$(awk -F'|' '/^\|/ && ++row > 2 && !(NF == 7 && $5 ~ /^[[:space:]]*[0-9a-f]+[[:space:]]*$/) { gsub(/[[:space:]]/, "", $2); printf "%s%s", sep, ($2 == "" ? "line " NR : $2); sep = ", " }' docs/incidents.md) || {
   echo "ERROR: cannot read docs/incidents.md"
   exit 1
 }

@@ -212,12 +212,14 @@ permission. Do not replace it with a newly fetched digest on a mismatch.
 comes from [hostctl](https://github.com/Git-on-my-level/hostctl). While the
 entry exists, devtrim skips that checkout’s `node_modules` and build artifacts,
 even when an agent is paused with no running process. Each category checks
-again during apply. Nested repositories and other worktrees have their own
-roots. The marker does not cover unrelated categories or other cleanup tools.
+again during apply. The submodules the checkout records are paused with it, at
+any depth. Other worktrees, and repositories that only happen to lie inside it,
+have their own roots. The marker does not cover unrelated categories or other
+cleanup tools.
 Remove your marker when you are ready to resume project cleanup.
 
-`devtrim explain <PATH>` and MCP `explain_path` report the checkout marker
-under `protected.project_keep` (its path or `null`).
+`devtrim explain <PATH>` and MCP `explain_path` report the marker that pauses a
+path under `protected.project_keep` (its path or `null`).
 
 `devtrim explain <PATH>` answers why a path is or is not offered: whether
 built-in protection or a `protect` entry refuses it (and which rule), and every

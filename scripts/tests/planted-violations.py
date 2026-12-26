@@ -1178,10 +1178,28 @@ CASES = (
         name="project/keep-recheck",
         relative_path="src/ops/project.rs",
         # A checkout paused after the preview still loses its output.
-        before="    if let Some(marker) = keep_marker(owner)? {\n",
-        after="    if let Some(marker) = keep_marker(owner)?.filter(|_| false) {\n",
+        before="    if let Some(marker) = marker_at(owner)?.or(kept) {\n",
+        after="    if let Some(marker) = marker_at(owner)?.or(kept).filter(|_| false) {\n",
         tests=("ops::purge::tests::a_keep_marker_added_after_preflight_spares_each_project_target",),
         marker="PV project/keep-recheck",
+    ),
+    Case(
+        name="project/superproject-keep",
+        relative_path="src/ops/project.rs",
+        # A paused superproject's submodules are offered like any other project.
+        before="        marker = marker_at(&superproject)?;\n",
+        after="        marker = marker_at(&superproject)?.filter(|_| false);\n",
+        tests=("eval_a_paused_superproject_keeps_its_submodules",),
+        marker="PV project/superproject-keep", target="eval_safety",
+    ),
+    Case(
+        name="project/superproject-keep-error",
+        relative_path="src/ops/project.rs",
+        # A paused superproject that cannot be read counts as recording nothing.
+        before="        if !records_submodule(&link[1], &link[0])? {\n",
+        after="        if !records_submodule(&link[1], &link[0]).unwrap_or(false) {\n",
+        tests=("eval_a_paused_superproject_keeps_its_submodules",),
+        marker="PV project/superproject-keep", target="eval_safety",
     ),
     Case(
         name="project/owner-recheck",
