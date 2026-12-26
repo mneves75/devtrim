@@ -207,8 +207,15 @@ fn claude_native_versions_are_reported_read_only_never_deleted() {
         // A link to itself or to another version's bundle is no version either.
         symlink(bundle("2.1.330"), versions.join("2.1.330")).unwrap();
         symlink("2.1.331", versions.join("2.1.331")).unwrap();
-        let another = Path::new(&bundle("2.1.334")).join("claude.app/Contents/MacOS/claude");
+        // Nor is a link deeper into one of its own.
+        let inside = "claude.app/Contents/MacOS/claude";
+        let another = Path::new(&bundle("2.1.334")).join(inside);
         symlink(another, versions.join("2.1.332")).unwrap();
+        let deeper = Path::new(&bundle("2.1.333")).join("extra").join(inside);
+        write(&versions.join(&deeper), "program");
+        let executable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(versions.join(&deeper), executable).unwrap();
+        symlink(deeper, versions.join("2.1.333")).unwrap();
         let link = sandbox.path().join(".local/bin/claude");
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(versions.join("2.1.337"), &link).unwrap();

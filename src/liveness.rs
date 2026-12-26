@@ -16,7 +16,6 @@ use anyhow::{Context as _, Result, bail};
 pub(crate) use processes::Held;
 use processes::{CommandLine, Process};
 use rustix::fs::{Mode, OFlags};
-use rustix::io::Errno;
 
 /// How long the kernel may take to answer one question. Every file mapped into
 /// 2,000 processes took 2 s to list at a load average of 700, and the folders
@@ -90,15 +89,18 @@ pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
 /// wrapper's jar can also be started without its script, and names neither.
 pub(crate) fn gradle_runs() -> Result<bool> {
     let folders = held_by(
-        |_, started| names_gradle(started) || started_jar(started).is_some(),
+        |program, started| {
+            let java = names(program, started).any(|name| name == "java");
+            names_gradle(started) || (java && started_jar(started).is_some())
+        },
         |process, started| {
             let folder = process.folder()?;
+            let unnamed = started.filter(|started| !names_gradle(started));
             // One that does not say how it was started may be Gradle.
-            let runs = started.is_none_or(names_gradle)
-                || match started.and_then(started_jar) {
-                    Some(jar) => is_gradle_wrapper(&folder, jar)?,
-                    None => false,
-                };
+            let runs = match unnamed.and_then(started_jar) {
+                Some(jar) => is_gradle_wrapper(&folder, jar)?,
+                None => true,
+            };
             Ok(if runs { vec![folder] } else { Vec::new() })
         },
     );
@@ -123,65 +125,44 @@ fn started_jar(started: &CommandLine) -> Option<&Path> {
 }
 
 /// Whether `jar`, started from `folder`, is Gradle's wrapper under a name of the
-/// project's choosing. It reads where to get Gradle from the file beside it that
-/// has its name and ends in `.properties` (`GradleWrapperMain`, Gradle 9.9). One
-/// that cannot be read may say so, and asking again changes nothing.
+/// project's choosing. One that cannot be read may be, and asking again changes
+/// nothing.
 fn is_gradle_wrapper(folder: &Held, jar: &Path) -> io::Result<bool> {
     let jar = match folder {
         Held::Named(folder) => folder.join(jar),
         Held::Unnamed { .. } => jar.to_path_buf(),
     };
-    wrapper_settings(&jar)
-        .map(|settings| settings.is_some_and(|settings| names_distribution(&settings)))
-        .map_err(|error| {
-            let unknown = format!("whether {} is Gradle's is unknown: {error}", jar.display());
-            io::Error::new(io::ErrorKind::InvalidData, unknown)
-        })
+    holds_wrapper(&jar).map_err(|error| {
+        let unknown = format!("whether {} is Gradle's is unknown: {error}", jar.display());
+        io::Error::new(io::ErrorKind::InvalidData, unknown)
+    })
 }
 
-/// More than the settings of any wrapper take.
-const MAX_WRAPPER_SETTINGS: u64 = 1024 * 1024;
+/// The wrapper's main class. A jar names what it holds in plain text.
+const WRAPPER_MAIN: &[u8] = b"org/gradle/wrapper/GradleWrapperMain.class";
 
-/// The settings a wrapper at `jar` would read, if they exist. Java follows a
-/// link to the jar before the wrapper looks beside it.
-fn wrapper_settings(jar: &Path) -> io::Result<Option<String>> {
+/// More than any wrapper takes: 43 to 62 KB from Gradle 2.0 to 9.2.
+const MAX_WRAPPER: u64 = 1024 * 1024;
+
+fn holds_wrapper(jar: &Path) -> io::Result<bool> {
     if jar.is_relative() {
         return Err(io::Error::other(
             "the folder it was started from has no name",
         ));
     }
-    let settings = jar.canonicalize()?.with_extension("properties");
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match rustix::fs::open(&settings, flags, Mode::empty()) {
-        Err(Errno::NOENT) => return Ok(None),
-        opened => File::from(opened?),
-    };
-    let regular = file.metadata()?.is_file();
-    let mut text = Vec::new();
-    if regular {
-        file.take(MAX_WRAPPER_SETTINGS + 1).read_to_end(&mut text)?;
+    let file = File::from(rustix::fs::open(jar, flags, Mode::empty())?);
+    let about = file.metadata()?;
+    if !about.is_file() {
+        return Err(io::Error::other("it is not a regular file"));
     }
-    if !regular || text.len() as u64 > MAX_WRAPPER_SETTINGS {
-        let unlike = format!("{} is no settings file", settings.display());
-        return Err(io::Error::other(unlike));
+    if about.len() > MAX_WRAPPER {
+        return Ok(false);
     }
-    Ok(Some(String::from_utf8_lossy(&text).into_owned()))
-}
-
-/// Whether `settings` can say where to get Gradle. Java reads `\u0055` in them
-/// as `U`, skips any other `\`, and joins a line that ends in one with the next.
-fn names_distribution(settings: &str) -> bool {
-    let mut parts = settings.split("\\u");
-    let mut plain = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let code = part.get(..4).map(|code| u32::from_str_radix(code, 16));
-        match code.and_then(|code| char::from_u32(code.ok()?)) {
-            Some(letter) => plain.extend([letter.encode_utf8(&mut [0; 4]), &part[4..]]),
-            None => plain.push_str(part),
-        }
-    }
-    plain.retain(|letter| letter != '\\' && !letter.is_whitespace());
-    plain.contains("distributionUrl")
+    let mut bytes = Vec::new();
+    file.take(MAX_WRAPPER).read_to_end(&mut bytes)?;
+    let mut names = bytes.windows(WRAPPER_MAIN.len());
+    Ok(names.any(|name| name == WRAPPER_MAIN))
 }
 
 /// Every file mapped into a process of this user: the program each runs and

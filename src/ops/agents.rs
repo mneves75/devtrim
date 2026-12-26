@@ -259,10 +259,11 @@ fn claude_version(root: &Path, path: &Path) -> Result<Option<ClaudeVersion>> {
     let storage = if path.is_symlink() {
         let bundles = root.join("bundles");
         let bundle = bundles.canonicalize().ok().and_then(|resolved| {
-            let inside = program.strip_prefix(resolved).ok()?;
-            let bundle = inside.ancestors().nth(4)?;
-            let own = bundle.to_str()?.strip_prefix(&*name)?.starts_with('@');
-            (own && inside == bundle.join(CLAUDE_BUNDLED)).then(|| bundles.join(bundle))
+            let mut inside = program.strip_prefix(resolved).ok()?.iter();
+            let bundle = inside.next()?.to_str()?;
+            let build = bundle.strip_prefix(&*name)?.strip_prefix('@')?;
+            let bundled = !build.is_empty() && inside.as_path() == Path::new(CLAUDE_BUNDLED);
+            bundled.then(|| bundles.join(bundle))
         });
         let Some(bundle) = bundle else {
             return Ok(None);

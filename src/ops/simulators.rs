@@ -94,21 +94,38 @@ fn device_folder(home: &Path) -> PathBuf {
 /// devices of the account that runs it, whatever `HOME` says, so under another
 /// `HOME` it lists devices that are not this home's.
 fn kept_in(device_root: &Path, udid: &str, data_path: &Path) -> Result<bool> {
-    let own = Path::new(udid).join("data");
-    if !data_path.is_absolute() || !data_path.ends_with(&own) {
+    let root = data_path.ancestors().nth(2).filter(|root| {
+        let own = root.join(udid).join("data");
+        root.is_absolute() && own == data_path
+    });
+    let Some(root) = root else {
         anyhow::bail!("simctl names it as the data folder of device {udid}");
+    };
+    if root != device_root && !lead_to_one_folder(root, device_root)? {
+        return Ok(false);
     }
-    Ok(resolved(data_path)? == resolved(device_root)?.join(own))
+    // Behind a link in either place, its data is kept somewhere else.
+    for folder in [&root.join(udid), data_path] {
+        match folder.symlink_metadata() {
+            Ok(found) if found.is_symlink() => return Ok(false),
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("cannot inspect {}", folder.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(true)
 }
 
-/// `path` with every link in the part of it that exists followed.
-fn resolved(path: &Path) -> Result<PathBuf> {
-    match (path.canonicalize(), path.parent(), path.file_name()) {
-        (Err(error), Some(parent), Some(name)) if error.kind() == ErrorKind::NotFound => {
-            Ok(resolved(parent)?.join(name))
-        }
-        (found, ..) => found.with_context(|| format!("cannot resolve {}", path.display())),
-    }
+fn lead_to_one_folder(path: &Path, other: &Path) -> Result<bool> {
+    let resolved = |path: &Path| match path.canonicalize() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        found => found
+            .map(Some)
+            .with_context(|| format!("cannot resolve {}", path.display())),
+    };
+    let path = resolved(path)?;
+    Ok(path.is_some() && path == resolved(other)?)
 }
 
 /// Every device `simctl` lists, by its UDID.

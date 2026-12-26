@@ -2049,9 +2049,9 @@ CASES = (
     Case(
         name="simulators/linked-device",
         relative_path="src/ops/simulators.rs",
-        # Only the folder all devices are in is compared, not where each leads.
-        before="    Ok(resolved(data_path)? == resolved(device_root)?.join(own))\n",
-        after="    Ok(resolved(data_path.ancestors().nth(2).unwrap())? == resolved(device_root)?)\n",
+        # A device whose folder or data is a link is taken for this home's.
+        before="            Ok(found) if found.is_symlink() => return Ok(false),\n",
+        after="            Ok(found) if found.is_symlink() && false => return Ok(false),\n",
         tests=("eval_a_simulator_outside_its_own_folder_is_not_offered",),
         marker="PV eval/simulators-own-folder",
         target="eval_system",
@@ -2130,19 +2130,18 @@ CASES = (
         name="caches/gradle-renamed",
         relative_path="src/liveness.rs",
         # A Gradle Wrapper under another name is taken for any other jar.
-        before="    plain.contains(\"distributionUrl\")\n",
-        after="    plain.contains(\"distributionUrl\") && false\n",
+        before="    Ok(names.any(|name| name == WRAPPER_MAIN))\n",
+        after="    Ok(names.any(|name| name == WRAPPER_MAIN) && false)\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-renamed",
         target="eval_safety",
     ),
     Case(
-        name="caches/gradle-linked",
+        name="caches/gradle-container",
         relative_path="src/liveness.rs",
-        # The settings of a Wrapper started through a link are looked for
-        # beside the link.
-        before="    let settings = jar.canonicalize()?.with_extension(\"properties\");\n",
-        after="    let settings = jar.canonicalize().map(|_| jar)?.with_extension(\"properties\");\n",
+        # The jar a container starts is looked for on the Mac.
+        before="            names_gradle(started) || (java && started_jar(started).is_some())\n",
+        after="            names_gradle(started) || ((java || true) && started_jar(started).is_some())\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-renamed",
         target="eval_safety",
@@ -2151,8 +2150,8 @@ CASES = (
         name="caches/gradle-unknown",
         relative_path="src/liveness.rs",
         # A jar nobody can tell anything about is taken for no Wrapper.
-        before="                    Some(jar) => is_gradle_wrapper(&folder, jar)?,\n",
-        after="                    Some(jar) => is_gradle_wrapper(&folder, jar).unwrap_or(false),\n",
+        before="                Some(jar) => is_gradle_wrapper(&folder, jar)?,\n",
+        after="                Some(jar) => is_gradle_wrapper(&folder, jar).unwrap_or(false),\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-renamed",
         target="eval_safety",
