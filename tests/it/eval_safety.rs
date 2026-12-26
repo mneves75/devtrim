@@ -1363,6 +1363,105 @@ fn eval_a_build_in_the_superproject_keeps_its_submodules() {
     }
 }
 
+/// `DISK_SPACE_KEEP` at the top of a checkout pauses the submodules it records,
+/// at any depth and past an unrelated repository in between, and `explain` names
+/// the marker. A worktree it does not record, with that worktree's own submodule,
+/// is still offered. Nothing above a project is asked until a marker is found
+/// there; then a superproject that cannot answer withholds what lies below it.
+#[test]
+fn eval_a_paused_superproject_keeps_its_submodules() {
+    let sandbox = Sandbox::in_target("eval-paused-superproject");
+    // `outer` records `vendor/inner`; `inner` and `wt` each record their `deep`.
+    let answer_for_outer = |answer: &str| {
+        let gitlink = "160000 0123456789abcdef0123456789abcdef01234567 0\\t";
+        sandbox.script(
+            "git",
+            &format!(
+                "case \"$*\" in\n  *'/outer/.git '*'ls-files --stage'*) {answer}; printf '{gitlink}vendor/inner\\0' ;;\n  *'/inner/.git '*'ls-files --stage'* | *'/wt/.git '*'ls-files --stage'*) printf '{gitlink}deep\\0' ;;\n  *ls-files*) ;;\n  *' -g '*) printf 'HEAD@{{2020-01-01}}\\n' ;;\n  *) printf '2020-01-01\\n' ;;\nesac"
+            ),
+        );
+    };
+    let unreadable = "echo 'fatal: index file corrupt' >&2; exit 128";
+    let dev = sandbox.path().join("dev");
+    for repository in [
+        "",
+        "vendor",
+        "vendor/inner",
+        "vendor/inner/deep",
+        "wt",
+        "wt/deep",
+    ] {
+        let head = dev.join("outer").join(repository).join(".git/HEAD");
+        write(&head, "ref: refs/heads/main\n");
+    }
+    let outer = dev.canonicalize().unwrap().join("outer");
+    let output = ["vendor/inner", "vendor/inner/deep", "wt", "wt/deep"].map(|repository| {
+        write(&outer.join(repository).join("Cargo.toml"), "[package]\n");
+        let target = outer.join(repository).join("target");
+        write(&target.join("debug/out"), "output");
+        target
+    });
+    let [inner, inner_deep, worktree, worktree_deep] = &output;
+    let preview = |root: &Path| {
+        let root = root.to_str().unwrap();
+        run(&sandbox, &["purge", "--root", root, "--json"])
+    };
+    let mut every_output = output.to_vec();
+    every_output.sort();
+
+    symlink("missing", dev.join(".git")).unwrap();
+    answer_for_outer(unreadable);
+    let running = preview(&outer);
+    assert!(running.status.success(), "{}", json(&running));
+    assert_eq!(actionable_targets(&json(&running)), every_output);
+
+    let marker = outer.join("DISK_SPACE_KEEP");
+    write(&marker, "");
+    answer_for_outer(":");
+    let paused = preview(&outer);
+    assert!(paused.status.success(), "{}", json(&paused));
+    assert_eq!(
+        actionable_targets(&json(&paused)),
+        [worktree_deep.clone(), worktree.clone()],
+        "PV project/superproject-keep"
+    );
+    for (target, pausing) in [
+        (inner, Some(marker.as_path())),
+        (inner_deep, Some(marker.as_path())),
+        (worktree_deep, None),
+    ] {
+        let (target, root) = (target.to_str().unwrap(), outer.to_str().unwrap());
+        let explained = json(&run(
+            &sandbox,
+            &["explain", target, "--root", root, "--json"],
+        ));
+        let named = explained["protected"]["project_keep"].as_str();
+        assert_eq!(named.map(Path::new), pausing, "{explained}");
+    }
+
+    // The worktree is paused while `outer` answers that it does not record it.
+    let worktree_marker = outer.join("wt/DISK_SPACE_KEEP");
+    answer_for_outer(&format!(": >'{}'", worktree_marker.display()));
+    let paused_meanwhile = json(&preview(&outer.join("wt/deep")));
+    assert!(worktree_marker.is_file());
+    assert!(
+        actionable_targets(&paused_meanwhile).is_empty(),
+        "{paused_meanwhile}"
+    );
+    std::fs::remove_file(worktree_marker).unwrap();
+
+    answer_for_outer(unreadable);
+    let unknown = preview(&outer);
+    let document = json(&unknown);
+    assert!(
+        actionable_targets(&document).is_empty(),
+        "PV project/unread-superproject: {document}"
+    );
+    assert_eq!(unknown.status.code(), Some(1), "{document}");
+    let errors = document["errors"].to_string();
+    assert!(errors.contains("submodule check failed"), "{document}");
+}
+
 /// The superproject check is liveness evidence, never a verdict of its own.
 /// With no build process anywhere it asks Git nothing, so a superproject Git
 /// cannot read leaves its submodules judged as usual. With a build running

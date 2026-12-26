@@ -416,12 +416,13 @@ origin="$test_root/origin.git"
 seed="$test_root/seed"
 subject="$test_root/subject"
 fake_bin="$test_root/bin"
-mkdir -p "$seed/scripts" "$seed/docs" "$fake_bin"
+mkdir -p "$seed/scripts/tests" "$seed/docs" "$fake_bin"
 git init --bare --initial-branch=main "$origin" >/dev/null
 git -C "$seed" init -b main >/dev/null
 git -C "$seed" config user.name release-policy
 git -C "$seed" config user.email release-policy@example.invalid
 cp "$release_script" "$seed/scripts/release.sh"
+cp "$script_dir/audit-incidents.py" "$seed/scripts/tests/"
 cat > "$seed/scripts/update-homebrew.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -434,11 +435,11 @@ EOF
 chmod +x "$seed/scripts/update-homebrew.sh"
 printf '%s\n' '[package]' 'name = "fixture"' 'version = "1.2.3"' > "$seed/Cargo.toml"
 printf '%s\n' '# Changelog' '## [1.2.3] - 2099-01-01' '- fixture' > "$seed/CHANGELOG.md"
-printf '%s\n' '| ID | Shipped | Class | Commit | Catcher |' '|---|---|---|---|---|' '| D-01 | 1.2.3 | fixture | 0123abc | fixture |' > "$seed/docs/incidents.md"
+printf '%s\n' '# Incidents' '## Ledger' '| ID | Shipped | Class | Commit | Catcher |' '|---|---|---|---|---|' '| D-01 | 1.2.3 | fixture | 0123abc | fixture |' '| D-07 | 1.2.3 | fixture | 0123abcd | fixture' > "$seed/docs/incidents.md"
 printf '%s\n' 'This source tree and its packaged documentation describe devtrim v1.2.3.' > "$seed/README.md"
 printf '%s\n' '    <span class="chip g">v1.2.3</span>' '  <span>devtrim <b>v1.2.3</b></span>' > "$seed/MANUAL.html"
 printf '%s\n' '/.scratch/' > "$seed/.gitignore"
-git -C "$seed" add .gitignore Cargo.toml CHANGELOG.md docs/incidents.md README.md MANUAL.html scripts/release.sh scripts/update-homebrew.sh
+git -C "$seed" add .gitignore Cargo.toml CHANGELOG.md docs/incidents.md README.md MANUAL.html scripts/release.sh scripts/update-homebrew.sh scripts/tests/audit-incidents.py
 git -C "$seed" commit -m 'fixture: release candidate' >/dev/null
 git -C "$seed" remote add origin "$origin"
 git -C "$seed" push -u origin main >/dev/null
@@ -453,11 +454,12 @@ done
 
 for stale_surface in changelog incidents incidents-missing readme readme-duplicate manual-chip manual-chip-duplicate manual-footer manual-footer-duplicate; do
   fixture="$test_root/version-$stale_surface"
-  mkdir -p "$fixture/scripts" "$fixture/docs"
+  mkdir -p "$fixture/scripts/tests" "$fixture/docs"
   cp "$release_script" "$fixture/scripts/release.sh"
+  cp "$script_dir/audit-incidents.py" "$fixture/scripts/tests/"
   printf '%s\n' '[package]' 'name = "fixture"' 'version = "1.2.3"' > "$fixture/Cargo.toml"
   printf '%s\n' '# Changelog' '## [1.2.3] - 2099-01-01' '- fixture' > "$fixture/CHANGELOG.md"
-  printf '%s\n' '| ID | Shipped | Class | Commit | Catcher |' '|---|---|---|---|---|' '| D-01 | 1.2.3 | fixture | 0123abc | fixture |' > "$fixture/docs/incidents.md"
+  printf '%s\n' '# Incidents' '## Ledger' '| ID | Shipped | Class | Commit | Catcher |' '|---|---|---|---|---|' '| D-01 | 1.2.3 | fixture | 0123abc | fixture |' '| D-07 | 1.2.3 | fixture | 0123abcd | fixture' > "$fixture/docs/incidents.md"
   printf '%s\n' 'This source tree and its packaged documentation describe devtrim v1.2.3.' > "$fixture/README.md"
   printf '%s\n' '    <span class="chip g">v1.2.3</span>' '  <span>devtrim <b>v1.2.3</b></span>' > "$fixture/MANUAL.html"
   case "$stale_surface" in
@@ -467,7 +469,8 @@ for stale_surface in changelog incidents incidents-missing readme readme-duplica
       ;;
     incidents)
       printf '| %s | 1.2.3 | fixture |%b| fixture |\n' D-02 ' — ' D-03 '\t—\t' D-04 '' >> "$fixture/docs/incidents.md"
-      expected_error='docs/incidents.md names no commit for: D-02, D-03, D-04'
+      printf '%s\n' '|| D-05 | 1.2.3 | deadbee | — | fixture' '| D-٠٦ | 1.2.3 | fixture | — | fixture |' 'D-08 | 1.2.3 | fixture | — | fixture' >> "$fixture/docs/incidents.md"
+      expected_error='docs/incidents.md names no commit for: D-02, D-03, D-04, D-05, D-٠٦, D-08'
       ;;
     incidents-missing)
       rm "$fixture/docs/incidents.md"

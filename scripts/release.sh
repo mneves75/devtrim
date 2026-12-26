@@ -25,12 +25,7 @@ first_release_heading=$(grep -m1 '^## \[' CHANGELOG.md || true)
 }
 # The hosted ledger check accepts a row without a commit until the stable tag exists,
 # so the beta would pass and the stable run fail with its tag already pushed.
-unnamed_commits=$(awk -F'|' '$2 ~ /D-[0-9]/ && $5 !~ /[0-9a-f]/ { gsub(/[[:space:]]/, "", $2); printf "%s%s", sep, $2; sep = ", " }' docs/incidents.md) || {
-  echo "ERROR: cannot read docs/incidents.md"
-  exit 1
-}
-[[ -z "$unnamed_commits" ]] || {
-  echo "ERROR: docs/incidents.md names no commit for: ${unnamed_commits}"
+python3 -I -B scripts/tests/audit-incidents.py --commits || {
   echo "ACTION: write the merged commit into those rows before tagging a beta or a stable version"
   exit 1
 }

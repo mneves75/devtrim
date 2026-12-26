@@ -36,7 +36,7 @@ const EXCLUDED_NAMES: &[&str] = &[
 pub(crate) struct Artifacts;
 
 enum ArtifactRepoOutcome {
-    Kept,
+    Kept(PathBuf),
     Orphaned(usize),
     Busy(usize),
     Unborn,
@@ -137,8 +137,8 @@ impl Op for Artifacts {
             let (mut tracked_here, mut keypairs_here, mut repositories_here, mut states_here) =
                 (0usize, 0, 0, 0);
             let result = (|| -> Result<ArtifactRepoOutcome> {
-                if super::project::keep_marker(owner)?.is_some() {
-                    return Ok(ArtifactRepoOutcome::Kept);
+                if let Some(marker) = super::project::keep_marker(owner)? {
+                    return Ok(ArtifactRepoOutcome::Kept(marker));
                 }
                 if observations.orphaned_worktree(owner)? {
                     return Ok(ArtifactRepoOutcome::Orphaned(candidates.len()));
@@ -221,8 +221,8 @@ impl Op for Artifacts {
         })?;
         for (owner, mut judged, result) in evaluated {
             match result {
-                Ok(ArtifactRepoOutcome::Kept) => {
-                    super::project::note_kept(ctx, self.name(), &owner)
+                Ok(ArtifactRepoOutcome::Kept(marker)) => {
+                    super::project::note_kept(ctx, self.name(), &owner, &marker)
                 }
                 Ok(ArtifactRepoOutcome::Orphaned(count)) => {
                     orphaned = orphaned.saturating_add(count);

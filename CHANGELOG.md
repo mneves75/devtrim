@@ -4,6 +4,14 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+### Fixed
+
+- **`DISK_SPACE_KEEP` at the top of a checkout also pauses the submodules it records,** at any depth. Their `node_modules` and build artifacts were still offered, because each submodule was judged by its own root alone (incident D-44). If Git cannot say what the paused checkout records, what lies below it is kept and the failure is reported. `explain` names the marker that pauses a path. Worktrees, and repositories the checkout does not record, still have their own roots.
+
+### Changed
+
+- **Release:** `scripts/release.sh` asks the incident ledger's own checker whether every row names a commit. The script read the table by itself, so a row with a stray or missing pipe could pass without one.
+
 ### Documentation
 
 - The homepage and the manual link to v0.26.1, and the homepage's terminal screens are captured from its published program.

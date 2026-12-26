@@ -214,12 +214,64 @@ fn filter_owning_repo(nearest: Option<PathBuf>, home: &Path) -> Option<PathBuf> 
     nearest.filter(|repo| !crate::safety::holds_home(repo, home))
 }
 
-/// An entry with this name at a checkout root pauses cleanup of its output.
+/// An entry with this name at a checkout root pauses cleanup of its output and
+/// of the submodules it records.
 const KEEP_MARKER: &str = "DISK_SPACE_KEEP";
 
-/// Only the entry's presence matters. Even a dangling link means keep.
+/// The marker that pauses `owner`: its own, or one of a superproject that records
+/// it, directly or through another submodule. A nested repository that no paused
+/// checkout records is its own project. Git is asked only once a marker is found
+/// above, and a failure to answer is an error.
 pub(super) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
-    let marker = owner.join(KEEP_MARKER);
+    if let Some(marker) = marker_at(owner)? {
+        return Ok(Some(marker));
+    }
+    let mut pausing = vec![owner];
+    let above = repositories_up_to_marker(owner)?;
+    for &root in &above {
+        let recorded = pausing.iter().map(|below| records_submodule(root, below));
+        if recorded.collect::<Result<Vec<_>>>()?.contains(&true) {
+            pausing.push(root);
+        }
+    }
+    // Git takes time to answer: a marker created farther up meanwhile was not
+    // asked about, and one on a checkout that was is read here.
+    anyhow::ensure!(
+        above == repositories_up_to_marker(owner)?,
+        "the checkouts above {} changed while they were checked for {KEEP_MARKER}",
+        owner.display()
+    );
+    let markers = pausing.into_iter().map(marker_at);
+    Ok(markers
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .next())
+}
+
+/// The repositories above `owner`, nearest first, up to the farthest that holds a
+/// marker. With no marker above there are none, and no `.git` is looked at: one
+/// that cannot be read says nothing about a project nobody paused.
+fn repositories_up_to_marker(owner: &Path) -> Result<Vec<&Path>> {
+    let mut above: Vec<&Path> = owner.ancestors().skip(1).collect();
+    while let Some(top) = above.last() {
+        if marker_at(top)?.is_some() && has_git_marker(top)? {
+            break;
+        }
+        above.pop();
+    }
+    let repository = |folder| Ok(has_git_marker(folder)?.then_some(folder));
+    let found = above.into_iter().map(repository);
+    Ok(found
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// Only the entry's presence matters. Even a dangling link means keep.
+fn marker_at(root: &Path) -> Result<Option<PathBuf>> {
+    let marker = root.join(KEEP_MARKER);
     match std::fs::symlink_metadata(&marker) {
         Ok(_) => Ok(Some(marker)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -227,28 +279,31 @@ pub(super) fn keep_marker(owner: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-pub(super) fn note_kept(ctx: &crate::safety::Ctx, category: &str, owner: &Path) {
+pub(super) fn note_kept(ctx: &crate::safety::Ctx, category: &str, owner: &Path, marker: &Path) {
     if !ctx.json {
         ctx.diagnostic(
             "info",
             format!(
-                "skipping {category} in {} because of {KEEP_MARKER}",
-                owner.display()
+                "skipping {category} in {} because of {}",
+                owner.display(),
+                marker.display()
             ),
         );
     }
 }
 
-/// The last check before a removal. The Git queries that judged `owner` take time,
-/// so a repository created above the target since then is looked for again.
+/// The last check before a removal. The Git queries that judged `owner`, and those
+/// that ask what a paused superproject records, take time, so a repository created
+/// above the target since then is looked for again, and the owner's marker last.
 pub(super) fn refuse_kept(target: &Path, owner: &Path, home: &Path) -> Result<()> {
+    let kept = keep_marker(owner)?;
     if owning_repo(target, home)?.as_deref() != Some(owner) {
         anyhow::bail!(
             "refusing {}: its repository changed while it was checked",
             target.display()
         );
     }
-    if let Some(marker) = keep_marker(owner)? {
+    if let Some(marker) = kept.or(marker_at(owner)?) {
         anyhow::bail!(
             "refusing {}: its project is kept by {}",
             target.display(),
@@ -258,9 +313,10 @@ pub(super) fn refuse_kept(target: &Path, owner: &Path, home: &Path) -> Result<()
     Ok(())
 }
 
-/// The marker that pauses the checkout `path` is or lies in, never following a
-/// link at `path` itself. A folder that cannot be read may hide one, so that
-/// goes to `errors` and the rest of the explanation still stands.
+/// The marker that pauses the checkout `path` is or lies in, which a superproject
+/// may hold, never following a link at `path` itself. A folder that cannot be read
+/// may hide one, so that goes to `errors` and the rest of the explanation still
+/// stands.
 pub(crate) fn explaining_keep_marker(
     path: &Path,
     home: &Path,
