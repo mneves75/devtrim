@@ -100,7 +100,7 @@ devtrim clean xcode --apply -y            # exact iOS/watchOS/tvOS/visionOS Devi
 devtrim clean docker --apply -y           # local daemon images, build cache, and local buildx builders; never volumes
 devtrim clean toolchains --apply -y       # only swift.org toolchains no symlink or swiftly references
 devtrim clean installers --apply -y       # stale installer archives in Downloads/Desktop
-devtrim clean agents --apply -y           # agent caches + older Codex/Claude releases + stale session history
+devtrim clean agents --apply -y           # agent caches + older Codex releases + stale session history
 devtrim clean leftovers                   # report-only hints, ignored .scratch, temporary Git packs and tmp_objdir, local AI models
 devtrim growth --since 7                  # read-only: category deltas, spikes, and days-until-full runway (--record appends a sample)
 devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution

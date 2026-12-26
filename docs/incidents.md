@@ -66,3 +66,6 @@ nothing noticed until this ledger.
 | D-41 | 0.26.0 | Xcode was asked once for a whole apply, so a project opened while it ran could lose its DerivedData folder | 5cec3b4 | xcode/apply-asks-each-time |
 | D-42 | 0.26.1 | A shell that became a build's next step under the same process id was not asked again, so in that instant the build's project could be offered | 909949d | liveness/same-id |
 | D-43 | 0.26.1 | Gradle's `caches` and Wrapper distributions were offered while a Wrapper started by `java -jar`, without its script, ran | 909949d | eval_gradle_caches_are_kept_while_gradle_runs |
+| D-45 | Unreleased | `scan` and `clean agents` failed on every Mac whose Claude Code keeps its versions in app bundles, as 2.1.352 and later do | — | agents/claude-bundles |
+| D-46 | Unreleased | With `HOME` set to another folder, `clean simulators` offered and deleted the unavailable devices of the account that ran it | — | simulators/other-home |
+| D-47 | Unreleased | Gradle's `caches` and Wrapper distributions were offered while a Wrapper whose jar had been renamed ran, started without its script | — | caches/gradle-renamed |

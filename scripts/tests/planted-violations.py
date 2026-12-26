@@ -2021,10 +2021,39 @@ CASES = (
         name="eval/simulators-recheck",
         relative_path="src/ops/simulators.rs",
         # Apply treats every listed device as still unavailable.
-        before="match current.get(udid) {",
-        after="match current.get(udid).map(|_| &false) {",
+        before="                    Some(device) if device.is_available => anyhow::bail!(\n",
+        after="                    Some(device) if device.is_available && false => anyhow::bail!(\n",
         tests=("eval_simulators_apply_refuses_a_device_that_changed_after_preview",),
         target="eval_system",
+    ),
+    Case(
+        name="simulators/moved-home",
+        relative_path="src/ops/simulators.rs",
+        # Apply deletes a device that lies in another home by now.
+        before="                    Some(device) if !kept_in(&device_root, &device.data_path) => anyhow::bail!(\n",
+        after="                    Some(device) if !kept_in(&device_root, &device.data_path) && false => anyhow::bail!(\n",
+        tests=("eval_simulators_apply_refuses_a_device_that_changed_after_preview",),
+        marker="PV eval/simulators-recheck",
+        target="eval_system",
+    ),
+    Case(
+        name="simulators/other-home",
+        relative_path="src/ops/simulators.rs",
+        # Under another `HOME`, the devices of the account are offered as its own.
+        before="        .partition(|(_, device)| kept_in(&device_root, &device.data_path));\n",
+        after="        .partition(|(_, device)| kept_in(&device_root, &device.data_path) || true);\n",
+        tests=("eval_simulators_of_another_home_are_not_this_homes",),
+        marker="PV eval/simulators-other-home",
+        target="eval_system",
+    ),
+    Case(
+        name="agents/claude-bundles",
+        relative_path="src/ops/agents.rs",
+        # A version that is a link into an app bundle counts as none.
+        before="    let storage = if path.is_symlink() {\n",
+        after="    let storage = if path.is_symlink() {\n        return Ok(None);\n    } else if path.is_symlink() {\n",
+        tests=("claude_native_versions_are_reported_read_only_never_deleted",),
+        target="eval_poo_features",
     ),
     Case(
         name="agents/codex-homes-scan",
@@ -2074,6 +2103,16 @@ CASES = (
         after="                    if guards.gradle && gradle_runs()? && false {\n",
         tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
         marker="PV eval/gradle-running-apply",
+        target="eval_safety",
+    ),
+    Case(
+        name="caches/gradle-renamed",
+        relative_path="src/liveness.rs",
+        # A Gradle Wrapper under another name is taken for any other jar.
+        before="        Ok(settings) => String::from_utf8_lossy(&settings).contains(\"distributionUrl\"),\n",
+        after="        Ok(settings) => String::from_utf8_lossy(&settings).contains(\"distributionUrl\") && false,\n",
+        tests=("eval_gradle_caches_are_kept_while_gradle_runs",),
+        marker="PV eval/gradle-renamed",
         target="eval_safety",
     ),
     Case(

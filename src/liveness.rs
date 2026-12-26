@@ -88,22 +88,50 @@ pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
 /// `-Dorg.gradle.appname`, and a daemon's main class is in `org.gradle`. The
 /// wrapper's jar can also be started without its script, and names neither.
 pub(crate) fn gradle_runs() -> Result<bool> {
-    let held = held_by(
-        |_, started| {
-            let mut arguments = started.arguments.iter();
-            arguments.any(|argument| {
-                argument.to_string_lossy().contains("org.gradle.")
-                    || Path::new(argument)
-                        .file_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case("gradle-wrapper.jar"))
-            })
+    let folders = held_by(
+        |_, started| names_gradle(started) || started_jar(started).is_some(),
+        |process| {
+            // One that does not say how it was started may be Gradle, and so may
+            // a jar whose folder has no name.
+            let started = process.command_line()?;
+            let folder = process.folder()?;
+            let runs = names_gradle(&started)
+                || match (&folder, started_jar(&started)) {
+                    (Held::Named(folder), Some(jar)) => is_gradle_wrapper(&folder.join(jar)),
+                    _ => true,
+                };
+            Ok(if runs { vec![folder] } else { Vec::new() })
         },
-        // One that does not say how it was started may be Gradle.
-        |process| process.command_line().map(|_| Vec::new()),
     );
-    Ok(held
-        .context("cannot tell whether Gradle is running")?
-        .is_some())
+    let folders = folders.context("cannot tell whether Gradle is running")?;
+    Ok(folders.is_some_and(|folders| !folders.is_empty()))
+}
+
+fn names_gradle(started: &CommandLine) -> bool {
+    started.arguments.iter().any(|argument| {
+        argument.to_string_lossy().contains("org.gradle.")
+            || Path::new(argument)
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("gradle-wrapper.jar"))
+    })
+}
+
+/// The jar a process was started from with `java -jar`.
+fn started_jar(started: &CommandLine) -> Option<&Path> {
+    let mut arguments = started.arguments.iter();
+    arguments.find(|argument| *argument == "-jar")?;
+    arguments.next().map(Path::new)
+}
+
+/// Whether `jar` is Gradle's wrapper under a name of the project's choosing. It
+/// reads where to get Gradle from the file beside it that has its name and ends
+/// in `.properties` (`GradleWrapperMain`, Gradle 9.9). One that cannot be read
+/// may say so.
+fn is_gradle_wrapper(jar: &Path) -> bool {
+    match std::fs::read(jar.with_extension("properties")) {
+        Ok(settings) => String::from_utf8_lossy(&settings).contains("distributionUrl"),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 /// Every file mapped into a process of this user: the program each runs and

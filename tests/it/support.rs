@@ -194,6 +194,32 @@ pub fn json(output: &Output) -> Value {
     })
 }
 
+/// What `simctl list devices --json` says (Xcode 27) of `devices`, each a UDID
+/// and whether its runtime is installed, whose data lies in `home`.
+pub fn simctl_list(home: &Path, devices: &[(&str, bool)]) -> String {
+    let folder = home.join("Library/Developer/CoreSimulator/Devices");
+    let entries: Vec<Value> = devices
+        .iter()
+        .map(|(udid, available)| {
+            serde_json::json!({
+                "dataPath": folder.join(udid).join("data"),
+                "dataPathSize": if *available { 32768 } else { 0 },
+                "logPath": home.join("Library/Logs/CoreSimulator").join(udid),
+                "udid": udid,
+                "isAvailable": available,
+                "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+                "state": "Shutdown",
+                "name": "iPhone 16",
+                "lastUsedAt": "2026-09-01T10:00:00Z"
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "devices": { "com.apple.CoreSimulator.SimRuntime.iOS-17-0": entries }
+    })
+    .to_string()
+}
+
 /// The developer's `git`, resolved once per test binary.
 pub fn real_git() -> &'static Path {
     static GIT: OnceLock<PathBuf> = OnceLock::new();

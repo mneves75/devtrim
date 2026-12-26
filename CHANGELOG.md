@@ -4,6 +4,12 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+### Fixed
+
+- **`scan` and `clean agents` work with current Claude Code installs.** Claude Code now keeps each version in an app bundle behind a link, which devtrim refused as a version outside its folder. Every scan on such a Mac ended in an error, and `clean agents --json` gave no `plan_digest` to apply (incident D-45). Superseded versions are listed again, with the size of their bundle.
+- **Simulators of another home are left alone.** macOS keeps the devices of the account that asks, whatever `HOME` says. With `HOME` set to another folder, devtrim offered the account's unavailable devices as if they were in that folder, and could delete them (incident D-46).
+- **Gradle's caches are kept while a Wrapper whose jar has another name runs** (incident D-47).
+
 ### Documentation
 
 - The homepage and the manual link to v0.26.1, and the homepage's terminal screens are captured from its published program.

@@ -165,126 +165,110 @@ const _: () = assert!(
 const CLAUDE_VERSIONS_RELATIVE: &str = ".local/share/claude/versions";
 const CLAUDE_VERSIONS_LABEL: &str = "Claude Code native version";
 
-struct ClaudeVersions {
-    root: PathBuf,
-    active: PathBuf,
-    active_version: [u64; 3],
-    newest_rollback: Option<[u64; 3]>,
+/// An installed Claude Code version.
+struct ClaudeVersion {
+    number: [u64; 3],
+    name: String,
+    program: PathBuf,
+    /// What removing the version would free: its program, or the folder that
+    /// holds the app bundle its program is in.
+    storage: PathBuf,
 }
 
-impl ClaudeVersions {
-    fn open(home: &Path) -> Result<Option<Self>> {
-        let root = home.join(CLAUDE_VERSIONS_RELATIVE);
-        match fs::symlink_metadata(&root) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot inspect {}", root.display()));
-            }
-            Ok(metadata) if !metadata.file_type().is_dir() => {
-                anyhow::bail!(
-                    "Claude versions root is not a real directory: {}",
-                    root.display()
-                );
-            }
-            Ok(_) => {}
+/// The installed versions older than the one `~/.local/bin/claude` starts,
+/// oldest first. The newest of them is left out: it is there to go back to.
+fn superseded_claude_versions(home: &Path) -> Result<Vec<ClaudeVersion>> {
+    let root = home.join(CLAUDE_VERSIONS_RELATIVE);
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot inspect {}", root.display()));
         }
-        let mut entries = fs::read_dir(&root)
-            .with_context(|| format!("cannot read {}", root.display()))?
-            .peekable();
-        if entries.peek().is_none() {
-            return Ok(None);
-        }
-        let active_link = home.join(".local/bin/claude");
-        let link_meta = fs::symlink_metadata(&active_link).with_context(|| {
-            format!(
-                "cannot verify active Claude binary symlink {}",
-                active_link.display()
-            )
-        })?;
-        if !link_meta.file_type().is_symlink() {
+        Ok(metadata) if !metadata.file_type().is_dir() => {
             anyhow::bail!(
-                "active Claude binary {} is not a symlink into {}",
-                active_link.display(),
+                "Claude versions root is not a real directory: {}",
                 root.display()
             );
         }
-        let active = active_link.canonicalize().with_context(|| {
+        Ok(_) => {}
+    }
+    let entries: Vec<_> = fs::read_dir(&root)
+        .and_then(Iterator::collect::<std::io::Result<_>>)
+        .with_context(|| format!("cannot read {}", root.display()))?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let link = home.join(".local/bin/claude");
+    let active = fs::read_link(&link)
+        .and_then(|_| link.canonicalize())
+        .with_context(|| {
             format!(
-                "cannot resolve active Claude binary {}",
-                active_link.display()
+                "cannot follow {} to the active Claude binary",
+                link.display()
             )
         })?;
-        let canonical_root = root
-            .canonicalize()
-            .with_context(|| format!("cannot resolve {}", root.display()))?;
-        if active.parent() != Some(canonical_root.as_path()) {
-            anyhow::bail!(
-                "active Claude binary {} resolves outside {}",
-                active_link.display(),
-                root.display()
-            );
-        }
-        let Some(active_version) = claude_binary_version(&active)? else {
-            anyhow::bail!(
-                "active Claude binary is not a verified semver executable: {}",
-                active.display()
-            );
-        };
-        let mut newest_rollback: Option<[u64; 3]> = None;
-        for entry in entries {
-            let path = entry
-                .with_context(|| format!("cannot read {}", root.display()))?
-                .path();
-            if let Some(version) = claude_binary_version(&path)?
-                && version < active_version
-            {
-                newest_rollback = Some(newest_rollback.map_or(version, |best| best.max(version)));
-            }
-        }
-        Ok(Some(Self {
-            root,
-            active,
-            active_version,
-            newest_rollback,
-        }))
+    let mut versions = Vec::new();
+    for entry in entries {
+        versions.extend(claude_version(&root, &entry.path())?);
     }
-
-    fn eligible(&self, path: &Path) -> Result<bool> {
-        let Some(rollback) = self.newest_rollback else {
-            return Ok(false);
-        };
-        if path.parent() != Some(self.root.as_path()) {
-            return Ok(false);
-        }
-        let Some(version) = claude_binary_version(path)? else {
-            return Ok(false);
-        };
-        if version >= self.active_version || version >= rollback {
-            return Ok(false);
-        }
-        let canonical = path
-            .canonicalize()
-            .with_context(|| format!("cannot resolve {}", path.display()))?;
-        Ok(canonical != self.active)
-    }
+    let Some(active) = versions
+        .iter()
+        .find(|version| version.program == active)
+        .map(|version| version.number)
+    else {
+        anyhow::bail!(
+            "active Claude binary {} is none of the versions in {}",
+            active.display(),
+            root.display()
+        );
+    };
+    versions.retain(|version| version.number < active);
+    versions.sort_by_key(|version| version.number);
+    versions.pop();
+    Ok(versions)
 }
 
-fn claude_binary_version(path: &Path) -> Result<Option<[u64; 3]>> {
+/// The version at `path` in `root`: a program named by its number or, as
+/// observed from 2.1.352 to 2.1.358, a link of that name to the program at
+/// `bundles/<number>@<build>/claude.app/Contents/MacOS/claude`. The updater
+/// leaves the link behind when it removes a bundle, so one that leads nowhere
+/// is no version.
+fn claude_version(root: &Path, path: &Path) -> Result<Option<ClaudeVersion>> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let Some(number) = codex_version_core(&name) else {
+        return Ok(None);
+    };
+    if name != number.map(|part| part.to_string()).join(".") {
+        return Ok(None);
+    }
+    let program = match path.canonicalize() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        program => program.with_context(|| format!("cannot resolve {}", path.display()))?,
+    };
     let metadata =
-        fs::symlink_metadata(path).with_context(|| format!("cannot inspect {}", path.display()))?;
-    if !metadata.file_type().is_file() || (metadata.permissions().mode() & 0o111) == 0 {
+        fs::metadata(&program).with_context(|| format!("cannot inspect {}", program.display()))?;
+    if !metadata.is_file() || (metadata.permissions().mode() & 0o111) == 0 {
         return Ok(None);
     }
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return Ok(None);
+    let storage = if path.is_symlink() {
+        let bundles = root.join("bundles");
+        let bundle = bundles.canonicalize().ok().and_then(|resolved| {
+            let inside = program.strip_prefix(resolved).ok()?;
+            Some(bundles.join(inside.components().next()?))
+        });
+        let Some(bundle) = bundle else {
+            return Ok(None);
+        };
+        bundle
+    } else {
+        path.to_path_buf()
     };
-    let Some(version) = codex_version_core(name) else {
-        return Ok(None);
-    };
-    if name != format!("{}.{}.{}", version[0], version[1], version[2]) {
-        return Ok(None);
-    }
-    Ok(Some(version))
+    Ok(Some(ClaudeVersion {
+        number,
+        name: name.into_owned(),
+        program,
+        storage,
+    }))
 }
 
 // Observed in the official macOS standalone bundle at 0.156.1. New vendor
@@ -1030,55 +1014,38 @@ impl Agents {
         }
     }
 
-    /// Read-only report of superseded Claude Code native binaries strictly
-    /// older than both the active `~/.local/bin/claude` target and the newest
-    /// rollback version. Never creates deletion authority because Anthropic's
-    /// native updater has no lockfile or signed version manifest on disk.
+    /// Superseded Claude Code versions, for visibility only.
     fn claude_version_findings(&self, ctx: &Ctx) -> Vec<Finding> {
-        let version_findings = (|| -> Result<Vec<Finding>> {
-            let Some(versions) = ClaudeVersions::open(&ctx.home)? else {
-                return Ok(Vec::new());
-            };
-            let mut found = Vec::new();
-            let mut entries = fs::read_dir(&versions.root)
-                .with_context(|| format!("cannot read {}", versions.root.display()))?
-                .map(|entry| {
-                    entry
-                        .with_context(|| format!("cannot read {}", versions.root.display()))
-                        .map(|entry| entry.path())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            entries.sort();
-            for path in entries {
-                if !versions.eligible(&path)? {
-                    continue;
-                }
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                let size = dir_measure(&path)?;
-                if size.allocated == 0 {
-                    continue;
-                }
-                found.push(
-                    Finding::sized(
-                        format!("{CLAUDE_VERSIONS_LABEL} {name}"),
-                        Some(path),
-                        size,
-                        "report-only: superseded Claude Code binary (Anthropic's native updater has no lockfile or signed manifest, so devtrim never deletes it automatically; remove manually if unused)",
-                        1,
-                        Action::Info,
-                    )
-                    .with_rebuild(crate::report::RebuildCost::None, "claude install <version>"),
-                );
+        let measured = superseded_claude_versions(&ctx.home).and_then(|versions| {
+            let measured = versions.into_iter().map(|version| {
+                let size = dir_measure(&version.storage)?;
+                Ok((version, size))
+            });
+            measured.collect::<Result<Vec<_>>>()
+        });
+        let measured = match measured {
+            Ok(measured) => measured,
+            Err(error) => {
+                return vec![super::project::error_finding(
+                    "Claude Code native versions unavailable".to_owned(),
+                    format!("Claude Code version inspection refused: {error:#}"),
+                )];
             }
-            Ok(found)
-        })();
-        match version_findings {
-            Ok(found) => found,
-            Err(error) => vec![super::project::error_finding(
-                "Claude Code native versions unavailable".to_owned(),
-                format!("Claude Code version inspection refused: {error:#}"),
-            )],
-        }
+        };
+        let taking_space = measured.into_iter().filter(|(_, size)| size.allocated > 0);
+        taking_space
+            .map(|(version, size)| {
+                Finding::sized(
+                    format!("{CLAUDE_VERSIONS_LABEL} {}", version.name),
+                    Some(version.storage),
+                    size,
+                    "report-only: superseded Claude Code binary (Anthropic's native updater has no lockfile or signed manifest, so devtrim never deletes it automatically; remove manually if unused)",
+                    1,
+                    Action::Info,
+                )
+                .with_rebuild(crate::report::RebuildCost::None, "claude install <version>")
+            })
+            .collect()
     }
 
     /// [`Op::apply`] with the probe supplied; see [`Self::scan_with_mappings`].

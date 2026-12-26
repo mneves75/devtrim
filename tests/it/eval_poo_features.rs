@@ -4,8 +4,8 @@
 
 use crate::support::{Sandbox, json, run, write};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn bin() -> &'static str {
@@ -179,71 +179,64 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     );
 }
 
+/// Claude Code keeps each version as its program or, as seen since 2.1.352, as a
+/// link to its program inside an app bundle. Either way the older ones are listed
+/// by what takes the space, and never offered for deletion.
 #[test]
 fn claude_native_versions_are_reported_read_only_never_deleted() {
-    let sandbox = Sandbox::in_target("poo-claude-versions");
-    let versions = sandbox.path().join(".local/share/claude/versions");
-    std::fs::create_dir_all(&versions).unwrap();
-    for version in ["2.1.334", "2.1.335", "2.1.336", "2.1.337", "2.2.0"] {
-        let binary = versions.join(version);
-        write(&binary, &"b".repeat(4096));
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let bin_dir = sandbox.path().join(".local/bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let link = bin_dir.join("claude");
-    std::os::unix::fs::symlink(versions.join("2.1.337"), &link).unwrap();
+    for bundled in [false, true] {
+        let sandbox = Sandbox::in_target("poo-claude-versions");
+        let versions = sandbox.path().join(".local/share/claude/versions");
+        std::fs::create_dir_all(&versions).unwrap();
+        let bundle = |version| format!("bundles/{version}@ab4ef419b2ae.fae5bba6");
+        for version in ["2.1.334", "2.1.335", "2.1.336", "2.1.337", "2.2.0"] {
+            let mut program = versions.join(version);
+            if bundled {
+                let inside = Path::new(&bundle(version)).join("claude.app/Contents/MacOS/claude");
+                symlink(&inside, &program).unwrap();
+                program = versions.join(inside);
+            }
+            write(&program, &"b".repeat(4096));
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // The updater removes an old bundle and leaves the link to it behind.
+        symlink(bundle("2.1.330"), versions.join("2.1.330")).unwrap();
+        let link = sandbox.path().join(".local/bin/claude");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(versions.join("2.1.337"), &link).unwrap();
 
-    let preview = run(&sandbox, &["clean", "agents", "--json"]);
-    let document = json(&preview);
-    let findings = document["findings"].as_array().unwrap();
-    let claude_info: Vec<&str> = findings
-        .iter()
-        .filter(|finding| {
-            finding["action"]["type"] == "info"
-                && finding["path"]
-                    .as_str()
-                    .is_some_and(|p| p.contains(".local/share/claude/versions"))
-        })
-        .filter_map(|finding| finding["path"].as_str())
-        .collect();
-    let permanent = json(&run(&sandbox, &["clean", "agents", "--shred", "--json"]));
-    for document in [&document, &permanent] {
-        let mut versions = document["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|finding| {
-                finding["path"]
-                    .as_str()
-                    .is_some_and(|path| path.contains(".local/share/claude/versions"))
-            });
-        assert!(
-            versions.all(|finding| finding["action"]["type"] == "info"),
-            "Claude native versions must never receive deletion authority: {document}"
-        );
-    }
-    assert!(
-        claude_info.iter().any(|path| path.ends_with("/2.1.334")),
-        "expected superseded 2.1.334 reported read-only: {claude_info:?}"
-    );
-    assert!(
-        !claude_info.iter().any(|path| path.ends_with("/2.1.336")),
-        "newest rollback 2.1.336 must not be flagged superseded: {claude_info:?}"
-    );
-    assert!(
-        !claude_info.iter().any(|path| path.ends_with("/2.1.337")),
-        "active 2.1.337 must not be flagged superseded: {claude_info:?}"
-    );
-    assert!(
-        !claude_info.iter().any(|path| path.ends_with("/2.2.0")),
-        "newer 2.2.0 must not be flagged superseded: {claude_info:?}"
-    );
+        // 2.1.337 is in use, 2.1.336 is there to go back to, and 2.2.0 is newer.
+        let expected = ["2.1.334", "2.1.335"].map(|version| {
+            let kept_in = bundled.then(|| bundle(version));
+            versions.join(kept_in.unwrap_or(version.to_owned()))
+        });
+        for arguments in [
+            ["clean", "agents", "--json"].as_slice(),
+            &["clean", "agents", "--shred", "--json"],
+        ] {
+            let preview = run(&sandbox, arguments);
+            let document = json(&preview);
+            let findings = document["findings"].as_array().unwrap();
+            let listed = findings
+                .iter()
+                .map(|finding| PathBuf::from(finding["path"].as_str().unwrap_or_default()));
+            assert_eq!(
+                listed.collect::<Vec<_>>(),
+                expected,
+                "PV agents/claude-bundles: {document}"
+            );
+            for finding in findings {
+                assert_eq!(finding["action"]["type"], "info", "{document}");
+                assert_eq!(finding["size_bytes"], 4096, "{document}");
+            }
+            assert!(preview.status.success(), "{document}");
+        }
 
-    // Removing the symlink must fail closed and report an error.
-    std::fs::remove_file(&link).unwrap();
-    let refused = run(&sandbox, &["clean", "agents", "--json"]);
-    assert_eq!(refused.status.code(), Some(1));
+        // Without the link nobody can tell which version is in use.
+        std::fs::remove_file(&link).unwrap();
+        let refused = run(&sandbox, &["clean", "agents", "--json"]);
+        assert_eq!(refused.status.code(), Some(1));
+    }
 }
 
 #[test]

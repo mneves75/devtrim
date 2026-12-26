@@ -4,7 +4,8 @@
 //! fixture in a disposable HOME.
 
 use crate::support::{
-    self, Allowed, Interactive, ModeGuard, Sandbox, Tree, git, json, real_git, run, write,
+    self, Allowed, Interactive, ModeGuard, Sandbox, Tree, git, json, real_git, run, simctl_list,
+    write,
 };
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
@@ -289,29 +290,6 @@ fn review_toolchains_continue_past_a_refused_toolchain() {
 const GONE_ONE: &str = "11111111-1111-1111-1111-111111111111";
 const GONE_TWO: &str = "22222222-2222-2222-2222-222222222222";
 
-fn simctl_list(devices: &[(&str, bool)]) -> String {
-    let entries: Vec<Value> = devices
-        .iter()
-        .map(|(udid, available)| {
-            serde_json::json!({
-                "dataPath": "/tmp/device",
-                "dataPathSize": if *available { 32768 } else { 0 },
-                "logPath": "/tmp/log",
-                "udid": udid,
-                "isAvailable": available,
-                "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
-                "state": "Shutdown",
-                "name": "iPhone 16",
-                "lastUsedAt": "2026-09-01T10:00:00Z"
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "devices": { "com.apple.CoreSimulator.SimRuntime.iOS-17-0": entries }
-    })
-    .to_string()
-}
-
 /// The first unavailable device in the plan becomes available before its
 /// recheck, so apply refuses it; the second is still deleted, and the run
 /// exits nonzero.
@@ -325,8 +303,8 @@ fn review_simulators_continue_past_a_refused_device() {
         write(&devices.join(udid).join("data/payload"), &"x".repeat(8192));
     }
     std::fs::create_dir_all(sandbox.path().join("stub")).unwrap();
-    let first = simctl_list(&[(GONE_ONE, false), (GONE_TWO, false)]);
-    let later = simctl_list(&[(GONE_ONE, true), (GONE_TWO, false)]);
+    let first = simctl_list(sandbox.path(), &[(GONE_ONE, false), (GONE_TWO, false)]);
+    let later = simctl_list(sandbox.path(), &[(GONE_ONE, true), (GONE_TWO, false)]);
     let body = r#"count="$HOME/stub/list-count"
 case "$*" in
   '--version') printf 'xcrun version 70\n' ;;

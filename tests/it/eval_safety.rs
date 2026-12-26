@@ -720,6 +720,28 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
         assert!(preview.status.success(), "{}", json(&preview));
     }
 
+    // A Wrapper under another name is told by its settings, which lie beside
+    // it under the same name. Another program's settings make it none.
+    let project = sandbox.path().join("dev/app");
+    let url = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9-bin.zip";
+    write(&project.join("tools/build.properties"), url);
+    write(&project.join("tools/server.properties"), "port=8080");
+    for (jar, offered) in [
+        ("tools/build.jar", vec![other.clone()]),
+        ("tools/server.jar", vec![other.clone(), gradle.clone()]),
+        ("tools/alone.jar", vec![other.clone(), gradle.clone()]),
+    ] {
+        let mut java = sandbox.tool("java", std::path::Path::new("/bin/cat"));
+        java.current_dir(&project).args(["-", "-jar", jar]);
+        let _java = support::StandIn::start(&mut java);
+        let preview = json(&run(&sandbox, &["clean", "caches", "--shred", "--json"]));
+        assert_eq!(
+            actionable_targets(&preview),
+            offered,
+            "PV eval/gradle-renamed: {jar}: {preview}"
+        );
+    }
+
     let pristine = Tree::snapshot(sandbox.path());
     let mut session =
         support::Interactive::at_confirmation(&sandbox, &["clean", "caches", "--apply", "--shred"]);

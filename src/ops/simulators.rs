@@ -24,6 +24,8 @@ struct Device {
     #[serde(rename = "isAvailable")]
     is_available: bool,
     udid: String,
+    #[serde(rename = "dataPath")]
+    data_path: PathBuf,
 }
 
 /// The fields only the report-only disclosure reads. Parsed apart from
@@ -39,6 +41,8 @@ struct DisclosedDevice {
     #[serde(rename = "isAvailable")]
     is_available: bool,
     udid: String,
+    #[serde(rename = "dataPath")]
+    data_path: PathBuf,
     #[serde(default)]
     name: Option<String>,
     #[serde(rename = "dataPathSize", default)]
@@ -80,34 +84,60 @@ fn simulator_device_path(root: &Path, udid: &str) -> Result<std::path::PathBuf> 
     }
 }
 
-fn simulator_states(output: &str) -> Result<BTreeMap<String, bool>> {
-    let devices: DeviceList =
+fn device_folder(home: &Path) -> PathBuf {
+    home.join("Library/Developer/CoreSimulator/Devices")
+}
+
+/// Whether a device with its data at `data_path` is kept in `device_root`, by
+/// that name or through a link. `simctl` asks a service that keeps the devices
+/// of the account that runs it, whatever `HOME` says, so under another `HOME`
+/// it lists devices that are not this home's.
+fn kept_in(device_root: &Path, data_path: &Path) -> bool {
+    let Some(root) = data_path.ancestors().nth(2) else {
+        return false;
+    };
+    let resolved = |path: &Path| path.canonicalize().ok();
+    root == device_root || resolved(root).is_some_and(|root| Some(root) == resolved(device_root))
+}
+
+/// Every device `simctl` lists, by its UDID.
+fn simulator_devices(output: &str) -> Result<BTreeMap<String, Device>> {
+    let list: DeviceList =
         serde_json::from_str(output).context("simctl returned invalid device JSON")?;
-    let mut states = BTreeMap::new();
-    for device in devices.devices.values().flatten() {
+    let mut devices = BTreeMap::new();
+    for device in list.devices.into_values().flatten() {
         simulator_device_path(Path::new("/"), &device.udid)?;
-        if states
-            .insert(device.udid.clone(), device.is_available)
-            .is_some()
-        {
+        if let Some(same) = devices.insert(device.udid.clone(), device) {
             anyhow::bail!(
                 "simctl returned duplicate device identifier `{}`",
-                device.udid
+                same.udid
             );
         }
     }
-    Ok(states)
+    Ok(devices)
 }
 
 fn findings_from_simctl(output: &str, ctx: &Ctx) -> Result<Vec<Finding>> {
-    let device_root = ctx.home.join("Library/Developer/CoreSimulator/Devices");
+    let device_root = device_folder(&ctx.home);
+    let (devices, elsewhere): (BTreeMap<_, _>, BTreeMap<_, _>) = simulator_devices(output)?
+        .into_iter()
+        .partition(|(_, device)| kept_in(&device_root, &device.data_path));
+    if let Some(device) = elsewhere.values().next() {
+        ctx.diagnostic(
+            "info",
+            format!(
+                "leaving out simulator devices that are not in this home, such as {}",
+                device.data_path.display()
+            ),
+        );
+    }
     let mut findings = Vec::new();
     // A device whose data cannot be measured offers nothing and is named in
     // one error finding (S8); the other devices are still offered. A malformed
     // identifier is not a measurement and still fails the category.
     let mut unread = Vec::new();
-    for (udid, is_available) in simulator_states(output)? {
-        if is_available {
+    for (udid, device) in devices {
+        if device.is_available {
             continue;
         }
         let path = simulator_device_path(&device_root, &udid)?;
@@ -176,7 +206,7 @@ pub(crate) fn available_device_disclosure(
     };
     let mut available = Vec::new();
     for device in devices.devices.values().flatten() {
-        if !device.is_available {
+        if !device.is_available || !kept_in(&device_root, &device.data_path) {
             continue;
         }
         let Some(size) = device.data_path_size else {
@@ -334,20 +364,22 @@ impl Op for Simulators {
                 if finding.action != authority.action() {
                     anyhow::bail!("refusing altered simulator action");
                 }
-                let device = simulator_device_path(
-                    &ctx.home.join("Library/Developer/CoreSimulator/Devices"),
-                    udid,
-                )?;
+                let device_root = device_folder(&ctx.home);
+                let device = simulator_device_path(&device_root, udid)?;
                 crate::safety::validate_config_protect_for_command(&device, &ctx.protect)?;
-                let current = simulator_states(&simctl(&["list", "devices", "--json"])?)?;
+                let current = simulator_devices(&simctl(&["list", "devices", "--json"])?)?;
                 match current.get(udid) {
-                    Some(false) => {}
-                    Some(true) => anyhow::bail!(
-                        "simulator device became available after preview; refusing `{udid}`"
-                    ),
                     None => {
                         anyhow::bail!("simulator device vanished after preview; refusing `{udid}`")
                     }
+                    Some(device) if device.is_available => anyhow::bail!(
+                        "simulator device became available after preview; refusing `{udid}`"
+                    ),
+                    Some(device) if !kept_in(&device_root, &device.data_path) => anyhow::bail!(
+                        "simulator device is not in this home but at {}; refusing `{udid}`",
+                        device.data_path.display()
+                    ),
+                    Some(_) => {}
                 }
                 super::run_command_authority(
                     self.name(),
@@ -486,8 +518,9 @@ mod tests {
             "booted",
             "NOT-A-UUID",
         ] {
-            let output =
-                format!(r#"{{"devices":{{"runtime":[{{"isAvailable":false,"udid":"{udid}"}}]}}}}"#);
+            let output = format!(
+                r#"{{"devices":{{"runtime":[{{"isAvailable":false,"udid":"{udid}","dataPath":"/tmp"}}]}}}}"#
+            );
             let error = findings_from_simctl(&output, &ctx).unwrap_err();
             assert!(
                 error
@@ -513,7 +546,8 @@ mod tests {
         std::fs::write(devices.join(open_udid).join("data"), "trim").unwrap();
 
         let output = format!(
-            r#"{{"devices":{{"runtime":[{{"isAvailable":false,"udid":"{protected_udid}"}},{{"isAvailable":false,"udid":"{open_udid}"}}]}}}}"#
+            r#"{{"devices":{{"runtime":[{{"isAvailable":false,"udid":"{protected_udid}","dataPath":"{root}/{protected_udid}/data"}},{{"isAvailable":false,"udid":"{open_udid}","dataPath":"{root}/{open_udid}/data"}}]}}}}"#,
+            root = devices.display()
         );
 
         let mut ctx = test_ctx();

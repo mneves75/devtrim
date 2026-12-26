@@ -893,20 +893,21 @@ proptest! {
     fn simulator_disclosure_is_the_exact_total_or_absent(
         sizes in proptest::collection::vec(byte_count(), 1..5),
     ) {
+        let home = PathBuf::from("/nonexistent-devtrim-properties/home");
+        let root = home.join("Library/Developer/CoreSimulator/Devices");
         let devices = sizes
             .iter()
             .enumerate()
             .map(|(index, size)| {
                 format!(
-                    r#"{{"udid":"DEV-{index}","isAvailable":true,"name":"iPhone","dataPathSize":{size}}}"#
+                    r#"{{"udid":"DEV-{index}","isAvailable":true,"name":"iPhone","dataPathSize":{size},"dataPath":"{}/DEV-{index}/data"}}"#,
+                    root.display()
                 )
             })
             .collect::<Vec<_>>()
             .join(",");
         let output = format!(r#"{{"devices":{{"runtime":[{devices}]}}}}"#);
-        let home = PathBuf::from("/nonexistent-devtrim-properties/home");
-        let ctx = crate::safety::Ctx::for_test(home.clone());
-        let root = home.join("Library/Developer/CoreSimulator/Devices");
+        let ctx = crate::safety::Ctx::for_test(home);
 
         let disclosure =
             crate::ops::simulators::available_device_disclosure(&output, root, &ctx);
