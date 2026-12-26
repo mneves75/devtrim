@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -71,7 +71,7 @@ const XCODE: [&str; 4] = ["SWBBuildService", "XCBBuildService", "Xcode", "xcodeb
 pub(crate) fn build_folders() -> Result<Vec<Held>> {
     let held = held_by(
         |program, started| names(program, started).any(is_build_tool),
-        |process| Ok(vec![process.folder()?]),
+        |process, _| Ok(vec![process.folder()?]),
     )?;
     Ok(held.unwrap_or_default())
 }
@@ -80,7 +80,7 @@ pub(crate) fn build_folders() -> Result<Vec<Held>> {
 pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
     held_by(
         |program, started| names(program, started).any(|name| XCODE.contains(&name)),
-        Process::files,
+        |process, _| process.files(),
     )
 }
 
@@ -88,28 +88,87 @@ pub(crate) fn xcode_files() -> Result<Option<Vec<Held>>> {
 /// `-Dorg.gradle.appname`, and a daemon's main class is in `org.gradle`. The
 /// wrapper's jar can also be started without its script, and names neither.
 pub(crate) fn gradle_runs() -> Result<bool> {
-    let held = held_by(
-        |_, started| {
-            let mut arguments = started.arguments.iter();
-            arguments.any(|argument| {
-                argument.to_string_lossy().contains("org.gradle.")
-                    || Path::new(argument)
-                        .file_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case("gradle-wrapper.jar"))
-            })
+    let folders = held_by(
+        |program, started| {
+            let java = names(program, started).any(|name| name == "java");
+            names_gradle(started) || (java && started_jar(started).is_some())
         },
-        // One that does not say how it was started may be Gradle.
-        |process| process.command_line().map(|_| Vec::new()),
+        |process, started| {
+            let folder = process.folder()?;
+            let unnamed = started.filter(|started| !names_gradle(started));
+            // One that does not say how it was started may be Gradle.
+            let runs = match unnamed.and_then(started_jar) {
+                Some(jar) => is_gradle_wrapper(&folder, jar)?,
+                None => true,
+            };
+            Ok(if runs { vec![folder] } else { Vec::new() })
+        },
     );
-    Ok(held
-        .context("cannot tell whether Gradle is running")?
-        .is_some())
+    let folders = folders.context("cannot tell whether Gradle is running")?;
+    Ok(folders.is_some_and(|folders| !folders.is_empty()))
+}
+
+fn names_gradle(started: &CommandLine) -> bool {
+    started.arguments.iter().any(|argument| {
+        argument.to_string_lossy().contains("org.gradle.")
+            || Path::new(argument)
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("gradle-wrapper.jar"))
+    })
+}
+
+/// The jar a process was started from with `java -jar`.
+fn started_jar(started: &CommandLine) -> Option<&Path> {
+    let mut arguments = started.arguments.iter();
+    arguments.find(|argument| *argument == "-jar")?;
+    arguments.next().map(Path::new)
+}
+
+/// Whether `jar`, started from `folder`, is Gradle's wrapper under a name of the
+/// project's choosing. One that cannot be read may be, and asking again changes
+/// nothing.
+fn is_gradle_wrapper(folder: &Held, jar: &Path) -> io::Result<bool> {
+    let jar = match folder {
+        Held::Named(folder) => folder.join(jar),
+        Held::Unnamed { .. } => jar.to_path_buf(),
+    };
+    holds_wrapper(&jar).map_err(|error| {
+        let unknown = format!("whether {} is Gradle's is unknown: {error}", jar.display());
+        io::Error::new(io::ErrorKind::InvalidData, unknown)
+    })
+}
+
+/// The wrapper's main class. A jar names what it holds in plain text.
+const WRAPPER_MAIN: &[u8] = b"org/gradle/wrapper/GradleWrapperMain.class";
+
+/// More than any wrapper takes: 43 to 62 KB from Gradle 2.0 to 9.2.
+const MAX_WRAPPER: u64 = 1024 * 1024;
+
+fn holds_wrapper(jar: &Path) -> io::Result<bool> {
+    if jar.is_relative() {
+        return Err(io::Error::other(
+            "the folder it was started from has no name",
+        ));
+    }
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(jar, flags, Mode::empty())?);
+    let about = file.metadata()?;
+    if !about.is_file() {
+        return Err(io::Error::other("it is not a regular file"));
+    }
+    if about.len() > MAX_WRAPPER {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_WRAPPER).read_to_end(&mut bytes)?;
+    let mut names = bytes.windows(WRAPPER_MAIN.len());
+    Ok(names.any(|name| name == WRAPPER_MAIN))
 }
 
 /// Every file mapped into a process of this user: the program each runs and
 /// the libraries it loaded.
 pub(crate) fn mapped_files() -> Result<Vec<Held>> {
-    let held = held_by(|_, _| true, Process::mapped)?;
+    let held = held_by(|_, _| true, |process, _| process.mapped())?;
     Ok(held.unwrap_or_default())
 }
 
@@ -178,7 +237,7 @@ fn is_version(name: &str) -> bool {
 /// when it chooses none.
 fn held_by(
     picks: fn(&OsStr, &CommandLine) -> bool,
-    question: fn(&Process) -> io::Result<Vec<Held>>,
+    question: fn(&Process, Option<&CommandLine>) -> io::Result<Vec<Held>>,
 ) -> Result<Option<Vec<Held>>> {
     let user = rustix::process::geteuid().as_raw();
     let ask = move |id, waited| {
@@ -186,7 +245,9 @@ fn held_by(
             return Ok(Answer::Exited);
         };
         let picks = |started: &CommandLine| picks(&process.name, started);
-        judged(process.command_line(), waited, picks, || question(&process))
+        judged(process.command_line(), waited, picks, |started| {
+            question(&process, started)
+        })
     };
     within(LIMIT, move || {
         gather(
@@ -212,14 +273,14 @@ fn judged(
     started: io::Result<CommandLine>,
     waited: Duration,
     picks: impl Fn(&CommandLine) -> bool,
-    question: impl Fn() -> io::Result<Vec<Held>>,
+    question: impl Fn(Option<&CommandLine>) -> io::Result<Vec<Held>>,
 ) -> io::Result<Answer> {
     let started = match started {
         Err(error) if waited < HESITATION => return Err(error),
         started => started.ok(),
     };
     if counts(started.as_ref()) && started.as_ref().is_none_or(picks) {
-        question().map(Answer::Holds)
+        question(started.as_ref()).map(Answer::Holds)
     } else {
         Ok(Answer::Other)
     }
@@ -270,7 +331,8 @@ fn gather(
 /// The answer of process `id` once it gives one. It gives none while it starts
 /// a program or exits, which is soon over, nor once it runs as another user, as
 /// `sudo` and `ps` do from their start: that one has left the list. A sandbox
-/// that forbids the question forbids it for good.
+/// that forbids the question forbids it for good, and a file that does not tell
+/// what the process is will not tell later either.
 fn settled(
     id: i32,
     patience: Duration,
@@ -286,7 +348,8 @@ fn settled(
         if !list()?.contains(&id) {
             return Ok(Answer::Exited);
         }
-        if error.kind() == io::ErrorKind::PermissionDenied || asked.elapsed() >= patience {
+        let for_good = [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidData];
+        if for_good.contains(&error.kind()) || asked.elapsed() >= patience {
             bail!("cannot read process {id}: {error}");
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -334,7 +397,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::cmp::Ordering;
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     use std::os::unix::fs::symlink;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
@@ -578,7 +641,7 @@ mod tests {
     #[test]
     fn a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in() {
         let silent = || Err(io::Error::from_raw_os_error(5));
-        let folder = || Ok(vec![Held::Named("/project".into())]);
+        let folder = |_: Option<&_>| Ok(vec![Held::Named("/project".into())]);
         let late = judged(silent(), HESITATION, |_| false, folder);
         assert!(
             matches!(&late, Ok(Answer::Holds(held)) if held.len() == 1),
@@ -593,7 +656,7 @@ mod tests {
                 silent(),
                 HESITATION,
                 |_| false,
-                || silent().map(|_: CommandLine| vec![])
+                |_| silent().map(|_: CommandLine| vec![])
             )
             .is_err(),
             "what it holds is unknown too"

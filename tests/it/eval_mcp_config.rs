@@ -3,7 +3,7 @@
 //! rule, a missing or stale digest gets no fresh one) and D-20 (a config is
 //! refused when another account may write it; a deny-only ACL grants nothing).
 
-use crate::support::{self, ModeGuard, Sandbox, json, run, write};
+use crate::support::{self, ModeGuard, Sandbox, json, run, simctl_list, write};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 
@@ -191,14 +191,7 @@ fn simulator_home(name: &str) -> Sandbox {
         .path()
         .join("Library/Developer/CoreSimulator/Devices");
     write(&devices.join(GONE).join("data/payload"), &"x".repeat(65536));
-    let listing =
-        serde_json::json!({ "devices": { "com.apple.CoreSimulator.SimRuntime.iOS-17-0": [{
-            "dataPath": "/tmp/device", "dataPathSize": 0, "logPath": "/tmp/log",
-            "udid": GONE, "isAvailable": false,
-            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
-            "state": "Shutdown", "name": "iPhone 16", "lastUsedAt": "2026-09-01T10:00:00Z"
-        }]}})
-        .to_string();
+    let listing = simctl_list(sandbox.path(), &[(GONE, false)]);
     let body = r#"case "$*" in
   '--version') printf 'xcrun version 70\n' ;;
   'simctl list devices --json') printf '%s\n' 'LISTING' ;;

@@ -720,6 +720,40 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
         assert!(preview.status.success(), "{}", json(&preview));
     }
 
+    // A Wrapper under another name is told by the class its jar holds. A jar
+    // that cannot be read says nothing, and one that a container starts is not
+    // on this Mac.
+    let project = sandbox.path().join("dev/app");
+    let class = "PK org/gradle/wrapper/GradleWrapperMain.class PK";
+    write(&project.join("tools/build.jar"), class);
+    write(&project.join("tools/server.jar"), "PK app/Server.class PK");
+    let pipe = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(project.join("tools/pipe.jar"))
+        .status();
+    assert!(pipe.unwrap().success());
+    symlink("tools/build.jar", project.join("linked.jar")).unwrap();
+    let kept = vec![other.clone()];
+    let both = vec![other.clone(), gradle.clone()];
+    for (program, jar, offered, judged) in [
+        ("java", "tools/build.jar", &kept, true),
+        ("java", "linked.jar", &kept, true),
+        ("java", "tools/server.jar", &both, true),
+        ("java", "tools/pipe.jar", &kept, false),
+        ("java", "tools/removed.jar", &kept, false),
+        ("docker", "/app/server.jar", &both, true),
+    ] {
+        let mut tool = sandbox.tool(program, std::path::Path::new("/bin/cat"));
+        tool.current_dir(&project).args(["-", "java", "-jar", jar]);
+        let _tool = support::StandIn::start(&mut tool);
+        let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);
+        let document = json(&preview);
+        assert_eq!(
+            (&actionable_targets(&document), preview.status.success()),
+            (offered, judged),
+            "PV eval/gradle-renamed: {program} {jar}: {document}"
+        );
+    }
+
     let pristine = Tree::snapshot(sandbox.path());
     let mut session =
         support::Interactive::at_confirmation(&sandbox, &["clean", "caches", "--apply", "--shred"]);

@@ -15,7 +15,7 @@
 
 use crate::support::{
     self, Allowed, Interactive, ModeGuard, Sandbox, StandIn, Tree, actionable_targets,
-    assert_journaled, journal_lines, json, run, write,
+    assert_journaled, journal_lines, json, run, simctl_list, write,
 };
 use serde_json::Value;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1188,29 +1188,6 @@ const GONE_ONE: &str = "11111111-1111-1111-1111-111111111111";
 const GONE_TWO: &str = "22222222-2222-2222-2222-222222222222";
 const WORKING: &str = "33333333-3333-3333-3333-333333333333";
 
-fn simctl_list(devices: &[(&str, bool)]) -> String {
-    let entries: Vec<Value> = devices
-        .iter()
-        .map(|(udid, available)| {
-            serde_json::json!({
-                "dataPath": "/tmp/device",
-                "dataPathSize": if *available { 32768 } else { 0 },
-                "logPath": "/tmp/log",
-                "udid": udid,
-                "isAvailable": available,
-                "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
-                "state": "Shutdown",
-                "name": "iPhone 16",
-                "lastUsedAt": "2026-09-01T10:00:00Z"
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "devices": { "com.apple.CoreSimulator.SimRuntime.iOS-17-0": entries }
-    })
-    .to_string()
-}
-
 /// A `xcrun` answering `simctl list` with `first` once and `later` after, and
 /// deleting only the device folder it is told to, like the real `simctl delete`.
 fn simulator_stub(sandbox: &Sandbox, first: &str, later: &str) {
@@ -1231,10 +1208,13 @@ esac"#
     stub(sandbox, "xcrun", &body);
 }
 
+fn simulator_folder(sandbox: &Sandbox) -> PathBuf {
+    let home = sandbox.path();
+    home.join("Library/Developer/CoreSimulator/Devices")
+}
+
 fn simulator_devices(sandbox: &Sandbox) -> PathBuf {
-    let devices = sandbox
-        .path()
-        .join("Library/Developer/CoreSimulator/Devices");
+    let devices = simulator_folder(sandbox);
     for (udid, bytes) in [(GONE_ONE, 8192), (GONE_TWO, 16384), (WORKING, 32768)] {
         write(&devices.join(udid).join("data/payload"), &"x".repeat(bytes));
     }
@@ -1247,7 +1227,10 @@ fn simulator_devices(sandbox: &Sandbox) -> PathBuf {
 fn eval_clean_simulators_deletes_only_unavailable_devices_by_exact_udid() {
     let sandbox = Sandbox::in_target("eval-simulators");
     let devices = simulator_devices(&sandbox);
-    let listing = simctl_list(&[(GONE_TWO, false), (WORKING, true), (GONE_ONE, false)]);
+    let listing = simctl_list(
+        sandbox.path(),
+        &[(GONE_TWO, false), (WORKING, true), (GONE_ONE, false)],
+    );
     simulator_stub(&sandbox, &listing, &listing);
     let pristine = Tree::snapshot(sandbox.path());
     let list = argv(&["xcrun", "simctl", "list", "devices", "--json"]);
@@ -1339,21 +1322,30 @@ fn eval_clean_simulators_deletes_only_unavailable_devices_by_exact_udid() {
 }
 
 /// Apply asks `simctl` again before each delete: a device that became
-/// available, or vanished, after the preview is refused and never deleted.
+/// available, vanished or lies in another home after the preview is refused and
+/// never deleted.
 #[test]
 fn eval_simulators_apply_refuses_a_device_that_changed_after_preview() {
-    let first = simctl_list(&[(GONE_ONE, false)]);
-    let cases = [
+    let elsewhere = Some(Path::new("/Users/someone-else"));
+    for (name, home, later, message) in [
         (
             "became available",
-            simctl_list(&[(GONE_ONE, true)]),
+            None,
+            [(GONE_ONE, true)].as_slice(),
             "became available after preview",
         ),
-        ("vanished", simctl_list(&[]), "vanished after preview"),
-    ];
-    for (name, later, message) in cases {
+        ("vanished", None, &[], "vanished after preview"),
+        (
+            "lies in another home",
+            elsewhere,
+            &[(GONE_ONE, false)],
+            "is not in this home",
+        ),
+    ] {
         let sandbox = Sandbox::in_target("eval-simulators-recheck");
         let devices = simulator_devices(&sandbox);
+        let first = simctl_list(sandbox.path(), &[(GONE_ONE, false)]);
+        let later = simctl_list(home.unwrap_or(sandbox.path()), later);
         simulator_stub(&sandbox, &first, &later);
         let pristine = Tree::snapshot(sandbox.path());
 
@@ -1393,13 +1385,84 @@ fn eval_simulators_apply_refuses_a_device_that_changed_after_preview() {
     }
 }
 
+/// The simulator service keeps the devices of the account that asks, whatever
+/// `HOME` says. A `HOME` that names another folder has none of them, so none is
+/// offered, sized or deleted from there.
+#[test]
+fn eval_simulators_of_another_home_are_not_this_homes() {
+    let sandbox = Sandbox::in_target("eval-simulators-other-home");
+    let account = Sandbox::in_target("eval-simulators-account");
+    let devices = simulator_devices(&account);
+    let listing = simctl_list(account.path(), &[(GONE_ONE, false), (WORKING, true)]);
+    simulator_stub(&sandbox, &listing, &listing);
+
+    for arguments in [
+        ["clean", "simulators", "--json"].as_slice(),
+        &["clean", "simulators", "--apply", "--yolo", "--json"],
+    ] {
+        let output = run(&sandbox, arguments);
+        let document = json(&output);
+        assert!(
+            labelled_actions(&document).is_empty(),
+            "PV eval/simulators-other-home: {document}"
+        );
+        assert!(output.status.success(), "{document}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(devices.to_str().unwrap()), "{said}");
+    }
+    let delete = argv(&["xcrun", "simctl", "delete", GONE_ONE]);
+    let executed = calls(&sandbox);
+    assert!(!executed.contains(&delete), "{executed:?}");
+
+    // A devices folder moved to a larger disk behind a link is still this home's.
+    let link = simulator_folder(&sandbox);
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    symlink(&devices, &link).unwrap();
+    let document = json(&run(&sandbox, &["clean", "simulators", "--json"]));
+    assert_eq!(command_plan(&document), vec![delete], "{document}");
+}
+
+/// A device whose folder or data is a link keeps its data elsewhere, so it is
+/// left out. One said to keep its data in another's folder is an error.
+#[test]
+fn eval_a_simulator_outside_its_own_folder_is_not_offered() {
+    for linked in [GONE_ONE.to_owned(), format!("{GONE_ONE}/data")] {
+        let sandbox = Sandbox::in_target("eval-simulators-own-folder");
+        let devices = simulator_devices(&sandbox);
+        let moved = sandbox.path().join("moved");
+        std::fs::rename(devices.join(&linked), &moved).unwrap();
+        symlink(&moved, devices.join(&linked)).unwrap();
+        let listing = simctl_list(sandbox.path(), &[(GONE_ONE, false), (GONE_TWO, false)]);
+        let own = format!("{GONE_TWO}/data");
+        let strange = listing.replace(&own, &format!("{WORKING}/data"));
+        simulator_stub(&sandbox, &listing, &strange);
+
+        let preview = run(&sandbox, &["clean", "simulators", "--json"]);
+        let document = json(&preview);
+        assert_eq!(
+            command_plan(&document),
+            vec![argv(&["xcrun", "simctl", "delete", GONE_TWO])],
+            "PV eval/simulators-own-folder: {linked}: {document}"
+        );
+        assert!(preview.status.success(), "{document}");
+
+        let preview = run(&sandbox, &["clean", "simulators", "--json"]);
+        let document = json(&preview);
+        assert!(command_plan(&document).is_empty(), "{document}");
+        assert!(
+            !preview.status.success() && error_text(&document).contains(GONE_TWO),
+            "PV eval/simulators-own-folder: {document}"
+        );
+    }
+}
+
 /// Configured `protect` entries cover simulator device folders too: a protected
 /// unavailable device is omitted from preview and never reaches `simctl delete`.
 #[test]
 fn eval_simulators_respect_configured_protect() {
     let sandbox = Sandbox::in_target("eval-simulators-protect");
     let devices = simulator_devices(&sandbox);
-    let list = simctl_list(&[(GONE_ONE, false), (GONE_TWO, false)]);
+    let list = simctl_list(sandbox.path(), &[(GONE_ONE, false), (GONE_TWO, false)]);
     simulator_stub(&sandbox, &list, &list);
     write(
         &sandbox.path().join(".config/devtrim.toml"),
@@ -1462,7 +1525,7 @@ fn mcp_call(sandbox: &Sandbox, tool: &str, arguments: Value) -> Value {
 fn eval_mcp_apply_refuses_a_plan_holding_a_permanent_command() {
     let sandbox = Sandbox::in_target("eval-mcp-permanent-command");
     let devices = simulator_devices(&sandbox);
-    let listing = simctl_list(&[(GONE_ONE, false), (WORKING, true)]);
+    let listing = simctl_list(sandbox.path(), &[(GONE_ONE, false), (WORKING, true)]);
     simulator_stub(&sandbox, &listing, &listing);
 
     let request = serde_json::json!({ "operation": "simulators" });
@@ -2878,7 +2941,10 @@ fn eval_toolchains_list_every_finding_past_an_unreadable_toolchain() {
 fn eval_simulators_list_every_device_past_an_unreadable_one() {
     let sandbox = Sandbox::in_target("eval-simulators-unreadable");
     let devices = simulator_devices(&sandbox);
-    let listing = simctl_list(&[(GONE_TWO, false), (WORKING, true), (GONE_ONE, false)]);
+    let listing = simctl_list(
+        sandbox.path(),
+        &[(GONE_TWO, false), (WORKING, true), (GONE_ONE, false)],
+    );
     simulator_stub(&sandbox, &listing, &listing);
     let _locked = ModeGuard::unreadable(devices.join(GONE_TWO).join("data"));
 
@@ -2907,7 +2973,7 @@ fn eval_simulators_list_every_device_past_an_unreadable_one() {
 fn eval_simulators_apply_ignores_an_unreadable_working_device() {
     let sandbox = Sandbox::in_target("eval-simulators-working-unreadable");
     let devices = simulator_devices(&sandbox);
-    let listing = simctl_list(&[(WORKING, true), (GONE_ONE, false)]);
+    let listing = simctl_list(sandbox.path(), &[(WORKING, true), (GONE_ONE, false)]);
     simulator_stub(&sandbox, &listing, &listing);
     let _locked = ModeGuard::unreadable(devices.join(WORKING).join("data"));
 

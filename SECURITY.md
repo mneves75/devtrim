@@ -428,6 +428,9 @@ Non-negotiable boundaries:
 - Gradle's caches are refused while any process of this user was started with an
   argument that holds `org.gradle.`, as its start scripts and daemon pass, or
   that names `gradle-wrapper.jar`, as a Wrapper started without its script does.
+  A Wrapper jar under another name is told by the class it holds. When a jar that
+  `java` was started with cannot be read, whether Gradle runs is unknown: its
+  caches are withheld and the run fails.
 - What a process holds and the folder being judged are named by the same kernel
   call, so a link, another case or the `/System/Volumes/Data` firmlink cannot
   hide one inside the other. A folder deleted under a running process keeps its
@@ -535,6 +538,9 @@ Non-negotiable boundaries:
   Unix-socket endpoint into the command authority.
 - Simulator cleanup creates one finding and command authority per validated
   UDID — a UUID; `simctl`'s set words such as `all` are refused — then rechecks that exact device is still unavailable before deletion.
+  CoreSimulator keeps the devices of the account that asks, whatever `HOME` says,
+  so a device whose `dataPath` is not its own folder in this home, or is behind a
+  link there, is neither listed nor deleted.
   Working simulators appear only in one report-only finding that carries no
   authority.
 - A serialized command action is not execution authority. Only the closed internal `CommandAuthority` capability can authorize a typed Docker or simulator operation with validated arguments, and apply must match both representations exactly.
