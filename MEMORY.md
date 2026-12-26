@@ -1,6 +1,16 @@
 # Project Memory
 
-## Current production state (0.26.1)
+## Current production state (0.26.2)
+
+[Version 0.26.2](https://github.com/mneves75/devtrim/releases/tag/v0.26.2) shipped on 2026-12-26 at commit `c0a869c07203734dc9332b4c8f2aa8095abbbf6b` (tree `3a616874c7e0c0bfabfdc8f95c9934210f0ee7e7`), from PRs [#175](https://github.com/mneves75/devtrim/pull/175), [#176](https://github.com/mneves75/devtrim/pull/176) and [#178](https://github.com/mneves75/devtrim/pull/178). It fixes incidents D-44 to D-47: `DISK_SPACE_KEEP` also pauses recorded submodules, Claude Code's app bundles are read, simulators outside this home are left alone, and Gradle's caches are kept while a Wrapper under another name runs.
+
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/52015403102), [beta](https://github.com/mneves75/devtrim/actions/runs/52015798136) and [production](https://github.com/mneves75/devtrim/actions/runs/52017099814) passed. Both immutable releases carry the same arm64 ZIP with SHA-256 `c0bb06550e164b514a0d147b1b8dad68daecaa11d0d7619e0dd8559a44a8cb1b`. The tag records `WAIVED SEC-16 SEC-21`, accepted by the owner for this version until 2026-12-29T23:59:59Z.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/cbd5bb4b7c0a84a216ce71f62524b7f3a2709dd8) was updated and tested, and `scripts/verify-live.sh 0.26.2` passed. One script tried the published versions on disposable checkouts with real running processes: 0.26.1 failed four of its 27 checks, one for each incident, 0.26.2 none.
+
+[SECURITY.md](SECURITY.md) names the renamed Wrappers that are still missed. Two smaller limits were accepted in review: a superproject whose index changes during the last check, and a Java app that passes on `-jar` with a missing file, which makes `clean caches` keep Gradle's caches and report an error.
+
+## Previous production state (0.26.1)
 
 [Version 0.26.1](https://github.com/mneves75/devtrim/releases/tag/v0.26.1) shipped on 2026-12-25 at commit `51a1aa84c08e7bde724a8a552a50c63eb7d16495` (tree `d715f9202c92a25020c28f7fd2499ff8dfedae4a`), from PRs [#171](https://github.com/mneves75/devtrim/pull/171), [#172](https://github.com/mneves75/devtrim/pull/172) and [#173](https://github.com/mneves75/devtrim/pull/173). It fixes incidents D-42 and D-43, which the late code review of 0.26.0 found: a shell that becomes a build's next step is asked again, and Gradle's caches are kept while its Wrapper runs without its script.
 
