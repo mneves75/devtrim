@@ -32,6 +32,11 @@ updates:
     cooldown:
       default-days: 7
     labels: [dependencies]
+    # Remotion's lint rules pin TypeScript 5.9.3, and typescript-eslint refuses
+    # 6.1 and later. The film is type-checked by `typescript-native`.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       routine:
         applies-to: version-updates
