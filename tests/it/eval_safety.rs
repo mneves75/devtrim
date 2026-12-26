@@ -1440,11 +1440,11 @@ fn eval_a_paused_superproject_keeps_its_submodules() {
     answer_stage(unreadable);
     let unknown = preview();
     let document = json(&unknown);
-    assert_eq!(unknown.status.code(), Some(1), "{document}");
     assert!(
         actionable_targets(&document).is_empty(),
         "PV project/superproject-keep: a paused superproject that cannot be read: {document}"
     );
+    assert_eq!(unknown.status.code(), Some(1), "{document}");
     assert!(
         document["errors"]
             .to_string()
