@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="description" content="devtrim is a local-first disk cleaner for macOS developer machines. It measures, classifies and trims caches and build output, previews every action, scores its danger and moves files to the Trash first.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=' 'sha256-HheyPJ5qbvopq+d3UGhPwmWZM5W2Fah9Ed+NbfU/ku8='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'sha256-qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=' 'sha256-Fxv1f4ZjolsjCoJVW1MMOKz2/JNZbDGrTiZLVMI2oTI='; img-src 'self'; media-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>devtrim — measure · classify · trim</title><link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles.css">
@@ -333,5 +333,5 @@ show(langBtn,tr("EN","PT"));langBtn.ariaLabel=tr("EN, switch language to Portugu
 };
 langBtn.addEventListener("click",()=>{lang=tr("pt-BR","en-US");try{localStorage.setItem(LANG_KEY,lang)}catch{}applyLang()});
 if(lang==="pt-BR")applyLang();
-const status=document.getElementById("copy-status");for(const button of copyButtons){const source=document.getElementById(button.dataset.copy);button.hidden=false;button.addEventListener("click",async()=>{let done=true;try{await navigator.clipboard.writeText(source.textContent)}catch{done=false}button.dataset.state=done?"done":"failed";show(button,done?tr("Copied","Copiado"):tr("Select it","Selecione"));show(status,done?tr("Install command copied","Comando de instalação copiado"):tr("Copy is blocked; select the command instead","Cópia bloqueada; selecione o comando"));setTimeout(()=>{show(button,tr("Copy","Copiar"));delete button.dataset.state;status.textContent=""},1800)})}}</script></body>
+const status=document.getElementById("copy-status");for(const button of copyButtons){const source=document.getElementById(button.dataset.copy);button.hidden=false;button.addEventListener("click",async()=>{let done=true;try{await navigator.clipboard.writeText(source.textContent)}catch{done=false;try{const range=document.createRange();range.selectNodeContents(source);const sel=window.getSelection();sel?.removeAllRanges();sel?.addRange(range)}catch{}}button.dataset.state=done?"done":"failed";show(button,done?tr("Copied","Copiado"):tr("Select it","Selecione"));show(status,done?tr("Install command copied","Comando de instalação copiado"):tr("Copy is blocked; command text is selected","Cópia bloqueada; texto do comando selecionado"));setTimeout(()=>{show(button,tr("Copy","Copiar"));delete button.dataset.state;status.textContent=""},1800)})}}</script></body>
 </html>
