@@ -515,13 +515,39 @@ again (`_MutantLanguageResetsDetail`). `_MutantStaleSearch` and
 that a stale search is dropped before a later one is shown. Sizes, sorting order
 and drawing are outside the model.
 
+## 15. Process liveness gather (`src/liveness.rs`)
+
+Models `gather` and `judged` with two processes: pid 1 may `exec` into a build
+tool under the same process id (`D-33`, `D-42`), and pid 2 may fail to report
+its command line past `HESITATION` (`D-43`, `D-47`). `passSnapVer` records pid
+1's state at the start of the final pass so `ConsistentSnapshot` reflects the
+exact snapshot point `gather` guarantees. `_MutantDropVersion` fails
+`ConsistentSnapshot`; `_MutantSilentSafe` fails `FailClosedGradleSilent`;
+`_ReachConverge` confirms termination is reachable.
+
+## 16. Superproject `DISK_SPACE_KEEP` (`src/ops/project.rs`)
+
+Models `keep_marker` and `refuse_kept` for a submodule below an optional paused
+superproject (`D-30`, `D-44`). `_MutantDropRecheck` and
+`_MutantIgnoreSubmodule` violate `RecordedSubmoduleSpared`;
+`_ReachDeleteUnpaused` proves removal remains reachable.
+`_LimitIndexChangeRace` records the documented limit where an existing
+superproject's `.git/index` adds the submodule between `records_submodule` and
+removal.
+
+## 17. MCP framing & apply gate (`src/mcp.rs`)
+
+Models `MAX_MCP_MESSAGE_BYTES` enforcement on framed reads and `apply`
+authorization (`--allow-apply`, fresh `plan_digest`, `danger <= 8`, Trash-only).
+`_MutantAllowUnflaggedApply`, `_MutantSkipDigest`, and `_MutantNoByteCap` each
+violate their invariant; `_ReachApplySuccess` proves apply remains reachable.
+
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
-on operation order or external resources. The models omit the MCP framing
-loop (line or length header → body → dispatch → reply), the other Desktop
-data panels (request → result or error), and actual kernel timing. Review
-the Rust mapping whenever a protocol changes.
+on operation order or external resources. The models omit the other Desktop
+data panels (request → result or error) and actual kernel timing. Review the
+Rust mapping whenever a protocol changes.
 
 ## Running the models
 
@@ -531,7 +557,7 @@ Run the check with:
 python3 -B scripts/formal/check.py <path-to-everystate-npm-package>
 ```
 
-Use the extracted `everystate@0.4.12` npm package. The package directory can
+Use the extracted `everystate@0.4.13` npm package. The package directory can
 also come from `EVERYSTATE_PKG`.
 
 **What the script checks.** It verifies the SHA-256 hashes of the WASM engine and
@@ -554,7 +580,6 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-24, all 74 configurations across 13 models
-gave the declared outcomes under pinned `everystate@0.4.12`. The 13 base
-configurations explored 8,361 distinct states in total. The checker is optional and runs separately from CI and release gates. Handwritten
+**Local verification.** On 2026-12-27, all 88 configurations across 16 models
+gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.

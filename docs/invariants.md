@@ -166,17 +166,39 @@ exist, both are listed.
 | TI2 | A failed listing is treated as an unborn branch only when no commit exists and full `for-each-ref` output is empty (never `--count=1`). | `TrackedIndex::list`; `unborn_branch` | model-checked (formal/TrackedIndexGate `NoRefusedTreeTreatedAsUnborn`; `_MutantUnbornCountOne` fails) | mutation-proven `project/unreadable-last-commit`, `project/unborn-every-ref` |
 | TI3 | A folder tracked in the Git index is never offered for deletion. | `TrackedIndex::list` | model-checked (formal/TrackedIndexGate `NoIndexTrackedFolderOffered`; `_ReachOffer` confirms `Offer` is reachable) | property-tested `tracked_ancestors_union_matches_reference_for_index_and_head` |
 
+## Process liveness (`src/liveness.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| PL1 | `gather` never returns while a process active at the start of the final pass changed program under the same id without being re-asked. | `gather` (`(id, version)` key) | model-checked (formal/ProcessLiveness `ConsistentSnapshot`; `_MutantDropVersion` fails) | mutation-proven `liveness/same-id`, `liveness/moving-build` |
+| PL2 | A silent process past `HESITATION` never reads as non-Gradle. | `held_by_gradle` | model-checked (formal/ProcessLiveness `FailClosedGradleSilent`; `_MutantSilentSafe` fails) | unit-tested `a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in` |
+
+## Superproject `DISK_SPACE_KEEP` (`src/ops/project.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| SK1 | A submodule recorded by a paused superproject, or under one created during checking, is spared. | `keep_marker`; `refuse_kept` | model-checked (formal/SuperprojectKeep `RecordedSubmoduleSpared`; `_MutantDropRecheck`, `_MutantIgnoreSubmodule` fail) | mutation-proven `project/superproject-keep` |
+| SK2 | A submodule recorded by an already-existing superproject's index between `records_submodule` and removal is spared, unconditionally. | — | COUNTEREXAMPLE (formal/SuperprojectKeep_LimitIndexChangeRace) | documented limit |
+
+## MCP framing & authorization (`src/mcp.rs`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| MF1 | `apply` never runs without `--allow-apply`. | `mcp::tool_apply` | model-checked (formal/McpFraming `NoApplyWithoutFlag`; `_MutantAllowUnflaggedApply` fails) | mutation-proven `mcp/read-only-default` |
+| MF2 | `apply` never runs without a fresh matching `plan_digest`. | `mcp::tool_apply` | model-checked (formal/McpFraming `NoApplyWithoutFreshDigest`; `_MutantSkipDigest` fails) | mutation-proven `mcp/digest-drift` |
+| MF3 | Framed messages exceeding `MAX_MCP_MESSAGE_BYTES` are rejected before allocation. | `read_bounded_line`; `read_message` | model-checked (formal/McpFraming `NoOversizeRead`; `_MutantNoByteCap` fails) | — |
+
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 32 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 G1 G2 TI1 TI2 TI3 |
+| model-checked | 38 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 G1 G2 TI1 TI2 TI3 PL1 PL2 SK1 MF1 MF2 MF3 |
 | mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
 | review-only | 1 | Q7 |
-| COUNTEREXAMPLE | 5 | P4 F3 Q6 O10 B4 |
-| **total** | **72** | |
+| COUNTEREXAMPLE | 6 | P4 F3 Q6 O10 B4 SK2 |
+| **total** | **79** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

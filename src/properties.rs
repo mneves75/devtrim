@@ -1867,6 +1867,147 @@ proptest! {
             .unwrap_or(Locale::EnUs);
         prop_assert_eq!(Locale::from_env_lookup(lookup), expected);
     }
+
+    /// 0.27: `liveness::is_version` accepts only three ASCII digit segments with
+    /// an optional `-prerelease` suffix (Claude Code binary names).
+    #[test]
+    fn liveness_is_version_matches_three_part_semver_grammar(
+        a in "[0-9]{0,4}",
+        b in "[0-9]{0,4}",
+        c in "[0-9]{0,4}",
+        extra in prop_oneof![Just(""), Just(".1"), Just("-beta.1"), Just("-"), Just("x")],
+    ) {
+        let candidate = format!("{a}.{b}.{c}{extra}");
+        let valid_num = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        let expected = valid_num(&a)
+            && valid_num(&b)
+            && valid_num(&c)
+            && (extra.is_empty() || extra == "-beta.1" || extra == "-");
+        prop_assert_eq!(
+            crate::liveness::is_version(&candidate),
+            expected,
+            "candidate={:?}",
+            candidate
+        );
+    }
+
+    /// 0.27 (D-48): `started_jar_args` never reads `-jar` after a main class,
+    /// `--`, `-m`, `--module`, or as the value of a JVM option that consumes
+    /// its next argument, while always finding `-jar <target>` after JVM flags.
+    #[test]
+    fn liveness_started_jar_stops_at_non_option_boundaries(
+        prefix in proptest::collection::vec(
+            prop_oneof![Just("-Xmx256m"), Just("-Dfoo=bar"), Just("@opts"), Just("--enable-preview")],
+            0..4,
+        ),
+        value_flag in prop_oneof![Just("-cp"), Just("-classpath"), Just("--class-path"), Just("-p"), Just("--module-path")],
+        stopper in prop_oneof![Just("MyMain"), Just("--"), Just("-m"), Just("--module"), Just("--module=m/C")],
+        target in "[a-zA-Z0-9._-]{1,12}\\.jar",
+    ) {
+        use std::ffi::OsStr;
+        let mut with_flag = vec!["java"];
+        with_flag.extend(prefix.iter().copied());
+        with_flag.push(value_flag);
+        with_flag.push("lib/*");
+        with_flag.push("-jar");
+        with_flag.push(&target);
+        with_flag.push("-v");
+        let found = crate::liveness::started_jar_args(with_flag.iter().copied().map(OsStr::new));
+        prop_assert_eq!(found, Some(Path::new(&target)));
+
+        let mut stopped = vec!["java"];
+        stopped.extend(prefix.iter().copied());
+        stopped.push(stopper);
+        stopped.push("-jar");
+        stopped.push(&target);
+        prop_assert_eq!(
+            crate::liveness::started_jar_args(stopped.iter().copied().map(OsStr::new)),
+            None
+        );
+
+        let mut consumed = vec!["java"];
+        consumed.push(value_flag);
+        consumed.push("-jar");
+        consumed.push("Main");
+        prop_assert_eq!(
+            crate::liveness::started_jar_args(consumed.iter().copied().map(OsStr::new)),
+            None
+        );
+    }
+
+    /// 0.27: `names_gradle_args` matches `org.gradle.` substrings and
+    /// case-insensitive `gradle-wrapper.jar` basenames without false positives.
+    #[test]
+    fn liveness_names_gradle_matches_exact_markers(
+        dir in "[a-z]{0,8}",
+        stem in prop_oneof![Just("gradle-wrapper.jar"), Just("GRADLE-WRAPPER.JAR"), Just("wrapper.jar"), Just("app.jar")],
+        flag in prop_oneof![Just("-Dorg.gradle.appname=gradlew"), Just("-Dother=1"), Just("org.gradle.launcher.Main")],
+    ) {
+        use std::ffi::OsStr;
+        let jar_path = if dir.is_empty() {
+            stem.to_owned()
+        } else {
+            format!("{dir}/{stem}")
+        };
+        let expected = flag.contains("org.gradle.") || stem.eq_ignore_ascii_case("gradle-wrapper.jar");
+        let args = ["java", flag, &jar_path];
+        prop_assert_eq!(
+            crate::liveness::names_gradle_args(args.iter().copied().map(OsStr::new)),
+            expected
+        );
+    }
+
+    /// 0.27: `processes::parse_command_line` roundtrips valid `KERN_PROCARGS2`
+    /// blocks, never panics on arbitrary bytes, and refuses counts exceeding
+    /// available strings.
+    #[test]
+    fn processes_parse_command_line_roundtrips_and_rejects_short_blocks(
+        path in "[a-z/]{1,16}",
+        args in proptest::collection::vec("[a-zA-Z0-9._-]{1,10}", 0..6),
+        padding in 0usize..5,
+        raw in proptest::collection::vec(any::<u8>(), 0..32),
+    ) {
+        let mut block = Vec::new();
+        let count = i32::try_from(args.len()).unwrap_or(0);
+        block.extend_from_slice(&count.to_ne_bytes());
+        block.extend_from_slice(path.as_bytes());
+        block.push(0);
+        block.extend(std::iter::repeat_n(0_u8, padding));
+        for arg in &args {
+            block.extend_from_slice(arg.as_bytes());
+            block.push(0);
+        }
+        block.extend_from_slice(b"ENV=1\0");
+        let parsed = processes::parse_command_line(&block).expect("valid block parses");
+        prop_assert_eq!(parsed.path, Path::new(&path));
+        let got_args: Vec<String> = parsed
+            .arguments
+            .iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        prop_assert_eq!(&got_args, &args);
+
+        let mut short = Vec::new();
+        short.extend_from_slice(&(count + 1).to_ne_bytes());
+        short.extend_from_slice(path.as_bytes());
+        short.push(0);
+        for arg in &args {
+            short.extend_from_slice(arg.as_bytes());
+            short.push(0);
+        }
+        prop_assert!(processes::parse_command_line(&short).is_err());
+
+        // Arbitrary byte slices must never panic; if Ok, arg count matches header.
+        if let Ok(other) = processes::parse_command_line(&raw) {
+            let header = raw
+                .first_chunk::<4>()
+                .map(|bytes| i32::from_ne_bytes(*bytes));
+            prop_assert_eq!(
+                header.and_then(|value| usize::try_from(value).ok()),
+                Some(other.arguments.len())
+            );
+        }
+    }
 }
 
 fn sample_stat() -> rustix::fs::Stat {

@@ -44,12 +44,7 @@ if(kids)node.children=kids.map(child=>hydrate(child,node,path));
 return node;
 };
 const root=hydrate(snapshot.inventory,null,"");
-let current=root;
-let described=root;
-let limit=100;
-let results=[];
-let searchFrame=0;
-let searchSeq=0;
+const viewState={current:root,described:root,limit:100,results:[],searchFrame:0,searchSeq:0};
 const findingByPath=new Map();
 let order=0;
 for(const category of snapshot.recommendations.categories){
@@ -103,8 +98,8 @@ if(snapshot.coverage.issue_count>snapshot.coverage.errors.length)diagnostics.pus
 const diagFrag=document.createDocumentFragment();
 for(const message of diagnostics)diagFrag.append(make("p",message));
 byId("diagnostics").append(diagFrag);
-const info=node=>{described=node;text("detail-path",node.path);text("detail-info",`${node.kind} · ${node.partial?"at least ":""}${size(node.bytes)} on disk${node.partial?" · partial measurement":""}${node.summarized_entries?` · ${fmt0.format(node.summarized_entries)} entries summarized here (${size(node.summarized_bytes)})`:""}. Inventory only; no deletion action is attached to this item.`)};
-const navigate=node=>{info(node);if(node.kind!=="directory")return;current=node;limit=100;searchEl.value="";cancelAnimationFrame(searchFrame);render();crumbsEl.lastElementChild?.querySelector("button").focus()};
+const info=node=>{viewState.described=node;text("detail-path",node.path);text("detail-info",`${node.kind} · ${node.partial?"at least ":""}${size(node.bytes)} on disk${node.partial?" · partial measurement":""}${node.summarized_entries?` · ${fmt0.format(node.summarized_entries)} entries summarized here (${size(node.summarized_bytes)})`:""}. Inventory only; no deletion action is attached to this item.`)};
+const navigate=node=>{info(node);if(node.kind!=="directory")return;viewState.current=node;viewState.limit=100;searchEl.value="";cancelAnimationFrame(viewState.searchFrame);render();crumbsEl.lastElementChild?.querySelector("button").focus()};
 const svgNode=(tag,attributes)=>{const element=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const[key,value]of Object.entries(attributes))element.setAttribute(key,String(value));return element};
 const partition=(items,x,y,width,height,draw)=>{
 if(!items.length)return;
@@ -150,8 +145,8 @@ tile.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" ")
 return tile;
 };
 const drawMap=()=>{
-const shown=visibleItems(current,60);
-if(!shown.length){mapEl.replaceChildren(make("p",current.partial?"No readable bytes to map. See coverage diagnostics.":"No measured bytes in this folder. Empty and zero-byte entries remain in the list.","empty"));return}
+const shown=visibleItems(viewState.current,60);
+if(!shown.length){mapEl.replaceChildren(make("p",viewState.current.partial?"No readable bytes to map. See coverage diagnostics.":"No measured bytes in this folder. Empty and zero-byte entries remain in the list.","empty"));return}
 const mapWidth=Math.max(1,mapEl.clientWidth);
 const mapHeight=Math.round(Math.max(256,Math.min(440,mapWidth*.6)));
 const svg=svgNode("svg",{width:mapWidth,height:mapHeight,viewBox:`0 0 ${mapWidth} ${mapHeight}`,role:"group","aria-label":"Size treemap with one nested folder level"});
@@ -174,12 +169,12 @@ mapEl.replaceChildren(svg);
 };
 const renderList=async()=>{
 moreEl.disabled=true;
-const seq=++searchSeq;
+const seq=++viewState.searchSeq;
 const query=searchEl.value.trim().toLocaleLowerCase();
 let entries;
 if(query){
 entries=[];
-const stack=[current];
+const stack=[viewState.current];
 let deadline=performance.now()+40;
 let visited=0;
 while(stack.length){
@@ -190,24 +185,24 @@ if(lowerName.includes(query)||lowerPath.includes(query))entries.push(child);
 if(child.children.length)stack.push(child);
 if((++visited&255)===0&&performance.now()>=deadline){
 await yieldToMain();
-if(seq!==searchSeq)return;
+if(seq!==viewState.searchSeq)return;
 deadline=performance.now()+40;
 }
 }
 }
-}else{entries=current.children.slice()}
+}else{entries=viewState.current.children.slice()}
 entries.sort(sortEl.value==="name"?(left,right)=>collator.compare(left.name,right.name)||collator.compare(left.path,right.path):(left,right)=>right.bytes-left.bytes||collator.compare(left.path,right.path));
-text("list-count",`${fmt0.format(entries.length)} ${query?"matching ":""}retained ${entries.length===1?"entry":"entries"} in this ${query?"subtree":"folder"}${current.summarized_entries?" · additional measured detail summarized":""}`);
-results=entries;
+text("list-count",`${fmt0.format(entries.length)} ${query?"matching ":""}retained ${entries.length===1?"entry":"entries"} in this ${query?"subtree":"folder"}${viewState.current.summarized_entries?" · additional measured detail summarized":""}`);
+viewState.results=entries;
 moreEl.disabled=false;
 foldersEl.replaceChildren();
 foldersEl.scrollTop=0;
-if(!entries.length)foldersEl.append(make("li",query?"No matching retained entries. Search covers the overview, not summarized descendants.":current.summarized_entries?"Deeper detail is summarized. Generate a new dashboard rooted here for a closer view.":"This folder has no retained children.","empty"));
+if(!entries.length)foldersEl.append(make("li",query?"No matching retained entries. Search covers the overview, not summarized descendants.":viewState.current.summarized_entries?"Deeper detail is summarized. Generate a new dashboard rooted here for a closer view.":"This folder has no retained children.","empty"));
 appendRows(0);
 };
 const appendRows=start=>{
 const listFrag=document.createDocumentFragment();
-for(const node of results.slice(start,limit)){
+for(const node of viewState.results.slice(start,viewState.limit)){
 const item=make("li");
 const button=make("button",undefined,"folder-row");
 button.type="button";
@@ -220,36 +215,36 @@ listFrag.append(item);
 }
 const first=listFrag.firstElementChild;
 foldersEl.append(listFrag);
-moreEl.hidden=results.length<=limit;
+moreEl.hidden=viewState.results.length<=viewState.limit;
 if(start)first?.firstElementChild.focus();
 };
 const render=()=>{
 const crumbs=[];
-for(let ancestor=current;ancestor;ancestor=parents.get(ancestor))crumbs.unshift(ancestor);
+for(let ancestor=viewState.current;ancestor;ancestor=parents.get(ancestor))crumbs.unshift(ancestor);
 const crumbFrag=document.createDocumentFragment();
 for(const node of crumbs){
 const item=make("li");
 const button=make("button",node.name);
 button.type="button";
 button.title=node.path;
-if(node===current)button.setAttribute("aria-current","location");
+if(node===viewState.current)button.setAttribute("aria-current","location");
 button.addEventListener("click",()=>navigate(node));
 item.append(button);
 crumbFrag.append(item);
 }
 crumbsEl.replaceChildren(crumbFrag);
-backEl.disabled=!parents.get(current);
-text("current-name",current.name);
-text("current-size",`${current.partial?"≥ ":""}${size(current.bytes)}`);
+backEl.disabled=!parents.get(viewState.current);
+text("current-name",viewState.current.name);
+text("current-size",`${viewState.current.partial?"≥ ":""}${size(viewState.current.bytes)}`);
 drawMap();
 renderList();
-info(current);
+info(viewState.current);
 };
 foldersEl.addEventListener("click",event=>{const button=event.target.closest("button.folder-row");const node=button&&rowNodes.get(button);if(node)navigate(node)});
-backEl.addEventListener("click",()=>{const parent=parents.get(current);if(parent)navigate(parent)});
-searchEl.addEventListener("input",()=>{++searchSeq;moreEl.disabled=true;limit=100;cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(renderList)});
+backEl.addEventListener("click",()=>{const parent=parents.get(viewState.current);if(parent)navigate(parent)});
+searchEl.addEventListener("input",()=>{++viewState.searchSeq;moreEl.disabled=true;viewState.limit=100;cancelAnimationFrame(viewState.searchFrame);viewState.searchFrame=requestAnimationFrame(renderList)});
 sortEl.addEventListener("change",renderList);
-moreEl.addEventListener("click",()=>{const start=limit;limit+=100;appendRows(start)});
+moreEl.addEventListener("click",()=>{const start=viewState.limit;viewState.limit+=100;appendRows(start)});
 const recommendations=byId("recommendations");
 const recFrag=document.createDocumentFragment();
 for(const category of snapshot.recommendations.categories){
@@ -310,7 +305,7 @@ const legend=[["Agent data","Dados de agentes"],["Build output","Saída de build
 document.querySelectorAll(".legend li").forEach((item,index)=>say(item,...legend[index]));
 say(langBtn,"EN","PT");
 langBtn.setAttribute("aria-label",tr("EN, switch language to Portuguese","PT, mudar o idioma para inglês"));
-const kept=described;
+const kept=viewState.described;
 render();
 info(kept);
 };

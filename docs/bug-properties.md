@@ -154,6 +154,20 @@ their row in `docs/incidents.md`, which names the check that fails on each.
 | D-35 | covered | the text of the suggested commands |
 | D-39 | covered | one cursor over one list |
 
+### `0.26.1`–`0.27.0` incidents (`D-42`–`D-48`)
+
+| Incident | Class | Catcher / property | Why |
+|---|---|---|---|
+| D-42 | model-checked + covered | `formal/ProcessLiveness.tla` (`_MutantDropVersion`), `liveness/same-id` | same-PID `exec` changing process `version` |
+| D-43 | model-checked + not-pure | `formal/ProcessLiveness.tla` (`_MutantSilentSafe`), `eval_gradle_caches_are_kept_while_gradle_runs` | live Gradle process launched via `java -jar` |
+| D-44 | model-checked + not-pure | `formal/SuperprojectKeep.tla` (`_MutantIgnoreSubmodule`, `_MutantDropRecheck`), `project/superproject-keep` | `DISK_SPACE_KEEP` on a recording superproject |
+| D-45 | property + not-pure | `codex_versions_parse_only_canonical_spellings` (shared by `claude_version`), `agents/claude-bundles` | Claude Code app-bundle layout on disk |
+| D-46 | not-pure | `simulators/other-home` | `HOME` mismatch against `xcrun simctl` devices |
+| D-47 | property + not-pure | `liveness_names_gradle_matches_exact_markers`, `caches/gradle-renamed` | renamed Wrapper jar content read from disk |
+| D-48 | property | `liveness_started_jar_stops_at_non_option_boundaries`, `started_jar_stops_at_main_class_module_and_option_values` | pure JVM option-boundary parsing (`started_jar_args`) |
+
+Additional `0.27.0` pure properties in `src/properties.rs`: `liveness_is_version_matches_three_part_semver_grammar` and `processes_parse_command_line_roundtrips_and_rejects_short_blocks` (fixed seed `0xB06_F1C5`). Red control for D-48 was captured directly via `started_jar_stops_at_main_class_module_and_option_values` failing on naive `.find("-jar")` (`Some("nonexistent.jar") != None`).
+
 ## Historical red evidence
 
 Each property runs 256 cases from the fixed seed `0xB06_F1C5` with no
