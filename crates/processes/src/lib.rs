@@ -13,12 +13,13 @@
     allow(clippy::unwrap_used, reason = "test assertions fail by panicking")
 )]
 
-use std::ffi::{OsString, c_char, c_int, c_void};
+use std::ffi::{OsStr, OsString, c_char, c_int, c_void};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::unix::ffi::OsStringExt as _;
+use std::ops::Range;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // `sys/proc_info.h`, where the `libc` crate leaves them out.
 const PROC_UID_ONLY: u32 = 4;
@@ -55,6 +56,47 @@ pub struct CommandLine {
     pub path: PathBuf,
     /// Its arguments, the name it was called by first.
     pub arguments: Vec<OsString>,
+}
+
+/// Reusable scratch buffer for `KERN_PROCARGS2` reads across many processes.
+/// Avoids allocating and zero-filling 1 MiB per process (~2 GiB per full scan).
+pub struct ArgBuffer {
+    buf: Box<[MaybeUninit<u8>]>,
+    ranges: Vec<Range<usize>>,
+}
+
+impl ArgBuffer {
+    pub fn new() -> Self {
+        Self {
+            buf: Box::new_uninit_slice(ARG_MAX),
+            ranges: Vec::new(),
+        }
+    }
+}
+
+impl Default for ArgBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Zero-allocation borrowed view of a parsed `KERN_PROCARGS2` command line.
+pub struct CommandLineRef<'a> {
+    bytes: &'a [u8],
+    path: Range<usize>,
+    arguments: &'a [Range<usize>],
+}
+
+impl<'a> CommandLineRef<'a> {
+    pub fn path(&self) -> &'a Path {
+        Path::new(OsStr::from_bytes(&self.bytes[self.path.clone()]))
+    }
+
+    pub fn arguments(&self) -> impl Iterator<Item = &'a OsStr> + '_ {
+        self.arguments
+            .iter()
+            .map(|range| OsStr::from_bytes(&self.bytes[range.clone()]))
+    }
 }
 
 /// A file or folder a process holds.
@@ -114,7 +156,31 @@ impl Process {
 
     /// How it was started.
     pub fn command_line(&self) -> io::Result<CommandLine> {
-        self.own(parse_command_line(&argument_block(self.id)?)?)
+        let mut scratch = ArgBuffer::new();
+        let view = self.read_command_line(&mut scratch)?;
+        Ok(CommandLine {
+            path: view.path().to_path_buf(),
+            arguments: view.arguments().map(OsStr::to_os_string).collect(),
+        })
+    }
+
+    /// Reads how this process was started into `scratch` without allocating
+    /// per process in steady state.
+    pub fn read_command_line<'a>(
+        &self,
+        scratch: &'a mut ArgBuffer,
+    ) -> io::Result<CommandLineRef<'a>> {
+        let size = argument_block_into(self.id, &mut scratch.buf)?;
+        self.own(())?;
+        #[allow(unsafe_code, reason = "sysctl initialized the first `size` bytes")]
+        // SAFETY: `argument_block_into` succeeded and verified `size <= scratch.buf.len()`.
+        let bytes = unsafe { std::slice::from_raw_parts(scratch.buf.as_ptr().cast::<u8>(), size) };
+        let path = parse_command_line_ranges(bytes, &mut scratch.ranges)?;
+        Ok(CommandLineRef {
+            bytes,
+            path,
+            arguments: &scratch.ranges,
+        })
     }
 
     /// The folder it works in.
@@ -262,9 +328,8 @@ fn open_file(id: i32, descriptor: c_int) -> io::Result<OpenFile> {
 }
 
 #[allow(unsafe_code, reason = "sysctl(3) is a C call")]
-fn argument_block(id: i32) -> io::Result<Vec<u8>> {
+fn argument_block_into(id: i32, block: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, id];
-    let mut block = vec![0_u8; ARG_MAX];
     let mut size = block.len();
     // SAFETY: writes at most `size` bytes into `block`, then how many into `size`.
     let status = unsafe {
@@ -280,30 +345,63 @@ fn argument_block(id: i32) -> io::Result<Vec<u8>> {
     if status != 0 {
         return Err(io::Error::last_os_error());
     }
-    block.truncate(size);
-    Ok(block)
+    if size > block.len() {
+        return Err(io::Error::other("the kernel overran the argument buffer"));
+    }
+    Ok(size)
+}
+
+/// Parses a `KERN_PROCARGS2` block into a `path` byte range and `ranges` for
+/// each argument, allocating only when `ranges` needs to grow.
+fn parse_command_line_ranges(
+    block: &[u8],
+    ranges: &mut Vec<Range<usize>>,
+) -> io::Result<Range<usize>> {
+    ranges.clear();
+    let short = || io::Error::other("the kernel gave a short command line");
+    let (count_bytes, strings) = block.split_first_chunk().ok_or_else(short)?;
+    let count = usize::try_from(c_int::from_ne_bytes(*count_bytes)).map_err(|_| short())?;
+    let base = count_bytes.len();
+    let (path_end, mut cursor) = match strings.iter().position(|byte| *byte == 0) {
+        Some(pos) => {
+            let end = base + pos;
+            (end, end + 1)
+        }
+        None => (block.len(), block.len()),
+    };
+    let path = base..path_end;
+    while cursor < block.len() && block[cursor] == 0 {
+        cursor += 1;
+    }
+    while ranges.len() < count && cursor < block.len() {
+        let rest = &block[cursor..];
+        let end = match rest.iter().position(|byte| *byte == 0) {
+            Some(pos) => cursor + pos,
+            None => block.len(),
+        };
+        ranges.push(cursor..end);
+        cursor = (end + 1).min(block.len());
+    }
+    if ranges.len() < count {
+        return Err(short());
+    }
+    Ok(path)
 }
 
 /// A `KERN_PROCARGS2` block: how many arguments there are, the path, padding,
 /// each argument, then the environment, every string ended by a zero byte. The
 /// process can overwrite all but the count. A block with fewer strings than it
 /// counts was cut short, and what it lacks may be what is looked for.
-fn parse_command_line(block: &[u8]) -> io::Result<CommandLine> {
-    let short = || io::Error::other("the kernel gave a short command line");
-    let (count, strings) = block.split_first_chunk().ok_or_else(short)?;
-    let count = usize::try_from(c_int::from_ne_bytes(*count)).map_err(|_| short())?;
-    let mut strings = strings
-        .split(|byte| *byte == 0)
-        .map(|string| OsString::from_vec(string.to_vec()));
-    let path = strings.next().unwrap_or_default().into();
-    let arguments: Vec<_> = strings
-        .skip_while(|string| string.is_empty())
-        .take(count)
-        .collect();
-    if arguments.len() < count {
-        return Err(short());
-    }
-    Ok(CommandLine { path, arguments })
+pub fn parse_command_line(block: &[u8]) -> io::Result<CommandLine> {
+    let mut ranges = Vec::new();
+    let path = parse_command_line_ranges(block, &mut ranges)?;
+    Ok(CommandLine {
+        path: PathBuf::from(OsString::from_vec(block[path].to_vec())),
+        arguments: ranges
+            .into_iter()
+            .map(|range| OsString::from_vec(block[range].to_vec()))
+            .collect(),
+    })
 }
 
 /// `None` for the one error that only says there is nothing to tell.

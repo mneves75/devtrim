@@ -679,7 +679,7 @@ fn read_docker_config_json(
             config_path.display()
         );
     }
-    super::project::refuse_path_acl_grants([config_path.as_path()], &config_path, "Docker config")?;
+    super::project::refuse_fd_acl_grants(&descriptor, &config_path, "Docker config")?;
     let mut file = std::fs::File::from(descriptor);
     let mut bytes = Vec::new();
     file.by_ref()
@@ -1202,11 +1202,7 @@ fn isolated_docker_scan_dir_from(
     .ok_or_else(|| anyhow::anyhow!("cannot open Docker scan directory `{dir_name}`"))?;
 
     let scan_dir = canonical_base.join(&dir_name);
-    super::project::refuse_path_acl_grants(
-        [scan_dir.as_path()],
-        &scan_dir,
-        "Docker scan directory",
-    )?;
+    super::project::refuse_fd_acl_grants(&scan_file, &scan_dir, "Docker scan directory")?;
     if !try_write_new_private_file_at(
         &scan_file,
         "config.json",
@@ -1332,8 +1328,9 @@ fn isolated_docker_scan_dir_from(
         }
     }
     let scan_config_path = scan_dir.join("config.json");
+    super::project::refuse_fd_acl_grants(&scan_file, &scan_dir, "isolated Docker scan directory")?;
     super::project::refuse_path_acl_grants(
-        [scan_dir.as_path(), scan_config_path.as_path()],
+        [scan_config_path.as_path()],
         &scan_dir,
         "isolated Docker scan directory",
     )?;
@@ -1520,8 +1517,8 @@ fn allocate_private_docker_config(
     }
     let pin_base = open_private_dir_child(&state_file, "buildx-pin", current_uid)?;
     let pin_base_path = canonical_state_dir.join("buildx-pin");
-    super::project::refuse_path_acl_grants(
-        [pin_base_path.as_path()],
+    super::project::refuse_fd_acl_grants(
+        &pin_base,
         &pin_base_path,
         "private Docker config directory",
     )?;
@@ -1562,10 +1559,19 @@ fn allocate_private_docker_config(
         "cliPluginsExtraDirs": plugin_dirs,
     });
     write_private_json_file(&pin_root, "config.json", &config_payload, current_uid)?;
-    let buildx_path = guard.path().join("buildx");
     let config_path = guard.path().join("config.json");
+    super::project::refuse_fd_acl_grants(
+        &pin_root,
+        guard.path(),
+        "private Docker config directory",
+    )?;
+    super::project::refuse_fd_acl_grants(
+        &buildx_dir,
+        guard.path(),
+        "private Docker config directory",
+    )?;
     super::project::refuse_path_acl_grants(
-        [guard.path(), buildx_path.as_path(), config_path.as_path()],
+        [config_path.as_path()],
         guard.path(),
         "private Docker config directory",
     )?;

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 pub(crate) use processes::Held;
-use processes::{CommandLine, Process};
+use processes::{ArgBuffer, CommandLineRef, Process};
 use rustix::fs::{Mode, OFlags};
 
 /// How long the kernel may take to answer one question. Every file mapped into
@@ -101,7 +101,10 @@ pub(crate) fn gradle_runs() -> Result<bool> {
 
 /// The folder a Gradle process works in, or none when it is another program. One
 /// that does not say how it was started may be either.
-fn held_by_gradle(process: &Process, started: Option<&CommandLine>) -> io::Result<Vec<Held>> {
+fn held_by_gradle(
+    process: &Process,
+    started: Option<&CommandLineRef<'_>>,
+) -> io::Result<Vec<Held>> {
     let Some(started) = started else {
         return Err(io::Error::other("it does not say how it was started"));
     };
@@ -113,8 +116,8 @@ fn held_by_gradle(process: &Process, started: Option<&CommandLine>) -> io::Resul
     Ok(if runs { vec![folder] } else { Vec::new() })
 }
 
-fn names_gradle(started: &CommandLine) -> bool {
-    started.arguments.iter().any(|argument| {
+fn names_gradle(started: &CommandLineRef<'_>) -> bool {
+    started.arguments().any(|argument| {
         argument.to_string_lossy().contains("org.gradle.")
             || Path::new(argument)
                 .file_name()
@@ -123,8 +126,8 @@ fn names_gradle(started: &CommandLine) -> bool {
 }
 
 /// The jar a process was started from with `java -jar`.
-fn started_jar(started: &CommandLine) -> Option<&Path> {
-    let mut arguments = started.arguments.iter();
+fn started_jar<'a>(started: &'a CommandLineRef<'_>) -> Option<&'a Path> {
+    let mut arguments = started.arguments();
     arguments.find(|argument| *argument == "-jar")?;
     arguments.next().map(Path::new)
 }
@@ -173,7 +176,15 @@ fn holds_wrapper(jar: &Path) -> io::Result<bool> {
 /// Every file mapped into a process of this user: the program each runs and
 /// the libraries it loaded.
 pub(crate) fn mapped_files() -> Result<Vec<Held>> {
-    let held = held_by(|_, _| true, |process, _| process.mapped())?;
+    #[cfg(debug_assertions)]
+    let filter_tools = std::env::var_os("DEVTRIM_TEST_TOOLS").is_some();
+    #[cfg(not(debug_assertions))]
+    let filter_tools = false;
+    let held = if filter_tools {
+        held_by(|_, _| true, |process, _| process.mapped())?
+    } else {
+        held_without_cmdline(|process| process.mapped())?
+    };
     Ok(held.unwrap_or_default())
 }
 
@@ -219,9 +230,9 @@ fn kernel_name(folder: &Path) -> io::Result<(PathBuf, u64)> {
 /// The names a process goes by: its program's own, and the last part of the
 /// path and of the name it was started with. A link starts `python3.13` as
 /// `python`, and a running `node` can call itself `next-server`, so all count.
-fn names<'a>(program: &'a OsStr, started: &'a CommandLine) -> impl Iterator<Item = &'a str> {
-    let called = started.arguments.first().map(Path::new);
-    let given = [Some(started.path.as_path()), called];
+fn names<'a>(program: &'a OsStr, started: &'a CommandLineRef<'_>) -> impl Iterator<Item = &'a str> {
+    let called = started.arguments().next().map(Path::new);
+    let given = [Some(started.path()), called];
     let given = given.into_iter().flatten().filter_map(Path::file_name);
     given.chain([program]).filter_map(OsStr::to_str)
 }
@@ -241,20 +252,44 @@ fn is_version(name: &str) -> bool {
 /// What the processes `picks` chooses hold, as `question` asks each, or `None`
 /// when it chooses none.
 fn held_by(
-    picks: fn(&OsStr, &CommandLine) -> bool,
-    question: fn(&Process, Option<&CommandLine>) -> io::Result<Vec<Held>>,
+    picks: fn(&OsStr, &CommandLineRef<'_>) -> bool,
+    question: fn(&Process, Option<&CommandLineRef<'_>>) -> io::Result<Vec<Held>>,
 ) -> Result<Option<Vec<Held>>> {
     let user = rustix::process::geteuid().as_raw();
-    let ask = move |id, waited| {
-        let Some(process) = Process::read(id)? else {
-            return Ok(Answer::Exited);
-        };
-        let picks = |started: &CommandLine| picks(&process.name, started);
-        judged(process.command_line(), waited, picks, |started| {
-            question(&process, started)
-        })
-    };
     within(LIMIT, move || {
+        let mut scratch = ArgBuffer::new();
+        let ask = |id, waited| {
+            let Some(process) = Process::read(id)? else {
+                return Ok(Answer::Exited);
+            };
+            let picks = |started: &CommandLineRef<'_>| picks(&process.name, started);
+            judged(
+                process.read_command_line(&mut scratch),
+                waited,
+                picks,
+                |started| question(&process, started),
+            )
+        };
+        gather(
+            PATIENCE,
+            || processes::running_as(user),
+            processes::version,
+            ask,
+        )
+    })
+}
+
+fn held_without_cmdline(
+    question: fn(&Process) -> io::Result<Vec<Held>>,
+) -> Result<Option<Vec<Held>>> {
+    let user = rustix::process::geteuid().as_raw();
+    within(LIMIT, move || {
+        let ask = |id, _waited| {
+            let Some(process) = Process::read(id)? else {
+                return Ok(Answer::Exited);
+            };
+            Ok(Answer::Holds(question(&process)?))
+        };
         gather(
             PATIENCE,
             || processes::running_as(user),
@@ -274,11 +309,11 @@ enum Answer {
 
 /// What a process counts as, given how it was `started`. One that has not said
 /// so after [`HESITATION`] may be what is looked for, so it counts as that.
-fn judged(
-    started: io::Result<CommandLine>,
+fn judged<'a>(
+    started: io::Result<CommandLineRef<'a>>,
     waited: Duration,
-    picks: impl Fn(&CommandLine) -> bool,
-    question: impl Fn(Option<&CommandLine>) -> io::Result<Vec<Held>>,
+    picks: impl Fn(&CommandLineRef<'_>) -> bool,
+    question: impl Fn(Option<&CommandLineRef<'_>>) -> io::Result<Vec<Held>>,
 ) -> io::Result<Answer> {
     let started = match started {
         Err(error) if waited < HESITATION => return Err(error),
@@ -305,7 +340,7 @@ fn gather(
     patience: Duration,
     list: impl Fn() -> io::Result<Vec<i32>>,
     version: impl Fn(i32) -> Option<i32>,
-    ask: impl Fn(i32, Duration) -> io::Result<Answer>,
+    mut ask: impl FnMut(i32, Duration) -> io::Result<Answer>,
 ) -> Result<Option<Vec<Held>>> {
     let mut answered = HashSet::new();
     let mut gone = HashSet::new();
@@ -317,7 +352,7 @@ fn gather(
             if program.is_some_and(|program| answered.contains(&program)) {
                 continue;
             }
-            match settled(id, patience, &list, &ask)? {
+            match settled(id, patience, &list, &mut ask)? {
                 Answer::Exited => {
                     moved_on |= gone.insert(id);
                     continue;
@@ -342,7 +377,7 @@ fn settled(
     id: i32,
     patience: Duration,
     list: impl Fn() -> io::Result<Vec<i32>>,
-    ask: impl Fn(i32, Duration) -> io::Result<Answer>,
+    mut ask: impl FnMut(i32, Duration) -> io::Result<Answer>,
 ) -> Result<Answer> {
     let asked = Instant::now();
     loop {
@@ -365,13 +400,13 @@ fn settled(
 /// only those count, so what else the machine runs cannot decide its outcome.
 /// A release build has no such switch.
 #[cfg(debug_assertions)]
-fn counts(started: Option<&CommandLine>) -> bool {
+fn counts(started: Option<&CommandLineRef<'_>>) -> bool {
     std::env::var_os("DEVTRIM_TEST_TOOLS")
-        .is_none_or(|tools| started.is_some_and(|started| started.path.starts_with(tools)))
+        .is_none_or(|tools| started.is_some_and(|started| started.path().starts_with(tools)))
 }
 
 #[cfg(not(debug_assertions))]
-fn counts(_: Option<&CommandLine>) -> bool {
+fn counts(_: Option<&CommandLineRef<'_>>) -> bool {
     true
 }
 
@@ -646,14 +681,24 @@ mod tests {
     #[test]
     fn a_process_that_does_not_say_what_it_is_keeps_the_folder_it_works_in() {
         let silent = || Err(io::Error::from_raw_os_error(5));
-        let folder = |_: Option<&_>| Ok(vec![Held::Named("/project".into())]);
-        let late = judged(silent(), HESITATION, |_| false, folder);
+        let late = judged(
+            silent(),
+            HESITATION,
+            |_| false,
+            |_| Ok(vec![Held::Named("/project".into())]),
+        );
         assert!(
             matches!(&late, Ok(Answer::Holds(held)) if held.len() == 1),
             "PV liveness/silent-process: {late:?}"
         );
         assert!(
-            judged(silent(), Duration::ZERO, |_| false, folder).is_err(),
+            judged(
+                silent(),
+                Duration::ZERO,
+                |_| false,
+                |_| { Ok(vec![Held::Named("/project".into())]) }
+            )
+            .is_err(),
             "it may only be starting, so it is asked again first"
         );
         assert!(
@@ -661,7 +706,7 @@ mod tests {
                 silent(),
                 HESITATION,
                 |_| false,
-                |_| silent().map(|_: CommandLine| vec![])
+                |_| silent().map(|_: CommandLineRef<'_>| vec![])
             )
             .is_err(),
             "what it holds is unknown too"

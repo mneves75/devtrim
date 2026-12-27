@@ -137,7 +137,7 @@ impl Op for Artifacts {
             let (mut tracked_here, mut keypairs_here, mut repositories_here, mut states_here) =
                 (0usize, 0, 0, 0);
             let result = (|| -> Result<ArtifactRepoOutcome> {
-                if let Some(marker) = super::project::keep_marker(owner)? {
+                if let Some(marker) = observations.keep_marker(owner)? {
                     return Ok(ArtifactRepoOutcome::Kept(marker));
                 }
                 if observations.orphaned_worktree(owner)? {

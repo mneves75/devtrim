@@ -57,9 +57,12 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
     }
     let mut unread = Vec::new();
     let mut orphans = Vec::new();
+    let mut main_candidates = Vec::new();
+    let mut linked_candidates = Vec::new();
     // Every directory already listed, by identity: a linked worktree found
     // by the walk after its repository was listed costs no second query.
     let mut listed = HashSet::new();
+    let mut order = 0usize;
     for root in roots {
         let repositories = match project::is_directory_if_present(root).and_then(|present| {
             present
@@ -73,32 +76,110 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
             }
         };
         for repository in repositories {
-            if identity(&repository).is_some_and(|found| listed.contains(&found)) {
+            if has_no_linked_worktrees_fast(&repository) {
+                listed.extend(identity(&repository));
                 continue;
             }
-            match project::orphaned_worktree(&repository) {
-                Ok(true) => {
-                    orphans.push(repository);
-                    continue;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    report.errors.push(format!("{error:#}"));
-                    continue;
-                }
+            let is_main_dir = std::fs::symlink_metadata(repository.join(".git"))
+                .is_ok_and(|metadata| metadata.file_type().is_dir());
+            if is_main_dir {
+                main_candidates.push((order, repository));
+            } else {
+                linked_candidates.push((order, repository));
             }
-            match list_repository(
-                &repository,
-                &scan_roots,
-                process_cwds.as_deref(),
-                &ctx.home,
-                &mut listed,
-                &mut report.errors,
-            ) {
-                Ok(rows) => report.findings.extend(rows),
-                Err(error) => report.errors.push(format!("{error:#}")),
-            }
+            order += 1;
         }
+    }
+    let evaluate_repo = |repository: &Path| {
+        let repo_id = identity(repository);
+        match project::orphaned_worktree(repository) {
+            Ok(true) => (repo_id, Ok(None), Vec::new(), Vec::new()),
+            Ok(false) => {
+                let mut local_listed = HashSet::new();
+                let mut local_errors = Vec::new();
+                let rows = list_repository(
+                    repository,
+                    &scan_roots,
+                    process_cwds.as_deref(),
+                    &ctx.home,
+                    &mut local_listed,
+                    &mut local_errors,
+                );
+                (
+                    repo_id,
+                    rows.map(Some),
+                    local_listed.into_iter().collect(),
+                    local_errors,
+                )
+            }
+            Err(error) => (repo_id, Err(error), Vec::new(), Vec::new()),
+        }
+    };
+    let mut ordered_findings: Vec<(usize, Vec<Finding>)> = Vec::new();
+    let mut ordered_orphans: Vec<(usize, PathBuf)> = Vec::new();
+    let mut ordered_errors: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut first_order: std::collections::HashMap<(u64, u64), usize> =
+        std::collections::HashMap::new();
+    for &(index, ref repository) in main_candidates.iter().chain(linked_candidates.iter()) {
+        if let Some(id) = identity(repository) {
+            first_order
+                .entry(id)
+                .and_modify(|seen| *seen = (*seen).min(index))
+                .or_insert(index);
+        }
+    }
+    let mut run_phase = |phase: Vec<(usize, PathBuf)>, listed: &mut HashSet<(u64, u64)>| {
+        let phase: Vec<(usize, PathBuf)> = phase
+            .into_iter()
+            .filter(|(_, repository)| {
+                !identity(repository).is_some_and(|found| listed.contains(&found))
+            })
+            .collect();
+        if phase.is_empty() {
+            return;
+        }
+        match project::map_indexed_parallel(&phase, |(_, repo)| evaluate_repo(repo)) {
+            Ok(results) => {
+                for ((index, repository), (repo_id, outcome, local_listed, local_errors)) in
+                    phase.into_iter().zip(results)
+                {
+                    if repo_id.is_some_and(|found| listed.contains(&found)) {
+                        continue;
+                    }
+                    let slot = local_listed
+                        .iter()
+                        .filter_map(|id| first_order.get(id).copied())
+                        .min()
+                        .unwrap_or(index);
+                    match outcome {
+                        Ok(None) => ordered_orphans.push((index, repository)),
+                        Ok(Some(rows)) => {
+                            listed.extend(local_listed);
+                            if !local_errors.is_empty() {
+                                ordered_errors.push((slot, local_errors));
+                            }
+                            ordered_findings.push((slot, rows));
+                        }
+                        Err(error) => ordered_errors.push((index, vec![format!("{error:#}")])),
+                    }
+                }
+            }
+            Err(error) => report.errors.push(format!("{error:#}")),
+        }
+    };
+    run_phase(main_candidates, &mut listed);
+    run_phase(linked_candidates, &mut listed);
+    ordered_findings.sort_by_key(|(index, _)| *index);
+    ordered_orphans.sort_by_key(|(index, _)| *index);
+    ordered_errors.sort_by_key(|(index, _)| *index);
+    for (_, rows) in ordered_findings {
+        report.findings.extend(rows);
+    }
+    for (_, repo) in ordered_orphans {
+        orphans.push(repo);
+    }
+    for (_, errs) in ordered_errors {
+        report.errors.extend(errs);
     }
     if !orphans.is_empty() {
         report.notes.push(format!(

@@ -1313,8 +1313,8 @@ CASES = (
     Case(
         name="git/probe-acl",
         relative_path="src/ops/project.rs",
-        before="    if listed.stdout.split(|byte| *byte == b'\\n').any(acl_allows) {\n",
-        after="    if false {\n",
+        before="        if apfs_size::path_has_acl_allow(path)\n",
+        after="        if false && apfs_size::path_has_acl_allow(path)\n",
         tests=("ops::project::tests::the_isolated_git_dir_refuses_anything_it_did_not_write_alone",),
     ),
     Case(
@@ -1388,8 +1388,8 @@ CASES = (
     Case(
         name="git/damaged-head",
         relative_path="src/ops/project.rs",
-        before=" && unborn_branch(worktree)",
-        after="",
+        before="    } else if unborn_branch(worktree) {",
+        after="    } else if true {",
         tests=("ops::project::tests::worktree_dirty_count_counts_each_path_once_and_refuses_a_damaged_head",),
     ),
     Case(

@@ -1025,12 +1025,132 @@ pub fn fd_has_acl_allow<Fd: std::os::fd::AsFd>(descriptor: Fd) -> std::io::Resul
     use std::os::fd::AsRawFd;
 
     const ACL_TYPE_EXTENDED: libc::c_uint = 0x0000_0100;
+
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, acl_type: libc::c_uint) -> *mut c_void;
+    }
+
+    let raw_descriptor = descriptor.as_fd().as_raw_fd();
+    let acl = loop {
+        // SAFETY: `raw_descriptor` is borrowed from `descriptor` for the
+        // duration of this call; `ACL_TYPE_EXTENDED` is the documented macOS
+        // extended ACL type. Returns NULL with errno on absence or error.
+        let pointer = unsafe { acl_get_fd_np(raw_descriptor, ACL_TYPE_EXTENDED) };
+        if !pointer.is_null() {
+            break pointer;
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::ENOENT) => return Ok(false),
+            _ => return Err(error),
+        }
+    };
+    // SAFETY: `acl` is a non-null `acl_t` returned by `acl_get_fd_np`.
+    unsafe { acl_pointer_has_allow(acl) }
+}
+
+/// Reports whether the object at `path` (without following a final symlink)
+/// carries any extended ACL entry other than `ACL_EXTENDED_DENY`.
+///
+/// Opens with `O_SYMLINK | O_EVTONLY | O_CLOEXEC` and inspects the descriptor
+/// with `fd_has_acl_allow`, avoiding `/bin/ls -lde` subprocesses and working on
+/// symlinks and unreadable directories alike. If `acl_get_fd_np` rejects a
+/// descriptor with `EINVAL` or `EBADF`, falls back to `acl_get_link_np` after
+/// verifying `symlink_metadata(path)` succeeds (and re-checking on `ENOENT`).
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "O_SYMLINK|O_EVTONLY open and acl_get_link_np(3) have no safe wrapper; isolated inside apfs-size"
+)]
+pub fn path_has_acl_allow(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::ffi::{CString, c_void};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    const ACL_TYPE_EXTENDED: libc::c_uint = 0x0000_0100;
+
+    unsafe extern "C" {
+        fn acl_get_link_np(path_p: *const libc::c_char, acl_type: libc::c_uint) -> *mut c_void;
+    }
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path contains an interior NUL byte",
+        )
+    })?;
+    let raw_fd = loop {
+        // SAFETY: `c_path` is a valid NUL-terminated path; `O_SYMLINK | O_EVTONLY | O_CLOEXEC`
+        // opens the entry itself (including symlinks) without following it or requiring read bits.
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_SYMLINK | libc::O_EVTONLY | libc::O_CLOEXEC,
+            )
+        };
+        if fd >= 0 {
+            break fd;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(error);
+    };
+    // SAFETY: `raw_fd` is a newly opened descriptor owned exclusively here.
+    let owned_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    match fd_has_acl_allow(&owned_fd) {
+        Ok(result) => Ok(result),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EBADF)) => {
+            std::fs::symlink_metadata(path)?;
+            let acl = loop {
+                // SAFETY: `c_path` is a valid NUL-terminated path; `acl_get_link_np`
+                // inspects the entry without following a final symlink.
+                let pointer = unsafe { acl_get_link_np(c_path.as_ptr(), ACL_TYPE_EXTENDED) };
+                if !pointer.is_null() {
+                    break pointer;
+                }
+                let link_error = std::io::Error::last_os_error();
+                match link_error.raw_os_error() {
+                    Some(libc::EINTR) => continue,
+                    Some(libc::ENOENT) => {
+                        std::fs::symlink_metadata(path)?;
+                        return Ok(false);
+                    }
+                    _ => return Err(link_error),
+                }
+            };
+            // SAFETY: `acl` is a non-null `acl_t` returned by `acl_get_link_np`.
+            unsafe { acl_pointer_has_allow(acl) }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Non-macOS stub: path-based extended ACL inspection is macOS-only and fails
+/// closed elsewhere.
+#[cfg(not(target_os = "macos"))]
+pub fn path_has_acl_allow(_path: &std::path::Path) -> std::io::Result<bool> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "path ACL inspection is only supported on macOS",
+    ))
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "acl_get_entry/acl_get_tag_type/acl_free have no safe wrapper; isolated inside apfs-size"
+)]
+unsafe fn acl_pointer_has_allow(pointer: *mut std::ffi::c_void) -> std::io::Result<bool> {
+    use std::ffi::c_void;
+
     const ACL_FIRST_ENTRY: libc::c_int = 0;
     const ACL_NEXT_ENTRY: libc::c_int = -1;
     const ACL_EXTENDED_DENY: libc::c_uint = 2;
 
     unsafe extern "C" {
-        fn acl_get_fd_np(fd: libc::c_int, acl_type: libc::c_uint) -> *mut c_void;
         fn acl_get_entry(
             acl: *mut c_void,
             entry_id: libc::c_int,
@@ -1044,31 +1164,14 @@ pub fn fd_has_acl_allow<Fd: std::os::fd::AsFd>(descriptor: Fd) -> std::io::Resul
 
     impl Drop for OwnedAcl {
         fn drop(&mut self) {
-            // SAFETY: `self.0` is a non-null `acl_t` returned by
-            // `acl_get_fd_np` and owned exclusively by this guard.
+            // SAFETY: `self.0` is a non-null `acl_t` owned exclusively by this guard.
             unsafe {
                 let _ = acl_free(self.0);
             }
         }
     }
 
-    let raw_descriptor = descriptor.as_fd().as_raw_fd();
-    let acl = loop {
-        // SAFETY: `raw_descriptor` is borrowed from `descriptor` for the
-        // duration of this call; `ACL_TYPE_EXTENDED` is the documented macOS
-        // extended ACL type. Returns NULL with errno on absence or error.
-        let pointer = unsafe { acl_get_fd_np(raw_descriptor, ACL_TYPE_EXTENDED) };
-        if !pointer.is_null() {
-            break OwnedAcl(pointer);
-        }
-        let error = std::io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EINTR) => continue,
-            Some(libc::ENOENT) => return Ok(false),
-            _ => return Err(error),
-        }
-    };
-
+    let acl = OwnedAcl(pointer);
     let mut entry_id = ACL_FIRST_ENTRY;
     let mut entry: *mut c_void = std::ptr::null_mut();
     loop {
@@ -2250,6 +2353,92 @@ mod tests {
                 flag_skip,
                 Some((Some(0), false)),
                 "flag {special_flag:#x} must disable empty-dir skip"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn path_has_acl_allow_matches_files_dirs_symlinks_and_fails_closed() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        let dir = std::env::temp_dir().join(format!("apfs-size-path-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("plain");
+        let deny_file = dir.join("deny");
+        let allow_file = dir.join("allow-file");
+        let allow_dir = dir.join("allow-dir");
+        let allow_link = dir.join("allow-link");
+        let missing = dir.join("missing");
+
+        std::fs::write(&plain, b"x").unwrap();
+        std::fs::write(&deny_file, b"x").unwrap();
+        std::fs::write(&allow_file, b"x").unwrap();
+        std::fs::create_dir(&allow_dir).unwrap();
+        symlink(&plain, &allow_link).unwrap();
+
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for name in ["deny", "allow-file", "allow-dir", "allow-link"] {
+                    let _ = Command::new("/bin/chmod")
+                        .args(["-h", "-N"])
+                        .arg(self.0.join(name))
+                        .status();
+                }
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["+a", "group:everyone deny delete"])
+                .arg(&deny_file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["+a", "group:everyone allow read"])
+                .arg(&allow_file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["+a", "group:everyone allow list"])
+                .arg(&allow_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["-h", "+a", "group:everyone allow read"])
+                .arg(&allow_link)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        assert!(!path_has_acl_allow(&plain).unwrap());
+        assert!(!path_has_acl_allow(&deny_file).unwrap());
+        assert!(path_has_acl_allow(&allow_file).unwrap());
+        assert!(path_has_acl_allow(&allow_dir).unwrap());
+        assert!(path_has_acl_allow(&allow_link).unwrap());
+        assert_eq!(
+            path_has_acl_allow(&missing).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        for sys_dir in ["/", "/private", "/var", "/tmp"] {
+            assert!(
+                path_has_acl_allow(std::path::Path::new(sys_dir)).is_ok(),
+                "system dir {sys_dir} must inspect cleanly"
             );
         }
     }

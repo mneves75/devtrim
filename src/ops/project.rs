@@ -100,6 +100,7 @@ pub(crate) struct ScanObservations {
     nearest_repos: Mutex<HashMap<PathBuf, DirOwnerObservation>>,
     orphaned: Mutex<HashMap<PathBuf, BoolObservation>>,
     active_builds: Mutex<HashMap<PathBuf, BoolObservation>>,
+    keep_markers: Mutex<HashMap<PathBuf, DirOwnerObservation>>,
 }
 
 impl ScanObservations {
@@ -197,6 +198,17 @@ impl ScanObservations {
             repo_has_active_build(owner, cwds, home).map_err(|error| format!("{error:#}"))
         }) {
             Ok(value) => Ok(*value),
+            Err(error) => Err(anyhow::anyhow!("{error}")),
+        }
+    }
+
+    /// Preview-only cache of `keep_marker(owner)`. Apply-time `refuse_kept`
+    /// always calls `keep_marker` directly so a marker added after preview is
+    /// still respected.
+    pub(crate) fn keep_marker(&self, owner: &Path) -> Result<Option<PathBuf>> {
+        let slot = observation_slot(&self.keep_markers, owner);
+        match slot.get_or_init(|| keep_marker(owner).map_err(|error| format!("{error:#}"))) {
+            Ok(marker) => Ok(marker.clone()),
             Err(error) => Err(anyhow::anyhow!("{error}")),
         }
     }
@@ -601,7 +613,7 @@ fn take_next_item<'a, T>(
 
 /// Evaluates `items` across up to `min(8, available_parallelism)` scoped
 /// worker threads and returns results in exact slice order.
-pub(super) fn map_indexed_parallel<T, U>(
+pub(crate) fn map_indexed_parallel<T, U>(
     items: &[T],
     evaluate: impl Fn(&T) -> U + Sync,
 ) -> Result<Vec<U>>
@@ -1372,37 +1384,31 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
         .filter(|entry| entry.worktree != b' ')
         .map(|entry| entry.path)
         .collect();
-    let mut born = hardened_git(worktree, "git")?;
-    pinned(&mut born);
-    born.args(["rev-parse", "--quiet", "--verify", "HEAD^{commit}"]);
-    let born = born
+    let mut diff_index = hardened_git(worktree, "git")?;
+    pinned(&mut diff_index);
+    diff_index.args([
+        "diff-index",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+        "HEAD",
+        "--",
+    ]);
+    let staged = diff_index
         .output_within(QUERY_TIMEOUT)
-        .with_context(|| format!("cannot read HEAD of {}", worktree.display()))?;
-    let staged;
-    if born.status.success() {
-        let mut command = hardened_git(worktree, "git")?;
-        pinned(&mut command);
-        command.args([
-            "diff-index",
-            "--cached",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--ignore-submodules=all",
-            "HEAD",
-            "--",
-        ]);
-        staged = hardened_output(command, || {
-            format!("cannot compare the index of {}", worktree.display())
-        })?;
+        .with_context(|| format!("cannot compare the index of {}", worktree.display()))?;
+    if staged.status.success() {
         dirty.extend(
             staged
+                .stdout
                 .split(|byte| *byte == 0)
                 .filter(|path| !path.is_empty()),
         );
-    } else if born.status.code() == Some(1) && born.stdout.is_empty() && unborn_branch(worktree) {
+    } else if unborn_branch(worktree) {
         // No commit yet: everything the index holds is staged. A HEAD that
         // fails to resolve for any other reason (a branch naming a missing
         // commit) is damage, and the count refuses.
@@ -1575,23 +1581,15 @@ fn refuse_acl_grants<'a>(paths: impl IntoIterator<Item = &'a Path>, probe: &Path
     refuse_path_acl_grants(paths, probe, "Git probe directory")
 }
 
-/// Refuses when an ACL on any of `paths` grants access (`allow` entry).
-/// Callers must pass only paths free of newlines.
-pub(super) fn refuse_path_acl_grants<'a>(
-    paths: impl IntoIterator<Item = &'a Path>,
+/// Refuses when an ACL on the open descriptor `fd` grants access (`allow` entry).
+pub(super) fn refuse_fd_acl_grants<Fd: std::os::fd::AsFd>(
+    fd: Fd,
     subject: &Path,
     label: &str,
 ) -> Result<()> {
-    let listed = Command::new("/bin/ls")
-        .arg("-lde")
-        .arg("--")
-        .args(paths)
-        .output_within(QUERY_TIMEOUT)
-        .with_context(|| format!("cannot read the ACLs of {}", subject.display()))?;
-    if !listed.status.success() {
-        anyhow::bail!("cannot read the ACLs of {}", subject.display());
-    }
-    if listed.stdout.split(|byte| *byte == b'\n').any(acl_allows) {
+    if apfs_size::fd_has_acl_allow(fd)
+        .with_context(|| format!("cannot read the ACLs of {}", subject.display()))?
+    {
         anyhow::bail!(
             "refusing {label} {}: an ACL lets another account change it",
             subject.display()
@@ -1600,19 +1598,24 @@ pub(super) fn refuse_path_acl_grants<'a>(
     Ok(())
 }
 
-/// Whether one `ls -le` line is an ACL entry that grants access: an index,
-/// `: `, then `allow` among its words. Any other line is a file's own line.
-fn acl_allows(line: &[u8]) -> bool {
-    let entry = line.trim_ascii_start();
-    let digits = entry
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    digits > 0
-        && entry[digits..].starts_with(b": ")
-        && entry
-            .split(|byte| *byte == b' ')
-            .any(|word| word == b"allow")
+/// Refuses when an ACL on any of `paths` grants access (`allow` entry).
+/// Inspects each path in-process without following a final symlink.
+pub(super) fn refuse_path_acl_grants<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    subject: &Path,
+    label: &str,
+) -> Result<()> {
+    for path in paths {
+        if apfs_size::path_has_acl_allow(path)
+            .with_context(|| format!("cannot read the ACLs of {}", subject.display()))?
+        {
+            anyhow::bail!(
+                "refusing {label} {}: an ACL lets another account change it",
+                subject.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Whether the volume holding `path` was mounted with ownership ignored
