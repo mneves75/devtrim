@@ -1,5 +1,26 @@
 # devtrim performance measurements
 
+## 0.27.0 measurements (2026-12-27)
+
+Paired LTO `--release` comparison (`devtrim-0.26.2` at `e352d21` vs `devtrim-step2` at `2b6f387`,
+3 runs each via `scripts/perf/counters.py --compare`, byte-identical stdout):
+
+| Fixture | Command | Instr (self) | CPU s (+kids) | Peak MiB | Spawns (PATH) | Wall s* |
+|---|---|---:|---:|---:|---:|---:|
+| `hotpaths` (6 repos × 2 worktrees, superproject, `.gradle`) | `worktrees --json` | 654.5M -> 555.8M (-15.1%) | 1.29 -> 0.86 (-33.3%) | 3.5 -> 3.6 | 84 -> 72 (-14.3%) | 2.04 -> 0.27 (7.56x) |
+| `hotpaths` | `scan --json` | 875.4M -> 777.7M (-11.2%) | 0.56 -> 0.45 (-19.6%) | 7.9 -> 4.7 (-40.5%) | 29 -> 29 | 0.23 -> 0.14 |
+| `hotpaths` | `clean caches --json` | 218.2M -> 177.5M (-18.6%) | 0.07 -> 0.06 (-14.3%) | 3.2 -> 2.9 (-9.4%) | 2 -> 2 | 0.10 -> 0.12 |
+| `corpus` (20 stale, 5 recent, 20k noise) | `scan --json` | 1,916.9M -> 1,808.1M (-5.7%) | 1.80 -> 1.68 (-6.7%) | 5.3 -> 5.1 | 87 -> 87 | 0.70 -> 0.66 |
+| `corpus` | `purge --json` | 1,584.3M -> 1,544.2M (-2.5%) | 1.55 -> 1.49 (-3.9%) | 4.9 -> 4.7 | 85 -> 85 | 0.65 -> 0.70 |
+| `corpus` | `worktrees --json` | 778.2M -> 745.7M (-4.2%) | 0.20 -> 0.19 (-5.0%) | 3.2 -> 2.8 (-12.5%) | 0 -> 0 | 0.25 -> 0.22 |
+
+\* Wall time is indicative on a busy Mac; `hotpaths` was an ad-hoc local synthetic fixture (not checked in), `/bin/ls -lde` spawns are outside `PATH` shims (`-0.43 s` CPU on `worktrees --json`), and post-review commits were not re-benchmarked because D-48 intentionally changed CLI behavior for `java Main -jar absent.jar`.
+
+`pageload.mjs --slow-flows` (cache off, 400 ms RTT, 500/250 kbit/s, desktop `1280x800` &
+mobile `390x844`, `en-US` & `pt-BR`) passed 12/12 with **0 layout shifts** and 0 CSP
+violations (`index.html` 69,830 B, `MANUAL.html` 100,766 B, paginated 1,000-entry
+`dashboard.html` 53,745 B).
+
 ## 0.26.0 measurements (2026-12-24)
 
 `purge --json` on a disposable home with 241 projects, the released 0.25.1 and a debug

@@ -1,4 +1,17 @@
-# Progress — 0.26.2
+# Progress — 0.27.0 (release candidate)
+
+Prepared on branch `t3/perf-overhaul-full-audit` from `e352d21` (`0.26.2`). See
+[plan 029](plans/029-0.27-overhaul.md) and [measurements](docs/performance.md).
+
+- Reusable `ArgBuffer` + zero-alloc `CommandLineRef<'a>` in `crates/processes` (`KERN_PROCARGS2` bypass in `mapped_files()` whenever `DEVTRIM_TEST_TOOLS` is unset; strict NUL termination on `parse_command_line`).
+- In-process macOS ACL inspection (`acl_get_fd_np` / identity-checked `acl_get_link_np` with `O_NONBLOCK`) replacing `/bin/ls -lde`.
+- `ScanObservations::keep_marker`, `worktree_dirty_count` direct `diff-index --cached HEAD^{commit}` (preserving Git stderr), and two-phase parallel `worktrees::report` (with serialized `isolated_git_dir` initialization).
+- Fixed `started_jar` JVM option-value boundary bug (D-48, including `--enable-native-access` and fail-closed unlisted `--long-option` handling) and tightened `is_version` trailing `-` rejection.
+- Added `ProcessLiveness`, `SuperprojectKeep`, and `McpFraming` TLA+ models (`everystate@0.4.13`, 88/88 configs across 16 models), explicit `viewState` in `src/dashboard/app.js`, and 4 fixed-seed `proptest` suites (`38/38`).
+- Updated eligible >= 7-day dependencies (`libc 0.2.192`, `ordered-stream 0.2.1`, `tokio 1.55.0`, `trufflehog v3.100.2`, `everystate@0.4.13`, `video` deps).
+- `modern-web-guidance legacy-scan` at 0 findings; `pageload.mjs --slow-flows` 12/12 zero-CLS; `cccc` max cognitive `81 -> 64` (-21%).
+
+## Previous release (0.26.2)
 
 **In production since 2026-12-26.** PRs [#175](https://github.com/mneves75/devtrim/pull/175), [#176](https://github.com/mneves75/devtrim/pull/176)
 and [#178](https://github.com/mneves75/devtrim/pull/178) shipped as
