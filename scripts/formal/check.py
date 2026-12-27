@@ -24,11 +24,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# everystate@0.4.12
+# everystate@0.4.13
 SHA256 = {
     "cli.mjs": "792e802769c454394673006ac1eaff5f120b6b9524ff8895283a3e98467f1f73",
     "everystate.mjs": "7e96ed955ca2a91275583239d6d95bcb4634ae61656ca667542cd6463fe53a90",
-    "everystate.wasm": "a26e3b37d9b409cf4c305d1218691f7d70cfc4fcd8d4e0de0891572e6e2366f8",
+    "everystate.wasm": "d8232e08b359f6b22836750bc5c758d41e90ba57d1cf2d15d17f46fdaedc939f",
 }
 LIMIT_SECONDS = 120
 FORMAL = Path(__file__).resolve().parents[2] / "formal"
@@ -50,9 +50,9 @@ def main() -> int:
     for filename, expected_hash in SHA256.items():
         path = wasm / filename
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected_hash:
-            fail(f"{path} must match everystate@0.4.12, expected sha256 {expected_hash}")
+            fail(f"{path} must match everystate@0.4.13, expected sha256 {expected_hash}")
     cli = wasm / "cli.mjs"
-    print("everystate@0.4.12 (pinned engine and loaders)")
+    print("everystate@0.4.13 (pinned engine and loaders)")
 
     configs = sorted(FORMAL.glob("*.cfg"))
     models = sorted(path.stem for path in FORMAL.glob("*.tla"))

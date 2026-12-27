@@ -17,7 +17,7 @@ ast-grep|ast-grep/ast-grep|0.51.4|app-x86_64-unknown-linux-gnu.zip|d45e3e09868fe
 cargo-audit|rustsec/rustsec|cargo-audit/v0.23.0|cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz|b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59|cargo-audit-x86_64-unknown-linux-gnu-v0.23.0|cargo-audit 0.23.0
 gitleaks|gitleaks/gitleaks|v8.30.1|gitleaks_8.30.1_linux_x64.tar.gz|551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb|.|8.30.1
 shellcheck|koalaman/shellcheck|v0.12.0|shellcheck-v0.12.0.linux.x86_64.tar.gz|11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e|shellcheck-v0.12.0|version: 0.12.0
-trufflehog|trufflesecurity/trufflehog|v3.100.1|trufflehog_3.100.1_linux_amd64.tar.gz|b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69|.|trufflehog 3.100.1
+trufflehog|trufflesecurity/trufflehog|v3.100.2|trufflehog_3.100.2_linux_amd64.tar.gz|95768c11ecada399e88df145e9ea00fee3a83f473a63498892b492b168b06ee6|.|trufflehog 3.100.2
 '
 
 directories=()
