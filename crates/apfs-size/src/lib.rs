@@ -1053,8 +1053,8 @@ pub fn fd_has_acl_allow<Fd: std::os::fd::AsFd>(descriptor: Fd) -> std::io::Resul
 /// Reports whether the object at `path` (without following a final symlink)
 /// carries any extended ACL entry other than `ACL_EXTENDED_DENY`.
 ///
-/// Opens with `O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_CLOEXEC` (so a FIFO never
-/// blocks) and inspects the descriptor with `fd_has_acl_allow`. On `EINVAL` or
+/// Opens with `O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC` (so a FIFO never
+/// blocks and a terminal is never acquired) and inspects the descriptor with `fd_has_acl_allow`. On `EINVAL` or
 /// `EBADF` from `acl_get_fd_np`, or on `EOPNOTSUPP` (Unix sockets) and `EACCES`
 /// (mode-000 entries) from `open`, falls back to `acl_get_link_np` bound to the
 /// observed `(dev, ino)` identity before and after the lookup, failing closed
@@ -1123,12 +1123,16 @@ pub fn path_has_acl_allow(path: &std::path::Path) -> std::io::Result<bool> {
         Ok(has_allow)
     };
     let raw_fd = loop {
-        // SAFETY: `c_path` is a valid NUL-terminated path; `O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_CLOEXEC`
-        // opens the entry itself (including symlinks) without following it, blocking on FIFOs, or requiring read bits.
+        // SAFETY: `c_path` is a valid NUL-terminated path; `O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC`
+        // opens the entry itself (including symlinks) without following it, blocking on FIFOs, acquiring a tty, or requiring read bits.
         let fd = unsafe {
             libc::open(
                 c_path.as_ptr(),
-                libc::O_SYMLINK | libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                libc::O_SYMLINK
+                    | libc::O_EVTONLY
+                    | libc::O_NONBLOCK
+                    | libc::O_NOCTTY
+                    | libc::O_CLOEXEC,
             )
         };
         if fd >= 0 {
@@ -1156,7 +1160,7 @@ pub fn path_has_acl_allow(path: &std::path::Path) -> std::io::Result<bool> {
             }
             // SAFETY: `fstat` succeeded, so `stat` is fully initialized.
             let stat = unsafe { stat.assume_init() };
-            let expected = (u64::from(stat.st_dev.cast_unsigned()), stat.st_ino);
+            let expected = (i64::from(stat.st_dev).cast_unsigned(), stat.st_ino);
             acl_get_link_checked(expected)
         }
         Err(error) => Err(error),

@@ -1898,7 +1898,7 @@ proptest! {
     #[test]
     fn liveness_started_jar_stops_at_non_option_boundaries(
         prefix in proptest::collection::vec(
-            prop_oneof![Just("-Xmx256m"), Just("-Dfoo=bar"), Just("@opts"), Just("--enable-preview")],
+            prop_oneof![Just("-Xmx256m"), Just("-Dfoo=bar"), Just("--enable-preview"), Just("--disable-@files")],
             0..4,
         ),
         value_flag in prop_oneof![
@@ -1931,6 +1931,18 @@ proptest! {
         stopped.push(&target);
         prop_assert_eq!(
             crate::liveness::started_jar_args(stopped.iter().copied().map(OsStr::new)),
+            None
+        );
+
+        // An unexpanded @argfile may end with a value-taking option, so visible -jar stays matched.
+        let with_argfile = ["java", "@opts", "ALL-UNNAMED", "-jar", &target];
+        prop_assert_eq!(
+            crate::liveness::started_jar_args(with_argfile.iter().copied().map(OsStr::new)),
+            Some(Path::new(&target))
+        );
+        let disabled_argfile = ["java", "--disable-@files", "@opts", "-jar", &target];
+        prop_assert_eq!(
+            crate::liveness::started_jar_args(disabled_argfile.iter().copied().map(OsStr::new)),
             None
         );
 

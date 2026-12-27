@@ -2206,8 +2206,8 @@ CASES = (
         name="liveness/started-jar-boundary",
         relative_path="src/liveness.rs",
         # Continuing past a main class misreads an application `-jar` flag as a JVM launch flag.
-        before="        if text.starts_with('-') || text.starts_with('@') {\n            continue;\n        }\n        return None;\n",
-        after="        if text.starts_with('-') || text.starts_with('@') {\n            continue;\n        }\n        continue;\n",
+        before="        if saw_argfile {\n            continue;\n        }\n        return None;\n    }\n    None",
+        after="        if saw_argfile {\n            continue;\n        }\n        continue;\n    }\n    None",
         tests=("liveness::tests::started_jar_stops_at_main_class_module_and_option_values",),
         marker="PV liveness/started-jar-boundary",
     ),

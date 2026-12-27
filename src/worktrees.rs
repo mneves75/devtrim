@@ -183,6 +183,32 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
         }
     };
     run_phase(main_candidates, &mut listed);
+    let linked_candidates: Vec<(usize, PathBuf)> = linked_candidates
+        .into_iter()
+        .filter(|(_, repository)| {
+            !identity(repository).is_some_and(|found| listed.contains(&found))
+        })
+        .collect();
+    let linked_candidates = if linked_candidates.len() > 1 {
+        let mut seen_common: HashSet<(u64, u64)> = HashSet::new();
+        match project::map_indexed_parallel(&linked_candidates, |(_, repository)| {
+            project::git_common_dir(repository)
+                .ok()
+                .and_then(|common| identity(&common))
+        }) {
+            Ok(common_ids) => linked_candidates
+                .into_iter()
+                .zip(common_ids)
+                .filter_map(|(entry, common_id)| match common_id {
+                    Some(id) if !seen_common.insert(id) => None,
+                    _ => Some(entry),
+                })
+                .collect(),
+            Err(_) => linked_candidates,
+        }
+    } else {
+        linked_candidates
+    };
     run_phase(linked_candidates, &mut listed);
     ordered_findings.sort_by_key(|(index, _)| *index);
     ordered_orphans.sort_by_key(|(index, _)| *index);

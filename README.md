@@ -581,9 +581,10 @@ the preview, and apply refuses them if Gradle started after it; `gradle --stop`
 ends the daemons. For `java` processes, `devtrim` checks `-jar` only among JVM
 options before the main class, `--`, or `-m`/`--module` (so an application's own
 `-jar` flag does not fail the probe; known value-taking JVM flags including
-`--enable-native-access` consume their value, unlisted `--long-option` flags
-without `=` skip one non-flag token, and flags inside `@argfile` are not
-expanded). The Go module cache is the folder `go env GOMODCACHE` reports,
+`--enable-native-access` consume their value, `--disable-@files` is recognized
+as boolean, unlisted `--long-option` flags without `=` skip one non-flag token,
+and when an unexpanded `@argfile` appears before `--disable-@files`, visible
+`-jar` flags after it are still scanned conservatively). The Go module cache is the folder `go env GOMODCACHE` reports,
 offered only when it lies inside the home folder and holds Go's
 `cache/download`. Go keeps that cache read-only, so a move to the Trash works
 but `--shred` refuses it whole rather than stopping half-way. Once it is in the

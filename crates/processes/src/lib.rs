@@ -59,16 +59,17 @@ pub struct CommandLine {
 }
 
 /// Reusable scratch buffer for `KERN_PROCARGS2` reads across many processes.
-/// Avoids allocating and zero-filling a fresh `ARG_MAX` buffer per process.
+/// Zero-initialized once on creation to avoid allocating a fresh `ARG_MAX`
+/// buffer per process while ensuring no uninitialized slice ever exists.
 pub struct ArgBuffer {
-    buffer: Box<[MaybeUninit<u8>]>,
+    buffer: Box<[u8]>,
     ranges: Vec<Range<usize>>,
 }
 
 impl ArgBuffer {
     pub fn new() -> Self {
         Self {
-            buffer: Box::new_uninit_slice(ARG_MAX),
+            buffer: vec![0_u8; ARG_MAX].into_boxed_slice(),
             ranges: Vec::new(),
         }
     }
@@ -172,10 +173,7 @@ impl Process {
     ) -> io::Result<CommandLineRef<'a>> {
         let size = argument_block_into(self.id, &mut scratch.buffer)?;
         self.own(())?;
-        #[allow(unsafe_code, reason = "sysctl initialized the first `size` bytes")]
-        // SAFETY: `argument_block_into` succeeded and verified `size <= scratch.buffer.len()`.
-        let bytes =
-            unsafe { std::slice::from_raw_parts(scratch.buffer.as_ptr().cast::<u8>(), size) };
+        let bytes = &scratch.buffer[..size];
         let path = parse_command_line_ranges(bytes, &mut scratch.ranges)?;
         Ok(CommandLineRef {
             bytes,
@@ -329,7 +327,7 @@ fn open_file(id: i32, descriptor: c_int) -> io::Result<OpenFile> {
 }
 
 #[allow(unsafe_code, reason = "sysctl(3) is a C call")]
-fn argument_block_into(id: i32, block: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+fn argument_block_into(id: i32, block: &mut [u8]) -> io::Result<usize> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, id];
     let mut size = block.len();
     // SAFETY: writes at most `size` bytes into `block`, then how many into `size`.

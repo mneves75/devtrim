@@ -162,19 +162,30 @@ const JVM_BOOLEAN_LONG_OPTIONS: &[&str] = &[
     "--help",
     "--help-extra",
     "--version",
+    "--disable-@files",
 ];
 
 /// The jar a process was started from with `java -jar`, stopping before the
 /// main class, `--`, or `-m`/`--module` so application `-jar` arguments are
-/// never mistaken for a JVM launch flag (D-48). Flags hidden inside `@argfile`
-/// are not expanded.
+/// never mistaken for a JVM launch flag (D-48). When an unexpanded `@argfile`
+/// appears before `--disable-@files`, it may leave a value-taking option open,
+/// so visible `-jar` flags after it are still scanned conservatively.
 pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -> Option<&'a Path> {
     let mut arguments = arguments.peekable();
     let _program = arguments.next()?;
+    let mut argfiles_disabled = false;
+    let mut saw_argfile = false;
     while let Some(argument) = arguments.next() {
         let Some(text) = argument.to_str() else {
             let bytes = argument.as_encoded_bytes();
-            if bytes.starts_with(b"-") || bytes.starts_with(b"@") {
+            if bytes.starts_with(b"-") {
+                continue;
+            }
+            if !argfiles_disabled && bytes.starts_with(b"@") {
+                saw_argfile = true;
+                continue;
+            }
+            if saw_argfile {
                 continue;
             }
             return None;
@@ -182,7 +193,14 @@ pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -
         if text == "-jar" {
             return arguments.next().map(Path::new);
         }
+        if text == "--disable-@files" {
+            argfiles_disabled = true;
+            continue;
+        }
         if text == "--" || text == "-m" || text == "--module" || text.starts_with("--module=") {
+            if saw_argfile {
+                continue;
+            }
             return None;
         }
         if JVM_VALUE_OPTIONS.contains(&text) {
@@ -201,7 +219,14 @@ pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -
             }
             continue;
         }
-        if text.starts_with('-') || text.starts_with('@') {
+        if text.starts_with('-') {
+            continue;
+        }
+        if !argfiles_disabled && text.starts_with('@') {
+            saw_argfile = true;
+            continue;
+        }
+        if saw_argfile {
             continue;
         }
         return None;
@@ -918,6 +943,21 @@ mod tests {
         assert_eq!(
             check(&["java", "@opts", "-jar", "custom.jar"]),
             Some("custom.jar".to_owned())
+        );
+        assert_eq!(
+            check(&["java", "@opts", "ALL-UNNAMED", "-jar", "custom.jar"]),
+            Some("custom.jar".to_owned()),
+            "@argfile may end in a value-taking option; keep scanning visible -jar"
+        );
+        assert_eq!(
+            check(&["java", "--disable-@files", "app.Main", "-jar", "absent.jar"]),
+            None,
+            "--disable-@files is a boolean JVM option"
+        );
+        assert_eq!(
+            check(&["java", "--disable-@files", "@opts", "-jar", "absent.jar"]),
+            None,
+            "with --disable-@files, @opts is the main class"
         );
         assert_eq!(
             check(&["java", "-cp", "lib/*", "-jar", "custom.jar"]),
