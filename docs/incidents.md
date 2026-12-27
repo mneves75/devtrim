@@ -70,3 +70,4 @@ nothing noticed until this ledger.
 | D-45 | 0.26.2 | `scan` and `clean agents` failed on every Mac whose Claude Code keeps its versions in app bundles, as 2.1.352 and later do | 3c5c193 | agents/claude-bundles |
 | D-46 | 0.26.2 | With `HOME` set to another folder, `clean simulators` offered and deleted the unavailable devices of the account that ran it | 3c5c193 | simulators/other-home |
 | D-47 | 0.26.2 | Gradle's `caches` and Wrapper distributions were offered while a Wrapper whose jar had been renamed ran, started without its script | 3c5c193 | caches/gradle-renamed |
+| D-48 | 0.27.0 | `started_jar` scanned past the main class, `--`, `-m`, and JVM option values, so benign Java processes passing `-jar` as an application argument failed the Gradle probe | — | started_jar_stops_at_main_class_module_and_option_values |

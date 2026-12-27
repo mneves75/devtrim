@@ -116,8 +116,8 @@ fn held_by_gradle(
     Ok(if runs { vec![folder] } else { Vec::new() })
 }
 
-fn names_gradle(started: &CommandLineRef<'_>) -> bool {
-    started.arguments().any(|argument| {
+pub(crate) fn names_gradle_args<'a>(mut arguments: impl Iterator<Item = &'a OsStr>) -> bool {
+    arguments.any(|argument| {
         argument.to_string_lossy().contains("org.gradle.")
             || Path::new(argument)
                 .file_name()
@@ -125,11 +125,62 @@ fn names_gradle(started: &CommandLineRef<'_>) -> bool {
     })
 }
 
-/// The jar a process was started from with `java -jar`.
+fn names_gradle(started: &CommandLineRef<'_>) -> bool {
+    names_gradle_args(started.arguments())
+}
+
+/// Options the `java` launcher reads as consuming the next argument as a value.
+const JVM_VALUE_OPTIONS: &[&str] = &[
+    "-cp",
+    "-classpath",
+    "--class-path",
+    "-p",
+    "--module-path",
+    "--upgrade-module-path",
+    "--add-modules",
+    "--limit-modules",
+    "--add-reads",
+    "--add-exports",
+    "--add-opens",
+    "--patch-module",
+    "--describe-module",
+    "-d",
+    "--source",
+    "-splash",
+];
+
+/// The jar a process was started from with `java -jar`, stopping before the
+/// main class, `--`, or `-m`/`--module` so application `-jar` arguments are
+/// never mistaken for a JVM launch flag (D-48). Flags hidden inside `@argfile`
+/// are not expanded.
+pub(crate) fn started_jar_args<'a>(
+    mut arguments: impl Iterator<Item = &'a OsStr>,
+) -> Option<&'a Path> {
+    let _program = arguments.next()?;
+    while let Some(argument) = arguments.next() {
+        let Some(text) = argument.to_str() else {
+            return None;
+        };
+        if text == "-jar" {
+            return arguments.next().map(Path::new);
+        }
+        if text == "--" || text == "-m" || text == "--module" || text.starts_with("--module=") {
+            return None;
+        }
+        if JVM_VALUE_OPTIONS.contains(&text) {
+            arguments.next()?;
+            continue;
+        }
+        if text.starts_with('-') || text.starts_with('@') {
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
 fn started_jar<'a>(started: &'a CommandLineRef<'_>) -> Option<&'a Path> {
-    let mut arguments = started.arguments();
-    arguments.find(|argument| *argument == "-jar")?;
-    arguments.next().map(Path::new)
+    started_jar_args(started.arguments())
 }
 
 /// Whether `jar`, started from `folder`, is Gradle's wrapper under a name of the
@@ -243,7 +294,7 @@ fn is_build_tool(name: &str) -> bool {
 
 /// Claude Code's program is named by its version, such as `2.1.294` or
 /// `2.2.0-beta.1`.
-fn is_version(name: &str) -> bool {
+pub(crate) fn is_version(name: &str) -> bool {
     let numbers = name.split_once('-').map_or(name, |(numbers, _)| numbers);
     let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     numbers.split('.').count() == 3 && numbers.split('.').all(is_number)
@@ -798,5 +849,47 @@ mod tests {
 
         exited.wait().unwrap();
         assert!(answer.is_ok(), "PV liveness/uncollected: {answer:?}");
+    }
+
+    #[test]
+    fn started_jar_stops_at_main_class_module_and_option_values() {
+        let check = |args: &[&str]| {
+            started_jar_args(args.iter().copied().map(OsStr::new))
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            check(&["java", "MyMain", "-jar", "nonexistent.jar"]),
+            None,
+            "PV liveness/started-jar-boundary: -jar after main class is an app arg"
+        );
+        assert_eq!(
+            check(&["java", "-cp", "-jar", "MyMain"]),
+            None,
+            "-jar consumed as -cp value is not a JVM flag"
+        );
+        assert_eq!(
+            check(&["java", "-m", "mod/Main", "-jar", "app.jar"]),
+            None,
+            "-jar after -m is an app arg"
+        );
+        assert_eq!(
+            check(&["java", "--", "-jar", "app.jar"]),
+            None,
+            "-jar after -- is not a JVM flag"
+        );
+        assert_eq!(
+            check(&["java", "-Xmx256m", "-Dfoo=bar", "-jar", "custom.jar", "-v"]),
+            Some("custom.jar".to_owned())
+        );
+        assert_eq!(
+            check(&["java", "@opts", "-jar", "custom.jar"]),
+            Some("custom.jar".to_owned())
+        );
+        assert_eq!(
+            check(&["java", "-cp", "lib/*", "-jar", "custom.jar"]),
+            Some("custom.jar".to_owned())
+        );
+        assert_eq!(check(&["java", "-jar"]), None);
+        assert_eq!(check(&[]), None);
     }
 }
