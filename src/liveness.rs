@@ -146,19 +146,37 @@ const JVM_VALUE_OPTIONS: &[&str] = &[
     "--describe-module",
     "-d",
     "--source",
-    "-splash",
+    "--enable-native-access",
+];
+
+/// Long `java` launcher options that take no following argument. Unlisted
+/// `--option` tokens without `=` fail closed by skipping one non-flag token
+/// so a newly added JDK value option never hides `-jar <renamed-wrapper.jar>`.
+const JVM_BOOLEAN_LONG_OPTIONS: &[&str] = &[
+    "--enable-preview",
+    "--dry-run",
+    "--show-version",
+    "--validate-modules",
+    "--list-modules",
+    "--show-module-resolution",
+    "--help",
+    "--help-extra",
+    "--version",
 ];
 
 /// The jar a process was started from with `java -jar`, stopping before the
 /// main class, `--`, or `-m`/`--module` so application `-jar` arguments are
 /// never mistaken for a JVM launch flag (D-48). Flags hidden inside `@argfile`
 /// are not expanded.
-pub(crate) fn started_jar_args<'a>(
-    mut arguments: impl Iterator<Item = &'a OsStr>,
-) -> Option<&'a Path> {
+pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -> Option<&'a Path> {
+    let mut arguments = arguments.peekable();
     let _program = arguments.next()?;
     while let Some(argument) = arguments.next() {
         let Some(text) = argument.to_str() else {
+            let bytes = argument.as_encoded_bytes();
+            if bytes.starts_with(b"-") || bytes.starts_with(b"@") {
+                continue;
+            }
             return None;
         };
         if text == "-jar" {
@@ -169,6 +187,18 @@ pub(crate) fn started_jar_args<'a>(
         }
         if JVM_VALUE_OPTIONS.contains(&text) {
             arguments.next()?;
+            continue;
+        }
+        if text.starts_with("--")
+            && !text.contains('=')
+            && !JVM_BOOLEAN_LONG_OPTIONS.contains(&text)
+        {
+            if let Some(next) = arguments.peek() {
+                let bytes = next.as_encoded_bytes();
+                if !bytes.starts_with(b"-") && !bytes.starts_with(b"@") {
+                    arguments.next();
+                }
+            }
             continue;
         }
         if text.starts_with('-') || text.starts_with('@') {
@@ -295,7 +325,11 @@ fn is_build_tool(name: &str) -> bool {
 /// Claude Code's program is named by its version, such as `2.1.294` or
 /// `2.2.0-beta.1`.
 pub(crate) fn is_version(name: &str) -> bool {
-    let numbers = name.split_once('-').map_or(name, |(numbers, _)| numbers);
+    let numbers = match name.split_once('-') {
+        Some((_, "")) => return false,
+        Some((numbers, _)) => numbers,
+        None => name,
+    };
     let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     numbers.split('.').count() == 3 && numbers.split('.').all(is_number)
 }
@@ -888,6 +922,29 @@ mod tests {
         assert_eq!(
             check(&["java", "-cp", "lib/*", "-jar", "custom.jar"]),
             Some("custom.jar".to_owned())
+        );
+        assert_eq!(
+            check(&[
+                "java",
+                "--enable-native-access",
+                "ALL-UNNAMED",
+                "-jar",
+                "wrapper.jar"
+            ]),
+            Some("wrapper.jar".to_owned())
+        );
+        assert_eq!(
+            check(&["java", "--future-option", "VAL", "-jar", "wrapper.jar"]),
+            Some("wrapper.jar".to_owned())
+        );
+        assert_eq!(
+            check(&["java", "--future-option", "-jar", "wrapper.jar"]),
+            Some("wrapper.jar".to_owned())
+        );
+        assert_eq!(
+            check(&["java", "--enable-preview", "app.Main", "-jar", "absent.jar"]),
+            None,
+            "PV liveness/started-jar-boundary: -jar after boolean option and main class is an app arg"
         );
         assert_eq!(check(&["java", "-jar"]), None);
         assert_eq!(check(&[]), None);

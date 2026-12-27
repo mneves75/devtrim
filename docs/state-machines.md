@@ -29,7 +29,7 @@ Line numbers refer to the tree on branch `main`.
 | 11. Desktop Disk Explorer | explicit (`ExplorerPhase`) | `formal/Explorer.tla` |
 | 12. Growth snapshot publication | explicit (`SyncedSnapshots`) | `formal/GrowthSnapshot.tla` |
 | 13. Tracked-file index & HEAD gate | explicit (`HeadTreeState` + `TrackedIndex::list`) | `formal/TrackedIndexGate.tla` |
-| 14. Dashboard list | implicit (`app.js`) | `formal/DashboardList.tla` |
+| 14. Dashboard list | explicit `viewState` (`app.js`) | `formal/DashboardList.tla` |
 
 ---
 
@@ -490,10 +490,10 @@ invariants (`NoCommittedFolderOffered` / `NoRefusedTreeTreatedAsUnborn`), and
 
 ## 14. Dashboard list (`src/dashboard/app.js`)
 
-**Kind: implicit** (`current`, `limit`, `searchSeq`, `searchFrame`, `described` and the
-`disabled` state of "Show more entries"). The page is one thread, but a search
-of a large map runs in 40 ms slices, so any other event can run between two of
-them.
+**Kind: explicit `viewState`** (`current`, `described`, `limit`, `results`, `searchFrame`, `searchSeq`;
+query text, sort selector, and the "Show more entries" button `disabled` state still live in the DOM).
+The page is one thread, but a search of a large map runs in 40 ms slices, so any other event can run
+between two of them.
 
 | Event | Guard | Transition |
 |---|---|---|
@@ -537,15 +537,15 @@ removal.
 
 ## 17. MCP framing & apply gate (`src/mcp.rs`)
 
-Models `MAX_MCP_MESSAGE_BYTES` enforcement on framed reads and `apply`
-authorization (`--allow-apply`, fresh `plan_digest`, `danger <= 8`, Trash-only).
+Models `MAX_MCP_MESSAGE_BYTES` rejection (separating `reading`, `accepted`, and `rejected` frame states so `CallApply` cannot fire after an oversize rejection) and `apply` authorization (`--allow-apply` and fresh `plan_digest` invariants; `dangerOk` and `trashOnly` are modelled as preconditions on `CallApply`).
 `_MutantAllowUnflaggedApply`, `_MutantSkipDigest`, and `_MutantNoByteCap` each
 violate their invariant; `_ReachApplySuccess` proves apply remains reachable.
 
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
-on operation order or external resources. The models omit the other Desktop
+on operation order or external resources. The models omit the real MCP byte-framing loop
+(line or length header → body → dispatch → reply, and pre-allocation bounds), the other Desktop
 data panels (request → result or error) and actual kernel timing. Review the
 Rust mapping whenever a protocol changes.
 

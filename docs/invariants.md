@@ -186,7 +186,7 @@ exist, both are listed.
 |---|---|---|---|---|
 | MF1 | `apply` never runs without `--allow-apply`. | `mcp::tool_apply` | model-checked (formal/McpFraming `NoApplyWithoutFlag`; `_MutantAllowUnflaggedApply` fails) | mutation-proven `mcp/read-only-default` |
 | MF2 | `apply` never runs without a fresh matching `plan_digest`. | `mcp::tool_apply` | model-checked (formal/McpFraming `NoApplyWithoutFreshDigest`; `_MutantSkipDigest` fails) | mutation-proven `mcp/digest-drift` |
-| MF3 | Framed messages exceeding `MAX_MCP_MESSAGE_BYTES` are rejected before allocation. | `read_bounded_line`; `read_message` | model-checked (formal/McpFraming `NoOversizeRead`; `_MutantNoByteCap` fails) | — |
+| MF3 | Abstracted oversize framed messages are rejected before `CallApply` can run. (Pre-allocation byte loop itself is outside the model.) | `read_bounded_line`; `read_message` | model-checked (formal/McpFraming `NoOversizeRead`, `NoApplyAfterOversize`; `_MutantNoByteCap` fails) | — |
 
 ## Counts by primary status
 

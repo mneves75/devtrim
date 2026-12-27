@@ -1395,7 +1395,7 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
         "--no-ext-diff",
         "--no-textconv",
         "--ignore-submodules=all",
-        "HEAD",
+        "HEAD^{commit}",
         "--",
     ]);
     let staged = diff_index
@@ -1411,7 +1411,7 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
     } else if unborn_branch(worktree) {
         // No commit yet: everything the index holds is staged. A HEAD that
         // fails to resolve for any other reason (a branch naming a missing
-        // commit) is damage, and the count refuses.
+        // commit or non-commit object) is damage, and the count refuses.
         dirty.extend(
             entries
                 .iter()
@@ -1419,7 +1419,16 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
                 .map(|entry| entry.path),
         );
     } else {
-        anyhow::bail!("cannot read HEAD of {}", worktree.display());
+        let stderr = String::from_utf8_lossy(&staged.stderr);
+        match stderr.lines().map(str::trim).find(|line| !line.is_empty()) {
+            Some(reason) => {
+                anyhow::bail!(
+                    "cannot compare the index of {}: {reason}",
+                    worktree.display()
+                );
+            }
+            None => anyhow::bail!("cannot read HEAD of {}", worktree.display()),
+        }
     }
     Ok(dirty.len())
 }
@@ -1446,8 +1455,8 @@ fn isolated_git_dir(base: &Path, sha256: bool) -> Result<PathBuf> {
     let base = base
         .canonicalize()
         .with_context(|| format!("cannot resolve {}", base.display()))?;
-    // `ls` prints each name it lists, and a name holding a newline could pass
-    // for an ACL line; such a folder is refused before anything reads it.
+    // Keep probe parent paths free of newlines so diagnostics stay unambiguous
+    // and consistent across ACL inspection paths.
     if base.as_os_str().as_bytes().contains(&b'\n') {
         anyhow::bail!(
             "refusing Git probe parent {}: its name holds a newline",
@@ -1479,6 +1488,12 @@ fn isolated_git_dir(base: &Path, sha256: bool) -> Result<PathBuf> {
         }
     }
     refuse_acl_grants(base.ancestors(), &base)?;
+    // Serialize creation/reuse across parallel worktree workers so one thread
+    // never observes HEAD/config created before the writer finishes write_all.
+    static ISOLATED_GIT_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ISOLATED_GIT_DIR_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let format = if sha256 { "sha256" } else { "sha1" };
     let dir = base.join(format!("devtrim-git-probe-{uid}-{format}"));
     let config: &[u8] = if sha256 {
@@ -1573,10 +1588,10 @@ fn isolated_git_dir(base: &Path, sha256: bool) -> Result<PathBuf> {
 
 /// Refuses when an ACL on any of `paths` grants access. Mode bits are not the
 /// whole story on macOS: an ACL `allow` entry can let another account write to
-/// or replace a folder its mode denies. `ls -e` lists every entry; a `deny`
-/// entry, such as the home folder's own `group:everyone deny delete`, only
-/// narrows access and is accepted. Callers pass only paths free of newlines,
-/// so every line `ls` prints is either a file's own line or an ACL entry.
+/// or replace a folder its mode denies. Inspection runs in-process via
+/// `crates/apfs-size::path_has_acl_allow` (`acl_get_fd_np` with identity-checked
+/// `acl_get_link_np` fallback); a `deny` entry, such as the home folder's own
+/// `group:everyone deny delete`, only narrows access and is accepted.
 fn refuse_acl_grants<'a>(paths: impl IntoIterator<Item = &'a Path>, probe: &Path) -> Result<()> {
     refuse_path_acl_grants(paths, probe, "Git probe directory")
 }

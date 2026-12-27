@@ -59,16 +59,16 @@ pub struct CommandLine {
 }
 
 /// Reusable scratch buffer for `KERN_PROCARGS2` reads across many processes.
-/// Avoids allocating and zero-filling 1 MiB per process (~2 GiB per full scan).
+/// Avoids allocating and zero-filling a fresh `ARG_MAX` buffer per process.
 pub struct ArgBuffer {
-    buf: Box<[MaybeUninit<u8>]>,
+    buffer: Box<[MaybeUninit<u8>]>,
     ranges: Vec<Range<usize>>,
 }
 
 impl ArgBuffer {
     pub fn new() -> Self {
         Self {
-            buf: Box::new_uninit_slice(ARG_MAX),
+            buffer: Box::new_uninit_slice(ARG_MAX),
             ranges: Vec::new(),
         }
     }
@@ -170,11 +170,12 @@ impl Process {
         &self,
         scratch: &'a mut ArgBuffer,
     ) -> io::Result<CommandLineRef<'a>> {
-        let size = argument_block_into(self.id, &mut scratch.buf)?;
+        let size = argument_block_into(self.id, &mut scratch.buffer)?;
         self.own(())?;
         #[allow(unsafe_code, reason = "sysctl initialized the first `size` bytes")]
-        // SAFETY: `argument_block_into` succeeded and verified `size <= scratch.buf.len()`.
-        let bytes = unsafe { std::slice::from_raw_parts(scratch.buf.as_ptr().cast::<u8>(), size) };
+        // SAFETY: `argument_block_into` succeeded and verified `size <= scratch.buffer.len()`.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(scratch.buffer.as_ptr().cast::<u8>(), size) };
         let path = parse_command_line_ranges(bytes, &mut scratch.ranges)?;
         Ok(CommandLineRef {
             bytes,
@@ -362,25 +363,23 @@ fn parse_command_line_ranges(
     let (count_bytes, strings) = block.split_first_chunk().ok_or_else(short)?;
     let count = usize::try_from(c_int::from_ne_bytes(*count_bytes)).map_err(|_| short())?;
     let base = count_bytes.len();
-    let (path_end, mut cursor) = match strings.iter().position(|byte| *byte == 0) {
-        Some(pos) => {
-            let end = base + pos;
-            (end, end + 1)
-        }
-        None => (block.len(), block.len()),
+    let Some(position) = strings.iter().position(|byte| *byte == 0) else {
+        return Err(short());
     };
+    let path_end = base + position;
+    let mut cursor = path_end + 1;
     let path = base..path_end;
     while cursor < block.len() && block[cursor] == 0 {
         cursor += 1;
     }
     while ranges.len() < count && cursor < block.len() {
         let rest = &block[cursor..];
-        let end = match rest.iter().position(|byte| *byte == 0) {
-            Some(pos) => cursor + pos,
-            None => block.len(),
+        let Some(position) = rest.iter().position(|byte| *byte == 0) else {
+            return Err(short());
         };
+        let end = cursor + position;
         ranges.push(cursor..end);
-        cursor = (end + 1).min(block.len());
+        cursor = end + 1;
     }
     if ranges.len() < count {
         return Err(short());
@@ -648,6 +647,17 @@ mod tests {
             assert!(
                 parse_command_line(&cut).is_err(),
                 "PV processes/cut-command-line: {cut:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unterminated_path_or_last_argument_is_refused() {
+        let block = |count: c_int, strings: &[u8]| [&count.to_ne_bytes(), strings].concat();
+        for unterminated in [block(0, b"/bin/java"), block(2, b"/bin/java\0java\0-jar")] {
+            assert!(
+                parse_command_line(&unterminated).is_err(),
+                "PV processes/unterminated-cmdline: {unterminated:?}"
             );
         }
     }

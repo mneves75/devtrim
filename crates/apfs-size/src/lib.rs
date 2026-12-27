@@ -1053,20 +1053,22 @@ pub fn fd_has_acl_allow<Fd: std::os::fd::AsFd>(descriptor: Fd) -> std::io::Resul
 /// Reports whether the object at `path` (without following a final symlink)
 /// carries any extended ACL entry other than `ACL_EXTENDED_DENY`.
 ///
-/// Opens with `O_SYMLINK | O_EVTONLY | O_CLOEXEC` and inspects the descriptor
-/// with `fd_has_acl_allow`, avoiding `/bin/ls -lde` subprocesses and working on
-/// symlinks and unreadable directories alike. If `acl_get_fd_np` rejects a
-/// descriptor with `EINVAL` or `EBADF`, falls back to `acl_get_link_np` after
-/// verifying `symlink_metadata(path)` succeeds (and re-checking on `ENOENT`).
+/// Opens with `O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_CLOEXEC` (so a FIFO never
+/// blocks) and inspects the descriptor with `fd_has_acl_allow`. On `EINVAL` or
+/// `EBADF` from `acl_get_fd_np`, or on `EOPNOTSUPP` (Unix sockets) and `EACCES`
+/// (mode-000 entries) from `open`, falls back to `acl_get_link_np` bound to the
+/// observed `(dev, ino)` identity before and after the lookup, failing closed
+/// if the object changed or vanished.
 #[cfg(target_os = "macos")]
 #[allow(
     unsafe_code,
-    reason = "O_SYMLINK|O_EVTONLY open and acl_get_link_np(3) have no safe wrapper; isolated inside apfs-size"
+    reason = "O_SYMLINK|O_EVTONLY|O_NONBLOCK open, fstat, and acl_get_link_np(3) have no safe wrapper; isolated inside apfs-size"
 )]
 pub fn path_has_acl_allow(path: &std::path::Path) -> std::io::Result<bool> {
     use std::ffi::{CString, c_void};
-    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
 
     const ACL_TYPE_EXTENDED: libc::c_uint = 0x0000_0100;
 
@@ -1080,49 +1082,82 @@ pub fn path_has_acl_allow(path: &std::path::Path) -> std::io::Result<bool> {
             "path contains an interior NUL byte",
         )
     })?;
+    let identity_of = |target: &std::path::Path| -> std::io::Result<(u64, u64)> {
+        let meta = std::fs::symlink_metadata(target)?;
+        Ok((meta.dev(), meta.ino()))
+    };
+    let acl_get_link_checked = |expected: (u64, u64)| -> std::io::Result<bool> {
+        if identity_of(path)? != expected {
+            return Err(std::io::Error::other(
+                "path identity changed before ACL check",
+            ));
+        }
+        let acl = loop {
+            // SAFETY: `c_path` is a valid NUL-terminated path; `acl_get_link_np`
+            // inspects the entry without following a final symlink.
+            let pointer = unsafe { acl_get_link_np(c_path.as_ptr(), ACL_TYPE_EXTENDED) };
+            if !pointer.is_null() {
+                break pointer;
+            }
+            let link_error = std::io::Error::last_os_error();
+            match link_error.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::ENOENT) => {
+                    if identity_of(path)? != expected {
+                        return Err(std::io::Error::other(
+                            "path identity changed during ACL check",
+                        ));
+                    }
+                    return Ok(false);
+                }
+                _ => return Err(link_error),
+            }
+        };
+        // SAFETY: `acl` is a non-null `acl_t` returned by `acl_get_link_np`.
+        let has_allow = unsafe { acl_pointer_has_allow(acl) }?;
+        if identity_of(path)? != expected {
+            return Err(std::io::Error::other(
+                "path identity changed during ACL check",
+            ));
+        }
+        Ok(has_allow)
+    };
     let raw_fd = loop {
-        // SAFETY: `c_path` is a valid NUL-terminated path; `O_SYMLINK | O_EVTONLY | O_CLOEXEC`
-        // opens the entry itself (including symlinks) without following it or requiring read bits.
+        // SAFETY: `c_path` is a valid NUL-terminated path; `O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_CLOEXEC`
+        // opens the entry itself (including symlinks) without following it, blocking on FIFOs, or requiring read bits.
         let fd = unsafe {
             libc::open(
                 c_path.as_ptr(),
-                libc::O_SYMLINK | libc::O_EVTONLY | libc::O_CLOEXEC,
+                libc::O_SYMLINK | libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
             )
         };
         if fd >= 0 {
             break fd;
         }
         let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::EINTR) {
-            continue;
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EOPNOTSUPP | libc::EACCES) => {
+                let expected = identity_of(path)?;
+                return acl_get_link_checked(expected);
+            }
+            _ => return Err(error),
         }
-        return Err(error);
     };
     // SAFETY: `raw_fd` is a newly opened descriptor owned exclusively here.
     let owned_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
     match fd_has_acl_allow(&owned_fd) {
         Ok(result) => Ok(result),
         Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EBADF)) => {
-            std::fs::symlink_metadata(path)?;
-            let acl = loop {
-                // SAFETY: `c_path` is a valid NUL-terminated path; `acl_get_link_np`
-                // inspects the entry without following a final symlink.
-                let pointer = unsafe { acl_get_link_np(c_path.as_ptr(), ACL_TYPE_EXTENDED) };
-                if !pointer.is_null() {
-                    break pointer;
-                }
-                let link_error = std::io::Error::last_os_error();
-                match link_error.raw_os_error() {
-                    Some(libc::EINTR) => continue,
-                    Some(libc::ENOENT) => {
-                        std::fs::symlink_metadata(path)?;
-                        return Ok(false);
-                    }
-                    _ => return Err(link_error),
-                }
-            };
-            // SAFETY: `acl` is a non-null `acl_t` returned by `acl_get_link_np`.
-            unsafe { acl_pointer_has_allow(acl) }
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: `owned_fd` is open and `stat` is writable for `sizeof(libc::stat)`.
+            if unsafe { libc::fstat(owned_fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `fstat` succeeded, so `stat` is fully initialized.
+            let stat = unsafe { stat.assume_init() };
+            let expected = (u64::from(stat.st_dev.cast_unsigned()), stat.st_ino);
+            acl_get_link_checked(expected)
         }
         Err(error) => Err(error),
     }
@@ -2392,6 +2427,33 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(dir.clone());
+        let fifo = dir.join("pipe");
+        let sock = dir.join("sock");
+        let unreadable = dir.join("unreadable");
+        assert!(
+            Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::fs::write(&unreadable, b"secret").unwrap();
+        std::fs::set_permissions(
+            &unreadable,
+            std::os::unix::fs::PermissionsExt::from_mode(0o000),
+        )
+        .unwrap();
+        struct RestoreMode(std::path::PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(
+                    &self.0,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o600),
+                );
+            }
+        }
+        let _restore = RestoreMode(unreadable.clone());
 
         assert!(
             Command::new("/bin/chmod")
@@ -2431,6 +2493,10 @@ mod tests {
         assert!(path_has_acl_allow(&allow_file).unwrap());
         assert!(path_has_acl_allow(&allow_dir).unwrap());
         assert!(path_has_acl_allow(&allow_link).unwrap());
+        assert!(!path_has_acl_allow(&fifo).unwrap());
+        assert!(!path_has_acl_allow(&sock).unwrap());
+        drop(listener);
+        assert!(!path_has_acl_allow(&unreadable).unwrap());
         assert_eq!(
             path_has_acl_allow(&missing).unwrap_err().kind(),
             std::io::ErrorKind::NotFound

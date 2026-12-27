@@ -743,7 +743,7 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
         ("docker", "/app/server.jar", &both, true),
     ] {
         let mut tool = sandbox.tool(program, std::path::Path::new("/bin/cat"));
-        tool.current_dir(&project).args(["-", "java", "-jar", jar]);
+        tool.current_dir(&project).args(["-", "-jar", jar]);
         let _tool = support::StandIn::start(&mut tool);
         let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);
         let document = json(&preview);
@@ -753,6 +753,21 @@ fn eval_gradle_caches_are_kept_while_gradle_runs() {
             "PV eval/gradle-renamed: {program} {jar}: {document}"
         );
     }
+
+    // D-48: `-jar` after a main class is an application argument, not a JVM launch flag.
+    let mut app_flag = sandbox.tool("java", std::path::Path::new("/bin/cat"));
+    app_flag
+        .current_dir(&project)
+        .args(["-", "app.Main", "-jar", "tools/removed.jar"]);
+    let _app_flag = support::StandIn::start(&mut app_flag);
+    let preview = run(&sandbox, &["clean", "caches", "--shred", "--json"]);
+    let document = json(&preview);
+    assert_eq!(
+        (&actionable_targets(&document), preview.status.success()),
+        (&both, true),
+        "D-48: java app.Main -jar tools/removed.jar must not fail Gradle probe: {document}"
+    );
+    drop(_app_flag);
 
     let pristine = Tree::snapshot(sandbox.path());
     let mut session =

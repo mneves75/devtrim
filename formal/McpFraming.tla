@@ -6,33 +6,33 @@ EXTENDS Naturals
 CONSTANTS EnforceAllowApply, EnforceFreshDigest, EnforceByteCap
 VARIABLES
     allowApply,       \* BOOLEAN: launched with `--allow-apply`
-    frameDone,        \* BOOLEAN: framing step finished
+    frameState,       \* {"reading", "accepted", "rejected"}
     acceptedOversize, \* BOOLEAN: accepted message > MAX_MCP_MESSAGE_BYTES
     applied,          \* BOOLEAN: apply executed
     appliedUnflagged, \* BOOLEAN: apply ran without `--allow-apply`
     appliedStale      \* BOOLEAN: apply ran without fresh digest match
 
-vars == <<allowApply, frameDone, acceptedOversize, applied, appliedUnflagged, appliedStale>>
+vars == <<allowApply, frameState, acceptedOversize, applied, appliedUnflagged, appliedStale>>
 
 Init ==
     /\ allowApply \in {FALSE, TRUE}
-    /\ frameDone = FALSE
+    /\ frameState = "reading"
     /\ acceptedOversize = FALSE
     /\ applied = FALSE
     /\ appliedUnflagged = FALSE
     /\ appliedStale = FALSE
 
 ReadFrame(oversize) ==
-    /\ ~frameDone
+    /\ frameState = "reading"
     /\ IF oversize /\ EnforceByteCap
-          THEN /\ frameDone' = TRUE
+          THEN /\ frameState' = "rejected"
                /\ UNCHANGED acceptedOversize
-          ELSE /\ frameDone' = TRUE
+          ELSE /\ frameState' = "accepted"
                /\ acceptedOversize' = (acceptedOversize \/ oversize)
     /\ UNCHANGED <<allowApply, applied, appliedUnflagged, appliedStale>>
 
 CallApply(freshDigest, dangerOk, trashOnly) ==
-    /\ frameDone
+    /\ frameState = "accepted"
     /\ ~applied
     /\ ~EnforceAllowApply \/ allowApply
     /\ ~EnforceFreshDigest \/ freshDigest
@@ -41,10 +41,10 @@ CallApply(freshDigest, dangerOk, trashOnly) ==
     /\ applied' = TRUE
     /\ appliedUnflagged' = ~allowApply
     /\ appliedStale' = ~freshDigest
-    /\ UNCHANGED <<allowApply, frameDone, acceptedOversize>>
+    /\ UNCHANGED <<allowApply, frameState, acceptedOversize>>
 
 Stutter ==
-    /\ frameDone
+    /\ frameState # "reading"
     /\ UNCHANGED vars
 
 Next ==
@@ -57,5 +57,6 @@ Spec == Init /\ [][Next]_vars
 NoApplyWithoutFlag == ~appliedUnflagged
 NoApplyWithoutFreshDigest == ~appliedStale
 NoOversizeRead == ~acceptedOversize
+NoApplyAfterOversize == ~(frameState = "rejected" /\ applied)
 NeverApplies == ~applied
 ====

@@ -1869,20 +1869,20 @@ proptest! {
     }
 
     /// 0.27: `liveness::is_version` accepts only three ASCII digit segments with
-    /// an optional `-prerelease` suffix (Claude Code binary names).
+    /// an optional non-empty `-prerelease` suffix (Claude Code binary names).
     #[test]
     fn liveness_is_version_matches_three_part_semver_grammar(
-        a in "[0-9]{0,4}",
-        b in "[0-9]{0,4}",
-        c in "[0-9]{0,4}",
+        major in "[0-9]{0,4}",
+        minor in "[0-9]{0,4}",
+        patch in "[0-9]{0,4}",
         extra in prop_oneof![Just(""), Just(".1"), Just("-beta.1"), Just("-"), Just("x")],
     ) {
-        let candidate = format!("{a}.{b}.{c}{extra}");
+        let candidate = format!("{major}.{minor}.{patch}{extra}");
         let valid_num = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-        let expected = valid_num(&a)
-            && valid_num(&b)
-            && valid_num(&c)
-            && (extra.is_empty() || extra == "-beta.1" || extra == "-");
+        let expected = valid_num(&major)
+            && valid_num(&minor)
+            && valid_num(&patch)
+            && (extra.is_empty() || extra == "-beta.1");
         prop_assert_eq!(
             crate::liveness::is_version(&candidate),
             expected,
@@ -1893,14 +1893,23 @@ proptest! {
 
     /// 0.27 (D-48): `started_jar_args` never reads `-jar` after a main class,
     /// `--`, `-m`, `--module`, or as the value of a JVM option that consumes
-    /// its next argument, while always finding `-jar <target>` after JVM flags.
+    /// its next argument, while finding `-jar <target>` after known JVM flags,
+    /// `--enable-native-access <module>`, and unlisted `--long-option <value>`.
     #[test]
     fn liveness_started_jar_stops_at_non_option_boundaries(
         prefix in proptest::collection::vec(
             prop_oneof![Just("-Xmx256m"), Just("-Dfoo=bar"), Just("@opts"), Just("--enable-preview")],
             0..4,
         ),
-        value_flag in prop_oneof![Just("-cp"), Just("-classpath"), Just("--class-path"), Just("-p"), Just("--module-path")],
+        value_flag in prop_oneof![
+            Just("-cp"),
+            Just("-classpath"),
+            Just("--class-path"),
+            Just("-p"),
+            Just("--module-path"),
+            Just("--enable-native-access"),
+            Just("--future-flag"),
+        ],
         stopper in prop_oneof![Just("MyMain"), Just("--"), Just("-m"), Just("--module"), Just("--module=m/C")],
         target in "[a-zA-Z0-9._-]{1,12}\\.jar",
     ) {
@@ -1908,7 +1917,7 @@ proptest! {
         let mut with_flag = vec!["java"];
         with_flag.extend(prefix.iter().copied());
         with_flag.push(value_flag);
-        with_flag.push("lib/*");
+        with_flag.push("ALL-UNNAMED");
         with_flag.push("-jar");
         with_flag.push(&target);
         with_flag.push("-v");
@@ -1929,37 +1938,53 @@ proptest! {
         consumed.push(value_flag);
         consumed.push("-jar");
         consumed.push("Main");
+        let expected_consumed = if value_flag == "--future-flag" {
+            // Unlisted `--long-option` leaves a following `-jar` intact (fail closed).
+            Some(Path::new("Main"))
+        } else {
+            None
+        };
         prop_assert_eq!(
             crate::liveness::started_jar_args(consumed.iter().copied().map(OsStr::new)),
-            None
+            expected_consumed
         );
     }
 
-    /// 0.27: `names_gradle_args` matches `org.gradle.` substrings and
-    /// case-insensitive `gradle-wrapper.jar` basenames without false positives.
+    /// 0.27: `names_gradle_args` matches independent contract-classified Gradle
+    /// invocations and rejects look-alike non-Gradle invocations.
     #[test]
     fn liveness_names_gradle_matches_exact_markers(
         dir in "[a-z]{0,8}",
-        stem in prop_oneof![Just("gradle-wrapper.jar"), Just("GRADLE-WRAPPER.JAR"), Just("wrapper.jar"), Just("app.jar")],
-        flag in prop_oneof![Just("-Dorg.gradle.appname=gradlew"), Just("-Dother=1"), Just("org.gradle.launcher.Main")],
+        case in prop_oneof![
+            Just(("gradle-wrapper.jar", "-Dother=1", true)),
+            Just(("GRADLE-WRAPPER.JAR", "-Dother=1", true)),
+            Just(("wrapper.jar", "-Dorg.gradle.appname=gradlew", true)),
+            Just(("app.jar", "org.gradle.launcher.Main", true)),
+            Just(("my-gradle-wrapper.jar", "-Dother=1", false)),
+            Just(("gradle-wrapper.jar.bak", "-Dother=1", false)),
+            Just(("app.jar", "-Dorg.example.gradle=1", false)),
+            Just(("app.jar", "-Dapp=gradle", false)),
+        ],
     ) {
         use std::ffi::OsStr;
+        let (stem, flag, expected) = case;
         let jar_path = if dir.is_empty() {
             stem.to_owned()
         } else {
             format!("{dir}/{stem}")
         };
-        let expected = flag.contains("org.gradle.") || stem.eq_ignore_ascii_case("gradle-wrapper.jar");
         let args = ["java", flag, &jar_path];
         prop_assert_eq!(
             crate::liveness::names_gradle_args(args.iter().copied().map(OsStr::new)),
-            expected
+            expected,
+            "args={:?}",
+            args
         );
     }
 
     /// 0.27: `processes::parse_command_line` roundtrips valid `KERN_PROCARGS2`
     /// blocks, never panics on arbitrary bytes, and refuses counts exceeding
-    /// available strings.
+    /// available strings as well as unterminated paths or arguments.
     #[test]
     fn processes_parse_command_line_roundtrips_and_rejects_short_blocks(
         path in "[a-z/]{1,16}",
@@ -1973,8 +1998,8 @@ proptest! {
         block.extend_from_slice(path.as_bytes());
         block.push(0);
         block.extend(std::iter::repeat_n(0_u8, padding));
-        for arg in &args {
-            block.extend_from_slice(arg.as_bytes());
+        for argument in &args {
+            block.extend_from_slice(argument.as_bytes());
             block.push(0);
         }
         block.extend_from_slice(b"ENV=1\0");
@@ -1991,11 +2016,30 @@ proptest! {
         short.extend_from_slice(&(count + 1).to_ne_bytes());
         short.extend_from_slice(path.as_bytes());
         short.push(0);
-        for arg in &args {
-            short.extend_from_slice(arg.as_bytes());
+        for argument in &args {
+            short.extend_from_slice(argument.as_bytes());
             short.push(0);
         }
         prop_assert!(processes::parse_command_line(&short).is_err());
+
+        // Unterminated path (count = 0) and unterminated final argument must fail.
+        let mut unterminated_path = Vec::new();
+        unterminated_path.extend_from_slice(&0_i32.to_ne_bytes());
+        unterminated_path.extend_from_slice(path.as_bytes());
+        prop_assert!(processes::parse_command_line(&unterminated_path).is_err());
+
+        if !args.is_empty() {
+            let mut unterminated_arg = Vec::new();
+            unterminated_arg.extend_from_slice(&count.to_ne_bytes());
+            unterminated_arg.extend_from_slice(path.as_bytes());
+            unterminated_arg.push(0);
+            for argument in &args {
+                unterminated_arg.extend_from_slice(argument.as_bytes());
+                unterminated_arg.push(0);
+            }
+            unterminated_arg.pop();
+            prop_assert!(processes::parse_command_line(&unterminated_arg).is_err());
+        }
 
         // Arbitrary byte slices must never panic; if Ok, arg count matches header.
         if let Ok(other) = processes::parse_command_line(&raw) {

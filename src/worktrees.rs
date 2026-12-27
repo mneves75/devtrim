@@ -90,10 +90,21 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
             order += 1;
         }
     }
+    struct RepoEvaluation {
+        id: Option<(u64, u64)>,
+        outcome: Result<Option<Vec<Finding>>>,
+        listed: Vec<(u64, u64)>,
+        errors: Vec<String>,
+    }
     let evaluate_repo = |repository: &Path| {
-        let repo_id = identity(repository);
+        let id = identity(repository);
         match project::orphaned_worktree(repository) {
-            Ok(true) => (repo_id, Ok(None), Vec::new(), Vec::new()),
+            Ok(true) => RepoEvaluation {
+                id,
+                outcome: Ok(None),
+                listed: Vec::new(),
+                errors: Vec::new(),
+            },
             Ok(false) => {
                 let mut local_listed = HashSet::new();
                 let mut local_errors = Vec::new();
@@ -105,14 +116,19 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
                     &mut local_listed,
                     &mut local_errors,
                 );
-                (
-                    repo_id,
-                    rows.map(Some),
-                    local_listed.into_iter().collect(),
-                    local_errors,
-                )
+                RepoEvaluation {
+                    id,
+                    outcome: rows.map(Some),
+                    listed: local_listed.into_iter().collect(),
+                    errors: local_errors,
+                }
             }
-            Err(error) => (repo_id, Err(error), Vec::new(), Vec::new()),
+            Err(error) => RepoEvaluation {
+                id,
+                outcome: Err(error),
+                listed: Vec::new(),
+                errors: Vec::new(),
+            },
         }
     };
     let mut ordered_findings: Vec<(usize, Vec<Finding>)> = Vec::new();
@@ -138,25 +154,24 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
         if phase.is_empty() {
             return;
         }
-        match project::map_indexed_parallel(&phase, |(_, repo)| evaluate_repo(repo)) {
+        match project::map_indexed_parallel(&phase, |(_, repository)| evaluate_repo(repository)) {
             Ok(results) => {
-                for ((index, repository), (repo_id, outcome, local_listed, local_errors)) in
-                    phase.into_iter().zip(results)
-                {
-                    if repo_id.is_some_and(|found| listed.contains(&found)) {
+                for ((index, repository), evaluation) in phase.into_iter().zip(results) {
+                    if evaluation.id.is_some_and(|found| listed.contains(&found)) {
                         continue;
                     }
-                    let slot = local_listed
+                    let slot = evaluation
+                        .listed
                         .iter()
                         .filter_map(|id| first_order.get(id).copied())
                         .min()
                         .unwrap_or(index);
-                    match outcome {
+                    listed.extend(evaluation.listed);
+                    match evaluation.outcome {
                         Ok(None) => ordered_orphans.push((index, repository)),
                         Ok(Some(rows)) => {
-                            listed.extend(local_listed);
-                            if !local_errors.is_empty() {
-                                ordered_errors.push((slot, local_errors));
+                            if !evaluation.errors.is_empty() {
+                                ordered_errors.push((slot, evaluation.errors));
                             }
                             ordered_findings.push((slot, rows));
                         }
@@ -175,11 +190,11 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
     for (_, rows) in ordered_findings {
         report.findings.extend(rows);
     }
-    for (_, repo) in ordered_orphans {
-        orphans.push(repo);
+    for (_, repository) in ordered_orphans {
+        orphans.push(repository);
     }
-    for (_, errs) in ordered_errors {
-        report.errors.extend(errs);
+    for (_, errors) in ordered_errors {
+        report.errors.extend(errors);
     }
     if !orphans.is_empty() {
         report.notes.push(format!(
@@ -351,10 +366,6 @@ fn list_repository(
     listed: &mut HashSet<(u64, u64)>,
     errors: &mut Vec<String>,
 ) -> Result<Vec<Finding>> {
-    if has_no_linked_worktrees_fast(repository) {
-        listed.extend(identity(repository));
-        return Ok(Vec::new());
-    }
     let records = parse_porcelain(&project::worktree_listing(repository)?)
         .with_context(|| format!("cannot read the worktree list of {}", repository.display()))?;
     listed.extend(identity(repository));

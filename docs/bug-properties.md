@@ -4,7 +4,7 @@ Every commit with a subject starting with `fix` through `1e2299e` (71,
 `git log --oneline 1e2299e | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
 and safety invariants (`docs/invariants.md` `F7`,
 `src/volume.rs`, `src/safety.rs`, `src/report.rs`, `src/free.rs`, `src/growth.rs`, `src/engine.rs`, and `src/mcp.rs`), classified by what would catch the bug
-again. The 34 properties live in `src/properties.rs`
+again. The 38 properties live in `src/properties.rs`
 (`cargo test --locked --lib properties`).
 
 - **property**: a generated case guards a pure part of the change. The red
@@ -159,12 +159,12 @@ their row in `docs/incidents.md`, which names the check that fails on each.
 | Incident | Class | Catcher / property | Why |
 |---|---|---|---|
 | D-42 | model-checked + covered | `formal/ProcessLiveness.tla` (`_MutantDropVersion`), `liveness/same-id` | same-PID `exec` changing process `version` |
-| D-43 | model-checked + not-pure | `formal/ProcessLiveness.tla` (`_MutantSilentSafe`), `eval_gradle_caches_are_kept_while_gradle_runs` | live Gradle process launched via `java -jar` |
+| D-43 | not-pure | `caches/gradle-running-scan`, `eval_gradle_caches_are_kept_while_gradle_runs` | live Gradle process launched via `java -jar` |
 | D-44 | model-checked + not-pure | `formal/SuperprojectKeep.tla` (`_MutantIgnoreSubmodule`, `_MutantDropRecheck`), `project/superproject-keep` | `DISK_SPACE_KEEP` on a recording superproject |
 | D-45 | property + not-pure | `codex_versions_parse_only_canonical_spellings` (shared by `claude_version`), `agents/claude-bundles` | Claude Code app-bundle layout on disk |
 | D-46 | not-pure | `simulators/other-home` | `HOME` mismatch against `xcrun simctl` devices |
-| D-47 | property + not-pure | `liveness_names_gradle_matches_exact_markers`, `caches/gradle-renamed` | renamed Wrapper jar content read from disk |
-| D-48 | property | `liveness_started_jar_stops_at_non_option_boundaries`, `started_jar_stops_at_main_class_module_and_option_values` | pure JVM option-boundary parsing (`started_jar_args`) |
+| D-47 | not-pure | `caches/gradle-renamed`, `eval_gradle_caches_are_kept_while_gradle_runs` | renamed Wrapper jar content read from disk |
+| D-48 | property + mutation-proven | `liveness_started_jar_stops_at_non_option_boundaries`, `liveness/started-jar-boundary` (`started_jar_stops_at_main_class_module_and_option_values`) | pure JVM option-boundary parsing (`started_jar_args`) |
 
 Additional `0.27.0` pure properties in `src/properties.rs`: `liveness_is_version_matches_three_part_semver_grammar` and `processes_parse_command_line_roundtrips_and_rejects_short_blocks` (fixed seed `0xB06_F1C5`). Red control for D-48 was captured directly via `started_jar_stops_at_main_class_module_and_option_values` failing on naive `.find("-jar")` (`Some("nonexistent.jar") != None`).
 

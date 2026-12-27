@@ -461,6 +461,16 @@ CASES = (
         package="processes",
     ),
     Case(
+        name="processes/unterminated-cmdline",
+        relative_path="crates/processes/src/lib.rs",
+        # Accepting a NUL-less final argument treats a truncated KERN_PROCARGS2 block as valid.
+        before="        let Some(position) = rest.iter().position(|byte| *byte == 0) else {\n            return Err(short());\n        };\n",
+        after="        let position = rest.iter().position(|byte| *byte == 0).unwrap_or(rest.len());\n",
+        tests=("tests::an_unterminated_path_or_last_argument_is_refused",),
+        marker="PV processes/unterminated-cmdline",
+        package="processes",
+    ),
+    Case(
         name="liveness/repository-identity",
         relative_path="src/liveness.rs",
         # Liveness compares spellings only, so a folder reached through a link,
@@ -2193,6 +2203,15 @@ CASES = (
         target="eval_safety",
     ),
     Case(
+        name="liveness/started-jar-boundary",
+        relative_path="src/liveness.rs",
+        # Continuing past a main class misreads an application `-jar` flag as a JVM launch flag.
+        before="        if text.starts_with('-') || text.starts_with('@') {\n            continue;\n        }\n        return None;\n",
+        after="        if text.starts_with('-') || text.starts_with('@') {\n            continue;\n        }\n        continue;\n",
+        tests=("liveness::tests::started_jar_stops_at_main_class_module_and_option_values",),
+        marker="PV liveness/started-jar-boundary",
+    ),
+    Case(
         name="sink/read-only-go-cache",
         relative_path="src/ops/mod.rs",
         # The sink no longer refuses a tree with a read-only folder, so a Go
@@ -2440,7 +2459,13 @@ CASES = (
     Case(
         name="liveness/agent-prerelease",
         relative_path="src/liveness.rs",
-        before="    let numbers = name.split_once('-').map_or(name, |(numbers, _)| numbers);\n",
+        before=(
+            "    let numbers = match name.split_once('-') {\n"
+            "        Some((_, \"\")) => return false,\n"
+            "        Some((numbers, _)) => numbers,\n"
+            "        None => name,\n"
+            "    };\n"
+        ),
         after="    let numbers = name;\n",
         tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
         marker="PV liveness/build-tools",
@@ -2449,7 +2474,7 @@ CASES = (
         name="liveness/renamed-process",
         relative_path="src/liveness.rs",
         # A `node` that calls itself something else, or the reverse, is missed.
-        before="    let called = started.arguments.first().map(Path::new);\n",
+        before="    let called = started.arguments().next().map(Path::new);\n",
         after="    let called = None::<&Path>;\n",
         tests=("liveness::tests::the_folder_of_each_build_tool_is_found_and_of_no_other_program",),
         marker="PV liveness/build-tools",
@@ -3062,8 +3087,8 @@ CASES = (
     Case(
         name="worktrees/detached-commits",
         relative_path="src/worktrees.rs",
-        before="                let own_commits = if record.detached {\n",
-        after="                let own_commits = if false && record.detached {\n",
+        before="    let own_commits = if record.detached {\n",
+        after="    let own_commits = if false && record.detached {\n",
         tests=("eval_worktrees_reports_dirty_clean_activity_and_in_use_state",),
         target="evals",
     ),
