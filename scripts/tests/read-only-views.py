@@ -239,7 +239,7 @@ def verdicts(binary):
                 except ProcessLookupError:
                     break
                 assert time.monotonic() < deadline, "quit left the verdict scan's probe running"
-                time.sleep(0.05)
+                time.sleep(0.015)
         finally:
             view.close()
             pid = probe_pid(home)

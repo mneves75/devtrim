@@ -282,6 +282,64 @@ fn has_no_linked_worktrees_fast(repository: &Path) -> bool {
     commondir_absent && worktrees_absent
 }
 
+fn measure_linked_worktree(
+    record: &Record,
+    paths: &HashSet<PathBuf>,
+    process_cwds: Option<&[crate::liveness::Held]>,
+    home: &Path,
+    note: &mut String,
+    errors: &mut Vec<String>,
+) -> u64 {
+    let active = process_cwds.and_then(|cwds| {
+        project::repo_has_active_build(&record.path, cwds, home)
+            .map_err(|error| errors.push(format!("{error:#}")))
+            .ok()
+    });
+    let own_commits = if record.detached {
+        project::commits_on_no_branch(&record.path)
+            .map_err(|error| errors.push(format!("{error:#}")))
+            .ok()
+    } else {
+        Some(0)
+    };
+    match own_commits {
+        None | Some(0) => {}
+        Some(1) => note.push_str("; 1 commit on no branch or tag"),
+        Some(count) => note.push_str(&format!("; {count} commits on no branch or tag")),
+    }
+    let dirty = project::worktree_dirty_count(&record.path)
+        .map_err(|error| errors.push(format!("{error:#}")))
+        .ok();
+    let activity = match project::repo_last_activity(&record.path) {
+        Ok(date) => Some(format!("last active {date} UTC")),
+        Err(error) => {
+            if project::unborn_branch(&record.path) {
+                Some("no commits yet".to_owned())
+            } else {
+                errors.push(format!("{error:#}"));
+                None
+            }
+        }
+    };
+    if let Some(state) = format_worktree_state(active, dirty, own_commits.is_some()) {
+        note.push_str(&format!("; {state}"));
+    }
+    if let Some(activity) = activity {
+        note.push_str(&format!("; {activity}"));
+    }
+    let nested: HashSet<PathBuf> = paths
+        .iter()
+        .filter(|path| *path != &record.path)
+        .cloned()
+        .collect();
+    let measured = measure_lenient(&record.path, &nested);
+    if let Some(lower_bound) = measured.lower_bound_note() {
+        note.push_str(&format!("; {lower_bound}"));
+    }
+    errors.extend(measured.partial_read_error(&record.path));
+    measured.bytes
+}
+
 /// The rows for one repository: its main worktree and each linked one, or
 /// nothing when it has no linked worktree. A worktree read only in part keeps
 /// its row and adds one entry to `errors`.
@@ -330,69 +388,7 @@ fn list_repository(
         let size = match leads_back(&record.path, scan_roots, common) {
             Ok(()) => {
                 listed.extend(identity(&record.path));
-                let active = match process_cwds {
-                    Some(cwds) => match project::repo_has_active_build(&record.path, cwds, home) {
-                        Ok(in_use) => Some(in_use),
-                        Err(error) => {
-                            errors.push(format!("{error:#}"));
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                let own_commits = if record.detached {
-                    match project::commits_on_no_branch(&record.path) {
-                        Ok(count) => Some(count),
-                        Err(error) => {
-                            errors.push(format!("{error:#}"));
-                            None
-                        }
-                    }
-                } else {
-                    Some(0)
-                };
-                match own_commits {
-                    None | Some(0) => {}
-                    Some(1) => note.push_str("; 1 commit on no branch or tag"),
-                    Some(count) => {
-                        note.push_str(&format!("; {count} commits on no branch or tag"));
-                    }
-                }
-                let dirty = match project::worktree_dirty_count(&record.path) {
-                    Ok(count) => Some(count),
-                    Err(error) => {
-                        errors.push(format!("{error:#}"));
-                        None
-                    }
-                };
-                let activity = match project::repo_last_activity(&record.path) {
-                    Ok(date) => Some(format!("last active {date} UTC")),
-                    Err(error) => {
-                        if project::unborn_branch(&record.path) {
-                            Some("no commits yet".to_owned())
-                        } else {
-                            errors.push(format!("{error:#}"));
-                            None
-                        }
-                    }
-                };
-                if let Some(state) = format_worktree_state(active, dirty, own_commits.is_some()) {
-                    note.push_str(&format!("; {state}"));
-                }
-                if let Some(activity) = activity {
-                    note.push_str(&format!("; {activity}"));
-                }
-                let nested: HashSet<PathBuf> = paths
-                    .iter()
-                    .filter(|path| *path != &record.path)
-                    .cloned()
-                    .collect();
-                let measured = measure_lenient(&record.path, &nested);
-                if let Some(lower_bound) = measured.lower_bound_note() {
-                    note.push_str(&format!("; {lower_bound}"));
-                }
-                errors.extend(measured.partial_read_error(&record.path));
-                measured.bytes
+                measure_linked_worktree(record, &paths, process_cwds, home, &mut note, errors)
             }
             Err(reason) => {
                 note.push_str(&format!("; not measured: {reason}"));

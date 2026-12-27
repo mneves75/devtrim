@@ -722,6 +722,156 @@ fn writable_by_untrusted(mode: u32, gid: u32) -> bool {
     mode & 0o002 != 0 || (mode & 0o020 != 0 && !ROOT_EQUIVALENT_GIDS.contains(&gid))
 }
 
+fn handle_missing_trusted_path(
+    start: &Path,
+    current: &Path,
+    current_from_symlink: bool,
+    last_parent_writable: Option<bool>,
+    policy: TrustPolicy,
+    label: &str,
+) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let absent_allowed = if current_from_symlink {
+        policy.allow_dangling
+    } else {
+        policy.allow_missing
+    };
+    if !absent_allowed {
+        anyhow::bail!("refusing broken symlink for {label}: {}", start.display());
+    }
+    // Any local user can mount a volume at a missing `/Volumes/<name>` (a disk
+    // image, a USB disk), so a link to one names a file nobody here vouches
+    // for. Compared by identity: `/volumes` and the Data-volume firmlink
+    // `/System/Volumes/Data/Volumes` name the same folder.
+    if current_from_symlink
+        && current.parent().is_some_and(|parent| {
+            match (std::fs::metadata(parent), std::fs::metadata("/Volumes")) {
+                (Ok(parent), Ok(volumes)) => {
+                    (parent.dev(), parent.ino()) == (volumes.dev(), volumes.ino())
+                }
+                // Unknown identity fails closed.
+                _ => true,
+            }
+        })
+    {
+        anyhow::bail!(
+            "refusing {label} linked to an unmounted volume: {}",
+            start.display()
+        );
+    }
+    if last_parent_writable == Some(true) {
+        anyhow::bail!(
+            "refusing nonexistent {label} under writable ancestor: {}",
+            start.display()
+        );
+    }
+    Ok(())
+}
+
+fn step_symlink_component(
+    start: &Path,
+    current: &mut PathBuf,
+    pending: &mut std::collections::VecDeque<(std::ffi::OsString, bool)>,
+    hops: &mut usize,
+    last_parent_writable: &mut Option<bool>,
+    policy: TrustPolicy,
+    label: &str,
+) -> Result<()> {
+    use std::ffi::OsString;
+
+    const MAX_SYMLINK_HOPS: usize = 40;
+
+    if !policy.allow_leaf_symlink && pending.is_empty() {
+        anyhow::bail!("refusing symlinked {label}: {}", start.display());
+    }
+    *hops += 1;
+    if *hops > MAX_SYMLINK_HOPS {
+        anyhow::bail!(
+            "refusing {label} symlink chain exceeding {MAX_SYMLINK_HOPS} hops: {}",
+            start.display()
+        );
+    }
+    let target = std::fs::read_link(&*current)
+        .with_context(|| format!("cannot read {label} symlink {}", current.display()))?;
+    let mut next_components = Vec::new();
+    for component in target.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => next_components.push(OsString::from("..")),
+            Component::Normal(segment) => next_components.push(segment.to_os_string()),
+            Component::Prefix(_) => {
+                anyhow::bail!(
+                    "refusing unexpected prefix in {label} symlink {}",
+                    current.display()
+                );
+            }
+        }
+    }
+    for segment in next_components.into_iter().rev() {
+        pending.push_front((segment, true));
+    }
+    if target.is_absolute() {
+        *current = PathBuf::from("/");
+        *last_parent_writable = None;
+    } else {
+        current.pop();
+    }
+    Ok(())
+}
+
+fn verify_resolved_entry(
+    start: &Path,
+    current: &Path,
+    metadata: &std::fs::Metadata,
+    is_leaf: bool,
+    policy: TrustPolicy,
+    label: &str,
+) -> Result<Option<bool>> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let mode = metadata.permissions().mode();
+    let writable = writable_by_untrusted(mode, metadata.gid());
+    if is_leaf {
+        let right_kind = if policy.expect_dir {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if !right_kind {
+            anyhow::bail!(
+                "refusing {} {label} path: {}",
+                if policy.expect_dir {
+                    "non-directory"
+                } else {
+                    "non-regular"
+                },
+                start.display()
+            );
+        }
+        if writable && (!policy.allow_sticky_leaf || mode & 0o1000 == 0) {
+            anyhow::bail!(
+                "refusing group- or world-writable {label}: {}",
+                current.display()
+            );
+        }
+        return Ok(None);
+    }
+    if !metadata.is_dir() {
+        anyhow::bail!(
+            "refusing non-directory ancestor in {label} path: {}",
+            current.display()
+        );
+    }
+    if writable && (mode & 0o1000 == 0) {
+        anyhow::bail!(
+            "refusing group- or world-writable ancestor in {label} path: {}",
+            current.display()
+        );
+    }
+    Ok(Some(writable))
+}
+
 fn resolve_trusted_path(
     start: &Path,
     current_uid: u32,
@@ -730,9 +880,7 @@ fn resolve_trusted_path(
 ) -> Result<Option<PathBuf>> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-    const MAX_SYMLINK_HOPS: usize = 40;
+    use std::os::unix::fs::MetadataExt as _;
 
     if !is_safe_absolute_dir(start) {
         anyhow::bail!(
@@ -742,12 +890,13 @@ fn resolve_trusted_path(
     }
 
     let mut current = PathBuf::from("/");
-    let mut pending: VecDeque<(OsString, bool)> = VecDeque::new();
-    for component in start.components() {
-        if let Component::Normal(segment) = component {
-            pending.push_back((segment.to_os_string(), false));
-        }
-    }
+    let mut pending: VecDeque<(OsString, bool)> = start
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(segment) => Some((segment.to_os_string(), false)),
+            _ => None,
+        })
+        .collect();
     let mut hops = 0usize;
     let mut current_from_symlink = false;
     let mut last_parent_writable: Option<bool> = None;
@@ -759,42 +908,15 @@ fn resolve_trusted_path(
         let metadata = match std::fs::symlink_metadata(&current) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let absent_allowed = if current_from_symlink {
-                    policy.allow_dangling
-                } else {
-                    policy.allow_missing
-                };
-                if absent_allowed {
-                    // Any local user can mount a volume at a missing
-                    // `/Volumes/<name>` (a disk image, a USB disk), so a link
-                    // to one names a file nobody here vouches for. Compared by
-                    // identity: `/volumes` and the Data-volume firmlink
-                    // `/System/Volumes/Data/Volumes` name the same folder.
-                    if current_from_symlink
-                        && current.parent().is_some_and(|parent| {
-                            match (std::fs::metadata(parent), std::fs::metadata("/Volumes")) {
-                                (Ok(parent), Ok(volumes)) => {
-                                    (parent.dev(), parent.ino()) == (volumes.dev(), volumes.ino())
-                                }
-                                // Unknown identity fails closed.
-                                _ => true,
-                            }
-                        })
-                    {
-                        anyhow::bail!(
-                            "refusing {label} linked to an unmounted volume: {}",
-                            start.display()
-                        );
-                    }
-                    if last_parent_writable == Some(true) {
-                        anyhow::bail!(
-                            "refusing nonexistent {label} under writable ancestor: {}",
-                            start.display()
-                        );
-                    }
-                    return Ok(None);
-                }
-                anyhow::bail!("refusing broken symlink for {label}: {}", start.display());
+                handle_missing_trusted_path(
+                    start,
+                    &current,
+                    current_from_symlink,
+                    last_parent_writable,
+                    policy,
+                    label,
+                )?;
+                return Ok(None);
             }
             Err(error) => {
                 return Err(error)
@@ -816,86 +938,30 @@ fn resolve_trusted_path(
         super::project::refuse_path_acl_grants([current.as_path()], &current, label)?;
 
         if metadata.file_type().is_symlink() {
-            if !policy.allow_leaf_symlink && pending.is_empty() {
-                anyhow::bail!("refusing symlinked {label}: {}", start.display());
-            }
-            hops += 1;
-            if hops > MAX_SYMLINK_HOPS {
-                anyhow::bail!(
-                    "refusing {label} symlink chain exceeding {MAX_SYMLINK_HOPS} hops: {}",
-                    start.display()
-                );
-            }
-            let target = std::fs::read_link(&current)
-                .with_context(|| format!("cannot read {label} symlink {}", current.display()))?;
-            let mut next_components = Vec::new();
-            for component in target.components() {
-                match component {
-                    Component::RootDir | Component::CurDir => {}
-                    Component::ParentDir => next_components.push(OsString::from("..")),
-                    Component::Normal(segment) => next_components.push(segment.to_os_string()),
-                    Component::Prefix(_) => {
-                        anyhow::bail!(
-                            "refusing unexpected prefix in {label} symlink {}",
-                            current.display()
-                        );
-                    }
-                }
-            }
-            for segment in next_components.into_iter().rev() {
-                pending.push_front((segment, true));
-            }
-            if target.is_absolute() {
-                current = PathBuf::from("/");
-                last_parent_writable = None;
-            } else {
-                current.pop();
-            }
+            step_symlink_component(
+                start,
+                &mut current,
+                &mut pending,
+                &mut hops,
+                &mut last_parent_writable,
+                policy,
+                label,
+            )?;
             current_from_symlink = true;
             continue;
-        } else if pending.is_empty() {
-            let right_kind = if policy.expect_dir {
-                metadata.is_dir()
-            } else {
-                metadata.is_file()
-            };
-            if !right_kind {
-                anyhow::bail!(
-                    "refusing {} {label} path: {}",
-                    if policy.expect_dir {
-                        "non-directory"
-                    } else {
-                        "non-regular"
-                    },
-                    start.display()
-                );
-            }
-            let mode = metadata.permissions().mode();
-            let others_write = writable_by_untrusted(mode, metadata.gid());
-            if others_write && (!policy.allow_sticky_leaf || mode & 0o1000 == 0) {
-                anyhow::bail!(
-                    "refusing group- or world-writable {label}: {}",
-                    current.display()
-                );
-            }
-            return Ok(Some(current));
-        } else {
-            if !metadata.is_dir() {
-                anyhow::bail!(
-                    "refusing non-directory ancestor in {label} path: {}",
-                    current.display()
-                );
-            }
-            let mode = metadata.permissions().mode();
-            let writable = writable_by_untrusted(mode, metadata.gid());
-            if writable && (mode & 0o1000 == 0) {
-                anyhow::bail!(
-                    "refusing group- or world-writable ancestor in {label} path: {}",
-                    current.display()
-                );
-            }
-            last_parent_writable = Some(writable);
         }
+        let Some(writable) = verify_resolved_entry(
+            start,
+            &current,
+            &metadata,
+            pending.is_empty(),
+            policy,
+            label,
+        )?
+        else {
+            return Ok(Some(current));
+        };
+        last_parent_writable = Some(writable);
 
         if let Some((next_segment, from_symlink)) = pending.pop_front() {
             if next_segment == ".." {

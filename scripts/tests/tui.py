@@ -705,7 +705,7 @@ def verify_slow_scan_stops(binary):
                 # machine can take a while, so the bound is wall-clock.
                 gone_by = time.monotonic() + 60
                 while alive(probe) and time.monotonic() < gone_by:
-                    time.sleep(0.1)
+                    time.sleep(0.02)
                 if alive(probe):
                     raise AssertionError(f"{name}: the probe the scan started still runs")
             finally:
@@ -764,7 +764,7 @@ def verify_blocked_apply_refuses_quit(binary):
                     raise AssertionError("SIGTERM during an apply left the screen and cursor")
             gone_by = time.monotonic() + 60
             while alive(probe) and time.monotonic() < gone_by:
-                time.sleep(0.1)
+                time.sleep(0.02)
             if alive(probe):
                 raise AssertionError("the probe the apply started still runs")
             if not (project / "node_modules" / "pkg" / "index.js").exists():
