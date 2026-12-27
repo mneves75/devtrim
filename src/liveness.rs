@@ -168,13 +168,20 @@ const JVM_BOOLEAN_LONG_OPTIONS: &[&str] = &[
 /// The jar a process was started from with `java -jar`, stopping before the
 /// main class, `--`, or `-m`/`--module` so application `-jar` arguments are
 /// never mistaken for a JVM launch flag (D-48). When an unexpanded `@argfile`
-/// appears before `--disable-@files`, it may leave a value-taking option open,
-/// so visible `-jar` flags after it are still scanned conservatively.
+/// appears before `--disable-@files` (standalone or as an option value), falls
+/// back to scanning the remaining arguments for a visible `-jar <jar>`.
 pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -> Option<&'a Path> {
+    let find_visible_jar = |remaining: &mut dyn Iterator<Item = &'a OsStr>| -> Option<&'a Path> {
+        while let Some(next) = remaining.next() {
+            if next == "-jar" {
+                return remaining.next().map(Path::new);
+            }
+        }
+        None
+    };
     let mut arguments = arguments.peekable();
     let _program = arguments.next()?;
     let mut argfiles_disabled = false;
-    let mut saw_argfile = false;
     while let Some(argument) = arguments.next() {
         let Some(text) = argument.to_str() else {
             let bytes = argument.as_encoded_bytes();
@@ -182,11 +189,7 @@ pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -
                 continue;
             }
             if !argfiles_disabled && bytes.starts_with(b"@") {
-                saw_argfile = true;
-                continue;
-            }
-            if saw_argfile {
-                continue;
+                return find_visible_jar(&mut arguments);
             }
             return None;
         };
@@ -198,13 +201,13 @@ pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -
             continue;
         }
         if text == "--" || text == "-m" || text == "--module" || text.starts_with("--module=") {
-            if saw_argfile {
-                continue;
-            }
             return None;
         }
         if JVM_VALUE_OPTIONS.contains(&text) {
-            arguments.next()?;
+            let value = arguments.next()?;
+            if !argfiles_disabled && value.as_encoded_bytes().starts_with(b"@") {
+                return find_visible_jar(&mut arguments);
+            }
             continue;
         }
         if text.starts_with("--")
@@ -213,7 +216,7 @@ pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -
         {
             if let Some(next) = arguments.peek() {
                 let bytes = next.as_encoded_bytes();
-                if !bytes.starts_with(b"-") && !bytes.starts_with(b"@") {
+                if !bytes.starts_with(b"-") && (argfiles_disabled || !bytes.starts_with(b"@")) {
                     arguments.next();
                 }
             }
@@ -223,11 +226,7 @@ pub(crate) fn started_jar_args<'a>(arguments: impl Iterator<Item = &'a OsStr>) -
             continue;
         }
         if !argfiles_disabled && text.starts_with('@') {
-            saw_argfile = true;
-            continue;
-        }
-        if saw_argfile {
-            continue;
+            return find_visible_jar(&mut arguments);
         }
         return None;
     }
@@ -948,6 +947,28 @@ mod tests {
             check(&["java", "@opts", "ALL-UNNAMED", "-jar", "custom.jar"]),
             Some("custom.jar".to_owned()),
             "@argfile may end in a value-taking option; keep scanning visible -jar"
+        );
+        assert_eq!(
+            check(&["java", "-cp", "@opts", "ALL-UNNAMED", "-jar", "custom.jar"]),
+            Some("custom.jar".to_owned()),
+            "@argfile consumed as an option value may still leave an open value option"
+        );
+        assert_eq!(
+            check(&["java", "@opts", "-cp", "-jar", "custom.jar"]),
+            Some("custom.jar".to_owned()),
+            "after @argfile, visible -jar remains scanned conservatively"
+        );
+        assert_eq!(
+            check(&[
+                "java",
+                "--disable-@files",
+                "--future-opt",
+                "@val",
+                "-jar",
+                "custom.jar"
+            ]),
+            Some("custom.jar".to_owned()),
+            "with --disable-@files, @val may be the value of an unlisted --long-option"
         );
         assert_eq!(
             check(&["java", "--disable-@files", "app.Main", "-jar", "absent.jar"]),

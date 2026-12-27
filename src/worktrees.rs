@@ -189,27 +189,52 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
             !identity(repository).is_some_and(|found| listed.contains(&found))
         })
         .collect();
-    let linked_candidates = if linked_candidates.len() > 1 {
-        let mut seen_common: HashSet<(u64, u64)> = HashSet::new();
+    if linked_candidates.len() > 1 {
+        let mut groups: Vec<std::collections::VecDeque<(usize, PathBuf)>> = Vec::new();
+        let mut group_index: std::collections::HashMap<(u64, u64), usize> =
+            std::collections::HashMap::new();
         match project::map_indexed_parallel(&linked_candidates, |(_, repository)| {
             project::git_common_dir(repository)
                 .ok()
                 .and_then(|common| identity(&common))
         }) {
-            Ok(common_ids) => linked_candidates
-                .into_iter()
-                .zip(common_ids)
-                .filter_map(|(entry, common_id)| match common_id {
-                    Some(id) if !seen_common.insert(id) => None,
-                    _ => Some(entry),
-                })
-                .collect(),
-            Err(_) => linked_candidates,
+            Ok(common_ids) => {
+                for (entry, common_id) in linked_candidates.into_iter().zip(common_ids) {
+                    match common_id {
+                        Some(id) => {
+                            if let Some(&slot) = group_index.get(&id) {
+                                groups[slot].push_back(entry);
+                            } else {
+                                group_index.insert(id, groups.len());
+                                groups.push(std::collections::VecDeque::from([entry]));
+                            }
+                        }
+                        None => groups.push(std::collections::VecDeque::from([entry])),
+                    }
+                }
+            }
+            Err(_) => {
+                groups.push(std::collections::VecDeque::from(linked_candidates));
+            }
+        }
+        while !groups.is_empty() {
+            let mut wave = Vec::with_capacity(groups.len());
+            for group in &mut groups {
+                if let Some(entry) = group.pop_front() {
+                    wave.push(entry);
+                }
+            }
+            run_phase(wave, &mut listed);
+            for group in &mut groups {
+                group.retain(|(_, repository)| {
+                    !identity(repository).is_some_and(|found| listed.contains(&found))
+                });
+            }
+            groups.retain(|group| !group.is_empty());
         }
     } else {
-        linked_candidates
-    };
-    run_phase(linked_candidates, &mut listed);
+        run_phase(linked_candidates, &mut listed);
+    }
     ordered_findings.sort_by_key(|(index, _)| *index);
     ordered_orphans.sort_by_key(|(index, _)| *index);
     ordered_errors.sort_by_key(|(index, _)| *index);

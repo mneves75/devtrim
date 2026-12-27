@@ -1934,10 +1934,35 @@ proptest! {
             None
         );
 
-        // An unexpanded @argfile may end with a value-taking option, so visible -jar stays matched.
+        // An unexpanded @argfile (standalone or as an option value) may end with a
+        // value-taking option, so visible -jar stays matched.
         let with_argfile = ["java", "@opts", "ALL-UNNAMED", "-jar", &target];
         prop_assert_eq!(
             crate::liveness::started_jar_args(with_argfile.iter().copied().map(OsStr::new)),
+            Some(Path::new(&target))
+        );
+        let value_argfile = ["java", "-cp", "@opts", "ALL-UNNAMED", "-jar", &target];
+        prop_assert_eq!(
+            crate::liveness::started_jar_args(value_argfile.iter().copied().map(OsStr::new)),
+            Some(Path::new(&target))
+        );
+        let swallowed_after_argfile = ["java", "@opts", "-cp", "-jar", &target];
+        prop_assert_eq!(
+            crate::liveness::started_jar_args(
+                swallowed_after_argfile.iter().copied().map(OsStr::new)
+            ),
+            Some(Path::new(&target))
+        );
+        let disabled_long_at = [
+            "java",
+            "--disable-@files",
+            "--future-opt",
+            "@val",
+            "-jar",
+            &target,
+        ];
+        prop_assert_eq!(
+            crate::liveness::started_jar_args(disabled_long_at.iter().copied().map(OsStr::new)),
             Some(Path::new(&target))
         );
         let disabled_argfile = ["java", "--disable-@files", "@opts", "-jar", &target];
