@@ -7,7 +7,8 @@ For every inline <script> (one with no src) and every <style> element, the
 SHA-256 of its exact text goes into script-src or style-src; the rest of the
 policy is left as written. --check fails when a page's policy lists anything
 else, admits 'unsafe-inline', or the page carries a style="" attribute, which
-no hash can admit. --write rewrites the two lists in place.
+no hash can admit. --write also refreshes the landing page's inline stylesheet
+from styles.css before computing its hash.
 
 The page is read by a small tokenizer of its own, not the standard library's
 HTML parser, whose behavior changes between Python versions. It accepts only
@@ -240,7 +241,20 @@ def main() -> int:
     failures = []
     for name in sys.argv[2:]:
         path = Path(name)
-        page = path.read_text(encoding="utf-8")
+        original = page = path.read_text(encoding="utf-8")
+        if path.name == "index.html":
+            start = '<style data-source="styles.css">'
+            if page.count(start) != 1 or "</style>" not in page.partition(start)[2]:
+                failures.append(f"{name}: expected one embedded styles.css")
+                continue
+            head, tail = page.split(start)
+            embedded, rest = tail.split("</style>", 1)
+            css = path.with_name("styles.css").read_text(encoding="utf-8")
+            if embedded != css:
+                if not write:
+                    failures.append(f"{name}: stale styles.css, run csp.py --write")
+                    continue
+                page = head + start + css + "</style>" + rest
         found = inventory(page)
         metas = list(META.finditer(page))
         if len(found.policies) != 1 or len(metas) != 1 or metas[0].group(2) != found.policies[0]:
@@ -259,7 +273,7 @@ def main() -> int:
         wanted = expected_policy(found, match.group(2))
         if "'unsafe-inline'" in wanted:
             failures.append(f"{name}: the policy admits 'unsafe-inline'")
-        if wanted == match.group(2):
+        if wanted == match.group(2) and page == original:
             continue
         if write:
             path.write_text(page[: match.start(2)] + wanted + page[match.end(2) :], encoding="utf-8")

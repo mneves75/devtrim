@@ -20,7 +20,7 @@
 // It fails closed: a sample counts only when the document and every
 // subresource loaded, every image decoded, no Content-Security-Policy
 // violation fired, and both timings are finite and positive. The run exits 1
-// when any page's median or p95 of either timing reaches the budget, and 2 on
+// when any measured load or paint reaches the budget, and 2 on
 // a broken sample or measurement error. Default runs are unthrottled.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -32,7 +32,7 @@ const slowFlows = pages[0] === "--slow-flows";
 if (slowFlows) pages.shift();
 const runs = Number(runsText);
 const budget = Number(budgetText);
-if (!chrome || !base || !Number.isInteger(runs) || runs < 1 || !(budget > 0) || pages.length === 0) {
+if (!chrome || !base || !Number.isInteger(runs) || runs < 1 || !Number.isFinite(budget) || budget <= 0 || pages.length === 0) {
   console.error("usage: pageload.mjs <chrome> <base-url> <runs> <budget-ms> [--slow-flows] <page>...");
   process.exit(2);
 }
@@ -206,6 +206,7 @@ const READ = `(async () => {
     failed: resources.filter((r) => r.responseStatus >= 400 || r.responseStatus === 0).map((r) => r.name),
     undecoded,
     csp: window.__csp,
+    shifts: window.__shifts,
   });
 })()`;
 
@@ -214,7 +215,14 @@ async function exerciseSite() {
   const filter = document.querySelector("#filter");
   const list = document.querySelector("#folders");
   const language = document.querySelector("#lang-toggle");
+  const page = location.pathname.split("/").at(-1);
+  // New static pages share the load checks without having to implement the
+  // landing page's walkthrough, language picker or install command.
+  if (!list && !["", "index.html", "MANUAL.html"].includes(page)) return {};
   const portuguese = language?.textContent === "PT";
+  if (!list && language?.textContent !== (navigator.language === "pt-BR" ? "PT" : "EN")) {
+    throw new Error("Page did not use the requested language");
+  }
   const translated = () => {
     if (document.documentElement.lang !== "en") throw new Error("Only translated parts may say they are Portuguese");
     const guarantees = document.querySelector(".pillars");
@@ -250,8 +258,17 @@ async function exerciseSite() {
     if (!sections.length || sections.some(s => !links.some(a => a.hash === "#" + s.id))) {
       throw new Error("Missing contents link");
     }
+    const scale = document.querySelector(".scale-strip");
+    if (scale?.children.length !== 10 || !["flex", "grid"].includes(getComputedStyle(scale).display)) {
+      throw new Error("Missing or unstyled danger scale");
+    }
+    if (innerWidth >= 1024 && document.querySelector(".toc").getBoundingClientRect().right >
+        document.querySelector("main").getBoundingClientRect().left) throw new Error("Manual columns overlap");
+    const background = () => getComputedStyle(document.body).backgroundColor;
+    const original = background();
     document.querySelector("#theme-toggle").click();
     await settle();
+    if (background() === original) throw new Error("Theme did not change the page background");
     find = async queries => {
       for (const query of queries) {
         filter.value = query;
@@ -271,6 +288,8 @@ async function exerciseSite() {
       summary.click();
     }
   } else {
+    const manual = document.querySelector(".get a");
+    if (manual?.getAttribute("href") !== "MANUAL.html") throw new Error("Missing manual link");
     const tabs = document.querySelectorAll("[role=tab]");
     if (tabs.length < 2) throw new Error("No walkthrough tabs");
     for (const tab of tabs) {
@@ -290,7 +309,7 @@ async function exerciseSite() {
     }
   }
   if (!list) {
-    // Exercise both outcomes without touching the system clipboard.
+    // Simulate a blocked clipboard both with and without a selectable command.
     const copy = [...document.querySelectorAll("button[data-copy], .copy-btn")]
       .find(button => button.offsetWidth);
     if (!copy) throw new Error("Missing Copy button");
@@ -298,22 +317,30 @@ async function exerciseSite() {
     await settle();
     const bounds = () => JSON.stringify(copy.getBoundingClientRect());
     const resting = bounds();
-    for (const blocked of [false, true]) {
+    const getSelection = window.getSelection;
+    const selection = window.getSelection();
+    for (const mode of filter ? ["copy", "blocked"] : ["copy", "selected", "blocked"]) {
       let text;
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
         value: { async writeText(value) {
           text = value;
-          if (blocked) throw new Error("Clipboard blocked");
+          if (mode !== "copy") throw new Error("Clipboard blocked");
         } },
       });
+      selection.removeAllRanges();
+      if (mode === "blocked") window.getSelection = () => null;
       copy.click();
       await settle();
-      const expected = blocked
-        ? (filter ? ["Blocked", "Bloqueado"] : ["Select it", "Selecione"])[+portuguese]
-        : ["Copied", "Copiado"][+portuguese];
+      window.getSelection = getSelection;
+      const expected = {
+        copy: ["Copied", "Copiado"],
+        selected: ["Selected", "Selecionado"],
+        blocked: filter ? ["Blocked", "Bloqueado"] : ["Select it", "Selecione"],
+      }[mode][+portuguese];
+      if (mode === "selected" && selection.toString() !== text) throw new Error("Wrong command selected");
       if (!text || copy.textContent !== expected || bounds() !== resting) {
-        throw new Error("Copy feedback moved or failed: " + expected);
+        throw new Error(`Copy feedback: expected ${expected}, got ${copy.textContent}, ${resting} -> ${bounds()}`);
       }
       await new Promise(resolve => setTimeout(resolve, 1700));
       if (copy.textContent !== ["Copy", "Copiar"][+portuguese] || bounds() !== resting) {
@@ -416,7 +443,7 @@ try {
     await sample(cdp, url, viewport, locale, false); // warm the browser process, not the cache
     const samples = [];
     for (let run = 0; run < runs; run++) {
-      const measured = await sample(cdp, url, viewport, locale, slowFlows);
+      const measured = await sample(cdp, url, viewport, locale, slowFlows && run === 0);
       const reasons = broken(measured);
       if (reasons.length) {
         throw new Error(`${url} (${viewport.name}, ${locale}) did not load correctly: ${reasons.join("; ")}`);
@@ -425,7 +452,7 @@ try {
     }
     const load = summary(samples.map((s) => s.load));
     const lcp = summary(samples.map((s) => s.lcp));
-    const over = [load.median, load.p95, lcp.median, lcp.p95].some((value) => value >= budget);
+    const over = samples.some(s => s.load >= budget || s.lcp >= budget);
     if (over) exitCode = Math.max(exitCode, 1);
     report.push({
       page,

@@ -40,8 +40,8 @@
   "link": "https://mneves75.github.io/devtrim/#hero-h"
  },
  {
-  "id": "f1ea0a7c1",
-  "text": "devtrim is a local-first disk cleaner for macOS developer machines. It shows what every cache and build folder costs before anything moves, scores each action 1–10 for danger, and moves files to the Trash, recoverable until you empty it.",
+  "id": "fb718c525",
+  "text": "devtrim is a local-first disk cleaner for macOS developer machines. It shows the size of supported caches and build folders before anything moves, scores each action 1–10 for danger, and moves files to the Trash, recoverable until you empty it.",
   "link": "https://mneves75.github.io/devtrim/#hero-h"
  },
  {
@@ -480,8 +480,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "f541ad41e",
-  "text": "Every apply writes a write-ahead JSONL journal, verifies target inode identity before mutation, and moves files to Trash by default.",
+  "id": "fba5b7ba9",
+  "text": "Each attempt is journaled before it runs. Filesystem cleanup rechecks target identity and uses Trash by default.",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -1380,8 +1380,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "f550db2d5",
-  "text": "It changes nothing without --apply and keeps the safety net until you empty the Trash. Provided AS IS; you accept the risk for applied targets.",
+  "id": "f0a9f0654",
+  "text": "CLI cleanup requires --apply. Only items moved to Trash can be recovered there before it is emptied. Use at your own risk.",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -1485,43 +1485,28 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-list"
  },
  {
-  "id": "fa7dbbe8e",
-  "text": "devtrim exists because cleaning a 900 GB Mac by hand is how good data dies. Three rules govern everything it does.",
+  "id": "facec459b",
+  "text": "Check the target, the cost of rebuilding it and the way back before you act.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
  },
  {
-  "id": "ff28bd664",
-  "text": "Measure before cutting. scan is read-only and always free to run. Sizes are estimated bytes on disk, as du counts them: a sparse file counts what it occupies, not its length, and an APFS clone counts in full though it shares its blocks, since no attribute shows the blocks a clone edited after copying still shares. Every total, danger score and confirmation uses that size. On an APFS volume holding no snapshot a finding also shows what removing it frees at least, the sum of its files’ private sizes, when that is smaller; it grants and gates nothing. Hard links outside the target, snapshots, Trash, and container VMs can still differ. Incomplete traversal or metadata is an error, never a partial actionable estimate.",
+  "id": "f81a83a10",
+  "text": "Measure. scan reads allocated blocks. Sparse files can use less than their length. APFS clones can share blocks that count toward each file’s size. Totals and confirmations use this estimate. On snapshot-free APFS, a smaller private allocation appears separately as a lower bound. A failed measurement withholds the affected target.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
  },
  {
-  "id": "fdce1933a",
-  "text": "Classify by risk. Every finding carries a danger score from 1 to 10 that decides how hard you must confirm (see Danger scoring).",
+  "id": "fdb7b8361",
+  "text": "Check the risk. The danger score determines how to confirm a plan.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
  },
  {
-  "id": "fff2e7aac",
-  "text": "Trim with a net. Filesystem deletions go to macOS Trash by default — recoverable from the Trash (Finder’s “Put Back” may not remember where an item came from). Permanent deletion requires an explicit --shred.",
+  "id": "fcbfee9eb",
+  "text": "Check the effect. Files go to Trash by default. Restore them before you empty it. Finder may lose the original location. --shred bypasses Trash. Docker and simulator cleanup and emptying Trash are permanent.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
  },
  {
-  "id": "fb542ce20",
-  "text": "The tool refuses to be clever about your data:",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
- },
- {
-  "id": "f587af981",
-  "text": "Docker volumes are never pruned — a volume can hold a live production database.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
- },
- {
-  "id": "f3a675eda",
-  "text": "Xcode Archives are listed but exempt — they are release artifacts.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
- },
- {
-  "id": "fea46f9ec",
-  "text": "Repos with recent commits are skipped, not swept.",
+  "id": "f79fc779a",
+  "text": "Docker volumes and Xcode Archives stay untouched. Project cleanup skips active repositories.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-philosophy"
  },
  {
@@ -1555,8 +1540,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-install"
  },
  {
-  "id": "fff07fa73",
-  "text": "No runtime dependencies beyond macOS itself. The arm64 release binary is about 2.6 MB and self-contained:",
+  "id": "fc69b41c0",
+  "text": "Some categories call installed tools such as Git, Docker or Xcode. To install a local build,",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-install"
  },
  {
@@ -1575,18 +1560,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "fafdedf0e",
-  "text": "Press 1 to scan everything first: it changes nothing, sizes every category on the home, and highlights the largest one that moves to the Trash, so Enter previews it. Inspect its exact findings, and press a only when you intend to apply.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "f7b049feb",
-  "text": "A preview lists one finding per line: its size, name and path, then its danger and what applying it does, which stay whole however long the name or path. The highlighted finding is shown whole below; a terminal too short to hold it says how many lines it hides, and Enter shows the finding in full in a view that scrolls, where no key changes the plan and Esc returns to it.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "fdfadd7d1",
-  "text": "Each operation on the home ends with what it does, and the status line describes the highlighted one: read-only reports and never changes anything, to Trash changes nothing until you press a and approve, then moves what you kept selected to the Trash, and PERMANENT deletes for good after its own confirmation. The confirmation leads with what the plan does and whether it can be undone, then shows the data-loss warning. The Scan everything report (v on the home) is read-only: its selection and apply keys name the category view that can act on the highlighted finding, such as \"b, then 2 (caches)\", and any key that cannot act on the highlighted row says why instead of doing nothing.",
+  "id": "ff0d81f67",
+  "text": "Press 1 to scan. The menu highlights the largest Trash-first category. Press Enter to preview it, or v for the read-only report. Read the effect on each row. PERMANENT actions cannot be undone.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
@@ -1595,68 +1570,38 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "fcf5ebdb3",
-  "text": "? lists every key, whole even at the minimum size.",
+  "id": "f31998e87",
+  "text": "Move with arrows or j/k. Enter opens the full finding. Esc goes back, or quits from the menu. ? lists all keys.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "faf332320",
-  "text": "Arrow keys or j/k move through results.",
+  "id": "f94355b0c",
+  "text": "In a category, all findings start selected. Toggle one with Space or all with A. Press a to review the selected count and effect before approving.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "fc79673b5",
-  "text": "In a category view Space leaves the highlighted finding out of the plan or adds it back.",
+  "id": "fdcd63804",
+  "text": "Press r to retry a failed scan. Scan errors stay in the exit status even after a successful retry. Resize to at least 64×18 to operate.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "f5b37be03",
-  "text": "A toggles every finding between selected and left out; everything starts selected, so the footer reads \"A none\" until something is left out and \"A all\" after. The confirmation then covers exactly what stays selected and says how many findings that is and how many were left out.",
+  "id": "f3f5fa1ba",
+  "text": "During a scan, q or Ctrl-C quits. During apply, x requests a stop between attempts. Wait for the current attempt to finish.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "fa1b902f4",
-  "text": "Esc goes back one screen: a confirmation or the full detail view returns to the results, the results, an apply outcome or a failure return to the menu, and on the menu Esc quits.",
+  "id": "f8f61a9e6",
+  "text": "In the CLI, preview first.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "fd1179e7f",
-  "text": "During a scan q or Ctrl-C stops it and quits, killing every command it started; during an apply no key quits until it returns, because quitting could leave a target half removed.",
+  "id": "f1009ad4e",
+  "text": "Review the findings before running a separate apply. To require exactly the reviewed plan, use its JSON plan_digest with --expect-digest. -y only answers yes/no.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "f80aaa63b",
-  "text": "r retries a category that failed to scan, from the failure screen too.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "fcf391d81",
-  "text": "A scan or apply keeps the screen live and counts the seconds it has taken. A SIGINT, SIGTERM or SIGHUP, whenever it arrives, restores the terminal and kills every command devtrim started, exiting 130, 143 or 129. A category that failed to scan is counted in the results title and named in the status line.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "f81359de8",
-  "text": "Scanner warnings and partial-apply errors remain visible in the interface. Localized scan errors make the TUI exit nonzero, even after a later successful scan. Below 64×18, operation input is blocked until the terminal is resized. The TUI labels risk in text as well as color.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "ffed2dbe0",
-  "text": "Everything starts as a dry-run preview. Look first:",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "f2af01fb2",
-  "text": "Satisfied with the preview? Act — one decision at a time:",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "f5760c347",
-  "text": "devtrim clean caches --apply -y",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
- },
- {
-  "id": "f805fe6a6",
-  "text": "The two blocks above are separate on purpose. Pasting preview and mutation together defeats the point of previewing.",
+  "id": "f2bbd6b8a",
+  "text": "devtrim clean caches --apply -y --expect-digest \"$reviewed_digest\"",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
@@ -1700,28 +1645,23 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-quickstart"
  },
  {
-  "id": "f9c673e71",
-  "text": "devtrim has no account, backend or telemetry store. HTML reports contain local paths, sizes and diagnostics. Keep the printed output path: an explicit --output, or devtrim-dashboard-<random>.html in the OS temporary directory. devtrim does not expire reports; the OS controls temporary-directory cleanup. JSON exports, terminal logs, screenshots and shared copies remain where you put them.",
+  "id": "f1a4337fd",
+  "text": "devtrim has no telemetry or online account. Dashboard files contain local paths, sizes and diagnostics. Keep the output path. With no --output, the OS manages the temporary file. Remove exported reports, screenshots and shared copies separately.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
  },
  {
-  "id": "f354af7ce",
-  "text": "Apply history is ~/.local/state/devtrim/journal.jsonl, or <XDG_STATE_HOME>/devtrim/journal.jsonl when the override is absolute. Rotation starts at 10 MiB and keeps .1, .2 and .3; this is size-based retention, not an erasure deadline. journal.lock in the same directory coordinates access.",
+  "id": "f28b0a627",
+  "text": "State lives in ~/.local/state/devtrim or an absolute $XDG_STATE_HOME/devtrim. The apply journal journal.jsonl rotates at 10 MiB and keeps three older generations. growth --record keeps up to 720 samples in snapshots.jsonl.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
  },
  {
-  "id": "f790afe48",
-  "text": "To discard local data, first let every apply using that state directory finish and exit the TUI. Identify and remove only the exact report/export files and journal generations you own and intend to discard. Never remove or replace a lock while another process may use it. Removing history loses its audit trail and the ownership evidence used by trash-empty --only-devtrim; old Trash items can no longer be identified through deleted records. Preserve evidence needed for an investigation.",
+  "id": "f7e5d1e21",
+  "text": "Before removing your records, close devtrim and wait for all writers. Never replace a live lock. Removing journal entries also removes evidence used by trash-empty --only-devtrim. Retain any evidence needed for an investigation.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
  },
  {
-  "id": "f346825f6",
-  "text": "Separately account for backups, cloud shares, messages, logs and restore copies under each location's policy. Restoring a backup can restore the data. Moving a report to Trash leaves it on disk; deleting a file does not guarantee physical erasure from SSDs, snapshots or backups. There is no devtrim backend deletion request.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-local-data"
- },
- {
-  "id": "f7e2491cf",
-  "text": "Grouped by what happens to your files. Global flags are capability-scoped: read-only/report-only commands reject mutation flags they cannot honor instead of silently ignoring them. scan --shred intentionally changes the previewed action; Docker and simulator cleanup reject --shred because they execute exact typed commands rather than filesystem deletion actions; trash-empty rejects it because its preview is already permanent. The TUI owns its confirmation and rejects CLI mutation flags plus --json.",
+  "id": "f31f5597a",
+  "text": "Each command rejects flags it cannot honor. scan --shred previews permanent file removal. Docker, simulator and Trash cleanup already act permanently and reject --shred. The TUI handles its own confirmation and rejects CLI mutation flags and --json.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-commands"
  },
  {
@@ -1730,13 +1670,18 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-tui"
  },
  {
-  "id": "fd33ab417",
-  "text": "Runs only when stdin and stdout are terminals. It calls the same scanners and apply owners as the CLI, shows textual risk labels, refuses CLI bypass flags, and requires a matching confirmation for the current preview. Bare devtrim prints help and exits nonzero instead when piped.",
+  "id": "f6adda4d7",
+  "text": "The TUI uses the same scanners and actions as the CLI. It requires terminal input and output. Bare devtrim prints help and exits nonzero when piped.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-tui"
  },
  {
-  "id": "f14bc50e1",
-  "text": "The home shows the home volume's free space and how many local APFS snapshots it keeps, which hold space no scan can see, then one row per operation. Scan everything ends there: a headline names the total reclaimable space, the largest category that moves to the Trash and how many categories failed; each row names what its last scan offered, as a range such as 1.9–21.8 GB where APFS clones share blocks; and the highlight lands on that largest category, never on a permanent or read-only one. v opens the scan's full report until an apply changes a category, which then asks for a rescan. Scan everything and applies display a live progress bar; pressing o on a finding in the report jumps straight into its actionable category preview. Wide terminals (≥ 96 cols) show proportional inline share bars beside finding sizes, and Trash-first outcomes name devtrim trash-empty --only-devtrim as the next step. During apply, x stops after the current item or command, and nothing later is attempted or journaled.",
+  "id": "f3da42307",
+  "text": "The menu shows free space on the home volume and local APFS snapshots. After a scan it shows the total estimate and failures, with a size or range per category. The largest Trash-first category is highlighted. Press v for the report, then o on a finding for its category. At 96 columns or more, bars show relative sizes.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-tui"
+ },
+ {
+  "id": "f101d598f",
+  "text": "Watch progress during scans and applies. During apply, x stops after the current attempt. Later actions never start or enter the journal. Rescan after changes. Review Trash moves with devtrim trash-empty --only-devtrim.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-tui"
  },
  {
@@ -1760,8 +1705,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-history"
  },
  {
-  "id": "f599ed7c1",
-  "text": "Read-only view of the write-ahead apply journal: what was attempted, what completed, what errored. An attempt without a result is flagged as interrupted. It shows the newest 20 entries; --limit N changes that, up to 1,000, and when older entries exist the list ends by saying so. --json emits one {\"operation\":\"history\",\"entries\":[…],\"truncated\":false} document.",
+  "id": "f5caa0e85",
+  "text": "Shows the newest 20 apply records. An attempt without a result appears as interrupted. Set --limit N up to 1,000. A truncation notice means older entries exist. See Agent integration for the JSON format.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-history"
  },
  {
@@ -1800,8 +1745,18 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
  },
  {
-  "id": "fc3bad202",
-  "text": "Read-only list of every repository's linked worktrees under your scan roots (including ~/.codex/worktrees and ~/.t3/worktrees by default), from one git worktree list --porcelain -z per repository through the same hardened Git invocation the scans use: branch or detached HEAD, and the lock and prune reasons Git reports. A listed path is the repository's own claim, so it is measured only when it is a real directory inside a scan root whose .git file leads back to that repository; anything else is listed unsized with the reason. For each verified linked worktree, devtrim also reports running-process liveness (in-use when a current-user build or agent process works inside it), working-tree cleanliness (dirty (N changes) vs clean via hardened git status --porcelain=v1 --branch -z, requiring its branch header), detached-HEAD commits unreachable from any branch, tag, or remote-tracking branch (N commits on no branch or tag), and last Git activity date (or no commits yet); a failed probe records an error rather than claiming idle or clean. The main worktree is listed but not measured. Sizes follow no link, stay on one device, never count a nested worktree twice, and are lower bounds when entries cannot be read; such a row stays listed and the run exits 1. The report never says safe, stale or removable and adds no deletion authority. A bare repository has no .git marker and is found only through one of its worktrees. git worktree remove <path> runs the repository's configured programs, so use it only in a repository you trust, after your own review.",
+  "id": "f614ec771",
+  "text": "Lists branches, detached commits, locks and prune reasons from git worktree list --porcelain -z. Default roots include ~/.codex/worktrees and ~/.t3/worktrees. A bare repository is discoverable through its worktrees.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
+ },
+ {
+  "id": "fc6f865f1",
+  "text": "The main worktree stays unsized. For a linked checkout, devtrim verifies a real directory inside the roots and a .git file pointing back to the same repository. Unverified entries show the reason. Sizes exclude nested worktrees, links and other devices. Unreadable entries give a lower bound and exit 1.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
+ },
+ {
+  "id": "fc4bf8e0f",
+  "text": "Check for active builds or agents, local changes, last Git activity and detached commits unreachable from branches, tags or remote-tracking branches. Probe failures produce errors. A clean checkout can still hold unique work. Run git worktree remove only after review in a trusted repository because Git can run its configured programs.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-worktrees"
  },
  {
@@ -1810,8 +1765,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-icloud"
  },
  {
-  "id": "f2799f411",
-  "text": "Recursively lists iCloud Drive files ≥ 100 MB with logical size and a local-allocation estimate. Sparse files, compression, clones, and dataless placeholders can make allocated bytes differ from logical bytes; devtrim does not claim to know upload progress.",
+  "id": "f367a27fd",
+  "text": "Recursively lists iCloud Drive files ≥ 100 MiB with logical size and a local-allocation estimate. Sparse files, compression, clones, and dataless placeholders can make allocated bytes differ from logical bytes; devtrim does not claim to know upload progress.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-icloud"
  },
  {
@@ -1845,8 +1800,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-uninstall"
  },
  {
-  "id": "faa0e577c",
-  "text": "Resolves an app in /Applications or ~/Applications, reads its CFBundleIdentifier, and lists the support directories, caches, containers, preferences, saved state, HTTP storages, WebKit stores and launch agents named for that exact identifier. Matching is exact, never by display name: Amazon Kindle is com.amazon.Lassen, so a name match would find none of its files and would sweep everything containing the word. A conservative report, not an inventory: an app storing data under a product name is invisible to identifier matching — Visual Studio Code keeps ~/Library/Application Support/Code — and group containers are omitted entirely, because their names come from an arbitrary entitlement and a suffix rule would both miss real ones and misattribute others. Report-only: /Applications and most of ~/Library are refused by the protected-path boundary, and widening it would weaken every command rather than only this one.",
+  "id": "fe830e80f",
+  "text": "Finds an app in /Applications or ~/Applications and reads its CFBundleIdentifier. The report lists support files, caches, containers, preferences, saved state, HTTP and WebKit storage and launch agents matching that exact identifier. It omits group containers and paths named for the product, such as ~/Library/Application Support/Code. It removes nothing.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-uninstall"
  },
  {
@@ -1855,8 +1810,13 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-dashboard"
  },
  {
-  "id": "fd60ede0a",
-  "text": "devtrim dashboard [PATH] generates a private, self-contained HTML snapshot and opens it in your default browser. The default is your home folder. Use --output disk-map.html --no-open to save to a chosen new file without starting a browser; existing files and symlinks are never overwritten. Explore a responsive treemap, folder breadcrumbs and searchable details beside cleanup previews from the existing categories. Those previews keep their configured project roots: mapping the whole home does not widen cleanup authority. Copied commands start fresh terminal previews; the dashboard never deletes and rejects mutation flags. Available volume space is separate from the estimated folder sizes on disk. Symlinks are not followed, foreign filesystems are not entered, and unreadable content produces a useful report with disclosed partial lower bounds and a nonzero exit status. There is no server, external asset or telemetry; the HTML contains local paths and should be kept private. Rerun the command to refresh the snapshot.",
+  "id": "fbf582327",
+  "text": "devtrim dashboard [PATH] opens a private, self-contained disk map. PATH defaults to home. Use --output disk-map.html --no-open to create a new file. Existing files and symlinks stay untouched.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-dashboard"
+ },
+ {
+  "id": "f5666f83c",
+  "text": "Search folders or explore the treemap. Cleanup previews keep their configured roots. Copied commands start fresh previews. The dashboard rejects mutation flags and never deletes. It skips links and other filesystems. Unreadable content gives lower bounds and a nonzero exit. Volume free space is measured separately. The HTML contains local paths. Keep it private and rerun to refresh.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-dashboard"
  },
  {
@@ -1865,13 +1825,13 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-analyze"
  },
  {
-  "id": "f1de9b403",
-  "text": "Drill into disk usage largest-first with ↑/↓, Enter to open and Esc to go up; at the top level Esc does nothing and q quits. Measurement runs on a worker thread and streams in, so a directory that takes minutes to size never freezes the screen, and leaving a directory cancels its walk. Symlinks are reported at their own size rather than followed, a different device is never measured or entered, and a size with an unreadable part is a lower bound, marked +. A lower bound is a partial result: --json lists each one in errors and exits nonzero. Never deletes — deletion in devtrim is always bound to a corroborated category, so use devtrim clean <category> for that.",
+  "id": "fe1f375ae",
+  "text": "Use the arrows to select, Enter to open, Esc to go up and q to quit. Esc at the root stays there. Sizes stream in as a worker measures each directory. Leaving cancels the walk. Links count at their own size. Mounts are skipped. A + marks an incomplete size. In JSON these appear in errors and cause a nonzero exit.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-analyze"
  },
  {
-  "id": "fc2378eaa",
-  "text": "Each folder names the chain below it that holds most of its space, each step at least half of the one above, stopping at a Git repository, a node_modules install or a bundle; m goes to its end. v runs one fresh read-only scan and marks entries OFFERED, HOLDS n, IN OFFER, PROTECTED or NOT OFFERED, as devtrim explain would; an entry inside the scan roots that nothing offers has no tag. f then hides what no offer reaches, and quitting while the verdicts load exits 130. A verdict names a command and grants nothing.",
+  "id": "fe0bb5d3d",
+  "text": "Press m to follow the largest child while it holds at least half the size. The chain stops at a Git repository, node_modules or a bundle. Press v for fresh scan verdicts as in explain. An unoffered entry inside the roots can have no tag. Press f to filter to offers. Quitting during verdict loading exits 130. Use devtrim clean <category> to preview any cleanup separately.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-analyze"
  },
  {
@@ -1880,8 +1840,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-status"
  },
  {
-  "id": "f5d001b9d",
-  "text": "Uptime, load, memory, disk, battery, thermals, cumulative network, and the busiest processes, read through fixed-argv system tools whose parsers fail closed. A metric that cannot be read is reported as unavailable with its reason, never as a zero, and the health score names every input it was missing instead of scoring over the gap. A present Data volume with a failed or malformed disk metric stays unavailable. Root fallback requires a positively absent Data layout; an unreadable or non-directory layout is unavailable. Tools run in the C locale, because a pt_BR decimal comma would otherwise make load and processes unreadable. Memory used is stated as active + wired + compressed, because counting macOS's reclaimable inactive pages reports a healthy machine at 96%.",
+  "id": "f120ad9e7",
+  "text": "Reports uptime, load, memory, disk, battery, thermals, cumulative network use and busy processes. Probes use fixed arguments and the C locale. Missing metrics show a reason and the score lists missing inputs. The root disk substitutes for the Data volume only if Data is absent. Used memory includes active, wired and compressed pages and excludes reclaimable inactive memory.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-status"
  },
  {
@@ -1930,8 +1890,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-free"
  },
  {
-  "id": "f5d585058",
-  "text": "Selects the minimum-regret set of actionable findings to reach a target byte goal, ranked by (RebuildCost, danger, -size_bytes): zero-cost superseded items first, then auto-redownload caches, then local rebuilds, and irreplaceable history last. With --apply, routes every item back to its owning category’s Op::apply and enforces --expect-digest <sha256> when supplied. A plan draws on every category, so it can hold Docker and simulator findings, which are removed for good; the preview names each action.",
+  "id": "f4341922b",
+  "text": "Takes nonempty actionable findings in order until their sizes meet the goal or the list runs out. The primary sort keys are (RebuildCost, danger, -size_bytes): zero-cost superseded items first, then auto-redownload caches, then local rebuilds, and irreplaceable history last. With --apply, routes every item back to its owning category’s Op::apply and enforces --expect-digest <sha256> when supplied. A plan draws on every category, so it can hold Docker and simulator findings, which are removed for good; the preview names each action.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-free"
  },
  {
@@ -2070,8 +2030,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-docker"
  },
  {
-  "id": "fa8f844ff",
-  "text": "image prune -a + builder prune on the exact previewed local Unix-socket endpoint, plus per-builder buildx prune --builder <name> -a -f for local running docker-container buildx builders (deduplicated by backing BuildKit node so alias builders sharing one container are never double-counted or double-pruned). Remote Docker contexts and buildx builders with any non-local node endpoint are refused, and builder names are strictly validated and rechecked at apply. Volumes are never touched — a volume can hold your live database. The scan also reports the host-side VM disk image as a non-actionable finding measured in allocated blocks: docker system df measures inside the guest, while that sparse image is what the host actually pays for, and pruning does not shrink it. Restart the VM to trigger compaction. The disclosure appears even when the daemon is stopped, which is the one state where the cost is invisible to docker and still present.",
+  "id": "faf10eab5",
+  "text": "image prune -a + builder prune -a on the exact previewed local Unix-socket endpoint, plus per-builder buildx prune --builder <name> -a -f for local running docker-container buildx builders (deduplicated by backing BuildKit node so alias builders sharing one container are never double-counted or double-pruned). Remote Docker contexts and buildx builders with any non-local node endpoint are refused, and builder names are strictly validated and rechecked at apply. Volumes are never touched — a volume can hold your live database. The scan also reports the host-side VM disk image as a non-actionable finding measured in allocated blocks: docker system df measures inside the guest, while that sparse image is what the host actually pays for, and pruning does not shrink it. Restart the VM to trigger compaction. The disclosure appears even when the daemon is stopped, which is the one state where the cost is invisible to docker and still present.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-docker"
  },
  {
@@ -2090,8 +2050,18 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-trash-empty"
  },
  {
-  "id": "fa45aecdd",
-  "text": "Preview with --confirm=<gb>; every eligible current top-level Trash item is shown as an exact target. Permanent purge additionally requires --apply, the size of that exact set must match within ±2 GB, and the purge still needs the same confirmation every mutation does — typed on a terminal, or --yolo unattended — after the set is shown again. Items moved to Trash after that confirmation are not added. --only-devtrim lists only what devtrim itself moved to the Trash and is preview-only: with --apply it refuses, since the journal cannot prove the move that set an entry's recorded time was devtrim's own. It recognizes them by the device, inode and birth time its journal recorded for each move and by the entry's status-change time, read just after that move, which any later rename changes, so other programs' and sessions' items stay, and so does an item restored and trashed again, a file with another name, and anything moved by devtrim before 0.17.1. Ownership reads the current journal and three retained rotations independently of the 1,000-entry display limit. Malformed or unreadable input, records over 64 KiB, or a snapshot above 42,205,188 bytes (about 40.25 MiB) refuse the whole narrowed purge. Rotated-out records supply no ownership evidence. A direct item named as an ASCII-case variant of .git is warned about and left in Trash instead of blocking the other exact items, and an item refused at apply — a trashed project still holding its repository — is reported while the purge continues with the rest. A uv cache clean caches moved there is purged under the same marker checks that category applies. Moving something to Trash frees no space by itself; apply summaries say how much went to Trash and point here.",
+  "id": "fc9fb11a3",
+  "text": "Run devtrim trash-empty to preview eligible top-level items. To purge, add --apply --confirm=<gb> using the displayed total. The check allows ±2 GB. You must also type the requested number interactively or use --yolo unattended. New arrivals after confirmation stay untouched.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-trash-empty"
+ },
+ {
+  "id": "f4e593cc9",
+  "text": "--only-devtrim is preview-only. It compares the device, inode, birth time and status-change time to recorded Trash moves. A later rename can break the match. The journal cannot prove who made a move, so this filter refuses apply. Pre-0.17.1 and rotated-out records provide no evidence.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-trash-empty"
+ },
+ {
+  "id": "f98469030",
+  "text": "The check reads the current journal and three rotations regardless of the history display limit. Unreadable or malformed records, records over 64 KiB and snapshots over 42,205,188 bytes block the filtered preview. In a full purge, direct .git items including ASCII case variants stay. A refused item is reported and the rest can proceed. A trashed uv cache still requires its marker checks. Moving files to Trash alone frees no space.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#cmd-trash-empty"
  },
  {
@@ -2125,8 +2095,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-safety"
  },
  {
-  "id": "ffab6a89c",
-  "text": "without --apply, nothing mutates — ever",
+  "id": "fc9ba6760",
+  "text": "CLI cleanup previews until you pass --apply",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-safety"
  },
  {
@@ -2327,6 +2297,11 @@
  {
   "id": "f98026930",
   "text": "Developer/Xcode/visionOS DeviceSupport · Developer/Xcode/DerivedData · Caches/Homebrew",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-safety"
+ },
+ {
+  "id": "f40a96ab6",
+  "text": "Caches/pypoetry/cache/repositories · Caches/pypoetry/artifacts",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-safety"
  },
  {
@@ -2555,8 +2530,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
-  "id": "f84e47aa9",
-  "text": "Without roots, the project commands (purge, clean node-modules, clean artifacts, clean leftovers, largest, and the project half of scan) look in the conventional project folders that exist: ~/dev, ~/Developer, ~/Development, ~/Projects, ~/Code, ~/GitHub, ~/Repos, ~/Workspace, ~/www, and ~/.codex/worktrees (Codex’s worktrees; Claude Code keeps its worktrees inside the repository). They never walk the whole disk or home folder; Desktop, Documents, Downloads, cloud storage, and ~/Library stay out unless you name them. A root only says where to look: every finding still needs its category’s corroborated name, Git owner, and staleness. Each human preview opens with an info scan roots: line naming the roots and where they came from.",
+  "id": "fd5a71dc6",
+  "text": "Without roots, the project commands (purge, clean node-modules, clean artifacts, clean leftovers, largest, and the project half of scan) look in the conventional project folders that exist: ~/dev, ~/Developer, ~/Development, ~/Projects, ~/Code, ~/GitHub, ~/Repos, ~/Workspace, ~/www, ~/.codex/worktrees, ~/.t3/worktrees, ~/.local/share/opencode/worktree, ~/.windsurf/worktrees and ~/.cursor/worktrees. They never walk the whole disk or home folder; Desktop, Documents, Downloads, cloud storage, and ~/Library stay out unless you name them. A root only says where to look: every finding still needs its category’s corroborated name, Git owner, and staleness. Each human preview opens with an info scan roots: line naming the roots and where they came from.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
@@ -2585,8 +2560,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-config"
  },
  {
-  "id": "fe6290eec",
-  "text": "Every non-interactive command except completions and manpage, which write plain text and refuse it, accepts --json, emitting exactly one document — for cleanup and report commands this response envelope:",
+  "id": "f048c63e8",
+  "text": "Use --json for one response document. completions, manpage, skill and mcp reject this flag. Cleanup commands use this envelope.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-agents"
  },
  {
@@ -2775,6 +2750,11 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-recipes"
  },
  {
+  "id": "f5760c347",
+  "text": "devtrim clean caches --apply -y",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-recipes"
+ },
+ {
   "id": "f990c5a47",
   "text": "Keeping worktrees small",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-recipes"
@@ -2805,8 +2785,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-recipes"
  },
  {
-  "id": "f744cbed5",
-  "text": "devtrim reports estimated bytes on disk. APFS clones share their blocks, so cloned trees look larger in every devtrim report than the space they hold. On a volume without snapshots a cleanup finding adds what removing it frees at least: a pnpm install reads 1.37 GB and frees at least 78 MB. Trash is your audit log. Everything cleaned today is restorable from Finder until you empty it.",
+  "id": "fd127b4a7",
+  "text": "devtrim reports estimated bytes on disk. APFS clones share their blocks, so cloned trees look larger in every devtrim report than the space they hold. On a volume without snapshots a cleanup finding adds what removing it frees at least: a pnpm install reads 1.37 GB and frees at least 78 MB. Check the journal with devtrim history. Finder can restore items moved to Trash until it is emptied. Permanent actions cannot be undone there.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
@@ -2865,8 +2845,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
-  "id": "f8244afc1",
-  "text": "A root or computed target intersects the denylist: the built-in system folders, the home folder and every folder above it, ~/.Trash, ~/.ssh, ~/.gnupg, ~/Library outside the managed caches, and your protect entries. Check config roots; --root ~ is accepted with a warning, because its walk enters every folder in the home folder.",
+  "id": "f963b449a",
+  "text": "A root or computed target intersects the denylist: the built-in system folders, the home folder and every folder above it, ~/.Trash, ~/.ssh, ~/.gnupg, ~/Library outside the explicitly managed folders, and your protect entries. Check config roots; --root ~ is accepted with a warning, because its walk enters every folder in the home folder.",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {

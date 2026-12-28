@@ -1,4 +1,4 @@
-//! A version bump must reach both lockfiles. The fuzz crate depends on
+//! A version bump must reach all three lockfiles. The fuzz crate depends on
 //! `devtrim` by path, so `fuzz/Cargo.lock` keeps the old version until it is
 //! updated by hand; 0.12.6-beta1 reached the hosted release gate with it
 //! stale, which failed there after every local gate had passed.

@@ -87,6 +87,14 @@ def screen_text(lines):
     return "".join(line[1:-1].rstrip() for line in lines)
 
 
+def project_home():
+    """Keep test projects outside protected system temp folders. Cargo output
+    may live on a volume that ignores ownership and cannot hold a valid home."""
+    target = Path(__file__).resolve().parents[2] / "target"
+    target.mkdir(exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=target)
+
+
 class Session:
     """One devtrim TUI process attached to its own PTY and disposable home."""
 
@@ -215,7 +223,7 @@ class Session:
             if b"".join(text.encode().split()) in b"".join(rendered.split()):
                 return
             if self.process.poll() is not None:
-                raise AssertionError(f"TUI exited before rendering {text!r}")
+                raise AssertionError(f"TUI exited before rendering {text!r}: {bytes(self.output[-400:])!r}")
 
     def wait_for_screen(self, *texts):
         """Waits until every text is visible at once on the rebuilt screen,
@@ -276,7 +284,7 @@ def verify_scan_error_exit(binary):
     """A visible per-repository error must survive into the process status;
     the same category with a valid Git answer is the exit-zero control."""
     for failed in (False, True):
-        with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+        with project_home() as directory:
             home = Path(directory).resolve()
             project = home / "dev" / "fixture"
             (project / ".git").mkdir(parents=True)
@@ -352,7 +360,7 @@ def verify_type_ahead(binary):
     would otherwise have permanently deleted the cache."""
     # The system temporary directory resolves under the protected /private/var,
     # so an apply there is refused; the build directory is a writable user path.
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         cache = home / ".cache" / "uv"
         cache.mkdir(parents=True)
@@ -380,7 +388,7 @@ def verify_paste_and_modified_keys_never_approve(binary):
     a paste arrives as one paste event no screen acts on, and a key with a
     modifier other than Shift is ignored. The same answer typed afterwards is
     the positive control that it would have deleted the cache."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         cache = home / ".cache" / "uv"
         cache.mkdir(parents=True)
@@ -413,7 +421,7 @@ def verify_selection(binary):
     only the other one. The cache left out surviving is the proof that selection
     narrowed the plan; the other cache disappearing is the positive control that
     the same approval did apply."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         kept = home / ".cache" / "uv"
         removed = home / ".cache" / "node" / "corepack"
@@ -444,7 +452,7 @@ def verify_action_keys_explain_themselves(binary):
     says only that the result is read-only, is the control the new line
     replaces. In the caches view the footer names what `A` does next: "A none"
     with everything selected, then "A all" once `A` has left everything out."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         for name in ("uv", "node/corepack"):
             cache = home / ".cache" / name
@@ -475,7 +483,7 @@ def verify_scan_lands_on_the_home(binary):
     status, and the full report one key away with its error rows. The stubbed
     `docker` fails; the caches category is the only one offering anything, so
     the highlight has exactly one right answer, and the run exits nonzero."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         (home / "bin").mkdir()
         write_script(
@@ -566,7 +574,7 @@ def verify_purge(binary):
     the removed `target` is the positive control that the approval applied.
     The detail pane grows to show the highlighted path whole, which the row,
     keeping only its end, cannot."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         project = stale_project(home)
         with Session(binary, home) as session:
@@ -592,7 +600,7 @@ def verify_minimum_size(binary):
     The pane must still show the selection state and say how many lines it
     hides, never cut them silently, and Enter must show them: the view scrolls
     to the finding's last line, the project, and Esc returns to the results."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         project = stale_project(home)
         with Session(binary, home, rows=18, columns=64) as session:
@@ -659,7 +667,7 @@ def verify_slow_scan_stops(binary):
     )
     timings = {}
     for name, stop, expected in stops:
-        with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+        with project_home() as directory:
             home = Path(directory).resolve()
             stale_project(home, waits_while="true")
             probe = None
@@ -723,7 +731,7 @@ def verify_blocked_apply_refuses_quit(binary):
     the terminal restored and `git` killed. `git` running is the positive
     control that the apply was blocked on it, and the `node_modules` surviving
     shows the stop came before any removal."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         applying = home / "applying"
         project = stale_project(home, waits_while=f"[ -e '{applying}' ]")
@@ -783,7 +791,7 @@ def verify_stop_between_targets(binary):
     released the outcome must report the untried `target` as not attempted,
     with `target` byte for byte intact and only the removed item in the
     journal."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         release = home / "release"
         name = "-".join(["a-project-whose-directory-name-wraps"] * 4)
@@ -839,7 +847,7 @@ def verify_scan_board(binary):
     while the rest finish; the screen must show both kinds of row and
     the done count beside the clock, then q stops the scan as before. The
     stub running is the positive control that the scan was still blocked."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         stale_project(home, waits_while="true")
         probe = None
@@ -867,7 +875,7 @@ def verify_stop_during_a_command(binary):
     stubbed `docker` blocks its image prune until released, logging every
     call; the builder prune must never be called and the journal must hold
     only the image prune."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         (home / "bin").mkdir()
         calls = home / "docker.calls"
@@ -937,7 +945,7 @@ def verify_confirmation_feedback_at_minimum_size(binary):
     itself that an answer did not match, and an answer stops at 32 characters.
     The correct answer typed afterwards is the positive control that the same
     confirmation applies."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home, cache = uv_cache_home(directory)
         with Session(binary, home, rows=18, columns=64) as session:
             session.wait_for("Scan everything")
@@ -968,7 +976,7 @@ def verify_confirmation_feedback_at_minimum_size(binary):
 def verify_too_small_screen_quits_only_on_q(binary):
     """Esc means back everywhere else, so on the too-small screen it must not end
     the session; `q` is the positive control that the screen still quits."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         with Session(binary, Path(directory).resolve(), rows=10, columns=40) as session:
             session.wait_for_screen("terminal too small")
             session.send(b"\x1b")
@@ -981,7 +989,7 @@ def verify_too_small_screen_quits_only_on_q(binary):
 def verify_outcome_rescans(binary):
     """`r` on the apply outcome scans again: a cache recreated after the apply
     appears in the fresh results, which only a new scan can know about."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-tui-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home, cache = uv_cache_home(directory)
         with Session(binary, home) as session:
             session.wait_for("Scan everything")

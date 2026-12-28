@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 AUDIT = Path(__file__).with_name("audit-incidents.py")
 LEDGER = Path("docs/incidents.md").read_text(encoding="utf-8")
-D01 = "| 33fe4e2 | eval_clean_docker_prunes_images_and_build_cache_never_volumes |"
+D01 = "| 33fe4e2 | docker/info-only |"
 D07 = "| D-07 | 0.15.0 |"
 
 CONTROLS = [
@@ -36,6 +36,7 @@ CONTROLS = [
         "name it by its full path",
     ),
     ("helper fn, not a test", ("| every_lockfile_pins_the_version_cargo_toml_declares |", "| locked_version |"), "neither a planted case"),
+    ("skipped ID", (D07, "| D-99 | 0.15.0 |"), "expected D-07 in ledger order"),
     ("duplicate ID", (D07, "| D-06 | 0.15.0 |"), "duplicate ID"),
     ("malformed ID", (D07, "| I-7 | 0.15.0 |"), "ID must look like D-01"),
     ("unknown version", (D07, "| D-07 | 0.15.9 |"), "is no CHANGELOG.md version"),
@@ -102,6 +103,20 @@ def module_failures(module) -> int:
     """Defects a ledger edit alone cannot plant: a tagged declared version, a
     namesake compiled out beside one that runs, and a test listing that fails."""
     count = 0
+    shortened = LEDGER.split("\n| D-48 |", 1)[0]
+    count += refused("dropped last baseline row", module.audit(shortened), "missing incident rows")
+    # Assign a live, but unrelated, control to every incident. Counting references
+    # instead of distinct controls would credit this ledger with 100% coverage.
+    repeated = "\n".join(
+        line.rsplit("|", 2)[0] + "| docker/info-only |" if line.startswith("| D-") else line
+        for line in LEDGER.splitlines()
+    )
+    count += refused("reused control", module.audit(repeated), "below 90%")
+    history = Path("docs/bug-properties.md").read_text(encoding="utf-8")
+    checks = module.planted_cases(), module.runnable_tests()
+    count += refused("missing history", module.history_problems("", *checks), "missing historical fixes")
+    stale = history.replace("scripts/perf/site.py", "scripts/perf/nonexistent.py")
+    count += refused("stale history", module.history_problems(stale, *checks), "186856c: no live CI check")
     planted = LEDGER.replace(D07, "| D-07 | 0.17.1 |").replace("| cf7962b |", "| — |")
     with patch.object(module, "declared_version", return_value="0.17.1"):
         count += refused("tagged declared version", module.audit(planted), "allowed only for an in-flight release")
@@ -129,7 +144,7 @@ def module_failures(module) -> int:
     return count
 
 
-MODULE_CONTROLS = 3
+MODULE_CONTROLS = 7
 
 
 def main() -> int:

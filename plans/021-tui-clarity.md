@@ -1,6 +1,6 @@
 # 021 — TUI clarity: overview home, decision-first rows, effect-first confirmation
 
-Status: IN PROGRESS. Base `3310ef3` (0.16.0 + site closeout). Branch `feat/tui-clarity`.
+Status: SHIPPED 0.17.0 (`5baa260`). Base `3310ef3` (0.16.0 + site closeout). Branch `feat/tui-clarity`.
 Target `0.17.0` (minor: visible TUI changes and help ordering; no command, flag, exit code
 or JSON change).
 
@@ -136,7 +136,7 @@ one key away (`v`).
 3. **The film drifts from the product.** Trigger: row strings change, the MP4 is not
    re-rendered. Cost: the landing page demonstrates a UI that no longer exists. Cheapest
    experiment: a draft render of the current film before phase 2 (started; result in
-   `progress.md`).
+   [the 0.17.0 progress record](https://github.com/mneves75/devtrim/blob/5baa260a7f1af5983a0a4792a1925ac6e581eab8/progress.md#L15)).
 
 Simpler route considered: only reorder the existing side pane so the shipped headline fits
 and place the cursor. It answers failure 1 partly and leaves 2 and 3. Verdict: ship in phases.

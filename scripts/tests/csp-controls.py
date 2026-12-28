@@ -202,6 +202,15 @@ def main() -> int:
     }
     base = Path(tempfile.mkdtemp(prefix="devtrim-csp-controls."))
     try:
+        # A policy can be internally consistent while embedding yesterday's CSS.
+        landing = base / "index.html"
+        landing.write_bytes((ROOT / "index.html").read_bytes())
+        (base / "styles.css").write_text("body{color:red}", encoding="utf-8")
+        stale = check(landing)
+        if stale.returncode != 1 or "stale styles.css" not in stale.stderr:
+            failures.append("a changed stylesheet did not invalidate the landing page")
+        if check(landing, "--write").returncode or check(landing).returncode:
+            failures.append("--write did not refresh both the stylesheet and its hash")
         for label, text in planted.items():
             if text == manual:
                 failures.append(f"{label}: the planted change did not apply")

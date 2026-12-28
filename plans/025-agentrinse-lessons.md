@@ -38,10 +38,11 @@ Each lesson was measured on the development machine before it was built.
 
 ## Known limits
 
-- `project::records_submodule` still reads a missing superproject index as "no submodule recorded". It affects only whether a build running in the outer repository also holds the submodule's output. Reading the last commit there would refuse every worktree beside a bare `.git` whose HEAD names a branch that does not exist: `ls-tree HEAD` fails, while both builds judge those worktrees today.
+- `project::records_submodule` reads a missing superproject index as "no submodule recorded". This affects whether an outer build holds the submodule's output and, since 0.26.2, whether the outer checkout's `DISK_SPACE_KEEP` pauses it (D-44). Reading the last commit there would refuse every worktree beside a bare `.git` whose HEAD names a branch that does not exist. `ls-tree HEAD` fails for those worktrees.
 - `TrackedIndex::resolve` filters tracked entries with `entry.components().count() > depth`, so an uninitialized gitlink submodule (`160000`) recorded directly at `node_modules` or a corroborated artifact name (with no `.git` marker inside) is not matched by `TrackedIndex`. Pre-existing before this branch; left out of this change so `resolve` does not `lstat` every sibling regular file without mode filtering.
 
-## At release
+## At the 0.24.0 release
 
-`MANUAL.html`, `llms.txt` and `index.html` describe the published version, so they change with the
-version bump: the `leftovers` and `worktrees` cards and the two `llms.txt` rows.
+The release included the `leftovers` and `worktrees` documentation updates in
+`MANUAL.html`, `llms.txt` and `index.html`. The current [release procedure](../docs/agents/reference.md)
+distinguishes source documentation from published downloads.

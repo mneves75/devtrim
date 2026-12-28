@@ -13,8 +13,8 @@ constructor is private, and ast-grep rejects new side doors. Human/JSON path
 strings are labels on the wristband, never the identity used for removal.
 
 Each cleanup category lives in `src/ops/` and implements `Op`. Scans stay
-read-only. Filesystem operations default to Trash; `Action::Shred` is the
-only typed instruction for permanent removal. Docker and simulator operations
+read-only. Filesystem operations default to Trash. `Action::Shred` is the
+permanent filesystem action. Docker and simulator operations
 use typed command allowlists, never shell strings. A serialized
 `Action::Command` is only a label: `Finding::command` must also issue a private,
 closed `CommandAuthority`, and apply rejects the finding unless both forms
@@ -26,8 +26,9 @@ deliberately outside the deletion product.
 The easy mistake is to confuse “previewed” with “authorized forever.” Apply
 rechecks facts that can change: Git activity, toolchain references, cache
 namespace, and physical path safety. If the second target fails after the first
-succeeds, `ApplyOutcome` reports the first success, includes the error, stops,
-and exits nonzero. Trash is the recovery mechanism; the apply journal is an
+succeeds, `ApplyOutcome` records both the success and the error. The command
+exits nonzero. Some categories continue with independent targets. Docker stops
+at the first error. Trash is the recovery mechanism. The apply journal is an
 audit trail of what was attempted and what completed, not a rollback engine.
 
 The 0.2.x lesson was sharp: six tests existed, but none touched the protected
@@ -129,7 +130,7 @@ it, and no answer blocks rather than passes. Until 0.26.0 they asked `pgrep` and
 TOCTOU. The research trail leads straight through Rust's own CVE-2022-21658 —
 check a path, then delete by path, and an attacker who swaps the path between
 the two steps deletes something else. The fix is the same shape Rust std and
-GNU rm adopted: stop trusting names at deletion time. Every finding now
+GNU rm adopted: stop trusting names at deletion time. Each actionable filesystem finding
 remembers its target's device and inode from the moment it was previewed, and
 the sink opens the parent directory as a handle (cap-std), re-reads the
 identity through that handle, and permanent deletion continues through that
@@ -166,7 +167,10 @@ The nested-worktree preflight had protected permanent recursion but not the
 default Trash move, even though moving a directory can carry the same hidden
 checkout. The shared sink now opens and walks every directory target before
 either mode mutates it, refusing foreign devices and Git markers while the
-sentinel is still untouched.
+sentinel is still untouched. The exception is the empty `.git` file uv creates
+in its source-distribution bucket. The sink accepts that exact shape only in
+a tagged uv cache held under lock by `clean caches` or found in the Trash by
+`trash-empty`.
 
 Command authority was also narrower on paper than in execution. Docker followed
 the active context, which could point at a remote daemon, and one aggregate
@@ -215,7 +219,7 @@ unique documentation declarations, not convenient substrings.
 The first implementation used Ratatui 0.29 to preserve Rust 1.85, but its
 mandatory `lru 0.12.5` dependency later failed the 2026 security review with two
 RustSec soundness advisories. Ratatui 0.30 makes its layout cache optional, so
-devtrim moved to Ratatui 0.30.2/Crossterm 0.29, resolves patched `lru 0.18.2`,
+devtrim moved to Ratatui 0.30.2/Crossterm 0.29, resolved patched `lru 0.18.2`,
 disabled default features, and raised the proven compiler floor only to Rust
 1.88. The safer graph won over compatibility; vendoring unsafe cache code
 would have been the wrong trade.

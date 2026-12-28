@@ -8,7 +8,7 @@ underlines (with progressive `anchor-name` sliding underline), `hidden="until-fo
 + `beforematch` so inactive walkthrough steps stay searchable, a container-queried
 `.table-wrapper` for the commands table, `color-scheme: only dark` on `.term`,
 sticky translucent top bar with architectural hairlines, a `subgrid`-aligned
-pillars strip, and fixed `frames.py` captures (`tui:overview` 54 columns with
+pillars strip, and fixed `frames.py` captures (`tui:overview` 100 columns with
 category sizes visible, `tui:progress` live mid-apply progress bar).
 
 Kept deliberately: the headline, the pitch, the palette and every token. The
@@ -28,10 +28,10 @@ state what each label means. No copy, layout, palette or visual came from them.
   buttons, bento grids, numbered or monospace eyebrow labels, cream or
   off-white grounds, italic accent words, logo walls, counters or testimonials.
 - **One set of tokens.** `styles.css` holds the tokens, the top bar, the type
-  scale, code and the terminal frames. `MANUAL.html` keeps a single inline
-  style admitted by hash (its CSP and `scripts/tests/csp-controls.py` expect
-  one): its first block is a verbatim copy of the shared top of `styles.css`
-  and must change with it. Tokens are `light-dark()` pairs; the landing page
+  scale, code and the terminal frames. `scripts/site/csp.py --write index.html`
+  embeds the stylesheet in the landing page and updates its CSP hash.
+  `MANUAL.html` has one inline stylesheet, also admitted by hash. Keep its
+  shared tokens in sync with `styles.css`. Tokens are `light-dark()` pairs; the landing page
   is dark only, and the manual adds light mode by switching `color-scheme`.
 - **Surfaces** separate by a step in tone, never a line or a shadow; real
   tables keep their row lines. Near-square corners (`--radius: 0.25rem`).
@@ -44,8 +44,8 @@ state what each label means. No copy, layout, palette or visual came from them.
   PERMANENT (a typed command, `trash-empty`, or `--shred`).
 
 ## Slots
-A slot is a `<!-- tui:NAME -->` / `<!-- /tui:NAME -->` marker pair that
-`frames.py` fills. Until it does, CSS (`:has(.term-frame)`) keeps its step or
+A slot is a pair of markers such as `<!-- tui:NAME -->` and `<!-- /tui:NAME -->`.
+`frames.py` fills both `tui:` and `cli:` slots. Until it does, CSS (`:has(.term-frame)`) keeps its step or
 section out of the page, on screen and on paper, and the walkthrough script
 leaves it out of the rail, so the page never shows an empty box or a claim
 without its screen. Filling a slot is the whole change: no markup edit follows.
@@ -86,13 +86,13 @@ built binary before the frame is regenerated.
      (waiting for `"1 of 4"`) in permanent mode inside a disposable demo home,
      keeping anything out of the developer's Trash while showing live progress.
 3. **Demo video**, secondary, with its transcript; no autoplay.
-   **Desktop film** (`#desktop`) follows it in the same card: a silent 30.5 s
+   **Desktop film** (`#desktop`) follows in its own section and video card. It is a silent 30.5 s
    slideshow of eight `devtrim-desktop --scene` snapshots (fixture data, debug
    build, disposable home), `media/desktop.mp4` with `media/desktop-poster.webp`,
    and a transcript that states each number the frames show. It has no sound,
    so it carries no captions track.
 4. **Find where the space went** (`#analyze`, slot `tui:analyze`): the
-   `analyze` screen beside two sentences and the four verdicts as a `<dl>`
+   `analyze` screen beside two sentences and the five verdicts as a `<dl>`
    (OFFERED, HOLDS, IN OFFER, PROTECTED, NOT OFFERED), set in ink, not danger colours,
    because a verdict is not a danger level. The frame is captured at 80
    columns so it reads at the column's width without falling to the 11 px floor.
@@ -175,8 +175,8 @@ search and the paginated list expose retained detail. Layout uses actual CSS
 pixels so visible labels stay legible at narrow widths. Small tiles keep
 equivalent list controls. Category color never implies an ancestor is removable.
 The output is an immutable offline snapshot with text-only path rendering,
-keyboard focus and useful empty/partial/error states. Logical sizes and actual
-filesystem available space stay separate. There is no apply control.
+keyboard focus and useful empty/partial/error states. Mapped allocated blocks and
+available filesystem space stay separate. There is no apply control.
 
 ## Terminal interface
 - Preserve the semantic palette: red = permanent, amber = review, blue =

@@ -1,8 +1,6 @@
 # Apple platforms
 
-devtrim itself contains no Swift — it is a Rust CLI, and nothing in this
-repository triggers the rule below. It is recorded here because the workspace
-owner asked every repository to carry it; the workspace copy in
+The Rust CLI, macOS crates and Desktop app use Apple APIs. The workspace copy in
 `/Users/mneves/.claude/reference/apple-platforms.md` remains authoritative if the two ever disagree.
 
 For Swift, SwiftUI, iOS, iPadOS, or macOS work, read the documentation bundled

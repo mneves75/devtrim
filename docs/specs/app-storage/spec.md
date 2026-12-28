@@ -45,9 +45,10 @@ Screen Studio projects. This is a disk inventory, not a cleanup preview.
    roots, missing/invalid/linked inputs, unreadable children, pruning, detail
    limits, mutation-flag refusal and hostile names. Keep positive controls.
 8. README, manual, changelog and security documentation describe the resulting
-   contract. AGENTS/CLAUDE stay identical; film facts remain synchronized with
-   page text. Final acceptance includes relevant repository gates and independent
-   adversarial verification before any release.
+   contract. `CLAUDE.md` contains exactly `@AGENTS.md` followed by one newline.
+   Film facts remain synchronized with page text. Final acceptance includes
+   relevant repository gates and independent adversarial verification before
+   any release.
 
 ## Decisions and exclusions
 

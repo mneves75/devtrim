@@ -4,7 +4,7 @@ This page lists the invariants tracked for the state machines in
 `docs/state-machines.md`. For each invariant it gives:
 
 - what it says;
-- where the code enforces it (file:line on `main`);
+- which code enforces it;
 - which checks cover it.
 
 ## Status legend
@@ -35,19 +35,19 @@ exist, both are listed.
 |---|---|---|---|---|
 | P1 | No process group is signalled after its leader was reaped, so a reused id is never killed. | `poll_exit` (reap and `Registry::unregister` under one lock); `kill_and_reap` (kill before reap) | model-checked (formal/ProcessRegistry `NoSignalAfterReap`; `_MutantSplitReap` fails) | mutation-proven `process/unregister` |
 | P2 | On an interrupt with no spawn outliving `SPAWN_GRACE` and no second CLI signal, every child still alive at exit was killed. | `kill_and_exit`; `Registry::kill_all` | model-checked (formal/ProcessRegistry `NoOrphanOnExit`; `_MutantNoSpawnCount` fails) | mutation-proven `process/interrupt-kill`, `process/hangup` |
-| P3 | No command starts after the interrupt flag is set. | `Registry::try_begin_spawn` (`Interrupted \| Exited` refused); exit holds the lock (510) | model-checked (formal/ProcessRegistry `NoStartAfterInterrupt`; `_MutantNoInterruptCheck` fails) | unit-tested `registry_state_machine_enforces_phase_transitions` |
-| P4 | Every child alive at a signal exit was killed, unconditionally. | — | COUNTEREXAMPLE (formal/ProcessRegistry_LimitGraceExpires: a spawn outliving the 2 s grace; formal/ProcessRegistry_LimitCliSecondSignal: the CLI's second signal exits at 481 without `kill_all`) | documented in AGENTS.md ("a second signal exits at once") |
+| P3 | No command starts after the interrupt flag is set. | `Registry::try_begin_spawn` (`Interrupted \| Exited` refused); `kill_and_exit` holds the lock through exit | model-checked (formal/ProcessRegistry `NoStartAfterInterrupt`; `_MutantNoInterruptCheck` fails) | unit-tested `registry_state_machine_enforces_phase_transitions` |
+| P4 | Every child alive at a signal exit was killed, unconditionally. | — | COUNTEREXAMPLE (formal/ProcessRegistry_LimitGraceExpires: a spawn outliving the 2 s grace; formal/ProcessRegistry_LimitCliSecondSignal: a second CLI signal can leave a group alive when its spawn is still in flight or the registry is locked) | `try_kill_registered` attempts to kill registered groups without waiting for the lock |
 | P5 | A timed-out command is killed with its whole group and reported as `TimedOut`, never `NotFound` or empty. | `output_within`; `kill_and_reap` | mutation-proven `process/command-timeout`, `process/descendants` | — |
 | P6 | Each output stream holds at most `OUTPUT_LIMIT`. | `output_within` | mutation-proven `process/output-limit` | — |
-| P7 | An interrupt exits without writing to stderr, which could block. | 510-514 | mutation-proven `process/interrupt-prompt` | — |
+| P7 | An interrupt exits without writing to stderr, which could block. | `kill_and_exit` | mutation-proven `process/interrupt-prompt` | — |
 
 ## TUI (`src/tui.rs`)
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| T1 | An apply runs only the plan approved at that keystroke, and only while it still equals the displayed selection, operation and mode. | `approve`; `approved_plan_matches`; loop 1685-1709 | model-checked (formal/PreviewApply `RemovesOnlySelected`; `_MutantNoPlanMatch` fails) | unit-tested `approval_must_match_current_plan_and_operation` |
+| T1 | An apply runs only the plan approved at that keystroke, and only while it still equals the displayed selection, operation and mode. | `approve`; `approved_plan_matches` | model-checked (formal/PreviewApply `RemovesOnlySelected`; `_MutantNoPlanMatch` fails) | unit-tested `approval_must_match_current_plan_and_operation` |
 | T2 | A deselected finding never reaches the approved plan. | `effective_findings` | mutation-proven `tui/selection-plan` | — |
-| T3 | Changing the selection or the permanent mode invalidates an earlier approval. | 1938-1942 (recomputed, never stored) | unit-tested `changing_the_selection_invalidates_an_earlier_approval`, `approval_is_invalidated_when_shred_mode_changes` | — |
+| T3 | Changing the selection or the permanent mode invalidates an earlier approval. | `approved_plan_matches` (recomputed, never stored) | unit-tested `changing_the_selection_invalidates_an_earlier_approval`, `approval_is_invalidated_when_shred_mode_changes` | — |
 | T4 | A key with a modifier other than Shift never approves. | `handle_key` | mutation-proven `tui/modified-key-approval` | — |
 | T5 | A typed answer stops at 32 characters; a mismatch is reported on the confirmation itself. | `type_answer` | mutation-proven `tui/input-limit`, `tui/confirmation-feedback` | — |
 | T6 | A scan failure stays a failure on every results route for the session. | `show_results` | mutation-proven `review013/tui-scan-error` | — |
@@ -60,7 +60,7 @@ exist, both are listed.
 |---|---|---|---|---|
 | F1 | Apply consumes only the previewed findings and never rescans after consent. | `run_op` `app.rs` | model-checked (formal/PreviewApply `RemovesOnlyPreviewed`; `_MutantRescan` fails) | mutation-proven `eval/drift-new-target` |
 | F2 | The sink removes only the object with the preview identity, rechecked through the parent handle. | `remove_path`; `checked_removal_root` | model-checked (formal/PreviewApply; `_MutantPathOnly` fails) | mutation-proven `eval/drift-swapped-target` |
-| F3 | A Trash move removes only the previewed object. | 942-962 (last identity check, then a path-based move) | COUNTEREXAMPLE (formal/PreviewApply_LimitTrashWindow: a same-user rename between 943 and 962) | documented in SECURITY.md and at 960-961 |
+| F3 | A Trash move removes only the previewed object. | `remove_path` (last identity check, then a path-based move) | COUNTEREXAMPLE (formal/PreviewApply_LimitTrashWindow: a same-user rename between `file_identity_at` and `trash_context().delete`) | documented in SECURITY.md |
 | F4 | A filesystem finding without a preview identity is refused. | `apply_verified_finding` | unit-tested `shared_sink_refuses_finding_without_preview_identity` | — |
 | F5 | Protected targets are dropped at preview and refused at the sink. | `filter_protected_findings`; `validate_path_for_deletion` `safety.rs` | mutation-proven `protect/built-in-preview`, `protect/home-ancestors` | — |
 | F6 | Only `validate_path_for_deletion` makes a `VerifiedTarget`, and only the sink deletes. | type privacy; ast-grep `no-direct-filesystem-delete` | unit-tested (`rule-tests/no-direct-filesystem-delete-test.yml`) | — |
@@ -72,11 +72,11 @@ exist, both are listed.
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| J1 | Write-ahead: every mutation has a synced attempt record before it. | `begin` before the sink (`ops/mod.rs` then 569); `append_at` | model-checked (formal/JournalWAL `WriteAhead`; `_MutantMutateFirst` fails) | — |
+| J1 | Write-ahead: every mutation has a synced attempt record before it. | `apply_verified_finding` calls `begin` before `remove_path`, `append_at` | model-checked (formal/JournalWAL `WriteAhead`; `_MutantMutateFirst` fails) | — |
 | J2 | An attempt and its result never land in two rotation generations. | `JournalAttempt.rotation_lock`, held until `finish_record_at`; `rotate_if_needed` | model-checked (formal/JournalWAL `PairInOneGeneration`; `_MutantEarlyUnlock`, `_MutantRotationNoLock` fail) | unit-tested `attempt_guard_keeps_a_pair_in_one_rotation_generation` |
 | J3 | A complete history read never shows a live attempt as interrupted. | `acquire_history_lock`; `read_complete_history` | model-checked (formal/JournalWAL `NoLiveOrphanRead`; `_MutantReaderNoLock` fails) | assumes nobody deletes `journal.lock` by hand (display only, fails safe) |
 | J4 | Rotation shifts generations and drops only the oldest, never truncating, and only from `check_writable`. | `check_writable`; `rotate_if_needed` | unit-tested `rotation_shifts_files_and_clobbers_the_oldest_generation` | model: JournalWAL `Rotate` |
-| J5 | Concurrent writers never interleave or lose records. | `append_at` exclusive flock 543-565 | unit-tested `concurrent_writers_preserve_every_record` | — |
+| J5 | Concurrent writers never interleave or lose records. | `append_at` exclusive flock | unit-tested `concurrent_writers_preserve_every_record` | — |
 | J6 | A record after a torn tail starts on its own line. | `append_at` | unit-tested `a_record_after_a_truncated_line_starts_on_its_own_line` | — |
 | J7 | A failed result write keeps the operation's own result. | `preserve_operation_result` | unit-tested `finish_keeps_successful_result_when_journal_write_fails` | — |
 | J8 | A result's failure text is cut to an 8 KiB excerpt. | `error_excerpt` | mutation-proven `journal/bounded-error` | — |
@@ -92,8 +92,8 @@ exist, both are listed.
 | Q3 | A removal refused before anything was removed puts the target back at its name. | `QuarantineCleanup::Preparing` | mutation-proven `sink/refused-removal-restored` | model: Quarantine `NoObjectVanishes`; unit-tested `quarantine_cleanup_state_machine_prevents_restore_after_removal` |
 | Q4 | That restore also puts back every permission it added. | `QuarantineCleanup::finish_or_restore` | mutation-proven `sink/restored-modes` | — |
 | Q5 | A restore that cannot happen keeps both names and reports the quarantine path. | `restore_quarantined_target` | unit-tested `quarantine_restore_failure_preserves_both_names_and_reports_quarantine_path` | — |
-| Q6 | A file's final unlink removes the verified object. | `dir.remove_file(quarantine_name)` | COUNTEREXAMPLE (formal/Quarantine_LimitKnowsQuarantine: a same-user process that learns the random name swaps the file between 972 and 1177) | stated in the comment at 1174-1176 |
-| Q7 | Directory recursion stays bound to the verified tree. | open handle 978-1007; walk 1009-1163 | review-only (AGENTS.md: the walk's repeated checks are not deterministically reachable; not to be described as proven) | — |
+| Q6 | A file's final unlink removes the verified object. | `dir.remove_file(quarantine_name)` | COUNTEREXAMPLE (formal/Quarantine_LimitKnowsQuarantine: a same-user process that learns the random name swaps the file between verification and unlink) | documented in `remove_path` |
+| Q7 | Directory recursion stays bound to the verified tree. | open handle and recursive walk in `remove_path` | review-only (SECURITY.md documents why deterministic tests cannot reach every repeated check) | — |
 
 ## `trash-empty --only-devtrim` matching (`src/ops/mod.rs`, `src/journal.rs`)
 
@@ -104,7 +104,7 @@ exist, both are listed.
 | O3 | The sink journals only the identity of the object the finding approved. | `apply_verified_finding` | mutation-proven `trash/journal-approved-identity`, `trash/journal-identity` | — |
 | O4 | An entry ctime is recorded only on an ok result that carries an identity. | `finish_trashed` | mutation-proven `trash/entry-time-record` | — |
 | O5 | A history that cannot be read whole (malformed, oversized, unreadable) refuses everything. | `read_complete_history` | mutation-proven `trash/incomplete-history`, `review013/trash-complete-owned`, `-malformed`, `-budget` | — |
-| O6 | The held-descriptor ctime counts only for a folder or a single-link file. | 886-902 | mutation-proven `trash/single-link`, `trash/held-single-link` | — |
+| O6 | The held-descriptor ctime counts only for a folder or a single-link file. | `trash_entry_changed`, `entry_changed_of` | mutation-proven `trash/single-link`, `trash/held-single-link` | — |
 | O7 | An item replaced after it was judged is never purged; each item is read once. | `trash_findings_where` | mutation-proven `trash/judged-identity` | — |
 | O8 | A Trash move is refused under a folder another account could change (mode, ACL, sticky shared parent, parent identity). | `refuse_shared_trash_ancestors` | mutation-proven `trash/ancestor-mode`, `trash/ancestor-acl`, `trash/parent-sticky`, `trash/parent-identity` | — |
 | O9 | `--only-devtrim` never purges. | `app.rs` | mutation-proven `eval/trash-only-apply` | — |
@@ -133,7 +133,7 @@ exist, both are listed.
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
 | A1 | MCP stays strictly read-only unless launched with `--allow-apply`, and unattended MCP `apply` never runs when `plan_danger >= 9` or any actionable action is not a Trash move (permanent `Shred`, or a typed `Command` such as a Docker prune or a simulator delete). | `mcp::tool_apply` (`!allow_apply`, `danger <= MAX_UNATTENDED_DANGER && trash_only`) | model-checked for the read-only default, the danger bound and Shred mode (formal/PlanApplyBinding `NoHighDangerUnattended`; `_MutantAllowHighDangerUnattended` and `_MutantAllowSelfApproval` fail); the model has no typed-command state, so that half rests on the eval and the planted case | mutation-proven `mcp/read-only-default` and `mcp/trash-only` (eval `eval_mcp_apply_refuses_a_plan_holding_a_permanent_command`); unit-tested `mcp_apply_refuses_without_approval_and_refuses_drifted_digest` |
-| A2 | Digest-bound CLI (`--expect-digest`) and MCP `apply` hash targets, identities, actions, and complete `CommandAuthority` (including Buildx backing nodes) and refuse whenever the fresh preview digest differs, even when the fresh plan is empty. | `report::plan_digest`; `app.rs` `run_op`/`run_free`; `mcp.rs` `tool_apply` | model-checked (formal/PlanApplyBinding `NoDriftedApply`; `_MutantNoDigestCheck` and `_MutantOmitBuildxNode` fail) | mutation-proven `mcp/digest-drift`, `cli/expect-digest-drift`; property-tested `plan_digest_detects_any_target_size_danger_or_action_mutation` |
+| A2 | Digest-bound CLI (`--expect-digest`) and MCP `apply` hash the operation, labels, projects, targets, identities, sizes, danger, actions and complete `CommandAuthority` (including Buildx backing nodes) and refuse whenever the fresh preview digest differs, even when the fresh plan is empty. | `report::plan_digest`; `app.rs` `run_plan`; `mcp.rs` `tool_apply` | model-checked (formal/PlanApplyBinding `NoDriftedApply`; `_MutantNoDigestCheck` and `_MutantOmitBuildxNode` fail) | mutation-proven `mcp/digest-drift`, `cli/expect-digest-drift`; property-tested `plan_digest_detects_any_target_size_danger_or_action_mutation` |
 | A3 | Desktop `ConfirmPhase::Reviewing` is invalidated on any selection, shred-mode, or rescan change via monotonic `selection_epoch`. | `desktop/src/model.rs` `invalidate_confirmation`, `ConfirmPhase::can_confirm` | model-checked (formal/PlanApplyBinding `NoStaleSelectionApply`; `_MutantNoEpochInvalidation` fails) | unit-tested `selection_change_invalidates_open_confirmation_review` |
 
 ## Multi-category routed cleanup (`src/ops/mod.rs`, `src/app.rs`, `src/mcp.rs`)
@@ -141,7 +141,7 @@ exist, both are listed.
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
 | C1 | Multi-category `clean` / `free` routing never mutates report-only `leftovers` or unknown categories. | `ops::plan_clean_all`, `ops::apply_routed` | model-checked (formal/CompositeClean `NoLeftoversApplied`; `_MutantLeftovers` fails) | eval `eval_unified_clean_previews_and_routes_through_owning_categories` |
-| C2 | Routed multi-category apply refuses drift when `--expect-digest` is supplied and enforces owning category liveness before mutation. | `app::run_routed_plan`, owning `Op::apply` | model-checked (formal/CompositeClean `NoDriftedApply`, `NoUnownedOrLiveApply`; `_MutantDigest`, `_MutantLiveness` fail) | mutation-proven `cli/expect-digest-drift` |
+| C2 | Routed multi-category apply refuses drift when `--expect-digest` is supplied and enforces owning category liveness before mutation. | `app::run_plan`, owning `Op::apply` | model-checked (formal/CompositeClean `NoDriftedApply`, `NoUnownedOrLiveApply`; `_MutantDigest`, `_MutantLiveness` fail) | mutation-proven `cli/expect-digest-drift` |
 | C3 | Unattended MCP `clean` / `free` apply never runs permanent commands (`Docker`, `Simulators`) or `Shred`. | `mcp::unattended_eligible`, `mcp::tool_apply` | model-checked (formal/CompositeClean `NoPermanentViaMcp`; `_MutantMcpCommand` fails) | property-tested `mcp_unattended_eligibility_forbids_non_trash_and_high_danger`; mutation-proven `mcp/trash-only` |
 
 ## Desktop Disk Explorer (`desktop/src/model.rs`, `desktop/src/main.rs`)

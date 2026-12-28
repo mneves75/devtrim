@@ -1,5 +1,35 @@
 # devtrim performance measurements
 
+## Page budget (2026-12-28)
+
+Run `python3 -B scripts/perf/site.py <chrome>`. It serves the tracked site
+with gzip level 6, excludes the local dashboard template and disables the
+browser cache. Each page gets three measured navigations at 1280×800 and
+390×844 in both en-US and pt-BR. Chrome emulates 400 ms latency, 500 kbit/s
+down and 250 kbit/s up. Loading and largest contentful paint must each take
+less than 1,000 ms in **every** sample. Interaction checks run once per
+combination. Switching languages deliberately changes text, so the probe
+checks translation and search separately from unexpected layout shifts.
+
+Before the change, a timing-only probe on GitHub Pages exceeded the budget
+on 12 of 24 navigations. Peak load/paint was 1,133.9/1,152 ms for the home
+page and 1,014.9/624 ms for the manual. Hosting and machine load affect
+timings. A checkout measurement cannot establish live delivery time.
+
+The landing page no longer needs a separate blocking stylesheet request.
+`scripts/site/csp.py --write index.html` embeds `styles.css` and hashes it.
+Waiting for the translated content before painting prevented a Portuguese
+mobile paragraph from moving the install box down one line. The copy button
+reserves space for “Selecionado”. Chrome exercises successful copy, verified
+selection and manual selection. The manual shrank from 33,173 to 30,167
+bytes compressed locally. The table below records maxima, including misses
+on the shared development machine. A miss fails that run even on a busy host.
+
+| Local trial | Home load / paint | Manual load / paint | Under 1 s | Unexpected shifts |
+|---|---:|---:|---:|---:|
+| Embedded CSS and copy feedback | 780.8 / 824 ms | 958.2 / 624 ms | 24/24 | 0 |
+| Shorter manual, concurrent builds | 800.1 / 916 ms | 934.4 / 1,052 ms | 23/24 | 0 |
+
 ## 0.27.0 measurements (2026-12-27)
 
 Paired LTO `--release` comparison (`devtrim-0.26.2` at `e352d21` vs `devtrim-step2` at `2b6f387`,
@@ -16,8 +46,9 @@ Paired LTO `--release` comparison (`devtrim-0.26.2` at `e352d21` vs `devtrim-ste
 
 \* Wall time is indicative on a busy Mac; `hotpaths` was an ad-hoc local synthetic fixture (not checked in), `/bin/ls -lde` spawns are outside `PATH` shims (`-0.43 s` CPU on `worktrees --json`), and post-review commits were not re-benchmarked because D-48 intentionally changed CLI behavior for `java Main -jar absent.jar`.
 
+An earlier run, before the clipboard selection change, used
 `pageload.mjs --slow-flows` (cache off, 400 ms RTT, 500/250 kbit/s, desktop `1280x800` &
-mobile `390x844`, `en-US` & `pt-BR`) passed 12/12 with **0 layout shifts** and 0 CSP
+mobile `390x844`, `en-US` & `pt-BR`). It passed 12/12 with **0 layout shifts** and 0 CSP
 violations (`index.html` 69,830 B, `MANUAL.html` 100,766 B, paginated 1,000-entry
 `dashboard.html` 53,745 B).
 

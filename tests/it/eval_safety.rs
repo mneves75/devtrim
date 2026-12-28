@@ -2172,7 +2172,11 @@ fn eval_a_config_other_accounts_can_write_is_refused() {
     let refusal = |reason: &str, case: &str| {
         let output = run(&sandbox, &["clean", "agents", "--json"]);
         let document = json(&output);
-        assert_eq!(output.status.code(), Some(1), "{case}: {document}");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "PV safety/config-file-mode: {case}: {document}"
+        );
         let error = document["errors"][0].as_str().unwrap();
         assert!(
             error.contains(reason),

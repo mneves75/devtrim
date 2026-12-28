@@ -3931,7 +3931,7 @@ mod tests {
             .expect_err("a devfs folder further up must refuse the Trash move too");
         assert!(
             format!("{refused:#}").contains("/dev is on a non-APFS/HFS filesystem"),
-            "the refusal must name the first foreign ancestor: {refused:#}"
+            "PV trash/ancestor-volume: the refusal must name the first foreign ancestor: {refused:#}"
         );
 
         let root = rustix::fs::open("/", flags, rustix::fs::Mode::empty()).unwrap();

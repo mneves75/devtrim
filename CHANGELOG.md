@@ -2,6 +2,14 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Changed
+
+- CI measures every site page in Chrome with the cache disabled. Both load and largest contentful paint must stay below one second for each sample. The landing page embeds the shared CSS, and the manual sends less text.
+- The incident audit now requires distinct negative controls for at least 90% of recorded incidents. It checks the historical fix inventory against Git and rejects missing rows, inactive checks and repeated use of a single control to inflate coverage.
+- Updated the CLI, safety, configuration, video and release guides. Project fixtures for terminal checks now stay inside the checkout when Cargo writes binaries to a volume that ignores ownership.
+
 ## [0.27.0] - 2026-12-27
 
 ### Fixed
@@ -18,13 +26,13 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   - `crates/apfs-size::path_has_acl_allow` and `refuse_fd_acl_grants` inspect macOS extended ACLs in-process via `acl_get_fd_np(3)` / `acl_get_link_np(3)`, replacing `/bin/ls -lde` subprocesses and closing pathname TOCTOU at open-FD sites in `src/ops/docker.rs`.
   - `ScanObservations::keep_marker` caches `DISK_SPACE_KEEP` checks during preview scans only (`refuse_kept` still re-checks live disk state).
   - `worktree_dirty_count` calls `git diff-index --cached HEAD^{commit}` directly (preserving Git's stderr reason on failure) and falls back to `unborn_branch` only on failure (-12 `git` spawns on the local 6-repo / 12-worktree `hotpaths` fixture).
-  - `worktrees::report` evaluates main repositories and remaining linked worktrees (deduplicated by `git_common_dir` identity before Phase 2) in parallel via `map_indexed_parallel` with deterministic first-seen order (measured at `2b6f387` vs `e352d21`: `2.04 s -> 0.27 s` wall, `-33.3%` CPU, `-15.1%` instr, byte-identical JSON).
+  - `worktrees::report` groups linked checkouts by common Git directory identity and retries siblings omitted by the first listing. It uses `map_indexed_parallel` and keeps first-seen order. The earlier benchmark at `2b6f387` against `e352d21` measured `2.04 s -> 0.27 s` wall, `-33.3%` CPU and `-15.1%` instructions with byte-identical JSON.
 - **Formal verification & properties:**
   - Upgraded pinned `everystate` from `0.4.12` to `0.4.13` and added `formal/ProcessLiveness.tla`, `formal/SuperprojectKeep.tla`, and `formal/McpFraming.tla` (88 passing configurations across 16 bounded models, including `SuperprojectKeep_LimitIndexChangeRace` and `McpFraming`'s explicit `reading`/`accepted`/`rejected` frame state).
   - Consolidated 6 module globals in `src/dashboard/app.js` into an explicit `viewState` object (DOM query/sort/"Show more" stay in the DOM).
   - Added 4 fixed-seed `proptest` suites in `src/properties.rs` (`38/38` properties pass; `liveness::is_version` now rejects a trailing empty `-` suffix) and classified `D-42`–`D-48` in `docs/bug-properties.md`.
 - **Dependencies (>= 7-day cooldown, cutoff `2026-12-20`):** updated `libc` to `0.2.192` across root, `fuzz/`, and `desktop/`, `ordered-stream` to `0.2.1` and `tokio` to `1.55.0` in `desktop/`, `trufflehog` to `v3.100.2` in `scripts/ci/install-tools.sh`, and `minimatch 11.0.19`, `ws 8.23.4`, `typescript-native 7.1.2`, `typescript-eslint ^8.76.0` in `video/`.
-- **Web & standards:** `scripts/perf/pageload.mjs` uses `toSorted()` (`modern-web-guidance legacy-scan`: 0 findings); `index.html` clipboard-blocked fallback selects the install command text and distinguishes verified selection from manual selection. All 12 `--slow-flows` Chrome checks report 0 layout shifts.
+- **Web & standards:** `scripts/perf/pageload.mjs` uses `toSorted()` and the legacy scan found no issues. When the clipboard is blocked, the homepage checks whether it selected the install command before telling the reader how to copy it. The earlier 12 Chrome checks predated this change.
 - **Maintainability & test harness:** refactored `resolve_trusted_path` (`81 -> <30` cognitive) and `list_repository` (`49 -> <30`), reducing repo max cognitive complexity from `81` to `64` (`-21%`), and tightened child-exit poll sleeps in `scripts/tests/tui.py` and `scripts/tests/read-only-views.py`.
 
 ### Documentation

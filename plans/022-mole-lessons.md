@@ -1,6 +1,6 @@
 # 022 — Lessons from Mole, made structural
 
-Base `3b6bde9` (0.17.1), branch `feat/mole-lessons`, target 0.18.0. Mole read at
+Base `3b6bde9` (0.17.1), branch `feat/mole-lessons`. Originally targeted 0.18.0 and shipped in 0.17.2 (`2d2989d`). Mole read at
 `ff7aac5a` (V1.74.0 + 68), 1183 commits since V1.56.0, `docs/incidents.md` (113 rows).
 
 ## A. Expert diagnosis

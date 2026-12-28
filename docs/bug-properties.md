@@ -1,5 +1,24 @@
 # Fixed bugs as properties
 
+## Scope and evidence
+
+At `8964ee9` the repository had 265 reachable commits, 80 with a subject
+beginning with `fix`. CI compares the two commit tables below to Git and
+looks for at least one runnable test, planted case or script in the shared
+workflow per commit. There are four exceptions. Two vendor facts need
+human review (`d82c8af`, `af8d7b1`), one fix concerns a historical video
+project (`4950841`) and one has offline film controls (`4d99624`).
+This leaves 76/80 with a CI check. A check can cover only part of a commit.
+
+The review also covered all 255 bullets in the changelog's Fixed sections
+through that revision. These overlap and include retired implementations,
+copy edits and changes shipped under other commit subjects. The separate
+[incident ledger](incidents.md) groups observed breakages by failure mode.
+Only its distinct negative controls count toward the 90% replay target.
+Neither inventory predicts how often CI will prevent a future failure.
+
+## Original inventory
+
 Every commit with a subject starting with `fix` through `1e2299e` (71,
 `git log --oneline 1e2299e | grep -E '^[0-9a-f]+ fix'`), plus pure security-hardening
 and safety invariants (`docs/invariants.md` `F7`,
@@ -96,7 +115,7 @@ exists at HEAD.
 | 0e4e8aa | fix: close the autoreview findings across status, analyze, installers and the TUI | property | thermal_is_nominal_only_on_the_cpu_note; eval/installers-drift, monochrome_theme_leaves_no_colored_cell_on_any_screen | the thermal parser is pure; the installer drift recheck reads real files, and the TUI parts are render tests |
 | 0674a13 | fix(analyze): re-check the entry type immediately before entering it | not-pure | a_symlinked_child_is_not_followed | an entry swapped for a link between listing and descent |
 | d03e320 | fix: close the review findings across docker, status, analyze and theme | property | netstat_totals_are_exact_or_refused; the_monochrome_danger_ladder_is_strictly_ordered | the netstat sum is pure; the theme part is covered by its ordering test |
-| 33fe4e2 | fix(docker,tui): unbreak clean docker apply and make installers reachable | covered | eval_clean_docker_prunes_images_and_build_cache_never_volumes, every_home_row_names_its_effect_in_words_and_every_operation_fits | incidents D-01, D-02 |
+| 33fe4e2 | fix(docker,tui): unbreak clean docker apply and make installers reachable | covered | `docker/info-only`, `tui/installer-route` | incidents D-01, D-02 |
 | 28336a0 | fix(docker): disclose the host-side VM disk image that guest pruning never reclaims | not-pure | allocated_bytes_measures_allocation_not_logical_length | allocated blocks of a sparse file |
 | ecbd9c7 | fix(safety,ci): close case-insensitive namespace gaps and gate secret scans | property | repository_and_dependency_names_ignore_case_but_not_suffixes, deletion_validation_refuses_git_metadata_case_variants, apply_rejects_artifact_under_case_variant_node_modules_ancestor | generated casing and ancestor depth, with near-miss suffixes. Secret scans run in CI |
 | 09b10a9 | fix: harden cleanup authority and release checks | property | terminal_sanitization_strips_all_controls_and_bidi (also apply_rejects_forged_nested_toolchain_target, human_command_action_escapes_controls_without_changing_json) | terminal escaping is pure; target-shape checks are pinned by unit tests |
@@ -104,8 +123,8 @@ exists at HEAD.
 | 2dcca48 | fix: retry concurrent journal creation | not-pure | concurrent_writers_preserve_every_record | two processes creating the journal at once |
 | bf07ad0 | fix: avoid unsupported release settings check | docs/ci-only | scripts/tests/release-policy.sh | release workflow |
 | 571152f | fix: harden cleanup and release boundaries | not-pure | journal_paths_never_follow_symlinks, rejects_malformed_docker_system_df_output, quarantine_rename_never_replaces_an_occupied_name | symlinks, rotation locks and device boundaries |
-| 186856c | fix: repair manual call-to-action | docs/ci-only | none (site) | landing page markup |
-| 8873811 | fix(docs): repair manual desktop layout | docs/ci-only | none (site) | manual layout |
+| 186856c | fix: repair manual call-to-action | docs/ci-only | `scripts/perf/site.py` | landing page links to the manual |
+| 8873811 | fix(docs): repair manual desktop layout | docs/ci-only | `scripts/perf/site.py` | contents and text columns must not overlap |
 | 49d3043 | fix(ci): select production beta safely | docs/ci-only | scripts/tests/release-policy.sh | release workflow |
 | 15bf6af | fix: fail closed on uncertain cleanup inputs | property | docker_sizes_are_exact_or_refused; rejects_ambiguous_or_out_of_range_docker_sizes | pure size parser |
 
@@ -128,7 +147,23 @@ and security fixes shipped outside `fix:`-prefixed commits:
 | `src/ops/project.rs` (`6ad7bda`, `248307d`) | zero-alloc `TrackedIndex` ancestor union | `tracked_ancestors_union_matches_reference_for_index_and_head` | byte-prefix fast path plus `Path::components()` fallback matches the reference union over index and `HEAD` entries |
 | `src/i18n.rs` (`0.24.0`) | locale precedence & BCP-47/POSIX parsing | `locale_detection_precedence_and_normalization` | enforces `DEVTRIM_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`, ignores unknown tags, defaults to `en-US` |
 
-### `fix` commits since `1e2299e`
+## Nine further fixes through `8964ee9`
+
+| sha | subject | class | catcher | reason |
+|---|---|---|---|---|
+| 8964ee9 | JVM argument files and worktree groups | property + not-pure | `started_jar_stops_at_main_class_module_and_option_values`, `eval_worktrees_lists_and_sizes_only_worktrees_that_lead_back_to_their_repository` | option values and checkout identity. Group retries need separate review |
+| 8aca5e7 | JVM options, ACLs and Git metadata | property + not-pure | `liveness_started_jar_stops_at_non_option_boundaries`, `worktree_fast_path_rejects_malformed_head_and_missing_git_subdirs` | argument boundaries and incomplete repositories |
+| 318dd94 | liveness, ACL fallback and process bounds | not-pure | `processes/unterminated-cmdline`, `path_has_acl_allow_matches_files_dirs_symlinks_and_fails_closed` | kernel responses and filesystem identities |
+| 521e9eb | JVM main class and option values | property | `liveness/started-jar-boundary` | D-48 |
+| 3c5c193 | bundles, simulator account, renamed Wrapper | not-pure | `agents/claude-bundles`, `simulators/other-home`, `caches/gradle-renamed` | D-45 to D-47 |
+| aeac850 | submodules of paused checkouts | not-pure | `project/superproject-keep` | D-44 |
+| 909949d | shell process changes and a bare Wrapper jar | not-pure | `liveness/same-id`, `caches/gradle-jar` | D-42 and D-43 |
+| 2b74b4b | release from an incomplete ledger | docs/ci-only | `scripts/tests/release-policy.sh` | an unfinished row must stop tagging |
+| f7671dc | paused projects, growth and plan binding | property + not-pure | `explain/unreadable-parent`, `growth/read-back`, `project/owner-recheck`, `preview/project-binding` | D-28 to D-31 |
+
+### Branch history included in `ce84a62`
+
+The three pre-squash references below add no extra commits to the count above.
 
 | sha | subject | class | catcher | reason |
 |---|---|---|---|---|
@@ -138,8 +173,8 @@ and security fixes shipped outside `fix:`-prefixed commits:
 
 ### Incidents since `1e2299e`
 
-Later fixes ship in squash commits with other subjects, so they are listed by
-their row in `docs/incidents.md`, which names the check that fails on each.
+This list also includes failures fixed in commits with other subjects.
+Each ID links the failure to a specific check in `docs/incidents.md`.
 
 | Incidents | Class | Why |
 |---|---|---|
@@ -159,7 +194,7 @@ their row in `docs/incidents.md`, which names the check that fails on each.
 | Incident | Class | Catcher / property | Why |
 |---|---|---|---|
 | D-42 | model-checked + covered | `formal/ProcessLiveness.tla` (`_MutantDropVersion`), `liveness/same-id` | same-PID `exec` changing process `version` |
-| D-43 | not-pure | `caches/gradle-running-scan`, `eval_gradle_caches_are_kept_while_gradle_runs` | live Gradle process launched via `java -jar` |
+| D-43 | not-pure | `caches/gradle-jar`, `eval_gradle_caches_are_kept_while_gradle_runs` | live Gradle process launched via `java -jar` |
 | D-44 | model-checked + not-pure | `formal/SuperprojectKeep.tla` (`_MutantIgnoreSubmodule`, `_MutantDropRecheck`), `project/superproject-keep` | `DISK_SPACE_KEEP` on a recording superproject |
 | D-45 | property + not-pure | `codex_versions_parse_only_canonical_spellings` (shared by `claude_version`), `agents/claude-bundles` | Claude Code app-bundle layout on disk |
 | D-46 | not-pure | `simulators/other-home` | `HOME` mismatch against `xcrun simctl` devices |

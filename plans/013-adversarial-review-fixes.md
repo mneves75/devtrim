@@ -191,11 +191,11 @@ Reproduction and fixed-behavior checks use disposable fixtures:
 
 | Issue | Reproducible check | Expected fixed result |
 | --- | --- | --- |
-| Unreadable build CWD | `cargo test --locked --test eval_system eval_unreadable_build_cwd_refuses_project_cleanup` and `eval_build_cwd_that_becomes_unreadable_after_preview_refuses_apply` | All three project commands refuse unknown liveness; active/inactive controls distinguish real eligibility; drift changes nothing |
-| Truncated Trash ownership | `cargo test --locked --test eval_safety eval_trash_` | Owned identity in oldest retained generation is selected beyond 1,000 newer results; malformed/bounded-history failures select nothing |
+| Unreadable build CWD | `cargo test --locked --test it eval_system::eval_a_build_` | All three project commands refuse unknown liveness. Active and inactive controls distinguish real eligibility. Drift changes nothing |
+| Truncated Trash ownership | `cargo test --locked --test it eval_safety::eval_trash_` | Owned identity in the oldest retained generation is selected beyond 1,000 newer results. Malformed or over-budget histories select nothing |
 | TUI hides scan failure status | `python3 -B scripts/tests/tui.py target/debug/devtrim` | Visible localized error exits 1 and restores terminal; healthy control exits 0 |
-| Data failure hidden by root metric | `cargo test --locked --test eval_reports eval_status_data_failure_never_uses_sealed_root` | Disk unavailable and nonzero on failed/malformed Data metric; valid Data control works |
-| Root bypasses namespace pruning | `cargo test --locked --test evals eval_project_roots_` and `eval_root_at_top_level_node_modules_still_offers_the_install` | Both root modes/case variants exclude nested targets; legitimate roots and exact install stay eligible |
+| Data failure hidden by root metric | `cargo test --locked --test it eval_reports::eval_status_data_failure_never_uses_sealed_root` | A failed or malformed Data metric returns unavailable and nonzero. The valid Data control works |
+| Root bypasses namespace pruning | `cargo test --locked --test it evals::eval_project_roots_` and `cargo test --locked --test it evals::eval_root_at_top_level_node_modules_still_offers_the_install` | Both root modes and case variants exclude nested targets. Legitimate roots and the exact install stay eligible |
 
 Run Cargo through the pinned toolchain as `scripts/verify.sh` does. Main
 integrated the disjoint worker diffs. The process-visible all-target/all-feature
