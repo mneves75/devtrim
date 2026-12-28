@@ -21,7 +21,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-BASELINE_INCIDENTS = 48
 MINIMUM_PERCENT = 90
 HISTORY_THROUGH = "8964ee953a17377536357779e82bd80f1f95d61c"
 # Two vendor claims, the archived video project and the offline film suite.
@@ -45,6 +44,22 @@ def rows(ledger: str) -> list[list[str]]:
     if not all(re.fullmatch(r":?-+:?", cell) for cell in cells[1]) or len(cells[1]) != len(HEADER):
         raise ValueError("second line must separate the header")
     return cells[2:]
+
+
+def recorded_incidents() -> int:
+    """Check uncommitted edits against HEAD and a PR merge against its base.
+
+    Follow the first parent so superseded drafts on a PR branch don't set
+    the minimum. Skip commits that didn't change the ledger.
+    """
+    revisions = subprocess.check_output(
+        ["git", "log", "--first-parent", "-2", "--format=%H", "--", "docs/incidents.md"],
+        text=True,
+    ).splitlines()
+    return max(
+        len(rows(subprocess.check_output(["git", "show", f"{rev}:docs/incidents.md"], text=True)))
+        for rev in revisions
+    )
 
 
 def changelog_versions() -> set[str]:
@@ -236,8 +251,9 @@ def audit(ledger: str) -> list[str]:
     definitions = function_counts()
     history = Path("docs/bug-properties.md").read_text(encoding="utf-8")
     failures.extend(history_problems(history, planted, tests))
-    if len(table) < BASELINE_INCIDENTS:
-        failures.append(f"missing incident rows: expected at least {BASELINE_INCIDENTS}")
+    minimum = recorded_incidents()
+    if len(table) < minimum:
+        failures.append(f"missing incident rows: expected at least {minimum}")
     controls = set()
     seen = set()
     for number, cells in enumerate(table, start=1):

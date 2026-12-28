@@ -21,9 +21,17 @@ nothing noticed until this ledger.
 
 ## What CI counts
 
-Keep IDs consecutive and append new incidents. CI requires at least 90% as
-many **distinct** planted cases as ledger rows. A test name alone does not
-increase this number. D-10 and D-15 share a case, so they earn one credit.
+Keep IDs consecutive and append new incidents. The audit compares the row
+count with the last two committed versions of the ledger on the first-parent
+history. This catches a local deletion and a pull request that removes rows
+from its base, even after the ledger grows. Reviewers still check that an
+existing ID describes the same incident.
+
+CI requires at least 90% as many **distinct** planted cases as ledger rows.
+A test name alone does not increase this number. D-10 and D-15 share a case,
+so they earn one credit. With 49 rows the minimum rises from 44 to 45.
+If a new incident shares a case, add a distinct control for an uncovered
+incident to keep the ledger above the threshold.
 The shards run each case against the original code first, then require its
 named assertion to fail on the changed code. D-14 uses the workflow policy
 control instead. A timeout or an unrelated panic proves nothing.

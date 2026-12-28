@@ -103,8 +103,23 @@ def module_failures(module) -> int:
     """Defects a ledger edit alone cannot plant: a tagged declared version, a
     namesake compiled out beside one that runs, and a test listing that fails."""
     count = 0
-    shortened = LEDGER.split("\n| D-48 |", 1)[0]
-    count += refused("dropped last baseline row", module.audit(shortened), "missing incident rows")
+    committed = subprocess.check_output(["git", "show", "HEAD:docs/incidents.md"], text=True)
+    shortened = committed.rstrip().rsplit("\n", 1)[0]
+    count += refused("dropped last row", module.audit(shortened), "missing incident rows")
+    # A new commit can remove an incident and leave the ledger above the
+    # original 48-row baseline. Simulate its predecessor having one more row.
+    previous = LEDGER.rstrip() + f"\n| D-{len(module.rows(LEDGER)) + 1:02d} | Unreleased | Extra | — | docker/info-only |\n"
+    real_output = subprocess.check_output
+
+    def history_with_removal(command, **options):
+        if command[:2] == ["git", "log"] and command[-1] == "docs/incidents.md":
+            return "current\nprevious\n"
+        if command[:2] == ["git", "show"]:
+            return {"current:docs/incidents.md": LEDGER, "previous:docs/incidents.md": previous}[command[-1]]
+        return real_output(command, **options)
+
+    with patch.object(module.subprocess, "check_output", side_effect=history_with_removal):
+        count += refused("dropped committed row", module.audit(LEDGER), "missing incident rows")
     # Assign a live, but unrelated, control to every incident. Counting references
     # instead of distinct controls would credit this ledger with 100% coverage.
     repeated = "\n".join(
@@ -144,7 +159,7 @@ def module_failures(module) -> int:
     return count
 
 
-MODULE_CONTROLS = 7
+MODULE_CONTROLS = 8
 
 
 def main() -> int:

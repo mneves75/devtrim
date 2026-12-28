@@ -7,6 +7,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 ### Changed
 
 - CI measures every site page in Chrome with the cache disabled. Both load and largest contentful paint must stay below one second for each sample. The landing page embeds the shared CSS, and the manual sends less text.
+- Five broken pages exercise the same slow connection and server as the site. CI checks the specific failure for each page and detects removal of any browser check from the workflow.
 - The incident audit now requires distinct negative controls for at least 90% of recorded incidents. It checks the historical fix inventory against Git and rejects missing rows, inactive checks and repeated use of a single control to inflate coverage.
 - Updated the CLI, safety, configuration, video and release guides. Project fixtures for terminal checks now stay inside the checkout when Cargo writes binaries to a volume that ignores ownership.
 

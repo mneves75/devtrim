@@ -14,6 +14,10 @@ the browser profile, failed measurements and limits.
   CI also checks that the embedded CSS, film citations and source pages agree.
   Linux Chrome caught a moving version label in the Portuguese manual.
   After reserving the title width, all 24 local visits passed with no shifts.
+- The follow-up review reproduced a ledger that could shrink from 49 to 48
+  rows. The count now follows Git history. All 24 audit controls and five
+  new browser controls failed for the expected reasons. The same browser
+  profile passed all 24 visits to the real pages in the checkout.
 - The terminal tests create project fixtures in the checkout. This keeps
   their configuration on a volume with ownership checks even when the
   binary under test was built on an external drive.

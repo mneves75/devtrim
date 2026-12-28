@@ -940,7 +940,8 @@ three attempts, with the stop arriving before each step, through the real
 journal, and it must fail on the order 0.15.0 fixed. [The incident ledger](docs/incidents.md)
 names the check for each recorded incident, and
 `scripts/tests/audit-incidents.py` fails when that check is renamed or
-removed. Distinct negative controls must cover at least 90% of the ledger.
+removed. CI rejects a smaller ledger on a pull request and requires
+distinct negative controls for at least 90% of the recorded incidents.
 The [historical inventory](docs/bug-properties.md) separately maps fixes
 to CI checks and identifies exceptions that still need review. The shared removal-root
 device check is tested with injected device metadata, not a real mounted
@@ -956,6 +957,9 @@ requires LCP to remain unchanged for 250 ms within five seconds. Later
 dynamic content is outside this measurement. The controls in
 `scripts/tests/pageload-controls.py` cover healthy, slow, delayed/larger paint,
 broken, CSP and blank pages, plus failed Chrome starts and profile cleanup.
+The slow-profile checks in `scripts/tests/site-controls.py` serve broken
+pages through the same server as the site and require specific errors for
+missing pages, layout shifts and broken manual interactions.
 Samples include the observed LCP element ID; delayed-paint controls require
 their intended element, so a slow initial paint cannot satisfy them. The
 browser-free `python3 -B scripts/tests/pageload-controls-validation.py` checks

@@ -21,7 +21,7 @@ def main(chrome: str) -> int:
     pages = [p for p in tracked if p.lower().endswith((".html", ".htm")) and p != "src/dashboard/page.html"]
     if not {"index.html", "MANUAL.html"}.issubset(pages):
         sys.exit("Missing landing page or manual")
-    assets = {}
+    files = {}
     for name in tracked:
         if not name:
             continue
@@ -32,7 +32,18 @@ def main(chrome: str) -> int:
             continue
         if path.is_symlink() or not path.resolve().is_relative_to(ROOT):
             sys.exit(f"Invalid site asset: {name}")
-        data = path.read_bytes()
+        files[name] = path.read_bytes()
+    result = measure(chrome, pages, files)
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    return result.returncode
+
+
+def measure(chrome: str, pages: list[str], files: dict[str, bytes]) -> subprocess.CompletedProcess:
+    """Use the same server and slow browser profile for the site and planted defects."""
+    assets = {}
+    for name, data in files.items():
+        kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
         compress = kind.startswith("text/") or kind in ("image/svg+xml", "application/javascript")
         assets["/" + name] = kind, gzip.compress(data, compresslevel=6) if compress else data, compress
 
@@ -57,10 +68,10 @@ def main(chrome: str) -> int:
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            return subprocess.call([
+            return subprocess.run([
                 "node", "scripts/perf/pageload.mjs", chrome, f"http://127.0.0.1:{server.server_port}/",
                 "3", "1000", "--slow-flows", *map(quote, pages),
-            ], cwd=ROOT, timeout=600)
+            ], cwd=ROOT, timeout=600, text=True, capture_output=True)
         finally:
             server.shutdown()
 

@@ -36,6 +36,7 @@ Use the command list in the root instructions. These entries describe what the c
 - Feature evals: `rustup run 1.100.1 cargo test --locked --test it eval` (part of the test gate; every command against planted fixtures through the real binary).
 - Native Docker (opt-in, needs Apple `container`, the Docker CLI with buildx, and network): `scripts/tests/native-docker.sh target/debug/devtrim`.
 - Page load controls use `python3 -B scripts/tests/pageload-controls.py <chrome>` to verify that a healthy page passes and slow, blank or broken pages fail.
+- Run `python3 -B scripts/tests/site-controls.py <chrome>` to check the slow profile itself. The site server must return 404 for a missing page. Chrome must identify a layout shift, a missing contents link, a broken danger scale and a copy button that does nothing. Each case must produce its own diagnostic.
 - Paint-control validation (no browser): `python3 -B scripts/tests/pageload-controls-validation.py`; stale LCP candidates must fail even when their timestamps exceed the budget.
 - Read-only views: `python3 scripts/tests/read-only-views.py target/debug/devtrim` (analyze navigation/progress/help/resize; status sampling/resize/blocked-probe quit; terminal restoration).
 - Application device boundaries (also part of macOS integration tests): `python3 -B scripts/tests/app-storage-devices.py target/debug/devtrim` creates its own 16 MiB read-only images below ignored fixtures, verifies all three inventory walks, and detaches each exact test mount before cleanup; no existing volume is changed.

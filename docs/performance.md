@@ -30,12 +30,19 @@ on the shared development machine. A miss fails that run even on a busy host.
 | Embedded CSS and copy feedback | 780.8 / 824 ms | 958.2 / 624 ms | 24/24 | 0 |
 | Shorter manual, concurrent builds | 800.1 / 916 ms | 934.4 / 1,052 ms | 23/24 | 0 |
 | Reserved space for the manual title | 804.6 / 828 ms | 943.2 / 628 ms | 24/24 | 0 |
+| Shared server for real and broken pages | 823.9 / 860 ms | 931.2 / 596 ms | 24/24 | 0 |
 
 Chrome on [Linux](https://github.com/mneves75/devtrim/actions/runs/52218806714/job/161479620039)
 caught a shift that the Mac missed. Translating the manual title moved its
 version label at 1280×800. The title now takes the available space on its
 line, with the same starting width in both languages. The browser check
 also compares the label's position before and after switching languages.
+
+On [Linux at bd9fd66](https://github.com/mneves75/devtrim/actions/runs/52219656173/job/161482340725)
+all 24 visits passed with zero unexpected shifts. Home load and paint peaked
+at 717.5 and 744 ms. The manual reached 916.8 and 556 ms. That leaves
+83.2 ms on the slowest load. At 500 kbit/s another 5 kB would take roughly
+80 ms to transfer. Check compressed size when expanding the manual.
 
 ## 0.27.0 measurements (2026-12-27)
 

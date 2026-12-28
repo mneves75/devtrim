@@ -49,7 +49,7 @@
       "result": "pass",
       "ledger_rows": 48,
       "distinct_negative_controls": 44,
-      "planted_audit_failures_refused": 23,
+      "planted_audit_failures_refused": 24,
       "fix_commits": 80,
       "fix_commits_with_ci_reference": 76
     },
@@ -75,6 +75,17 @@
       "result": "pass",
       "passed": 9,
       "note": "The healthy page exceeded its 200 ms test budget under concurrent local builds during earlier trials. The final run passed with unchanged limits."
+    },
+    {
+      "id": "slow-site-controls",
+      "result": "pass",
+      "expected_failures": [
+        "document status 404",
+        "layout shifts",
+        "Missing contents link",
+        "Missing or unstyled danger scale",
+        "Copy feedback"
+      ]
     },
     {
       "id": "chrome",
@@ -159,6 +170,25 @@
               "under_budget": 12,
               "max_load_ms": 804.6,
               "max_lcp_ms": 828,
+              "shifts": 0
+            }
+          }
+        },
+        {
+          "name": "shared-site-server-with-controls",
+          "pages": {
+            "MANUAL.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 931.2,
+              "max_lcp_ms": 596,
+              "shifts": 0
+            },
+            "index.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 823.9,
+              "max_lcp_ms": 860,
               "shifts": 0
             }
           }
