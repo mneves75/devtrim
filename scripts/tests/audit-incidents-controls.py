@@ -29,6 +29,7 @@ CONTROLS = [
         "is neither a planted case nor a test `cargo test` runs",
     ),
     ("unknown planted case", ("| git/signature-program |", "| git/signature-programs |"), "neither a planted case"),
+    ("healthy page is not a negative control", ("| pageload/latepaint.html |", "| pageload/good.html |"), "neither a planted case"),
     ("ignored test", ("| cf7962b | journal-stop/model |", "| cf7962b | concurrent_writer_child |"), "neither a planted case"),
     (
         "ambiguous partial test path",

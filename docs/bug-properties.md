@@ -189,7 +189,7 @@ Each ID links the failure to a specific check in `docs/incidents.md`.
 | D-35 | covered | the text of the suggested commands |
 | D-39 | covered | one cursor over one list |
 
-### `0.26.1`–`0.27.0` incidents (`D-42`–`D-48`)
+### `0.26.1`–`0.27.0` incidents (`D-42`–`D-49`)
 
 | Incident | Class | Catcher / property | Why |
 |---|---|---|---|
@@ -200,6 +200,7 @@ Each ID links the failure to a specific check in `docs/incidents.md`.
 | D-46 | not-pure | `simulators/other-home` | `HOME` mismatch against `xcrun simctl` devices |
 | D-47 | not-pure | `caches/gradle-renamed`, `eval_gradle_caches_are_kept_while_gradle_runs` | renamed Wrapper jar content read from disk |
 | D-48 | property + mutation-proven | `liveness_started_jar_stops_at_non_option_boundaries`, `liveness/started-jar-boundary` (`started_jar_stops_at_main_class_module_and_option_values`) | pure JVM option-boundary parsing (`started_jar_args`) |
+| D-49 | browser regression | `pageload/latepaint.html` | Feed three partial DevTools records before starting Chrome. Every sample must identify the delayed element and the probe must exit 1 for the budget violation. |
 
 Additional `0.27.0` pure properties in `src/properties.rs`: `liveness_is_version_matches_three_part_semver_grammar` and `processes_parse_command_line_roundtrips_and_rejects_short_blocks` (fixed seed `0xB06_F1C5`). Red control for D-48 was captured directly via `started_jar_stops_at_main_class_module_and_option_values` failing on naive `.find("-jar")` (`Some("nonexistent.jar") != None`).
 

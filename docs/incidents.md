@@ -11,7 +11,9 @@ committed. `scripts/tests/audit-incidents.py` checks every row in CI:
 - **Catcher**: names the check that now fails on the defect. It is either a
   `Case` in `scripts/tests/planted-violations.py`, which mutation-proves it,
   or `workflow-policy/<refusal>` for a refusal that
-  `scripts/tests/workflow-policy.rb --plant` proves, or exactly one test `cargo test --list` names and does not list again
+  `scripts/tests/workflow-policy.rb --plant` proves, or a `pageload/<page>`
+  fixture that `scripts/tests/pageload-controls.py` requires Chrome to reject,
+  or exactly one test `cargo test --list` names and does not list again
   under `--ignored`, so a test compiled out or ignored does not count. A
   bare name defined more than once must be written as its full path.
 
@@ -34,10 +36,13 @@ If a new incident shares a case, add a distinct control for an uncovered
 incident to keep the ledger above the threshold.
 The shards run each case against the original code first, then require its
 named assertion to fail on the changed code. D-14 uses the workflow policy
-control instead. A timeout or an unrelated panic proves nothing.
+control. D-49 feeds the probe three incomplete startup records before launching
+Chrome and requires a late paint from the expected element in every sample.
+A timeout or an unrelated error proves nothing.
 
 At the 48-row baseline, 34 distinct negative controls exercised these
-regressions. Ten additional mappings bring that to 44/48 (91.7%). D-06,
+regressions. Ten additional mappings brought that to 44/48 (91.7%).
+The browser failure brings the total to 45/49 (91.8%). D-06,
 D-11 and D-12 retain ordinary executable checks. D-15 also relies on the
 simulator fixture completing in time. The ledger measures known incidents.
 A changelog entry can describe several problems, an editorial correction
@@ -96,3 +101,4 @@ for the wider review and limits.
 | D-46 | 0.26.2 | With `HOME` set to another folder, `clean simulators` offered and deleted the unavailable devices of the account that ran it | 3c5c193 | simulators/other-home |
 | D-47 | 0.26.2 | Gradle's `caches` and Wrapper distributions were offered while a Wrapper whose jar had been renamed ran, started without its script | 3c5c193 | caches/gradle-renamed |
 | D-48 | 0.27.0 | `started_jar` scanned past the main class, `--`, `-m`, and JVM option values, so benign Java processes passing `-jar` as an application argument failed the Gradle probe | 318dd94 | liveness/started-jar-boundary |
+| D-49 | 0.27.0 | The Chrome probe stopped with an invalid URL before measuring delayed paint on PR #181. Reading an incomplete `DevToolsActivePort` file reproduces the failure. The commit identifies the original reader. | adbadf4 | pageload/latepaint.html |

@@ -957,6 +957,8 @@ requires LCP to remain unchanged for 250 ms within five seconds. Later
 dynamic content is outside this measurement. The controls in
 `scripts/tests/pageload-controls.py` cover healthy, slow, delayed/larger paint,
 broken, CSP and blank pages, plus failed Chrome starts and profile cleanup.
+The delayed-paint check first supplies an empty DevTools file, a port alone
+and a partial browser ID. The probe must wait for Chrome’s complete record.
 The slow-profile checks in `scripts/tests/site-controls.py` serve broken
 pages through the same server as the site and require specific errors for
 missing pages, layout shifts and broken manual interactions.

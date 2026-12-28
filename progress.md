@@ -7,17 +7,23 @@ The review starts at `8964ee9`. The site still links to the published
 for the verification record and [performance](docs/performance.md) for
 the browser profile, failed measurements and limits.
 
-- The [incident ledger](docs/incidents.md) now has 44 distinct negative
-  controls for 48 cases. The [commit inventory](docs/bug-properties.md)
+- The [incident ledger](docs/incidents.md) now has 45 distinct negative
+  controls for 49 cases. The [commit inventory](docs/bug-properties.md)
   separately identifies 76 of 80 fixes with a live CI check.
 - The site gate checks each navigation and largest paint against 1,000 ms.
   CI also checks that the embedded CSS, film citations and source pages agree.
   Linux Chrome caught a moving version label in the Portuguese manual.
   After reserving the title width, all 24 local visits passed with no shifts.
 - The follow-up review reproduced a ledger that could shrink from 49 to 48
-  rows. The count now follows Git history. All 24 audit controls and five
+  rows. The count now follows Git history. All 25 audit controls and five
   new browser controls failed for the expected reasons. The same browser
   profile passed all 24 visits to the real pages in the checkout.
+- The portable job on `2e7819a` stopped before measuring delayed paint.
+  Reading a partial Chrome startup file reproduced the invalid URL.
+  The probe now waits for a complete record. The same three incomplete
+  writes followed by a real Chrome launch produced the expected delayed
+  element in all six samples. The healthy synthetic page exceeded its
+  200 ms limit on the busy Mac. Both timing limits remain unchanged.
 - The terminal tests create project fixtures in the checkout. This keeps
   their configuration on a volume with ownership checks even when the
   binary under test was built on an external drive.

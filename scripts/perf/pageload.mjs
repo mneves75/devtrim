@@ -80,17 +80,22 @@ function deadline(promise, what) {
 }
 
 async function endpoint() {
+  // Chrome can create the file before it has finished writing the port and browser UUID.
+  const browserPath = /^\/devtools\/browser\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   for (let attempt = 0; attempt < 150; attempt++) {
     if (browserError) throw new Error(`Chrome could not start: ${browserError.message}`);
     if (browser.exitCode !== null || browser.signalCode !== null) {
       throw new Error(`Chrome exited before connecting (${browser.signalCode ?? browser.exitCode})`);
     }
     try {
-      const [port, path] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").trim().split("\n");
-      return `ws://127.0.0.1:${port}${path}`;
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const [port, path, extra] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").trim().split(/\r?\n/);
+      if (extra === undefined && /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535 && browserPath.test(path)) {
+        return `ws://127.0.0.1:${port}${path}`;
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
     }
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error("Chrome did not publish a DevTools endpoint");
 }

@@ -77,9 +77,14 @@ def declared_version() -> str:
 
 def planted_cases() -> set[str]:
     cases = runpy.run_path("scripts/tests/planted-violations.py")["CASES"]
+    browser = runpy.run_path("scripts/tests/pageload-controls.py")
+    negative_pages = {
+        f"pageload/{page}" for page, code in browser["EXPECTED"].items()
+        if code in (1, 2) and page in browser["PAGES"]
+    }
     policy = Path("scripts/tests/workflow-policy.rb").read_text(encoding="utf-8")
     refusals = re.findall(r'"([^"]+)"\],$', policy.partition("--plant")[2], re.MULTILINE)
-    return {case.name for case in cases} | {
+    return {case.name for case in cases} | negative_pages | {
         f"workflow-policy/{refusal}" for refusal in refusals
     }
 

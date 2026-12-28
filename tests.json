@@ -47,9 +47,9 @@
     {
       "id": "incident-audit",
       "result": "pass",
-      "ledger_rows": 48,
-      "distinct_negative_controls": 44,
-      "planted_audit_failures_refused": 24,
+      "ledger_rows": 49,
+      "distinct_negative_controls": 45,
+      "planted_audit_failures_refused": 25,
       "fix_commits": 80,
       "fix_commits_with_ci_reference": 76
     },
@@ -72,9 +72,10 @@
     },
     {
       "id": "chrome-controls",
-      "result": "pass",
-      "passed": 9,
-      "note": "The healthy page exceeded its 200 ms test budget under concurrent local builds during earlier trials. The final run passed with unchanged limits."
+      "result": "measured",
+      "passed": 8,
+      "note": "All eight negative controls passed locally. Empty, port-only and truncated DevTools records previously caused an invalid URL. The corrected reader reached the intended delayed element in all six samples. On the shared Mac, the synthetic healthy page exceeded its 200 ms limit (208 ms and 376 ms in two runs). The limit and the separate 1,000 ms site budget are unchanged.",
+      "total": 9
     },
     {
       "id": "slow-site-controls",

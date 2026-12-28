@@ -2,7 +2,15 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.27.0] - 2026-12-28
+
+### Fixed
+
+- The browser probe now waits for Chrome to finish writing its port and browser ID. A partial file could abort a measurement with an invalid URL. CI reproduces three incomplete writes before measuring the delayed paint.
+- **`started_jar` stops at JVM launch boundaries.** Previously it searched all arguments for `-jar`, so a benign Java application passing `-jar` after its main class, `--`, `-m`/`--module`, or as a value of `-cp`/`-classpath` failed the Gradle cache check (incident D-48). Known value-taking JVM flags (including `--enable-native-access`) consume their value, `--disable-@files` is recognized as boolean, unlisted `--long-option` flags without `=` conservatively skip one non-flag token so newly added JDK options do not hide a renamed Wrapper jar, and when an unexpanded `@argfile` appears before `--disable-@files`, visible `-jar` flags after it are still scanned conservatively.
+- **`parse_command_line` refuses truncated NUL-less strings.** `crates/processes` now rejects a `KERN_PROCARGS2` block whose path or final counted argument lacks its terminating NUL byte.
+- **Extended ACL fallback hardened.** `crates/apfs-size::path_has_acl_allow` opens with `O_NONBLOCK | O_NOCTTY` (so FIFOs never block and terminals are never acquired), handles `EOPNOTSUPP` (Unix sockets) and `EACCES` (mode-000 entries), and verifies sign-extended `(dev, ino)` identity before and after `acl_get_link_np` fallback.
+- **Parallel `isolated_git_dir` initialization serialized.** Added a mutex around probe-directory creation/reuse so concurrent `worktrees` workers cannot observe half-written `HEAD`/`config` files.
 
 ### Changed
 
@@ -10,17 +18,6 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - Five broken pages exercise the same slow connection and server as the site. CI checks the specific failure for each page and detects removal of any browser check from the workflow.
 - The incident audit now requires distinct negative controls for at least 90% of recorded incidents. It checks the historical fix inventory against Git and rejects missing rows, inactive checks and repeated use of a single control to inflate coverage.
 - Updated the CLI, safety, configuration, video and release guides. Project fixtures for terminal checks now stay inside the checkout when Cargo writes binaries to a volume that ignores ownership.
-
-## [0.27.0] - 2026-12-27
-
-### Fixed
-
-- **`started_jar` stops at JVM launch boundaries.** Previously it searched all arguments for `-jar`, so a benign Java application passing `-jar` after its main class, `--`, `-m`/`--module`, or as a value of `-cp`/`-classpath` failed the Gradle cache check (incident D-48). Known value-taking JVM flags (including `--enable-native-access`) consume their value, `--disable-@files` is recognized as boolean, unlisted `--long-option` flags without `=` conservatively skip one non-flag token so newly added JDK options do not hide a renamed Wrapper jar, and when an unexpanded `@argfile` appears before `--disable-@files`, visible `-jar` flags after it are still scanned conservatively.
-- **`parse_command_line` refuses truncated NUL-less strings.** `crates/processes` now rejects a `KERN_PROCARGS2` block whose path or final counted argument lacks its terminating NUL byte.
-- **Extended ACL fallback hardened.** `crates/apfs-size::path_has_acl_allow` opens with `O_NONBLOCK | O_NOCTTY` (so FIFOs never block and terminals are never acquired), handles `EOPNOTSUPP` (Unix sockets) and `EACCES` (mode-000 entries), and verifies sign-extended `(dev, ino)` identity before and after `acl_get_link_np` fallback.
-- **Parallel `isolated_git_dir` initialization serialized.** Added a mutex around probe-directory creation/reuse so concurrent `worktrees` workers cannot observe half-written `HEAD`/`config` files.
-
-### Changed
 
 - **Performance & memory (`plans/029-0.27-overhaul.md`):**
   - `crates/processes` now reuses a single once-zero-initialized `ARG_MAX` `ArgBuffer` and zero-allocation `CommandLineRef<'a>` across all processes in `liveness::gather`, and `mapped_files()` skips `KERN_PROCARGS2` whenever `DEVTRIM_TEST_TOOLS` is unset (release builds and debug runs without the test harness env var).
@@ -35,6 +32,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - **Dependencies (>= 7-day cooldown, cutoff `2026-12-20`):** updated `libc` to `0.2.192` across root, `fuzz/`, and `desktop/`, `ordered-stream` to `0.2.1` and `tokio` to `1.55.0` in `desktop/`, `trufflehog` to `v3.100.2` in `scripts/ci/install-tools.sh`, and `minimatch 11.0.19`, `ws 8.23.4`, `typescript-native 7.1.2`, `typescript-eslint ^8.76.0` in `video/`.
 - **Web & standards:** `scripts/perf/pageload.mjs` uses `toSorted()` and the legacy scan found no issues. When the clipboard is blocked, the homepage checks whether it selected the install command before telling the reader how to copy it. The earlier 12 Chrome checks predated this change.
 - **Maintainability & test harness:** refactored `resolve_trusted_path` (`81 -> <30` cognitive) and `list_repository` (`49 -> <30`), reducing repo max cognitive complexity from `81` to `64` (`-21%`), and tightened child-exit poll sleeps in `scripts/tests/tui.py` and `scripts/tests/read-only-views.py`.
+
+### Verification
+
+- Local tools included Rust 1.100.1 and 1.88.0, Python 3.15.3, Node 26.15.0, npm 11.21.3, actionlint 1.7.12, ShellCheck 0.12.0, ast-grep 0.51.4, Gitleaks 8.30.1, TruffleHog 3.101.0 and cargo-audit 0.22.2. Hosted checks use the pins in `scripts/ci/install-tools.sh` (including TruffleHog 3.100.2 and cargo-audit 0.23.0) and Node 26.15.0 with its bundled npm.
 
 ### Documentation
 
