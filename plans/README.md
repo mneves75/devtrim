@@ -43,7 +43,7 @@ Ratatui interface and its shared safety/release boundaries.
 | [026](026-0.25-hillclimb.md) | Update dependencies, cut processes, bytes and gate time, fix an audit's findings | P1 | L | 025 | SHIPPED 0.25.0 |
 | [027](027-0.25.2-audit.md) | Audit what 0.25.1 shipped without one, and fix what it finds | P1 | S | 026 | SHIPPED 0.25.3 |
 | [028](028-0.26-overhaul.md) | Read processes from the kernel, one build for every planted fault, fix a second audit's findings | P1 | L | 026 | SHIPPED 0.26.0 |
-| [029](029-0.27-overhaul.md) | Process liveness, ACL checks, worktree reporting and formal verification | — | — | — | STAGING [0.27.0-beta1](https://github.com/mneves75/devtrim/releases/tag/v0.27.0-beta1) |
+| [029](029-0.27-overhaul.md) | Process liveness, ACL checks, worktree reporting and formal verification | — | — | — | SHIPPED [0.27.0](https://github.com/mneves75/devtrim/releases/tag/v0.27.0) |
 
 Status values: TODO | IN PROGRESS | DONE | STAGING | SHIPPED | BLOCKED | REJECTED
 

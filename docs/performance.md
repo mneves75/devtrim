@@ -44,6 +44,29 @@ at 717.5 and 744 ms. The manual reached 916.8 and 556 ms. That leaves
 83.2 ms on the slowest load. At 500 kbit/s another 5 kB would take roughly
 80 ms to transfer. Check compressed size when expanding the manual.
 
+### Release measurements at `190ff11`
+
+The [main job](https://github.com/mneves75/devtrim/actions/runs/52228363685/job/161510168890)
+used a local server on Linux. The two macOS clients measured the public
+GitHub Pages site directly. All used the same slow profile with 24 cold
+visits each and observed zero unexpected shifts. The deployed HTML and
+CSS matched the commit. These runs preceded the release-link update.
+
+| Source and client | Peak load | Peak paint | Under 1 s |
+|---|---:|---:|---:|
+| Checkout, Linux CI | 916.3 ms | 744 ms | 24/24 |
+| GitHub Pages, busy Mac | 1,091.2 ms | 2,208 ms | 15/24 |
+| GitHub Pages, second Mac | 929.9 ms | 752 ms | 24/24 |
+
+On the busy Mac all six mobile home-page paints exceeded one second.
+Three desktop manual visits also exceeded the limit. Differences between
+clients and network paths prevent attributing the misses to a single cause.
+The budget rejects every miss. To repeat a direct measurement, run
+
+```sh
+node scripts/perf/pageload.mjs google-chrome https://mneves75.github.io/devtrim/ 3 1000 --slow-flows index.html MANUAL.html
+```
+
 ## 0.27.0 measurements (2026-12-27)
 
 Paired LTO `--release` comparison (`devtrim-0.26.2` at `e352d21` vs `devtrim-step2` at `2b6f387`,

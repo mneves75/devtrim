@@ -1,12 +1,14 @@
 # Project Memory
 
-## Staging
+## Current production state (0.27.0)
 
-[0.27.0-beta1](https://github.com/mneves75/devtrim/releases/tag/v0.27.0-beta1)
-was published from `8964ee9` on 2026-12-27. The [release run](https://github.com/mneves75/devtrim/actions/runs/52172627541)
-covers the prerelease. Production remains on 0.26.2.
+[Version 0.27.0](https://github.com/mneves75/devtrim/releases/tag/v0.27.0) shipped on 2026-12-28 at `190ff112ef36db85f92a3dcfe9300f4e4dc23b37` (tree `532c316d98fe4bccc66d712baadc056dc9d12b48`), after [#181](https://github.com/mneves75/devtrim/pull/181).
 
-## Current production state (0.26.2)
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/52228363685), [beta2](https://github.com/mneves75/devtrim/actions/runs/52229217103) and [production](https://github.com/mneves75/devtrim/actions/runs/52230863168) passed. The immutable stable arm64 ZIP matches beta2 byte for byte. Its SHA-256 is `65b66d35536b3d6dae2b01a80a1b711ea4a8f6b058d3e31570afb45c31a74bc2`. Beta1 was built before the site and CI changes.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/134e34042b2a2f4abefc5878a1aad712ebb85409) was updated and tested. `scripts/verify-live.sh 0.27.0` checked the hosted files, release attestation, checksum and build provenance. See [measurements and limits](docs/performance.md) for both the controlled CI runs and direct site visits.
+
+## Previous production state (0.26.2)
 
 [Version 0.26.2](https://github.com/mneves75/devtrim/releases/tag/v0.26.2) shipped on 2026-12-26 at commit `c0a869c07203734dc9332b4c8f2aa8095abbbf6b` (tree `3a616874c7e0c0bfabfdc8f95c9934210f0ee7e7`), from PRs [#175](https://github.com/mneves75/devtrim/pull/175), [#176](https://github.com/mneves75/devtrim/pull/176) and [#178](https://github.com/mneves75/devtrim/pull/178). It fixes incidents D-44 to D-47: `DISK_SPACE_KEEP` also pauses recorded submodules, Claude Code's app bundles are read, simulators outside this home are left alone, and Gradle's caches are kept while a Wrapper under another name runs.
 

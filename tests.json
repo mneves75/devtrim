@@ -2,7 +2,7 @@
   "target_version": "0.27.0",
   "base_commit": "8964ee953a17377536357779e82bd80f1f95d61c",
   "updated_at": "2026-12-28",
-  "note": "Local verification of the site and regression changes. Previous release evidence is in tests.json at the base commit. These measurements do not attest a deployment.",
+  "note": "Local development trials are separate from the release evidence below. The release measurements precede the update to the public download links.",
   "checks": [
     {
       "id": "rust-1.100.1",
@@ -72,9 +72,9 @@
     },
     {
       "id": "chrome-controls",
-      "result": "measured",
-      "passed": 8,
-      "note": "All eight negative controls passed locally. Empty, port-only and truncated DevTools records previously caused an invalid URL. The corrected reader reached the intended delayed element in all six samples. On the shared Mac, the synthetic healthy page exceeded its 200 ms limit (208 ms and 376 ms in two runs). The limit and the separate 1,000 ms site budget are unchanged.",
+      "result": "pass",
+      "passed": 9,
+      "note": "All eight negative controls passed locally. Empty, port-only and truncated DevTools records previously caused an invalid URL. The corrected reader reached the intended delayed element in all six samples. On the shared Mac, the synthetic healthy page exceeded its 200 ms limit (208 ms and 376 ms in two runs). The limit and the separate 1,000 ms site budget are unchanged. The subsequent local run passed 9/9, as did CI on 190ff11.",
       "total": 9
     },
     {
@@ -196,5 +196,41 @@
         }
       ]
     }
-  ]
+  ],
+  "release": {
+    "commit": "190ff112ef36db85f92a3dcfe9300f4e4dc23b37",
+    "version": "0.27.0",
+    "beta": "0.27.0-beta2",
+    "zip_sha256": "65b66d35536b3d6dae2b01a80a1b711ea4a8f6b058d3e31570afb45c31a74bc2",
+    "homebrew_commit": "134e34042b2a2f4abefc5878a1aad712ebb85409",
+    "verify_live": "pass",
+    "runs": {
+      "main": 52228363685,
+      "beta": 52229217103,
+      "production": 52230863168
+    },
+    "cold_visits": {
+      "hosted_checkout": {
+        "samples": 24,
+        "under_budget": 24,
+        "max_load_ms": 916.3,
+        "max_lcp_ms": 744,
+        "shifts": 0
+      },
+      "live_shared_mac": {
+        "samples": 24,
+        "under_budget": 15,
+        "max_load_ms": 1091.2,
+        "max_lcp_ms": 2208,
+        "shifts": 0
+      },
+      "live_second_mac": {
+        "samples": 24,
+        "under_budget": 24,
+        "max_load_ms": 929.9,
+        "max_lcp_ms": 752,
+        "shifts": 0
+      }
+    }
+  }
 }
