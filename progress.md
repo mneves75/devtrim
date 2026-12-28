@@ -2,8 +2,9 @@
 
 ## CI, site and documentation (2026-12-28)
 
-The review starts at `8964ee9`. The site still links to the published
-0.26.2 binary. This checkout describes 0.27.0. See [tests.json](tests.json)
+The review started at `8964ee9`. [PR #181](https://github.com/mneves75/devtrim/pull/181)
+shipped in 0.27.0 at `190ff11`. The homepage now uses the published
+binary for its terminal screens. See [tests.json](tests.json)
 for the verification record and [performance](docs/performance.md) for
 the browser profile, failed measurements and limits.
 
@@ -23,12 +24,13 @@ the browser profile, failed measurements and limits.
   The probe now waits for a complete record. The same three incomplete
   writes followed by a real Chrome launch produced the expected delayed
   element in all six samples. The healthy synthetic page exceeded its
-  200 ms limit on the busy Mac. Both timing limits remain unchanged.
+  200 ms limit on the busy Mac. All nine browser controls passed in the
+  subsequent local run and on main. Both timing limits remain unchanged.
 - The terminal tests create project fixtures in the checkout. This keeps
   their configuration on a volume with ownership checks even when the
   binary under test was built on an external drive.
 
-## 0.27.0 (release candidate)
+## 0.27.0 (released 2026-12-28)
 
 Prepared on branch `t3/perf-overhaul-full-audit` from `e352d21` (`0.26.2`). See
 [plan 029](plans/029-0.27-overhaul.md) and [measurements](docs/performance.md).
@@ -43,10 +45,10 @@ Prepared on branch `t3/perf-overhaul-full-audit` from `e352d21` (`0.26.2`). See
 
 ## Previous release (0.26.2)
 
-**In production since 2026-12-26.** PRs [#175](https://github.com/mneves75/devtrim/pull/175), [#176](https://github.com/mneves75/devtrim/pull/176)
+Released on 2026-12-26. PRs [#175](https://github.com/mneves75/devtrim/pull/175), [#176](https://github.com/mneves75/devtrim/pull/176)
 and [#178](https://github.com/mneves75/devtrim/pull/178) shipped as
 [v0.26.2](https://github.com/mneves75/devtrim/releases/tag/v0.26.2) at `c0a869c`.
-Homebrew installs the verified release. See [release checks](tests.json) and
+Homebrew published that release. See [release checks at the time](https://github.com/mneves75/devtrim/blob/c0a869c07203734dc9332b4c8f2aa8095abbbf6b/tests.json) and
 [production history](MEMORY.md).
 
 - `DISK_SPACE_KEEP` also pauses the submodules a checkout records (D-44).
