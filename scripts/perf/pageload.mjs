@@ -216,6 +216,8 @@ async function exerciseSite() {
   const list = document.querySelector("#folders");
   const language = document.querySelector("#lang-toggle");
   const page = location.pathname.split("/").at(-1);
+  if (page === "dashboard.html" && !list) throw new Error("Missing dashboard folders");
+  if (page === "MANUAL.html" && !filter) throw new Error("Missing manual search");
   // New static pages share the load checks without having to implement the
   // landing page's walkthrough, language picker or install command.
   if (!list && !["", "index.html", "MANUAL.html"].includes(page)) return {};
@@ -351,11 +353,14 @@ async function exerciseSite() {
   await settle();
   const observed = { shifts: [...window.__shifts], csp: window.__csp };
   if (language) {
-    // A reader who changes the language asks for different text, so the lines may
-    // move. Only the result counts here: every word on the page must be searchable.
+    // Translated lines may wrap. The version stays put and search follows the new text.
     const before = language.textContent;
+    const version = document.querySelector(".manual-title .chip");
+    const position = () => [version.offsetLeft, version.offsetTop].join(",");
+    const original = version && position();
     language.click();
     await settle();
+    if (version && original !== position()) throw new Error("Translation moved the manual version");
     if (language.textContent === before) throw new Error("The language did not change");
     translated();
     if (find) {

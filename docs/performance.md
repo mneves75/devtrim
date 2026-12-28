@@ -29,6 +29,13 @@ on the shared development machine. A miss fails that run even on a busy host.
 |---|---:|---:|---:|---:|
 | Embedded CSS and copy feedback | 780.8 / 824 ms | 958.2 / 624 ms | 24/24 | 0 |
 | Shorter manual, concurrent builds | 800.1 / 916 ms | 934.4 / 1,052 ms | 23/24 | 0 |
+| Reserved space for the manual title | 804.6 / 828 ms | 943.2 / 628 ms | 24/24 | 0 |
+
+Chrome on [Linux](https://github.com/mneves75/devtrim/actions/runs/52218806714/job/161479620039)
+caught a shift that the Mac missed. Translating the manual title moved its
+version label at 1280×800. The title now takes the available space on its
+line, with the same starting width in both languages. The browser check
+also compares the label's position before and after switching languages.
 
 ## 0.27.0 measurements (2026-12-27)
 

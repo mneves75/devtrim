@@ -12,6 +12,8 @@ the browser profile, failed measurements and limits.
   separately identifies 76 of 80 fixes with a live CI check.
 - The site gate checks each navigation and largest paint against 1,000 ms.
   CI also checks that the embedded CSS, film citations and source pages agree.
+  Linux Chrome caught a moving version label in the Portuguese manual.
+  After reserving the title width, all 24 local visits passed with no shifts.
 - The terminal tests create project fixtures in the checkout. This keeps
   their configuration on a volume with ownership checks even when the
   binary under test was built on an external drive.

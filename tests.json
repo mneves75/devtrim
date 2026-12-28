@@ -12,6 +12,13 @@
       "command": "cargo test --locked --all-targets --all-features"
     },
     {
+      "id": "rust-1.88.0",
+      "result": "pass",
+      "passed": 718,
+      "ignored": 3,
+      "command": "cargo test --locked --all-targets --all-features"
+    },
+    {
       "id": "cli-regressions",
       "result": "pass",
       "passed": 3
@@ -55,6 +62,19 @@
         "film facts and 37 citations",
         "npm ci, audit, lint, format and bundle"
       ]
+    },
+    {
+      "id": "planted-violations",
+      "result": "pass",
+      "cases": 346,
+      "assertions": 351,
+      "harness_controls": "pass"
+    },
+    {
+      "id": "chrome-controls",
+      "result": "pass",
+      "passed": 9,
+      "note": "The healthy page exceeded its 200 ms test budget under concurrent local builds during earlier trials. The final run passed with unchanged limits."
     },
     {
       "id": "chrome",
@@ -120,6 +140,25 @@
               "under_budget": 12,
               "max_load_ms": 800.1,
               "max_lcp_ms": 916,
+              "shifts": 0
+            }
+          }
+        },
+        {
+          "name": "manual-title-space-reserved",
+          "pages": {
+            "MANUAL.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 943.2,
+              "max_lcp_ms": 628,
+              "shifts": 0
+            },
+            "index.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 804.6,
+              "max_lcp_ms": 828,
               "shifts": 0
             }
           }
