@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Prove scripts/perf/pageload.mjs can fail.
 
-A page-load gate that passes a blank, broken or slow page proves nothing. This
-serves seven control pages from a temporary folder and requires: a healthy
-page passes; a page that blocks its load past the budget fails the budget
-(exit 1); a page that paints only 600 ms after its load reports that late
-paint and fails the budget (exit 1); a missing image, a
-Content-Security-Policy violation and a page that paints nothing are broken
+Serve seven pages from a temporary folder. A healthy page must pass.
+A blocking script, a delayed first paint and a larger second paint must
+exceed the budget (exit 1). The delayed first paint also checks that the
+probe waits through incomplete Chrome startup records. A missing image,
+a Content-Security-Policy violation and a blank page must fail as broken
 samples (exit 2).
 
 usage: scripts/tests/pageload-controls.py <chrome>
@@ -64,6 +63,24 @@ EXPECTED = {
 }
 BUDGET_MS = "200"
 
+# Each FIFO writer waits for the probe to open the file. Unlinking it before
+# closing sends exactly one partial read, without racing Chrome or a sleep.
+STAGED_CHROME = r"""#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+profile = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--user-data-dir="))
+active = Path(profile, "DevToolsActivePort")
+for partial in ("", "32123\n", "32123\n/devtools/browser/abc"):
+    os.mkfifo(active)
+    with active.open("w") as writer:
+        active.unlink()
+        writer.write(partial)
+chrome = os.environ["DEVTRIM_REAL_CHROME"]
+os.execvp(chrome, [chrome, *sys.argv[1:]])
+"""
+
 
 def free_port() -> int:
     with socket.socket() as probe:
@@ -81,7 +98,10 @@ def main() -> int:
         profiles = Path(folder, "profiles")
         home.mkdir()
         profiles.mkdir()
-        environment = dict(os.environ, TMPDIR=str(profiles))
+        staged = Path(folder, "staged-chrome")
+        staged.write_text(STAGED_CHROME)
+        staged.chmod(0o755)
+        environment = dict(os.environ, TMPDIR=str(profiles), DEVTRIM_REAL_CHROME=chrome)
         for name, html in PAGES.items():
             Path(folder, name).write_text(html)
         port = free_port()
@@ -108,15 +128,16 @@ def main() -> int:
                     failures.append(name)
                     print(result.stderr[-2000:], file=sys.stderr)
             for page, expected in EXPECTED.items():
+                executable = str(staged) if page == "latepaint.html" else chrome
                 result = subprocess.run(
-                    ["node", str(SCRIPT), chrome, f"http://127.0.0.1:{port}/", "3", BUDGET_MS, page],
+                    ["node", str(SCRIPT), executable, f"http://127.0.0.1:{port}/", "3", BUDGET_MS, page],
                     capture_output=True,
                     text=True,
                     timeout=180,
                     env=environment,
                 )
-                late_paint_observed = True
-                if page in ("latepaint.html", "largerpaint.html") and result.returncode == expected:
+                late_paint_observed = page not in ("latepaint.html", "largerpaint.html")
+                if not late_paint_observed and result.returncode == expected:
                     try:
                         report = json.loads(result.stdout)
                     except json.JSONDecodeError:

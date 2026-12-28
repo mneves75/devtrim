@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 AUDIT = Path(__file__).with_name("audit-incidents.py")
 LEDGER = Path("docs/incidents.md").read_text(encoding="utf-8")
-D01 = "| 33fe4e2 | eval_clean_docker_prunes_images_and_build_cache_never_volumes |"
+D01 = "| 33fe4e2 | docker/info-only |"
 D07 = "| D-07 | 0.15.0 |"
 
 CONTROLS = [
@@ -29,6 +29,7 @@ CONTROLS = [
         "is neither a planted case nor a test `cargo test` runs",
     ),
     ("unknown planted case", ("| git/signature-program |", "| git/signature-programs |"), "neither a planted case"),
+    ("healthy page is not a negative control", ("| pageload/latepaint.html |", "| pageload/good.html |"), "neither a planted case"),
     ("ignored test", ("| cf7962b | journal-stop/model |", "| cf7962b | concurrent_writer_child |"), "neither a planted case"),
     (
         "ambiguous partial test path",
@@ -36,6 +37,7 @@ CONTROLS = [
         "name it by its full path",
     ),
     ("helper fn, not a test", ("| every_lockfile_pins_the_version_cargo_toml_declares |", "| locked_version |"), "neither a planted case"),
+    ("skipped ID", (D07, "| D-99 | 0.15.0 |"), "expected D-07 in ledger order"),
     ("duplicate ID", (D07, "| D-06 | 0.15.0 |"), "duplicate ID"),
     ("malformed ID", (D07, "| I-7 | 0.15.0 |"), "ID must look like D-01"),
     ("unknown version", (D07, "| D-07 | 0.15.9 |"), "is no CHANGELOG.md version"),
@@ -102,6 +104,35 @@ def module_failures(module) -> int:
     """Defects a ledger edit alone cannot plant: a tagged declared version, a
     namesake compiled out beside one that runs, and a test listing that fails."""
     count = 0
+    committed = subprocess.check_output(["git", "show", "HEAD:docs/incidents.md"], text=True)
+    shortened = committed.rstrip().rsplit("\n", 1)[0]
+    count += refused("dropped last row", module.audit(shortened), "missing incident rows")
+    # A new commit can remove an incident and leave the ledger above the
+    # original 48-row baseline. Simulate its predecessor having one more row.
+    previous = LEDGER.rstrip() + f"\n| D-{len(module.rows(LEDGER)) + 1:02d} | Unreleased | Extra | — | docker/info-only |\n"
+    real_output = subprocess.check_output
+
+    def history_with_removal(command, **options):
+        if command[:2] == ["git", "log"] and command[-1] == "docs/incidents.md":
+            return "current\nprevious\n"
+        if command[:2] == ["git", "show"]:
+            return {"current:docs/incidents.md": LEDGER, "previous:docs/incidents.md": previous}[command[-1]]
+        return real_output(command, **options)
+
+    with patch.object(module.subprocess, "check_output", side_effect=history_with_removal):
+        count += refused("dropped committed row", module.audit(LEDGER), "missing incident rows")
+    # Assign a live, but unrelated, control to every incident. Counting references
+    # instead of distinct controls would credit this ledger with 100% coverage.
+    repeated = "\n".join(
+        line.rsplit("|", 2)[0] + "| docker/info-only |" if line.startswith("| D-") else line
+        for line in LEDGER.splitlines()
+    )
+    count += refused("reused control", module.audit(repeated), "below 90%")
+    history = Path("docs/bug-properties.md").read_text(encoding="utf-8")
+    checks = module.planted_cases(), module.runnable_tests()
+    count += refused("missing history", module.history_problems("", *checks), "missing historical fixes")
+    stale = history.replace("scripts/perf/site.py", "scripts/perf/nonexistent.py")
+    count += refused("stale history", module.history_problems(stale, *checks), "186856c: no live CI check")
     planted = LEDGER.replace(D07, "| D-07 | 0.17.1 |").replace("| cf7962b |", "| — |")
     with patch.object(module, "declared_version", return_value="0.17.1"):
         count += refused("tagged declared version", module.audit(planted), "allowed only for an in-flight release")
@@ -129,7 +160,7 @@ def module_failures(module) -> int:
     return count
 
 
-MODULE_CONTROLS = 3
+MODULE_CONTROLS = 8
 
 
 def main() -> int:

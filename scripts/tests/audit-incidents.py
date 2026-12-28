@@ -16,10 +16,15 @@ import concurrent.futures
 from collections import Counter
 import json
 import re
+import runpy
 import subprocess
 import sys
 from pathlib import Path
 
+MINIMUM_PERCENT = 90
+HISTORY_THROUGH = "8964ee953a17377536357779e82bd80f1f95d61c"
+# Two vendor claims, the archived video project and the offline film suite.
+OUTSIDE_CI = {"d82c8af", "af8d7b1", "4950841", "4d99624"}
 HEADER = ["ID", "Shipped", "Class", "Commit", "Catcher"]
 NO_COMMIT = "—"
 COMMIT = r"[0-9a-f]{7,40}"
@@ -41,6 +46,22 @@ def rows(ledger: str) -> list[list[str]]:
     return cells[2:]
 
 
+def recorded_incidents() -> int:
+    """Check uncommitted edits against HEAD and a PR merge against its base.
+
+    Follow the first parent so superseded drafts on a PR branch don't set
+    the minimum. Skip commits that didn't change the ledger.
+    """
+    revisions = subprocess.check_output(
+        ["git", "log", "--first-parent", "-2", "--format=%H", "--", "docs/incidents.md"],
+        text=True,
+    ).splitlines()
+    return max(
+        len(rows(subprocess.check_output(["git", "show", f"{rev}:docs/incidents.md"], text=True)))
+        for rev in revisions
+    )
+
+
 def changelog_versions() -> set[str]:
     text = Path("CHANGELOG.md").read_text(encoding="utf-8")
     return set(re.findall(r"^## \[([^\]]+)\]", text, re.MULTILINE))
@@ -55,10 +76,15 @@ def declared_version() -> str:
 
 
 def planted_cases() -> set[str]:
-    text = Path("scripts/tests/planted-violations.py").read_text(encoding="utf-8")
+    cases = runpy.run_path("scripts/tests/planted-violations.py")["CASES"]
+    browser = runpy.run_path("scripts/tests/pageload-controls.py")
+    negative_pages = {
+        f"pageload/{page}" for page, code in browser["EXPECTED"].items()
+        if code in (1, 2) and page in browser["PAGES"]
+    }
     policy = Path("scripts/tests/workflow-policy.rb").read_text(encoding="utf-8")
     refusals = re.findall(r'"([^"]+)"\],$', policy.partition("--plant")[2], re.MULTILINE)
-    return set(re.findall(r'^\s*name="([^"]+)",$', text, re.MULTILINE)) | {
+    return {case.name for case in cases} | negative_pages | {
         f"workflow-policy/{refusal}" for refusal in refusals
     }
 
@@ -181,6 +207,37 @@ def reachable(commit: str, commits: list[str] | None = None) -> bool:
     return ancestor.returncode == 0
 
 
+def history_problems(document: str, planted: set[str], tests: list[str]) -> list[str]:
+    """Match the historical audit to Git, independently of the incident ledger."""
+    history = subprocess.check_output(
+        ["git", "log", "--format=%H %s", HISTORY_THROUGH], text=True
+    )
+    fixes = {line[:7] for line in history.splitlines() if line[41:].startswith("fix")}
+    gates = Path(".github/workflows/gates.yml").read_text(encoding="utf-8")
+    # workflow-policy.rb checks that these lines execute unconditionally.
+    scripts = set(re.findall(r"^ +(?:bash|python3 -B) (?:\.\./)?(scripts/\S+)", gates, re.MULTILINE))
+    names = Counter(test.split("::")[-1] for test in tests)
+    live = planted | scripts | set(tests) | {name for name in names if names[name] == 1}
+    failures = []
+    for line in document.splitlines():
+        if not line.startswith("| "):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if cells[0] not in fixes:
+            continue  # includes references from pre-squash branches
+        sha = cells[0]
+        fixes.remove(sha)
+        if sha in OUTSIDE_CI:
+            continue
+        catcher = cells[3] if len(cells) == 5 else ""
+        candidates = set(re.findall(r"[\w./:-]+", catcher)) | {catcher.strip("`")}
+        if not candidates & live:
+            failures.append(f"{sha}: no live CI check in docs/bug-properties.md")
+    if fixes:
+        failures.append(f"missing historical fixes: {', '.join(sorted(fixes))}")
+    return failures
+
+
 def audit(ledger: str) -> list[str]:
     failures = []
     try:
@@ -197,6 +254,12 @@ def audit(ledger: str) -> list[str]:
         return [str(error)]
     commits = head_commits()
     definitions = function_counts()
+    history = Path("docs/bug-properties.md").read_text(encoding="utf-8")
+    failures.extend(history_problems(history, planted, tests))
+    minimum = recorded_incidents()
+    if len(table) < minimum:
+        failures.append(f"missing incident rows: expected at least {minimum}")
+    controls = set()
     seen = set()
     for number, cells in enumerate(table, start=1):
         if len(cells) != len(HEADER):
@@ -208,6 +271,8 @@ def audit(ledger: str) -> list[str]:
             failures.append(f"{label}: ID must look like D-01")
         elif identifier in seen:
             failures.append(f"{label}: duplicate ID")
+        elif identifier != f"D-{number:02d}":
+            failures.append(f"{label}: expected D-{number:02d} in ledger order")
         seen.add(identifier)
         if shipped not in versions:
             failures.append(f"{label}: Shipped `{shipped}` is no CHANGELOG.md version")
@@ -219,11 +284,17 @@ def audit(ledger: str) -> list[str]:
         elif not reachable(commit, commits):
             failures.append(f"{label}: Commit `{commit}` is not a commit reachable from HEAD")
         if catcher in planted:
+            controls.add(catcher)
             problem = None
         else:
             problem = test_problem(catcher, tests, definitions)
         if problem:
             failures.append(f"{label}: Catcher `{catcher}` {problem}")
+    if 100 * len(controls) < MINIMUM_PERCENT * len(table):
+        failures.append(
+            f"distinct planted controls cover {len(controls)}/{len(table)} incidents, "
+            f"below {MINIMUM_PERCENT}%"
+        )
     return failures
 
 
@@ -252,12 +323,16 @@ def main() -> int:
     elif args:
         print(__doc__.strip().splitlines()[2], file=sys.stderr)
         return 2
-    failures = audit(ledger.read_text(encoding="utf-8"))
+    contents = ledger.read_text(encoding="utf-8")
+    failures = audit(contents)
     for failure in failures:
         print(f"FAIL {failure}")
     if failures:
         return 1
-    print(f"audit-incidents: {len(rows(ledger.read_text(encoding='utf-8')))} incident(s), each with a live catcher")
+    table = rows(contents)
+    controls = {row[-1] for row in table} & planted_cases()
+    print(f"audit-incidents: {len(table)} incident(s), each with a live catcher, "
+          f"{len(controls)} distinct planted controls ({100 * len(controls) / len(table):.1f}%)")
     return 0
 
 

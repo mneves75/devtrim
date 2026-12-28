@@ -2,10 +2,11 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [0.27.0] - 2026-12-27
+## [0.27.0] - 2026-12-28
 
 ### Fixed
 
+- The browser probe now waits for Chrome to finish writing its port and browser ID. A partial file could abort a measurement with an invalid URL. CI reproduces three incomplete writes before measuring the delayed paint.
 - **`started_jar` stops at JVM launch boundaries.** Previously it searched all arguments for `-jar`, so a benign Java application passing `-jar` after its main class, `--`, `-m`/`--module`, or as a value of `-cp`/`-classpath` failed the Gradle cache check (incident D-48). Known value-taking JVM flags (including `--enable-native-access`) consume their value, `--disable-@files` is recognized as boolean, unlisted `--long-option` flags without `=` conservatively skip one non-flag token so newly added JDK options do not hide a renamed Wrapper jar, and when an unexpanded `@argfile` appears before `--disable-@files`, visible `-jar` flags after it are still scanned conservatively.
 - **`parse_command_line` refuses truncated NUL-less strings.** `crates/processes` now rejects a `KERN_PROCARGS2` block whose path or final counted argument lacks its terminating NUL byte.
 - **Extended ACL fallback hardened.** `crates/apfs-size::path_has_acl_allow` opens with `O_NONBLOCK | O_NOCTTY` (so FIFOs never block and terminals are never acquired), handles `EOPNOTSUPP` (Unix sockets) and `EACCES` (mode-000 entries), and verifies sign-extended `(dev, ino)` identity before and after `acl_get_link_np` fallback.
@@ -13,19 +14,28 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Changed
 
+- CI measures every site page in Chrome with the cache disabled. Both load and largest contentful paint must stay below one second for each sample. The landing page embeds the shared CSS, and the manual sends less text.
+- Five broken pages exercise the same slow connection and server as the site. CI checks the specific failure for each page and detects removal of any browser check from the workflow.
+- The incident audit now requires distinct negative controls for at least 90% of recorded incidents. It checks the historical fix inventory against Git and rejects missing rows, inactive checks and repeated use of a single control to inflate coverage.
+- Updated the CLI, safety, configuration, video and release guides. Project fixtures for terminal checks now stay inside the checkout when Cargo writes binaries to a volume that ignores ownership.
+
 - **Performance & memory (`plans/029-0.27-overhaul.md`):**
   - `crates/processes` now reuses a single once-zero-initialized `ARG_MAX` `ArgBuffer` and zero-allocation `CommandLineRef<'a>` across all processes in `liveness::gather`, and `mapped_files()` skips `KERN_PROCARGS2` whenever `DEVTRIM_TEST_TOOLS` is unset (release builds and debug runs without the test harness env var).
   - `crates/apfs-size::path_has_acl_allow` and `refuse_fd_acl_grants` inspect macOS extended ACLs in-process via `acl_get_fd_np(3)` / `acl_get_link_np(3)`, replacing `/bin/ls -lde` subprocesses and closing pathname TOCTOU at open-FD sites in `src/ops/docker.rs`.
   - `ScanObservations::keep_marker` caches `DISK_SPACE_KEEP` checks during preview scans only (`refuse_kept` still re-checks live disk state).
   - `worktree_dirty_count` calls `git diff-index --cached HEAD^{commit}` directly (preserving Git's stderr reason on failure) and falls back to `unborn_branch` only on failure (-12 `git` spawns on the local 6-repo / 12-worktree `hotpaths` fixture).
-  - `worktrees::report` evaluates main repositories and remaining linked worktrees (deduplicated by `git_common_dir` identity before Phase 2) in parallel via `map_indexed_parallel` with deterministic first-seen order (measured at `2b6f387` vs `e352d21`: `2.04 s -> 0.27 s` wall, `-33.3%` CPU, `-15.1%` instr, byte-identical JSON).
+  - `worktrees::report` groups linked checkouts by common Git directory identity and retries siblings omitted by the first listing. It uses `map_indexed_parallel` and keeps first-seen order. The earlier benchmark at `2b6f387` against `e352d21` measured `2.04 s -> 0.27 s` wall, `-33.3%` CPU and `-15.1%` instructions with byte-identical JSON.
 - **Formal verification & properties:**
   - Upgraded pinned `everystate` from `0.4.12` to `0.4.13` and added `formal/ProcessLiveness.tla`, `formal/SuperprojectKeep.tla`, and `formal/McpFraming.tla` (88 passing configurations across 16 bounded models, including `SuperprojectKeep_LimitIndexChangeRace` and `McpFraming`'s explicit `reading`/`accepted`/`rejected` frame state).
   - Consolidated 6 module globals in `src/dashboard/app.js` into an explicit `viewState` object (DOM query/sort/"Show more" stay in the DOM).
   - Added 4 fixed-seed `proptest` suites in `src/properties.rs` (`38/38` properties pass; `liveness::is_version` now rejects a trailing empty `-` suffix) and classified `D-42`–`D-48` in `docs/bug-properties.md`.
 - **Dependencies (>= 7-day cooldown, cutoff `2026-12-20`):** updated `libc` to `0.2.192` across root, `fuzz/`, and `desktop/`, `ordered-stream` to `0.2.1` and `tokio` to `1.55.0` in `desktop/`, `trufflehog` to `v3.100.2` in `scripts/ci/install-tools.sh`, and `minimatch 11.0.19`, `ws 8.23.4`, `typescript-native 7.1.2`, `typescript-eslint ^8.76.0` in `video/`.
-- **Web & standards:** `scripts/perf/pageload.mjs` uses `toSorted()` (`modern-web-guidance legacy-scan`: 0 findings); `index.html` clipboard-blocked fallback selects the install command text and distinguishes verified selection from manual selection. All 12 `--slow-flows` Chrome checks report 0 layout shifts.
+- **Web & standards:** `scripts/perf/pageload.mjs` uses `toSorted()` and the legacy scan found no issues. When the clipboard is blocked, the homepage checks whether it selected the install command before telling the reader how to copy it. The earlier 12 Chrome checks predated this change.
 - **Maintainability & test harness:** refactored `resolve_trusted_path` (`81 -> <30` cognitive) and `list_repository` (`49 -> <30`), reducing repo max cognitive complexity from `81` to `64` (`-21%`), and tightened child-exit poll sleeps in `scripts/tests/tui.py` and `scripts/tests/read-only-views.py`.
+
+### Verification
+
+- Local tools included Rust 1.100.1 and 1.88.0, Python 3.15.3, Node 26.15.0, npm 11.21.3, actionlint 1.7.12, ShellCheck 0.12.0, ast-grep 0.51.4, Gitleaks 8.30.1, TruffleHog 3.101.0 and cargo-audit 0.22.2. Hosted checks use the pins in `scripts/ci/install-tools.sh` (including TruffleHog 3.100.2 and cargo-audit 0.23.0) and Node 26.15.0 with its bundled npm.
 
 ### Documentation
 

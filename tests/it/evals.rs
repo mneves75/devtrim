@@ -1285,7 +1285,7 @@ fn eval_explain_answers_for_paths_it_cannot_list() {
     let errors = document["errors"].to_string();
     assert!(
         !complete && errors.contains("DISK_SPACE_KEEP") && errors.contains("sealed"),
-        "{document}"
+        "PV explain/unreadable-parent: {document}"
     );
 
     // An access rule can hide a checkout from inspection while its parent stays

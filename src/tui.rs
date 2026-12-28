@@ -5237,7 +5237,7 @@ mod tests {
             let entry = MENU
                 .iter()
                 .find(|item| item.operation.name() == category)
-                .unwrap_or_else(|| panic!("{category} has no menu entry"));
+                .unwrap_or_else(|| panic!("PV tui/installer-route: {category} has no menu entry"));
             if entry.operation.read_only() {
                 assert!(app.status.contains("nothing to apply"), "{category}");
             } else {
@@ -5431,7 +5431,10 @@ mod tests {
                 app.locale = locale;
                 let row = footer(&app);
                 for key in leave {
-                    assert!(row.contains(key), "{name}: {key:?} missing from {row:?}");
+                    assert!(
+                        row.contains(key),
+                        "PV tui/portuguese-footer: {name}: {key:?} missing from {row:?}"
+                    );
                 }
                 if matches!(
                     app.screen,

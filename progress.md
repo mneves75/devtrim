@@ -1,4 +1,34 @@
-# Progress — 0.27.0 (release candidate)
+# Progress
+
+## CI, site and documentation (2026-12-28)
+
+The review starts at `8964ee9`. The site still links to the published
+0.26.2 binary. This checkout describes 0.27.0. See [tests.json](tests.json)
+for the verification record and [performance](docs/performance.md) for
+the browser profile, failed measurements and limits.
+
+- The [incident ledger](docs/incidents.md) now has 45 distinct negative
+  controls for 49 cases. The [commit inventory](docs/bug-properties.md)
+  separately identifies 76 of 80 fixes with a live CI check.
+- The site gate checks each navigation and largest paint against 1,000 ms.
+  CI also checks that the embedded CSS, film citations and source pages agree.
+  Linux Chrome caught a moving version label in the Portuguese manual.
+  After reserving the title width, all 24 local visits passed with no shifts.
+- The follow-up review reproduced a ledger that could shrink from 49 to 48
+  rows. The count now follows Git history. All 25 audit controls and five
+  new browser controls failed for the expected reasons. The same browser
+  profile passed all 24 visits to the real pages in the checkout.
+- The portable job on `2e7819a` stopped before measuring delayed paint.
+  Reading a partial Chrome startup file reproduced the invalid URL.
+  The probe now waits for a complete record. The same three incomplete
+  writes followed by a real Chrome launch produced the expected delayed
+  element in all six samples. The healthy synthetic page exceeded its
+  200 ms limit on the busy Mac. Both timing limits remain unchanged.
+- The terminal tests create project fixtures in the checkout. This keeps
+  their configuration on a volume with ownership checks even when the
+  binary under test was built on an external drive.
+
+## 0.27.0 (release candidate)
 
 Prepared on branch `t3/perf-overhaul-full-audit` from `e352d21` (`0.26.2`). See
 [plan 029](plans/029-0.27-overhaul.md) and [measurements](docs/performance.md).
@@ -9,7 +39,7 @@ Prepared on branch `t3/perf-overhaul-full-audit` from `e352d21` (`0.26.2`). See
 - Fixed `started_jar` JVM option-value boundary bug (D-48, including `--enable-native-access` and fail-closed unlisted `--long-option` handling) and tightened `is_version` trailing `-` rejection.
 - Added `ProcessLiveness`, `SuperprojectKeep`, and `McpFraming` TLA+ models (`everystate@0.4.13`, 88/88 configs across 16 models), explicit `viewState` in `src/dashboard/app.js`, and 4 fixed-seed `proptest` suites (`38/38`).
 - Updated eligible >= 7-day dependencies (`libc 0.2.192`, `ordered-stream 0.2.1`, `tokio 1.55.0`, `trufflehog v3.100.2`, `everystate@0.4.13`, `video` deps).
-- `modern-web-guidance legacy-scan` at 0 findings; `pageload.mjs --slow-flows` 12/12 zero-CLS; `cccc` max cognitive `81 -> 64` (-21%).
+- The legacy web scan reported zero findings. The 12 original browser samples showed no layout shifts before the clipboard fallback changed. Maximum cognitive complexity went from 81 to 64.
 
 ## Previous release (0.26.2)
 

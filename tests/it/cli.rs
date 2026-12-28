@@ -42,6 +42,13 @@ fn docker_script(sandbox: &Sandbox, image_prune_exit: i32) {
 #[test]
 fn no_arguments_in_a_non_terminal_prints_help_and_does_not_start_tui() {
     let sandbox = Sandbox::new("no-args");
+    for args in [&["--json"][..], &["tui", "--json"]] {
+        let refusal = run(&sandbox, args);
+        assert!(!refusal.status.success());
+        let result = json(&refusal);
+        assert_eq!(result["operation"], "tui");
+        assert!(result["errors"].to_string().contains("--json"), "{result}");
+    }
     let output = run(&sandbox, &[]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
@@ -106,16 +113,27 @@ fn run_time_json_errors_name_the_operation_that_failed() {
 fn clap_parse_errors_with_json_are_one_document_with_the_derived_operation() {
     let sandbox = Sandbox::new("clap-json-error");
 
-    for args in [
-        vec!["--json", "clean", "node-modules", "--unknown"],
-        vec!["clean", "node-modules", "--unknown", "--json"],
+    for (target, args) in [
+        (
+            "node-modules",
+            vec!["--json", "clean", "node-modules", "--unknown"],
+        ),
+        (
+            "node-modules",
+            vec!["clean", "node-modules", "--unknown", "--json"],
+        ),
+        (
+            "installers",
+            vec!["clean", "installers", "--unknown", "--json"],
+        ),
+        ("agents", vec!["clean", "agents", "--unknown", "--json"]),
     ] {
         let output = run(&sandbox, &args);
 
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stderr.is_empty());
         let value = json(&output);
-        assert_eq!(value["operation"], "node-modules");
+        assert_eq!(value["operation"], target);
         assert_eq!(value["applied"], false);
         assert!(value["findings"].as_array().unwrap().is_empty());
         assert_eq!(value["errors"].as_array().unwrap().len(), 1);

@@ -23,7 +23,7 @@ Keep paused work by placing an empty `DISK_SPACE_KEEP` at the Git checkout root.
 
 ## Recommended Agent Workflows
 
-### 1. Check free space (fast, read-only, exit 0)
+### 1. Check free space (fast, read-only)
 ```bash
 devtrim disk --json
 devtrim disk --warn-below 20GiB
@@ -46,14 +46,14 @@ devtrim clean caches --json
 devtrim purge --json
 
 # Non-TTY apply with actionable findings requires -y (danger <= 8) or --yolo (danger >= 9); empty plans skip confirmation.
-# Note: this is a fresh scan and skips interactive confirmation; targets move to macOS Trash (reversible).
-devtrim clean caches --apply -y --json
-devtrim purge --apply --yolo --json
+# After approval, set each variable to that preview's plan_digest. A mismatch stops the apply.
+devtrim clean caches --apply -y --expect-digest "$caches_digest" --json
+devtrim purge --apply --yolo --expect-digest "$purge_digest" --json
 ```
 
 ### 4. Reclaim disk space from Trash (permanent)
 ```bash
-# List only items devtrim itself moved to the Trash (preview-only; refuses --apply)
+# List items matching devtrim's recorded Trash moves (preview-only, refuses --apply)
 devtrim trash-empty --only-devtrim
 devtrim trash-empty --only-devtrim --json
 
@@ -61,14 +61,16 @@ devtrim trash-empty --only-devtrim --json
 devtrim trash-empty --json
 
 # Only with explicit human authorization for permanent whole-Trash purge (`--confirm=<gb>` checks the new scan's truncated GiB total within ±2):
-devtrim trash-empty --confirm=<gb> --apply --yolo --json
+# Set confirmed_gib to the integer from the reviewed preview.
+devtrim trash-empty --confirm="$confirmed_gib" --apply --yolo --json
 ```
 
 ### 5. Docker & local Buildx cache cleanup (permanent — bypasses Trash; never touches volumes)
 ```bash
 devtrim clean docker --json
 # Only with explicit human authorization (runs permanent `docker` prune commands; Docker selects eligible unused images/cache at execution):
-devtrim clean docker --apply --yolo --json
+# Set docker_digest to the approved preview's plan_digest.
+devtrim clean docker --apply --yolo --expect-digest "$docker_digest" --json
 ```
 
 ### 6. Audit what was changed
@@ -93,15 +95,15 @@ devtrim mcp --structured-only
 |---|---|---|
 | `devtrim free <SIZE> [--apply]` | Trash-first; Docker and simulator items permanent | Least-regret goal planner ranked by `(RebuildCost, danger, -size)` across every category |
 | `devtrim growth [--since N] [--record] [--json]` | Read-only / appends snapshot | Category deltas, spike anomalies, and `days_until_full` runway |
-| `devtrim snapshots [--json]` | Read-only | Local APFS / Time Machine snapshots with naming-convention hints |
+| `devtrim snapshots [--json]` | Read-only | Local APFS / Time Machine snapshots with name-based hints about the creator, ownership unverified |
 | `devtrim suggest [--top N] [--root DIR] [--json]` | Read-only | Unexplained large directories under scan roots (`Action::Info` only) |
-| `devtrim mcp [--allow-apply] [--structured-only]` | Stdio MCP server | 12 tools; read-only by default (`--allow-apply` enables digest-bound apply requiring `dry_run: false`, `approved_by_user: true`, `danger <= 8` and a plan that only moves items to the Trash; permanent deletion and typed Docker or simulator commands are refused) |
+| `devtrim mcp [--allow-apply] [--structured-only]` | Stdio MCP server | 12 tools; read-only by default (`--allow-apply` enables digest-bound apply requiring an error-free fresh scan, `dry_run: false`, `approved_by_user: true`, `danger <= 8` and a plan that only moves items to the Trash; permanent deletion and typed Docker or simulator commands are refused) |
 | `devtrim skill` | Read-only | Prints embedded `SKILL.md` for coding agents |
 | `devtrim scan [--all] [--json]` | Read-only | All categories + largest findings (`--shred` previews permanent actions) |
 | `devtrim disk [--warn-below SIZE] [--json]` | Read-only | Home volume free and total space (APFS snapshot count is shown in the TUI menu) |
 | `devtrim explain <PATH> [--json]` | Read-only | Explains why a path is offered or protected |
 | `devtrim worktrees [--root DIR] [--json]` | Read-only | Linked worktrees with size, `in-use`/`dirty`/`clean`, detached-HEAD unbranched commit count, and UTC activity |
-| `devtrim clean leftovers [--root DIR] [--json]` | Read-only | Ignored `.scratch`, abandoned `.git/objects/tmp_objdir-*`, direct `tmp_*` temporary packs in `.git/objects/pack`, `~/.ollama/models`, `~/.lmstudio/models` |
+| `devtrim clean leftovers [--root DIR] [--json]` | Read-only | Ignored `.scratch`, `.supergoal/evidence`, `.supergoal/perf`, abandoned `.git/objects/tmp_objdir-*`, direct `tmp_*` temporary packs in `.git/objects/pack`, `~/.ollama/models`, `~/.lmstudio/models` |
 | `devtrim app-storage [--root DIR] [--json]` | Read-only | Metadata-only WhatsApp & Screen Studio inventory |
 | `devtrim icloud [--json]` | Read-only | Large iCloud Drive files and local allocation |
 | `devtrim largest [--top N] [--root DIR] [--json]` | Read-only | Largest directories under scan roots |
@@ -110,33 +112,35 @@ devtrim mcp --structured-only
 | `devtrim status [--json]` | Read-only | Machine vitals and health score |
 | `devtrim history [--limit N] [--json]` | Read-only | Write-ahead apply journal records |
 | `devtrim purge [--root DIR] [--apply]` | Trash-first | Stale `node_modules` + corroborated build artifacts |
-| `devtrim clean caches [--apply]` | Trash-first | Regenerable caches (HF, uv, npm, brew, cargo, bun, gh, pip, pnpm, CocoaPods, SwiftPM, Gradle, Go) |
+| `devtrim clean caches [--apply]` | Trash-first | Regenerable caches (HF, uv, npm, brew, cargo, bun, gh, pip, pnpm, CocoaPods, SwiftPM, Gradle, Go, mise, Yarn Classic, Poetry and others) |
 | `devtrim clean node-modules [--root DIR] [--apply]` | Trash-first | Stale project `node_modules` |
 | `devtrim clean artifacts [--root DIR] [--apply]` | Trash-first | Corroborated stale build directories (`target`, `.next`, `.turbo`, etc.) |
 | `devtrim clean xcode [--apply]` | Trash-first | Idle `DerivedData` (preserving `SourcePackages`) & `DeviceSupport` |
 | `devtrim clean docker [--apply]` | Permanent command | Unused local images, daemon build cache, and local `docker-container` Buildx builder caches (bypasses Trash; never volumes) |
 | `devtrim clean simulators [--apply]` | Permanent command | Unavailable simulator devices by exact UDID (bypasses Trash) |
 | `devtrim clean toolchains [--apply]` | Trash-first | Unreferenced `swift.org` toolchains |
-| `devtrim clean installers [--apply]` | Trash-first | Stale `.dmg`/`.pkg` installers in Downloads/Desktop |
-| `devtrim clean agents [--apply]` | Trash-first | Agent caches, superseded Codex releases, and stale session history |
+| `devtrim clean installers [--apply]` | Trash-first | Stale `.dmg`, `.pkg`, `.mpkg`, `.iso` and `.xip` installers in Downloads/Desktop |
+| `devtrim clean agents [--apply]` | Trash-first | Agent caches, superseded Codex releases and stale session history. Claude Code releases are report-only. |
 | `devtrim optimize --task <NAME> [--apply]` | Command | macOS maintenance (`quicklook`, `fonts`, `launch-services`); `--apply` requires an explicit `--task` |
 | `devtrim trash-empty [--only-devtrim] [--confirm=<gb>] [--apply]` | Permanent | Permanent Trash purge (`--confirm=<gb>` is required only when `--apply` has actionable items; `--only-devtrim` lists items journaled by devtrim and is preview-only, refusing `--apply`) |
 
 ## JSON Envelopes (`--json`)
 
-Cleanup and finding-list `--json` responses (`clean`, `purge`, `trash-empty`, `optimize`, `scan`, `worktrees`, `app-storage`, `icloud`, `largest`, `uninstall`, `analyze`) contain:
+Cleanup and finding-list `--json` responses (`clean`, `purge`, `free`, `trash-empty`, `optimize`, `scan`, `suggest`, `snapshots`, `worktrees`, `app-storage`, `icloud`, `largest`, `uninstall`, `analyze`) contain:
 - `operation` (string): category or command name
 - `applied` (bool): `false` on preview or pre-apply refusal, `true` once apply starts
-- `findings` (array): `{ label, path, size_bytes, frees_at_least_bytes?, danger, action: { type, ... }, note, project? }`
+- `findings` (array): `{ label, path, size_bytes, frees_at_least_bytes?, danger, action: { type, ... }, note, rebuild_cost?, rebuild_hint?, project? }`
+- `plan_digest` (string, only on complete, actionable `clean`, `purge` or `free` previews)
 - `results` (array, apply only, actionable findings only; `[]` on an empty successful apply; may still appear without `summary` if apply aborts with a fatal error): `{ finding, path?, status: "ok" | "error" | "not_attempted", error? }`
 - `summary` (object, apply only; zero-valued on an empty successful apply, omitted on pre-apply refusal or fatal apply error): `{ op, items_touched, bytes_freed_estimate, bytes_trashed_estimate, home_volume?, notes }`, where `home_volume` (present whenever volume measurement ran around the apply) is `{ free_before, free_after, gained_bytes }` or `{ error }`
 - `errors` (array of strings): non-empty causes nonzero exit status
 
-Specialized read-only `--json` documents (on normal execution; CLI/flag refusals on these commands can still return the generic `{ operation, applied: false, findings: [], errors }` error envelope):
+Specialized `--json` documents (on normal execution; CLI/flag refusals on these commands can still return the generic `{ operation, applied: false, findings: [], errors }` error envelope):
 - `disk --json`: `{ operation, available_bytes, total_bytes, warn_below_bytes, below, errors }`
 - `explain <PATH> --json`: `{ operation, path, protected: { builtin, project_keep, config }, findings, errors }`
 - `history --json`: `{ operation, entries, truncated, errors }`
-- `dashboard --json`: offline dashboard inventory snapshot JSON
+- `growth --json`: `{ operation, since_days, recorded, sample_count, baseline_ts, current, free_delta_bytes, daily_burn_bytes, days_until_full, categories, errors }`. Only `--record` writes a sample.
+- `dashboard --json`: offline dashboard snapshot metadata. This writes an HTML file and opens it unless you pass `--no-open`.
 - `status --json`: system vitals snapshot object (including `unavailable` for probes that could not run; does not emit `operation` or `errors`)
 
 ## Default Project Scan Roots

@@ -4340,7 +4340,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("requires interactive typed confirmation")
+                .contains("requires interactive typed confirmation or --yolo")
         );
     }
 
@@ -4751,6 +4751,8 @@ mod tests {
             .truncate(false)
             .open(&lock_path)
             .unwrap();
+        // A child between fork and exec still holds this open file description.
+        let inherited = f1.try_clone().unwrap();
         let guard = FlockGuard::lock_shared(f1).unwrap();
         // While held, a separate open file description cannot acquire an exclusive lock.
         let f2 = std::fs::OpenOptions::new()
@@ -4765,7 +4767,11 @@ mod tests {
             .write(true)
             .open(&lock_path)
             .unwrap();
-        assert!(FlockGuard::try_lock_exclusive(f3).unwrap().is_some());
+        assert!(
+            FlockGuard::try_lock_exclusive(f3).unwrap().is_some(),
+            "PV journal/explicit-unlock"
+        );
+        drop(inherited);
     }
 
     #[test]

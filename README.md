@@ -42,13 +42,13 @@ cp target/release/devtrim /usr/local/bin/
 
 ## Principles
 
-- **Preview by default.** Every mutation, including `trash-empty`, requires `--apply`.
+- **Preview by default.** CLI cleanup and maintenance require `--apply`. The TUI and MCP have their own approval steps. `dashboard` writes a report and `growth --record` saves a sample without `--apply`.
 - **Immutable plans.** Apply consumes only paths shown in the preview; it never rescans for new deletion targets. Xcode and Swift toolchain apply reassert exact direct-child authority — for a DerivedData folder holding Swift package checkouts, its directories but `SourcePackages`; `node_modules` apply reasserts a real authorized directory leaf and rejects symlinks plus `.git`, nested dependency-tree, and non-normal ancestors.
 - **Trash-first.** Filesystem deletions go to macOS Trash. `--shred` explicitly previews permanent deletion and raises danger to critical.
-- **Untrusted repositories stay inert.** devtrim's two Git queries — the activity probe and the tracked-file check — disable every repository-configurable path by which they could run a program: hooks, fsmonitor, signature verification through `gpg.program`, and lazy fetches through a promisor remote's `uploadpack`. Previewing a directory that arrived with a hostile `.git/config` runs nothing. A `git` too old for `--no-lazy-fetch` refuses the repository.
-- **Fail closed.** Unknown Git activity, incomplete size measurement, broken toolchain links, unknown or malformed config fields, symlinked ancestors, failed owner commands, and failed liveness probes block mutation. A failure blocks only what it touches: a repository whose Git query or tree check fails offers nothing and is reported as an error, so the run exits nonzero, while every other repository is still judged; a folder the walk cannot read, a cache whose size cannot be measured, or an Xcode DeviceSupport or DerivedData folder that cannot be read or measured is reported as an error too, and nothing in it is offered while the other caches still are. A failed liveness probe still blocks its whole category. An external command that does not answer in time is a failure too: it is killed and reaped, and the repository, category or probe that asked refuses with an error naming the command and its limit (two minutes for Git, `simctl`, `docker`, `npm`, `brew` and `go` queries, fifteen for the Docker, simulator and maintenance commands an apply runs; a timeout kills the command's whole process group), while the other categories still complete. Interrupting a run with Ctrl-C or SIGTERM kills every command it started before devtrim exits with 130 or 143; the TUI restores its terminal first and then does the same, and `q` or Ctrl-C typed during a TUI scan stops it the same way (exit 130).
+- **Untrusted repositories stay inert.** devtrim's Git queries, including the activity probe and tracked-file check, disable every repository-configurable path by which they could run a program: hooks, fsmonitor, signature verification through `gpg.program`, and lazy fetches through a promisor remote's `uploadpack`. Previewing a directory that arrived with a hostile `.git/config` runs nothing. A `git` too old for `--no-lazy-fetch` refuses the repository.
+- **Fail closed.** Unknown Git activity, incomplete size measurement, broken toolchain links, unknown or malformed config fields, symlinked ancestors, failed owner commands, and failed liveness probes block mutation. A failure blocks only what it touches: a repository whose Git query or tree check fails offers nothing and is reported as an error, so the run exits nonzero, while every other repository is still judged; a folder the walk cannot read, a cache whose size cannot be measured, or an Xcode DeviceSupport or DerivedData folder that cannot be read or measured is reported as an error too, and nothing in it is offered while the other caches still are. A failed liveness probe blocks the scope it guards. For example, if devtrim cannot establish Xcode activity, it withholds DerivedData but still checks DeviceSupport. An external command that does not answer in time is a failure too: it is killed and reaped, and the repository, category or probe that asked refuses with an error naming the command and its limit (two minutes for Git, `simctl`, `docker`, `npm`, `brew` and `go` queries, fifteen for the Docker, simulator and maintenance commands an apply runs; a timeout kills the command's whole process group), while the other categories still complete. Interrupting a run with Ctrl-C or SIGTERM kills every command it started before devtrim exits with 130 or 143; the TUI restores its terminal first and then does the same, and `q` or Ctrl-C typed during a TUI scan stops it the same way (exit 130).
 - **Liveness guards.** `node-modules` and `artifacts` refuse a repo that is the working directory of a running build or package process; while Xcode, `xcodebuild`, or the build services Xcode.app builds run through are running, `xcode` offers only DerivedData folders untouched for longer than the activity window that no Xcode process holds a file open in, and apply judges each again. A probe that cannot complete blocks instead of passing; a build tool that exited between the process list and the directory lookup is not mistaken for one.
-- **Identity-verified deletion.** Every finding records its target's device/inode at preview (plus file generation on macOS); the sink re-checks that identity through an open parent-directory handle. Every directory action rejects foreign devices and Git repository/worktree markers at any depth before mutation; the one exception is the empty `.git` uv writes into its own source-distribution bucket, which Git itself rejects as an invalid gitfile, tolerated only in that exact shape under a tagged cache root that `clean caches` holds uv's lock on or `trash-empty` finds in the Trash. Permanent deletes additionally quarantine the verified leaf and drive recursion through open handles. A target swapped after preview is refused. Trash remains path-based because macOS has no fd-anchored Trash API; that residual window is documented, not denied.
+- **Identity-verified deletion.** Each actionable filesystem finding records its target's device/inode at preview (plus file generation on macOS); the sink re-checks that identity through an open parent-directory handle. Every directory action rejects foreign devices and Git repository/worktree markers at any depth before mutation; the one exception is the empty `.git` uv writes into its own source-distribution bucket, which Git itself rejects as an invalid gitfile, tolerated only in that exact shape under a tagged cache root that `clean caches` holds uv's lock on or `trash-empty` finds in the Trash. Permanent deletes additionally quarantine the verified leaf and drive recursion through open handles. A target swapped after preview is refused. Trash remains path-based because macOS has no fd-anchored Trash API; that residual window is documented, not denied.
 - **Write-ahead journal.** Every apply records an attempt before deletion and a result after it in `~/.local/state/devtrim/journal.jsonl` (`$XDG_STATE_HOME` honored). Symlinked path components and journal/lock files with another owner or multiple hard links are refused; complete records are serialized and synced, and an unwritable journal blocks apply. Rotation (10 MiB, keep 3) cannot split an in-flight pair. `devtrim history` is read-only, waits for guarded applies before snapshotting, pairs legacy records across generations, reverse-scans only the bounded newest tail needed for the requested limit, and reports a genuinely unmatched attempt as interrupted.
 - **Danger scores.** Actionable findings carry 1–10; aggregate size can raise the plan score:
   - 1–8: y/N prompt (`-y` skips it); non-TTY apply needs `-y`/`--yolo`
@@ -87,23 +87,23 @@ devtrim scan                              # read-only report: categories first, 
 devtrim scan --all                        # every finding of every category
 devtrim scan --json                       # one machine-readable envelope, always complete
 devtrim purge                             # stale node_modules + build artifacts, by project, largest first
-devtrim purge --apply                     # move that exact plan to Trash after confirmation
+devtrim purge --apply                     # scan again, confirm, then move the approved items to Trash
 devtrim free 20GiB                        # least-regret goal planner (ranks by rebuild cost, then danger)
-devtrim free 20GiB --apply                # apply that exact goal plan via owning categories
+devtrim free 20GiB --apply                # scan again and apply the new goal plan via owning categories
 devtrim clean                             # preview every actionable category in one plan (alias: clean all)
-devtrim clean --apply                     # apply that exact multi-category plan via owning categories
+devtrim clean --apply                     # review the fresh plan and apply through owning categories
 devtrim clean caches --apply -y           # tool download caches (HF, uv, npm, brew, cargo, bun, gh, mise, Yarn, Poetry, Gradle, Go, …)
 devtrim clean node-modules --apply -y     # exact paths in Git repos with no recent activity
 devtrim clean artifacts --apply -y        # corroborated build artifacts in stale Git repos
 devtrim clean simulators --apply -y       # delete exact previewed unavailable devices; working ones are only reported; no Xcode, nothing to do
 devtrim clean xcode --apply -y            # exact iOS/watchOS/tvOS/visionOS DeviceSupport and DerivedData children; package checkouts stay
-devtrim clean docker --apply -y           # local daemon images, build cache, and local buildx builders; never volumes
+devtrim clean docker --apply -y           # local daemon images, build cache, and local Buildx builder caches; never volumes
 devtrim clean toolchains --apply -y       # only swift.org toolchains no symlink or swiftly references
 devtrim clean installers --apply -y       # stale installer archives in Downloads/Desktop
 devtrim clean agents --apply -y           # agent caches + older Codex releases + stale session history
 devtrim clean leftovers                   # report-only hints, ignored .scratch, temporary Git packs and tmp_objdir, local AI models
 devtrim growth --since 7                  # read-only: category deltas, spikes, and days-until-full runway (--record appends a sample)
-devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with owner attribution
+devtrim snapshots                         # read-only: local APFS / Time Machine snapshots with name-based hints, ownership unverified
 devtrim suggest --top 20                  # read-only: unexplained large directories under scan roots
 devtrim mcp                               # stdio JSON-RPC 2.0 MCP server for coding agents (read-only by default; apply is digest-bound and Trash-only)
 devtrim mcp --structured-only             # for clients that consume structuredContent directly
@@ -114,7 +114,7 @@ devtrim app-storage --root ~/Movies       # also find saved Screen Studio projec
 devtrim icloud                            # large iCloud Drive files and local allocation
 devtrim trash-empty --confirm=14          # preview permanent Trash purge
 devtrim trash-empty --confirm=14 --apply  # perform the verified purge
-devtrim trash-empty --only-devtrim        # list what devtrim itself moved to the Trash (preview-only)
+devtrim trash-empty --only-devtrim        # preview entries matching devtrim's recorded Trash moves
 devtrim history                           # recent journaled applies; --json for one document
 devtrim analyze                           # interactive read-only disk explorer (never deletes)
 devtrim analyze ~/Library --json          # one-shot breakdown of a directory
@@ -156,17 +156,17 @@ them. `scan --shred` is the exception because it explicitly previews
 permanent actions. Docker and simulator cleanup reject `--shred` because they
 execute exact typed commands rather than filesystem deletion actions.
 `trash-empty` accepts apply/confirmation flags but rejects `--shred`: its
-preview is already permanent and its exact `--confirm=<gb>` acknowledgment
-remains mandatory. A Trash with nothing to purge says so and exits 0 without
-asking for either.
+preview already describes permanent removal. An actionable purge also
+requires `--confirm=<gb>`. An empty plan needs neither this acknowledgment
+nor interactive confirmation.
 
 Moving to Trash frees nothing yet: the bytes stay on the same volume until the
 Trash is emptied. Apply summaries say so — "~17.8 GB moved to Trash; it is freed
 once the Trash is emptied (devtrim trash-empty)" — and `devtrim trash-empty`
-previews the exact `--confirm=<gb>` value it needs.
+shows the recommended `--confirm=<gb>` value.
 
-Every apply that changes something also reads the home volume's free space
-just before the first change and after the last, and prints it under the
+For an actionable CLI plan, devtrim reads the home volume's free space
+before and after apply. The human summary shows the readings under the
 estimate: `free space on the home volume: 64.1 GB → 65.3 GB (+1.2 GB), measured;
 other processes also write`. It is an observation, never what devtrim claims to
 have freed: Trash moves, APFS clones, snapshots and other programs move it too.
@@ -185,7 +185,7 @@ An unreadable volume exits 1; a malformed SIZE is a usage error (exit 2).
 
 ## For AI agents
 
-`devtrim` ships an agent-ready reference at [`llms.txt`](llms.txt) (also served live at [`https://mneves75.github.io/devtrim/llms.txt`](https://mneves75.github.io/devtrim/llms.txt)) summarizing every command, `--json` envelope field, exit code, safety boundary, and safe Trash-first workflow in one compact file.
+`devtrim` ships an agent-ready reference at [`llms.txt`](llms.txt) (also served live at [`https://mneves75.github.io/devtrim/llms.txt`](https://mneves75.github.io/devtrim/llms.txt)) summarizing common commands, JSON response shapes, exit codes, safety boundaries and a Trash-first workflow.
 
 Point coding agents or MCP/tool prompts to it directly:
 
@@ -241,19 +241,21 @@ recent Git activity. A project with no repository of its own is never judged
 by an enclosing repository at or above your home folder, such as dotfiles
 kept as a repository at `~`.
 
-`purge`, `clean node-modules`, `clean artifacts`, `clean leftovers`, `largest`,
-`worktrees`, and the project half of `scan` look only under the scan roots, never the whole
-disk or the whole home folder. Without configured roots those are the
-conventional project folders that exist: `~/dev`, `~/Developer`,
-`~/Development`, `~/Projects`, `~/Code`, `~/GitHub`, `~/Repos`, `~/Workspace`,
-`~/www`, `~/.codex/worktrees`, and `~/.t3/worktrees` — Mole's `mo purge` defaults plus Finder's `Developer` and Codex/T3 worktree directories. Claude Code
+`purge`, `clean node-modules`, `clean artifacts`, `largest`, `worktrees`, and the
+project portions of `scan` and `clean leftovers` search the scan roots. By
+default, devtrim checks the following folders if they exist under your home directory:
+`~/dev`, `~/Developer`, `~/Development`, `~/Projects`, `~/Code`, `~/GitHub`,
+`~/Repos`, `~/Workspace`, `~/www`, `~/.codex/worktrees`, `~/.t3/worktrees`,
+`~/.local/share/opencode/worktree`, `~/.windsurf/worktrees` and
+`~/.cursor/worktrees`. Claude Code
 puts its worktrees inside the repository (`.claude/worktrees/`), which the
-repository's own root already covers. `--root` or `roots` in the config replaces them. A root only says
+repository's own root already covers. `--root` or `roots` in the config replaces
+the defaults. You can explicitly include your home directory. A root only says
 where to look; roots at or below `.git`, or below `node_modules` (in any ASCII
 case), are excluded from both project cleanup categories, including explicit
 and configured roots. A root exactly at a top-level `node_modules` install
-may offer that install, never nested installs. Every finding still needs its category's corroborated name, Git
-owner, and staleness. Folders macOS guards with a privacy prompt (Desktop,
+may offer that install, never nested installs. Each project cleanup finding still needs a corroborated name, Git owner
+and evidence of staleness. Folders macOS guards with a privacy prompt (Desktop,
 Documents, Downloads), cloud storage, and `~/Library` stay out unless you name
 them. Every human preview of these commands begins with an `info scan roots:`
 line naming the roots, where they came from, and how to change them, so an empty
@@ -315,8 +317,9 @@ installers are not loose clutter. Formats that can carry source or user data,
 such as `zip` and `tar`, are never matched. Apply re-checks the whole shape and
 refuses symlinks and any target outside those two directories.
 
-`clean agents` covers coding-agent storage in two tiers, because it is not one
-kind of data. *Regenerable caches* — the Claude Code metadata cache, the Codex
+`clean agents` checks standalone releases separately from caches and history.
+It can offer older Codex releases for removal. Superseded Claude Code releases
+are informational only. *Regenerable caches* — the Claude Code metadata cache, the Codex
 catalog cache, the Pi web-search cache, the OpenCode cache — are exact paths
 their owner rebuilds on demand, so they are offered unconditionally at a low
 danger score. *Session history* — Claude Code shell snapshots; Codex shell
@@ -337,12 +340,14 @@ worktree's staleness cannot be proven from its name. It also lists the folders
 inside a repository's top-level `.scratch` when Git ignores that folder and
 tracks nothing in it, labelling a linked worktree there as one, and the
 temporary files an interrupted fetch or repack leaves in `.git/objects/pack`,
-one row per file with its size and last write.
+one row per file with its size and last write. It reports `.supergoal/evidence`
+and `.supergoal/perf` for manual review. It also checks the model stores at
+`~/.ollama/models` and `~/.lmstudio/models` independently of scan roots.
 
-`devtrim worktrees` shows where linked worktrees take space: one
-`git worktree list --porcelain -z` per repository under the scan roots, through
-the hardened Git invocation, with the branch or detached HEAD and any lock or
-prune reason. A detached HEAD also shows how many of its commits are unreachable from any
+`devtrim worktrees` shows where linked worktrees take space. For repositories
+that may have linked worktrees, it runs `git worktree list --porcelain -z`
+through its hardened Git invocation and shows the branch or detached HEAD
+and any lock or prune reason. A detached HEAD also shows how many of its commits are unreachable from any
 branch, tag, or remote-tracking branch, since removing that worktree drops its `HEAD` and reflog (leaving them unreferenced unless another worktree or custom ref holds them). A listed path is the repository's claim, so it is measured only
 when it is a real directory inside a scan root whose `.git` file leads back to
 that repository; the main worktree is listed unsized. Sizes follow no link,
@@ -391,10 +396,10 @@ built against, so the honest trade was to leave it alone.
 
 `clean caches` also reaches a closed list of exact `~/Library/Caches`
 subdirectories — Playwright browsers, the VS Code HTTP cache and its Squirrel
-update staging, SwiftPM, pip, pnpm, Go and TypeScript. `~/Library` stays protected
-wholesale; that list is the carve-out, it is the same constant the protection
-boundary reads, and a name is only on it when one developer tool owns the
-directory and rebuilds it on demand.
+update staging, SwiftPM, pip, pnpm, Go, CocoaPods, TypeScript, mise and Yarn
+Classic. For Poetry only `pypoetry/cache/repositories` and `pypoetry/artifacts`
+are eligible. The protection boundary also recognizes exact managed paths for
+Homebrew, Xcode and toolchains. The rest of `~/Library` stays protected.
 
 Homebrew's cache, found through `brew --cache`, is offered whole unless it is
 the standard `~/Library/Caches/Homebrew` and holds a Git clone Homebrew keeps for a Git-sourced formula (`<name>--git`).
@@ -507,18 +512,20 @@ why a copy command is unavailable. It never substitutes a lossy display path.
 ### Local data and removal
 
 devtrim has no account, backend or telemetry store. It creates local reports
-and an apply journal; copies you export or share have their own lifetime.
+and an apply journal. You can also record growth samples. Copies you export
+or share have their own lifetime.
 
 | Data | Location and retention |
 | --- | --- |
 | HTML disk maps | The path printed by `dashboard`, or your explicit `--output`. The default is `devtrim-dashboard-<random>.html` in the operating system's temporary directory. devtrim does not expire reports; temporary-directory cleanup is controlled by the OS. |
 | Apply history | `~/.local/state/devtrim/journal.jsonl`, or `<XDG_STATE_HOME>/devtrim/journal.jsonl` when `XDG_STATE_HOME` is absolute. Rotation starts at 10 MiB and retains `.1`, `.2` and `.3`; this is size-based, not a time-to-erasure guarantee. `journal.lock` in the same directory coordinates access. |
+| Growth samples | `growth --record` keeps the newest 720 samples in `snapshots.jsonl` beside the journal. `snapshots.lock` coordinates access. |
 | Exported output | Your chosen files for redirected JSON, `history`, terminal logs, screenshots or copied commands. devtrim does not track or expire these copies. |
 
 Reports and history can contain local paths, names, sizes, commands and errors.
-To remove them, first let every apply using that state directory finish and
+To remove them, first let every apply and growth recording finish and
 exit the TUI. Locate the exact report/export files and, if you choose to discard
-history, the current journal and all three retained generations. Remove only
+history, the current journal, its retained generations and any growth samples. Remove only
 those files you own, using your file manager; do not remove or replace a lock
 while another devtrim process may use it. Removing the journal loses its audit
 trail and the ownership evidence used by `trash-empty --only-devtrim`: older
@@ -602,14 +609,15 @@ be read, parsed or mapped to toolchain folders withholds the whole category
 with an error.
 
 `trash-empty` previews each current top-level Trash item as an exact target.
-`--apply` shows that set again and purges it only after the same confirmation
-every mutation requires — typed on a terminal, or `--yolo` — so an item moved
-to Trash after the earlier preview is shown before it can be approved. The
-`--confirm=<gb>` acknowledgment is measured over that exact set, not the whole
-Trash, so an excluded item never makes it unsatisfiable. Anything moved to
-Trash after confirmation remains.
+`--apply` scans again. In an interactive run, review that fresh list before
+typing the confirmation. `--yolo` skips the prompt, so a newly trashed item
+can be purged without a second review. The
+`--confirm=<gb>` check sums the current plan's actionable bytes, divides by
+2³⁰ and rounds down. It accepts an integer within ±2 of that value. Excluded
+items do not count. Anything moved to Trash after confirmation remains.
+
 The Trash is shared with every other program and session, so `--only-devtrim`
-lists only what devtrim itself moved there. Since 0.17.1 it is preview-only and
+lists entries that match devtrim's recorded moves. Since 0.17.1 it is preview-only and
 refuses `--apply`: the journal cannot prove that the move which set an entry's
 recorded time was devtrim's own, and a permanent purge needs that proof. Each move to the Trash
 journals the item's device, inode and birth time, which survive the move while
@@ -617,12 +625,12 @@ the Trash renames the item at will, and the entry's status-change time read
 just after the move, which any later rename changes; only a Trash item matching
 both is offered, so an item restored and trashed again, a file with another
 name (a hard link), and items moved before 0.17.1 stay. Everything else stays and is counted in a note; an apply
-journal that cannot be read whole refuses the narrowed purge and offers
+journal that cannot be read whole blocks this preview and offers
 nothing, because the record that tells an item apart could be the one missed.
 Ownership reads every retained generation (current plus three rotated files),
 independently of `history`'s 1,000-entry display limit. Malformed or unreadable
 records, records over 64 KiB, or a snapshot above 42,205,188 bytes (about
-40.25 MiB) refuse the entire narrowed purge. Records already rotated out are
+40.25 MiB) block the entire narrowed preview. Records already rotated out are
 not recoverable ownership evidence.
 A direct item named as an ASCII-case variant of `.git` is warned about and left
 in Trash instead of blocking the other exact items.
@@ -802,7 +810,7 @@ return an error. Omit the filter for all ten categories.
 }
 ```
 
-`applied` is true once the apply phase has started, even when every target is then refused; it is false for a preview and for an apply refused before it starts — a declined confirmation, a missing consent flag, or a journal that cannot be opened for writing, which is checked even when the plan has nothing to apply. Applied commands additionally include `summary` (absent when the apply stopped with an error) and `results`: one entry per actionable finding, in plan order, `{"finding": <index into findings>, "path": …, "status": "ok" | "error" | "not_attempted", "error": …}`. `ok` and `error` repeat the result the journal recorded for that exact target or command; `not_attempted` is a finding the category refused before journaling it — uv busy with its cache, a failed recheck, a preflight that stopped the plan — or never reached, and its reason, when there is one, is in `errors`. If a target fails, the summary still records the work that succeeded, `errors` names each failure, and the process exits nonzero; `caches`, `agents`, `trash-empty`, `xcode`, `installers`, `toolchains`, `simulators`, `artifacts`, and `node-modules` continue past a refused item — `artifacts` and `node-modules` after a preflight of every finding, which stops the whole plan untouched when a probe or recheck fails — the other categories stop at their first failure, and `purge` runs its `node-modules` and `artifacts` halves independently. Each action is typed (`trash`, `shred`, `command`, `info`, or `none`) rather than encoded as a shell string. `summary.bytes_trashed_estimate` is the part of `bytes_freed_estimate` that was moved to Trash and is still on disk until the Trash is emptied. `summary.home_volume` is the home volume's free space read around the mutation, `{"free_before", "free_after", "gained_bytes"}` (signed), or `{"error"}` when it could not be read; it is absent when nothing was mutated, and is an observation, not devtrim's claim. Findings from `node-modules`, `artifacts`, and `purge` carry `project`, the repository that owns the target — for grouping only, never deletion authority.
+`applied` is true once the apply phase has started, even when every target is then refused; it is false for a preview and for an apply refused before it starts — a declined confirmation, a missing consent flag, or a journal that cannot be opened for writing, which is checked even when the plan has nothing to apply. Applied commands additionally include `summary` (absent when the apply stopped with an error) and `results`: one entry per actionable finding, in plan order, `{"finding": <index into findings>, "path": …, "status": "ok" | "error" | "not_attempted", "error": …}`. `ok` and `error` repeat the result the journal recorded for that exact target or command; `not_attempted` is a finding the category refused before journaling it — uv busy with its cache, a failed recheck, a preflight that stopped the plan — or never reached, and its reason, when there is one, is in `errors`. If a target fails, the summary still records the work that succeeded, `errors` names each failure, and the process exits nonzero; `caches`, `agents`, `trash-empty`, `xcode`, `installers`, `toolchains`, `simulators`, `artifacts`, and `node-modules` continue past a refused item — `artifacts` and `node-modules` after a preflight of every finding, which stops the whole plan untouched when a probe or recheck fails — the other categories stop at their first failure, and `purge` runs its `node-modules` and `artifacts` halves independently. Each action is typed (`trash`, `shred`, `command`, `info`, or `none`) rather than encoded as a shell string. `summary.bytes_trashed_estimate` is the part of `bytes_freed_estimate` that was moved to Trash and is still on disk until the Trash is emptied. `summary.home_volume` is the home volume's free space read around the mutation, `{"free_before", "free_after", "gained_bytes"}` (signed), or `{"error"}` when it could not be read; an actionable apply that returns a summary includes this observation even if no item succeeded. Findings from `node-modules`, `artifacts`, and `purge` carry `project`, the repository that owns the target — for grouping only, never deletion authority.
 
 `devtrim history --json` emits its own single document —
 `{"operation":"history","entries":[…],"truncated":false,"errors":[…]}` — where
@@ -816,8 +824,9 @@ the standard error envelope when `--json` is passed.
 `uptime_seconds`, `load_average`, `cpu_count`, `memory`, `disk`, `battery`,
 `thermal`, `network`, `top_processes`, `health` (`score` and the
 `missing_inputs` it was computed without), and `unavailable` — one reason per
-metric that could not be read. A metric is `null` when unread, never zero, and
-the process exits nonzero whenever `unavailable` is not empty. `status --watch`
+metric that could not be read. Unread optional metrics are `null`. A failed
+process probe leaves `top_processes` empty and adds a reason to `unavailable`.
+The process exits nonzero whenever `unavailable` is not empty. `status --watch`
 is interactive and rejects `--json`.
 
 `devtrim disk --json` emits
@@ -839,8 +848,8 @@ does not suppress opening the browser; use `--no-open` for automation.
 devtrim is built to be operated by automation and AI agents without ambiguity:
 every `--json` invocation emits exactly one JSON document, actions are typed rather than
 parsed from display strings, partial failure exits nonzero with earlier work
-reported, mutation always requires explicit `--apply` plus explicit consent
-flags, and every apply leaves a write-ahead journal an agent can audit with
+reported, and CLI cleanup requires `--apply`. Non-interactive actionable plans
+also require explicit consent flags. An agent can audit journaled attempts with
 `devtrim history --json`. Nothing devtrim does depends on parsing human-facing
 output.
 
@@ -848,7 +857,7 @@ output.
 
 | Layer | Rule |
 |---|---|
-| Preview | `--apply` is mandatory for every mutation |
+| Preview | CLI cleanup and maintenance require `--apply` |
 | Candidate set | apply uses exact previewed findings |
 | Category authority | Xcode and toolchain apply reassert exact direct-child targets, and a DerivedData folder holding Swift package checkouts only its directories but `SourcePackages`; `node_modules` apply reasserts its scanner's leaf and ancestor rules |
 | Trash | recoverable by default; permanent mode is explicit |
@@ -899,7 +908,7 @@ bash scripts/verify.sh focused
 bash scripts/verify.sh offline
 ```
 
-`focused` compares the agent docs, runs the site, live-verification and
+`focused` verifies the `CLAUDE.md` import, runs the site, live-verification and
 video-audit controls, then the Rust checks (format, structural lints, Clippy,
 tests, build) and the real terminal smoke tests. `offline` adds shell syntax,
 ShellCheck, actionlint, the release-policy tests, the planted violations and
@@ -928,21 +937,31 @@ previewed targets while preserving near misses. Named planted mutants in
 fail; other assertions remain review obligations. The apply stop protocol has
 a bounded model, `journal::tests::stop_model`. It runs every plan of up to
 three attempts, with the stop arriving before each step, through the real
-journal, and it must fail on the order 0.15.0 fixed. `docs/incidents.md` lists
-each defect met after commit with the check that now catches it, and
+journal, and it must fail on the order 0.15.0 fixed. [The incident ledger](docs/incidents.md)
+names the check for each recorded incident, and
 `scripts/tests/audit-incidents.py` fails when that check is renamed or
-removed. The shared removal-root
+removed. CI rejects a smaller ledger on a pull request and requires
+distinct negative controls for at least 90% of the recorded incidents.
+The [historical inventory](docs/bug-properties.md) separately maps fixes
+to CI checks and identifies exceptions that still need review. The shared removal-root
 device check is tested with injected device metadata, not a real mounted
 volume or a real Trash move, which would land in the developer's own Trash.
-Two opt-in checks go beyond stubs:
-`scripts/tests/native-docker.sh target/debug/devtrim` runs `clean docker`
-against a real, disposable Docker engine in Apple's `container`, and
-`scripts/perf/pageload.mjs` measures cold loads of the website and manual
-with a bounded post-load observation: after eager-image decode and font
-readiness, LCP must remain unchanged for 250 ms within five seconds. Later
+For an optional Docker check, `scripts/tests/native-docker.sh target/debug/devtrim`
+runs `clean docker` against a disposable engine in Apple's `container`.
+
+Portable CI runs `python3 -B scripts/perf/site.py <chrome>` on the checkout.
+Each cache-disabled load and largest contentful paint (LCP) must stay below
+one second. See the [browser profiles](docs/agents/verification.md#performance-and-regression-checks).
+After eager-image decode and font readiness, `scripts/perf/pageload.mjs`
+requires LCP to remain unchanged for 250 ms within five seconds. Later
 dynamic content is outside this measurement. The controls in
 `scripts/tests/pageload-controls.py` cover healthy, slow, delayed/larger paint,
 broken, CSP and blank pages, plus failed Chrome starts and profile cleanup.
+The delayed-paint check first supplies an empty DevTools file, a port alone
+and a partial browser ID. The probe must wait for Chrome’s complete record.
+The slow-profile checks in `scripts/tests/site-controls.py` serve broken
+pages through the same server as the site and require specific errors for
+missing pages, layout shifts and broken manual interactions.
 Samples include the observed LCP element ID; delayed-paint controls require
 their intended element, so a slow initial paint cannot satisfy them. The
 browser-free `python3 -B scripts/tests/pageload-controls-validation.py` checks
@@ -990,13 +1009,12 @@ gitleaks git --redact --no-banner .
 trufflehog git "file://$(pwd)" --results=verified,unknown --fail --fail-on-scan-errors --no-update --no-color
 ```
 
-The verifier, push hook and release workflow still enforce byte equality for
-the agent docs. The release policy also checks both files for the hook-install
-pointer. Delivery requires migrating those checks to the canonical import in
-`CLAUDE.md`.
+The verifier, push hook and release workflow require `CLAUDE.md` to contain
+exactly `@AGENTS.md` followed by one newline. The release policy also checks
+`AGENTS.md` and `.githooks/pre-push` for the `scripts/install-hooks.sh` pointer.
 
 Run each target under `fuzz/fuzz_targets/` for 60 seconds with the current
-nightly compiler before release; the exact PATH setup is in `AGENTS.md`.
+nightly compiler before release. See the [nightly PATH setup](docs/agents/reference.md#commands).
 Keep output and exit status for each gate. A push request authorizes source
 delivery; publishing a release and promoting it to production are separate
 actions.
@@ -1005,11 +1023,12 @@ See [`SECURITY.md`](SECURITY.md) for the threat model and reporting process.
 Release notes live in [`CHANGELOG.md`](CHANGELOG.md). After committing and
 pushing a version bump, enable GitHub immutable releases and run
 `scripts/release.sh <version>-beta<N>` for staging. Each retry uses a new
-counter. Run the local gates and the local autoreview helper before committing. Before
-tagging, the script performs only clean-tree, current-default-branch,
-exact-CI/autoreview, and immutable-release provenance checks; it does not run
-project or dependency code in that privileged preflight. Hosted
-read-only jobs rerun the deterministic, fuzz, dependency, UI, video, and secret
+counter. Run local checks before committing. Before tagging, the script checks
+the clean tree, the current default branch, CI on that commit, the autoreview
+report for that commit and tree, and the security verdict for the deployment
+target. Production also requires passing independent acceptance. The privileged
+preflight checks release provenance without running project or dependency code.
+Hosted read-only jobs rerun the deterministic, fuzz, dependency, UI, video, and secret
 gates and build the arm64 archive. A no-checkout publisher alone receives
 release-write and OIDC authority, signs provenance, publishes the immutable
 prerelease, and verifies the downloaded asset. Production uses

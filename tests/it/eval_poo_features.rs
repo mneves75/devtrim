@@ -134,7 +134,11 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     ] {
         chmod(&staging, open);
         let refused = run(&sandbox, &["growth", "--record", "--json"]);
-        assert_eq!(refused.status.code(), Some(1), "{open:?}");
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "PV growth/staging-permissions: {open:?}"
+        );
         let refused = json(&refused);
         assert_eq!(refused["recorded"], false, "{open:?}: {refused}");
         assert!(refused["errors"].to_string().contains(".snapshots.tmp"));
@@ -149,7 +153,11 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
         .filter(|name| name.contains("snapshots"))
         .collect();
     kept.sort();
-    assert_eq!(kept, ["snapshots.jsonl", "snapshots.lock"]);
+    assert_eq!(
+        kept,
+        ["snapshots.jsonl", "snapshots.lock"],
+        "PV growth/staging-reuse: a failed attempt leaked a file"
+    );
     // A rule the folder hands down can deny the owner the read, which is neither a mode
     // nor a grant. Publishing that file would end the history at the next run.
     chmod(

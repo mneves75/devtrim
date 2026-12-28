@@ -25,7 +25,8 @@ violates one cannot merge, so reporting it wastes the review.
 | `cargo audit` (root and `fuzz/`) | advisories |
 | `scripts/tests/shellcheck-tracked.sh` | every tracked `*.sh` plus both Git hooks; the helper uses a temporary NUL-delimited Git-index manifest, preserves whitespace, protects leading dashes, and fails before linting if ShellCheck is unavailable or worktree discovery/enumeration fails |
 | `scripts/tests/shell-syntax.sh`, `actionlint`, then `scripts/tests/release-policy.sh` | shell and workflow syntax, positive controls for difficult filenames, missing ShellCheck, and worktree failure, the shape of `ci.yml`, `gates.yml` and `release.yml` (`workflow-policy.rb`, each rule proven on a planted violation), and `CLAUDE.md` importing `AGENTS.md` |
-| `npm run lint` in `video/` (ESLint followed by the explicit native TypeScript 7.0.2 CLI) | Remotion lint rules and TypeScript types; classic TypeScript 5.9.3 remains for tooling APIs |
+| `python3 -B scripts/perf/site.py <chrome>` | [Page load, LCP and interaction shifts](docs/agents/verification.md#performance-and-regression-checks) for each tracked site page |
+| `npm run lint` in `video/` (ESLint followed by the explicit native TypeScript 7.1.2 CLI) | Remotion lint rules and TypeScript types; classic TypeScript 5.9.3 remains for tooling APIs |
 | `npm run format:check` in `video/` (prettier) | all `video/src` formatting |
 | `npm ci --strict-allow-scripts` + `scripts/video-audit.py` | video advisories at any severity unless waived in date in `video/audit-waivers.json`, and lifecycle scripts restricted to the `allowScripts` allowlist |
 | `npm run build` in `video/` (`remotion bundle`) | the video bundle still builds |
@@ -52,11 +53,11 @@ against them and cite the source; do not copy them here.
 | If the diff touches | Cite |
 | --- | --- |
 | the deletion path, `VerifiedTarget`, `src/safety.rs` | `SECURITY.md` § Defense layers 4, 5, 5b |
-| a new or changed `Action`, `CommandAuthority`, or confirmation flag | `AGENTS.md` § Conventions — flags gate, never widen |
+| a new or changed `Action`, `CommandAuthority`, or confirmation flag | `docs/agents/reference.md` § Conventions — flags gate, never widen |
 | probes, parsers, size measurement | `SECURITY.md` § Defense layers 10, 12 |
-| `src/tui.rs` | `AGENTS.md` § Conventions and `DESIGN.md` § Terminal interface and § Terminal behavior |
+| `src/tui.rs` | `docs/agents/reference.md` § Conventions and `DESIGN.md` § Terminal interface and § Terminal behavior |
 | journal records | `SECURITY.md` § Defense layers 13 |
-| `src/ops/artifacts.rs` name matching | `AGENTS.md` § Conventions and `docs/agents/cleanup.md` § Project cleanup |
+| `src/ops/artifacts.rs` name matching | `docs/agents/reference.md` § Conventions and `docs/agents/cleanup.md` § Project cleanup |
 
 ## Standards
 
@@ -166,8 +167,7 @@ A state the scanners positively identify and treat as not stale is a gate,
 not an omission, and is named in a skip note: a worktree whose repository is
 gone (`project::orphaned_worktree`) and a repository on an unborn branch
 (`project::unborn_branch`, which accepts only a new repository: no commit
-object, a symbolic HEAD, sound reference storage, and every reference
-resolving). Measured
+object, a symbolic HEAD, sound reference storage and no references). Measured
 bytes use `checked_add` and error on overflow (`dir_size` in `src/safety.rs`);
 saturating arithmetic is for display aggregation only (`actionable_bytes` in
 `src/report.rs`).
@@ -175,10 +175,10 @@ saturating arithmetic is for display aggregation only (`actionable_bytes` in
 ### S9 — The crate surface stays closed
 
 **Hard.** A new `pub` item escaping the crate. `src/lib.rs` exposes only
-`pub mod app` and the `#[cfg(fuzzing)] fuzz_api`.
+`app`, `engine`, `i18n` and, under `#[cfg(fuzzing)]`, `fuzz_api`.
 
-Fix: `pub(crate)`. A fuzz target gets a thin bool-returning re-export in
-`fuzz_api`, not a widened module.
+Fix: `pub(crate)`. Expose only the operations a fuzz target needs through thin
+wrappers in `fuzz_api`.
 
 ### S10 — Tests run the real binary in a disposable home
 
@@ -206,8 +206,8 @@ dependency."
 Fix: update all three documents; justify the dependency in the diff and record
 it in `SECURITY.md` § Supply chain. Keep shared instructions canonical in
 `AGENTS.md` and validate `CLAUDE.md` with
-`printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md`. The old automated equality
-and hook-install pointer assertions still gate delivery until they are migrated.
+`printf '%s\n' '@AGENTS.md' | cmp -s - CLAUDE.md`. The release policy also checks
+that `AGENTS.md` and `.githooks/pre-push` point to `scripts/install-hooks.sh`.
 
 ### S12 — Process execution names a fixed program
 
@@ -225,26 +225,17 @@ exactly four:
   the simulator UDID must be validated and carried by that closed authority.
 - `capture` in `src/status.rs` — `SystemTool::parts()`, the same closed-enum
   shape.
-- `command_path` in `src/ops/caches.rs` — `"npm"` or `"brew"` from
-  `owner_cache_path` and `"go"` from `go_module_cache`, its two callers,
-  trusted only inside that owner's cache namespace.
-- `hardened_git` in `src/ops/project.rs` — `"git"`, from `repo_last_activity`
-  through `hardened_git_log`, and as a literal from `TrackedIndex::list`,
-  `unborn_branch`, `worktree_listing`, `commits_on_no_branch`, `worktree_dirty_count`, `git_common_dir`, `ignores_path` and `records_submodule`, its
-  only production callers.
+- `command_path` in `src/ops/caches.rs` gets `brew` from `scan_brew_branch`,
+  `npm` from `npm_reported_root` and `owner_cache_path`, and `go` from
+  `go_module_cache`. Trust each result only within its owner's cache namespace.
+- `hardened_git` in `src/ops/project.rs` runs `git`. Production callers use
+  `hardened_git_pinned` for repository queries, including activity checks via
+  `repo_last_activity` and `repo_activity_for_cutoff`. The dirty-count probe
+  `worktree_dirty_count` sets its own Git directory and worktree.
 
-The only other variable programs in the tree are inside `#[cfg(test)] mod
-tests`: `std::env::current_exe()` re-invoking the test binary in
-`src/journal.rs`, and links to `/bin/cat` in `src/liveness.rs` and
-`crates/processes`, which stand in for build tools and wait for input that never
-comes. Neither takes a shell or a script. The bounded-subprocess tests run
-literal system programs (`/bin/sleep`, `/usr/bin/seq`, `/bin/cat`,
-`/usr/bin/false`, `/bin/kill`). A shell appears only where it is the thing
-under test: four kinds of script in `src/process.rs` (one records its pid and waits, with
-or without a background `sleep`; one records its pid and exits; one writes to
-stderr and exits 3; one leaves a background `sleep` holding the pipes) and a `git` stand-in in `src/ops/project.rs` that ignores Git's
-arguments and sleeps.
-A fifth production site is a finding.
+Flag any additional production site. Tests can invoke the test binary itself,
+known system programs and disposable stand-ins for the program under test.
+Keep those fixtures under `#[cfg(test)]` and out of production paths.
 
 ## Adding a rule
 

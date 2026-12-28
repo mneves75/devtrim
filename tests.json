@@ -1,94 +1,200 @@
 {
-  "target_version": "0.26.2",
-  "base_commit": "8ee057e",
-  "branch": "main",
-  "updated_at": "2026-12-26",
-  "note": "Verification for the 0.26.2 release. The 0.26.1 results remain in tests.json at 8ee057e.",
+  "target_version": "0.27.0",
+  "base_commit": "8964ee953a17377536357779e82bd80f1f95d61c",
+  "updated_at": "2026-12-28",
+  "note": "Local verification of the site and regression changes. Previous release evidence is in tests.json at the base commit. These measurements do not attest a deployment.",
   "checks": [
     {
-      "id": "local-gates",
-      "what": "scripts/verify.sh offline on the development Mac",
-      "commit": "b08298b",
+      "id": "rust-1.100.1",
       "result": "pass",
-      "note": "Exit 0 on the released tree."
+      "passed": 718,
+      "ignored": 3,
+      "command": "cargo test --locked --all-targets --all-features"
     },
     {
-      "id": "hosted-gates",
-      "what": "GitHub run 52014379428 for PR #178",
-      "commit": "b08298b",
+      "id": "rust-1.88.0",
       "result": "pass",
-      "note": "All six jobs passed. The tested tree matches the merged one."
+      "passed": 718,
+      "ignored": 3,
+      "command": "cargo test --locked --all-targets --all-features"
     },
     {
-      "id": "hosted-main",
-      "what": "GitHub run 52015403102 on main",
-      "commit": "c0a869c",
+      "id": "cli-regressions",
       "result": "pass",
-      "note": "All six jobs passed: portable and macOS checks, MSRV, arm64 release build and both planted-violation shards."
+      "passed": 3
     },
     {
-      "id": "desktop",
-      "what": "Lint and tests of the desktop app on the development Mac",
-      "commit": "b08298b",
+      "id": "terminal",
       "result": "pass",
-      "note": "Clippy found nothing and all 14 tests passed. No hosted job builds it."
+      "note": "Isolated PTY and read-only view tests passed with the binary on an external drive. The original PTY fixture there had been refused because the volume ignored ownership."
     },
     {
-      "id": "review",
-      "what": "Code review of 51a1aa8..b08298b by gpt-6.3-astra, before the tag",
-      "commit": "b08298b",
+      "id": "lint-and-policy",
       "result": "pass",
-      "note": "Two rounds on PR #176 found 16 defects: 15 were fixed there, and one, first declined, before the release. Two rounds on the release found four P2, declined as known limits of Gradle detection and of a superproject whose index changes during the check."
+      "checks": [
+        "rustfmt",
+        "clippy",
+        "ast-grep",
+        "shell syntax",
+        "ShellCheck",
+        "actionlint",
+        "release-policy",
+        "workflow-policy --plant",
+        "cargo audit (root and fuzz)",
+        "gitleaks with positive control"
+      ]
     },
     {
-      "id": "audit",
-      "what": "Security audit and release acceptance by claude-fable-5-2",
-      "commit": "b08298b",
+      "id": "incident-audit",
       "result": "pass",
-      "note": "The audit of 9a45859 passed, but acceptance failed: the manual still named 0.26.1, a guard from PR #175 had no test, and a process that never says how it was started no longer stopped the Gradle check, as it did in 0.26.1. All three were fixed, and the re-check of this tree passed."
+      "ledger_rows": 49,
+      "distinct_negative_controls": 45,
+      "planted_audit_failures_refused": 25,
+      "fix_commits": 80,
+      "fix_commits_with_ci_reference": 76
     },
     {
-      "id": "beta",
-      "what": "GitHub run 52015798136 and scripts/verify-live.sh 0.26.2-beta1",
-      "commit": "c0a869c",
+      "id": "site-and-video-integrity",
       "result": "pass",
-      "note": "Verified the immutable prerelease, checksum and provenance."
+      "checks": [
+        "CSP and stylesheet synchronization",
+        "film controls",
+        "film facts and 37 citations",
+        "npm ci, audit, lint, format and bundle"
+      ]
     },
     {
-      "id": "trial",
-      "what": "Run the published 0.26.1 and 0.26.2-beta1 programs against disposable checkouts with real running processes",
-      "commit": "c0a869c",
+      "id": "planted-violations",
       "result": "pass",
-      "note": "0.26.1 failed four of 27 checks, one for each of D-44 to D-47. 0.26.2 failed none."
+      "cases": 346,
+      "assertions": 351,
+      "harness_controls": "pass"
     },
     {
-      "id": "gradle",
-      "what": "A real Gradle 9.2 Wrapper, renamed and held during its download, against the published 0.26.1 and 0.26.2 programs",
-      "commit": "c0a869c",
-      "result": "pass",
-      "note": "0.26.1 offered Gradle's caches while it ran. 0.26.2 kept them, also after the Wrapper's settings were deleted, and offered them again after it ended."
+      "id": "chrome-controls",
+      "result": "measured",
+      "passed": 8,
+      "note": "All eight negative controls passed locally. Empty, port-only and truncated DevTools records previously caused an invalid URL. The corrected reader reached the intended delayed element in all six samples. On the shared Mac, the synthetic healthy page exceeded its 200 ms limit (208 ms and 376 ms in two runs). The limit and the separate 1,000 ms site budget are unchanged.",
+      "total": 9
     },
     {
-      "id": "production",
-      "what": "GitHub run 52017099814 and scripts/verify-live.sh 0.26.2",
-      "commit": "c0a869c",
+      "id": "slow-site-controls",
       "result": "pass",
-      "note": "The stable ZIP matches the beta byte for byte."
+      "expected_failures": [
+        "document status 404",
+        "layout shifts",
+        "Missing contents link",
+        "Missing or unstyled danger scale",
+        "Copy feedback"
+      ]
     },
     {
-      "id": "homebrew",
-      "what": "scripts/update-homebrew.sh 0.26.2",
-      "commit": "c0a869c",
-      "result": "pass",
-      "note": "Formula audit, upgrade and tests passed at tap commit cbd5bb4."
-    },
-    {
-      "id": "installed-cli",
-      "what": "The same trial with the installed executable on two Macs",
-      "commit": "c0a869c",
-      "result": "pass",
-      "note": "None of the 27 checks failed on the development Mac (Homebrew) or on the Mac mini. Both programs are byte-identical to the one in the beta, and both login shells on each Mac run 0.26.2."
+      "id": "chrome",
+      "result": "measured",
+      "profile": {
+        "latency_ms": 400,
+        "download_kbit_s": 500,
+        "upload_kbit_s": 250,
+        "cache": false,
+        "budget_ms_exclusive": 1000
+      },
+      "trials": [
+        {
+          "name": "live-before-timings-only",
+          "pages": {
+            "MANUAL.html": {
+              "samples": 12,
+              "under_budget": 11,
+              "max_load_ms": 1014.9,
+              "max_lcp_ms": 624,
+              "shifts": null
+            },
+            "index.html": {
+              "samples": 12,
+              "under_budget": 1,
+              "max_load_ms": 1133.9,
+              "max_lcp_ms": 1152,
+              "shifts": null
+            }
+          }
+        },
+        {
+          "name": "embedded-css",
+          "pages": {
+            "MANUAL.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 958.2,
+              "max_lcp_ms": 624,
+              "shifts": 0
+            },
+            "index.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 780.8,
+              "max_lcp_ms": 824,
+              "shifts": 0
+            }
+          }
+        },
+        {
+          "name": "shorter-manual-with-concurrent-builds",
+          "pages": {
+            "MANUAL.html": {
+              "samples": 12,
+              "under_budget": 11,
+              "max_load_ms": 934.4,
+              "max_lcp_ms": 1052,
+              "shifts": 0
+            },
+            "index.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 800.1,
+              "max_lcp_ms": 916,
+              "shifts": 0
+            }
+          }
+        },
+        {
+          "name": "manual-title-space-reserved",
+          "pages": {
+            "MANUAL.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 943.2,
+              "max_lcp_ms": 628,
+              "shifts": 0
+            },
+            "index.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 804.6,
+              "max_lcp_ms": 828,
+              "shifts": 0
+            }
+          }
+        },
+        {
+          "name": "shared-site-server-with-controls",
+          "pages": {
+            "MANUAL.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 931.2,
+              "max_lcp_ms": 596,
+              "shifts": 0
+            },
+            "index.html": {
+              "samples": 12,
+              "under_budget": 12,
+              "max_load_ms": 823.9,
+              "max_lcp_ms": 860,
+              "shifts": 0
+            }
+          }
+        }
+      ]
     }
-  ],
-  "released_commit": "c0a869c"
+  ]
 }

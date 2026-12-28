@@ -1,7 +1,7 @@
 # devtrim — Agent Guide
 
 macOS Rust CLI for inspecting disk use and cleaning closed categories of developer output via exact previews and Trash (`NSFileManager`) by default.
-Rust Edition 2024, MSRV `1.88.0`, release toolchain `1.100.1`; user-facing strings are English.
+Rust Edition 2024, MSRV `1.88.0`, release toolchain `1.100.1`. CLI text defaults to English. The TUI and Desktop support `en-US` and `pt-BR`. JSON keys stay in English.
 
 ## Architecture Map (1-line)
 
@@ -22,7 +22,7 @@ ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
 python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 16 bounded models
-node scripts/perf/pageload.mjs <chrome> <site-url> 1 5000 --slow-flows index.html MANUAL.html
+python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew
 ```
@@ -32,7 +32,7 @@ scripts/release.sh <version>-beta<N>                 # staging immutable tag; sc
 - **Deletion & command authority:** Only `safety::validate_path_for_deletion` creates `VerifiedTarget` and only the private sink in `src/ops/mod.rs` consumes it (`ast-grep` blocks raw fs deletion elsewhere). Every new/widened `DeletionEntry` requires vendor/observed evidence. Never add shell-string execution: `Finding::command` binds the closed `CommandAuthority` enum, verified before `ops::run_command_authority`.
 - **Preview-to-apply integrity:** Apply consumes exact previewed `PathBuf`/typed `Action`s—never rescan or parse display text back into authority. `-y` skips `y/N` only; `--yolo` skips all prompts; `--confirm=<gb>` measures previewed findings, not the whole Trash. Trash moves use `NSFileManager` (never Finder AppleScript); permanent quarantine/restore use `RENAME_EXCL`. Docker volumes and Xcode Archives are never pruned.
 - **Paused checkouts and reviewed plans:** Respect `DISK_SPACE_KEEP` at the root of the owning Git checkout, or of a superproject that records it as a submodule, for artifacts and `node_modules`. To apply a reviewed CLI preview, pass its `plan_digest` to `--expect-digest`. If the plan changes, stop for fresh review.
-- **Fail closed & isolation:** Unknown activity/ownership/liveness/path/measurement withholds scope, discloses failure, and returns nonzero. Protect `/Volumes`, home and above, and `Library` outside closed managed cache carve-outs. Treat scanned Git repos as hostile (scrubbed env, no hooks/helpers/pagers/config reads). Only the read-only macOS calls in `crates/` may use `unsafe`.
+- **Fail closed & isolation:** Unknown activity/ownership/liveness/path/measurement withholds scope, discloses failure, and returns nonzero. Protect `/Volumes`, home and above, and `Library` outside `safety::MANAGED_LIBRARY_SUBPATHS` and `safety::MANAGED_LIBRARY_CACHES`. Treat scanned Git repos as hostile (scrubbed environment, fixed Git overrides, no hooks or pagers). Only the read-only macOS calls in `crates/` may use `unsafe`.
 - **Surfaces & boundaries:** `mcp` is read-only unless `--allow-apply` (Trash-only, danger `<= 8`, fresh digest-bound plan). `desktop/` escapes all output via `engine::display_text`/`display_block` (`tests/it/desktop_text.rs`). Shipped HTML (`index.html`, `MANUAL.html`) uses hashed CSP (`--write` via `csp.py`) with no inline style/event attrs.
 - **Output:** Keep CLI JSON on one newline-terminated line. MCP defaults to both text and structured results. `--structured-only` removes only successful calls’ duplicate text. A category filter on `list_findings` scopes both work and errors.
 - **Toolchains, locks & test isolation:** Never test cleanup against real `$HOME`—give worktrees isolated `CARGO_TARGET_DIR`, `HOME`, `CARGO_HOME`, `NPM_CONFIG_CACHE`, `UV_CACHE_DIR`/`UV_TOOL_DIR`. With isolated `CARGO_HOME`, set `RUSTC`/`RUSTDOC` from `rustup which` and prepend toolchain `bin` to `PATH`. Version bumps must update root `Cargo.lock`, `fuzz/Cargo.lock`, and `desktop/Cargo.lock` (`RUSTFLAGS='--cfg fuzzing' rustup run 1.100.1 cargo check --locked --manifest-path fuzz/Cargo.toml --bins`).

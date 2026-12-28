@@ -26,8 +26,8 @@ marketing voice. Never cute, never corporate-slop ("unleash", "elevate").
 ## Non-negotiables
 - Safety information outranks aesthetics at every decision point.
 - Danger semantics: green = safe, amber = think, red = irreversible.
-- Works offline, dark-first (terminal audience), light fully supported.
-- Two static pages (index.html, MANUAL.html) and one stylesheet (styles.css).
+- Works offline. The landing page stays dark on screen. The manual supports light and dark themes.
+- Two static pages (`index.html`, `MANUAL.html`) with embedded styles. Edit `styles.css` for the landing page.
   No external fonts, no JS dependencies.
 - TUI safety and action meaning must be legible without color; keyboard-only
   navigation and scrolling are complete, scanner diagnostics remain visible,

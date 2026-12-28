@@ -1774,6 +1774,18 @@ fn eval_clean_docker_prunes_images_and_build_cache_never_volumes() {
         ],
         "PV eval/docker-plan: the VM disk images are report-only and the volumes row produces nothing"
     );
+    let images = &document["findings"][2];
+    assert!(
+        images["note"]
+            .as_str()
+            .unwrap()
+            .contains("untagged local builds")
+    );
+    // With no active records, builder prune -a includes shared cache.
+    // The fixture has 3 GB total but only 1 GB marked reclaimable.
+    let cache = &document["findings"][3];
+    assert_eq!(cache["size_bytes"], 3_000_000_000_u64);
+    assert!(cache["note"].as_str().unwrap().contains("up to"));
     pristine.assert_only(
         &Tree::snapshot(sandbox.path()),
         &Allowed {

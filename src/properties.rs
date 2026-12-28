@@ -1510,7 +1510,7 @@ proptest! {
             let owned = base.clone().with_project(Path::new(project));
             crate::report::plan_digest("caches", &[owned])
         };
-        prop_assert_ne!(owned_by("/tmp/devtrim-prop"), owned_by("/tmp/devtrim-prop/nested"));
+        prop_assert_ne!(owned_by("/tmp/devtrim-prop"), owned_by("/tmp/devtrim-prop/nested"), "PV preview/project-binding");
         // Path, danger, and Buildx CommandAuthority node mutations must all alter the digest.
         let moved = Finding::new(
             "cache",

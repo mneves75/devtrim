@@ -1,5 +1,11 @@
 # Project Memory
 
+## Staging
+
+[0.27.0-beta1](https://github.com/mneves75/devtrim/releases/tag/v0.27.0-beta1)
+was published from `8964ee9` on 2026-12-27. The [release run](https://github.com/mneves75/devtrim/actions/runs/52172627541)
+covers the prerelease. Production remains on 0.26.2.
+
 ## Current production state (0.26.2)
 
 [Version 0.26.2](https://github.com/mneves75/devtrim/releases/tag/v0.26.2) shipped on 2026-12-26 at commit `c0a869c07203734dc9332b4c8f2aa8095abbbf6b` (tree `3a616874c7e0c0bfabfdc8f95c9934210f0ee7e7`), from PRs [#175](https://github.com/mneves75/devtrim/pull/175), [#176](https://github.com/mneves75/devtrim/pull/176) and [#178](https://github.com/mneves75/devtrim/pull/178). It fixes incidents D-44 to D-47: `DISK_SPACE_KEEP` also pauses recorded submodules, Claude Code's app bundles are read, simulators outside this home are left alone, and Gradle's caches are kept while a Wrapper under another name runs.
@@ -905,11 +911,12 @@ red/green regression passes and the confirming full source review is clean.
 The generated video is independently verified because autoreview cannot
 inspect binary diffs. All accepted findings and source-delivery gates are closed.
 
-## Project Environment
+## Project environment
 
-Rust synchronous CLI; no React Native, mobile build, Metro, or async runtime.
-Ratatui/Crossterm terminal UI; static HTML manual/landing page; a separate npm
-Remotion video project. `scripts/verify.sh` selects the installed pinned compiler.
+The synchronous Rust CLI includes the Ratatui/Crossterm interface. The native
+Rune companion reads through `devtrim::engine` and invokes the CLI to apply.
+The manual and landing page are static HTML. The demo and historical brag
+films have separate npm projects. `scripts/verify.sh` selects the pinned compiler.
 QA uses disposable HOME/PATH PTYs and CLI fixtures; performance uses isolated
 corpora and preserved release binaries. Authorized worktrees need separate
 Cargo targets and evidence paths. Commands and boundaries live in AGENTS.md.
@@ -951,7 +958,11 @@ passing because it exercises `style()`. Two of my own tests were passing
 vacuously (a help-overlay assertion satisfied by the footer, a colour positive
 control reading the environment).
 
-## Previous state
+## Archived state at 0.6.3
+
+The remaining decisions and next steps record the 0.6.3 worktree. Likewise,
+dated [handoffs](docs/handoffs/) describe their original sessions. Use
+[the agent guide](AGENTS.md) for current procedures.
 
 devtrim 0.6.3 is the immutable production release. Production reused the exact
 verified beta artifact, and the Homebrew tap plus the sole visible local
@@ -962,7 +973,7 @@ approval, fail-closed present Swift aliases, capability-scoped global flags
 release-version declarations, and category-specific apply authorization for
 Xcode/toolchain direct children.
 
-The current Unreleased tree extends category authorization to `node_modules`,
+The then-unreleased tree extends category authorization to `node_modules`,
 denies Git metadata names ASCII-case-insensitively from scan through
 open-handle preflight, and aligns artifact scan/apply around the same
 case-insensitive dependency-namespace boundary. Direct `.git` case variants in
@@ -978,7 +989,7 @@ same 20 stale trees and excluded all 5 recent controls. Under high machine load,
 15 alternating samples averaged 0.481 s for devtrim and 5.800 s for Mole; this
 is a narrow scanner-path comparison, not a whole-product performance claim.
 
-## Decisions
+### Decisions at 0.6.3
 
 - `uninstall` is a CONSERVATIVE REPORT, not an inventory, and must keep saying
   so. Identifier matching cannot see an app that stores data under a product
@@ -1095,7 +1106,7 @@ is a narrow scanner-path comparison, not a whole-product performance claim.
   publication, the local Homebrew closeout uses the authenticated tap boundary
   and scrubs token environment variables from install/test execution.
 
-## Next boundary
+### Next boundary at 0.6.3
 
 0.5.0, 0.6.0, and 0.6.1 each passed independent security review plus structured
 P3 autoreview, and the 0.6.2 local candidate passed the same review boundary,

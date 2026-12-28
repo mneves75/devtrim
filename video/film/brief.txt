@@ -43,14 +43,14 @@ Decisions
 
 Pauses
 - Storyboard (3 directions from a Fable planner): chose A, "Press a" — one
-  preview, three keys (look, leave one out, approve), the Trash as the safety
-  net. Every panel line is the product's real screen, and its three keystrokes
-  show the whole promise to a muted viewer. Rejected B ("what it won't do",
+  preview, three actions (look, leave one out, approve), the Trash as the safety
+  net. The panel lines and keystrokes show the sequence to a muted viewer.
+  Rejected B ("what it won't do",
   refusals first): honest, but 13.5 s before any space comes back. Rejected C
   (three CLI commands): it cannot show the y/N prompt with a verbatim fact.
-- Keystroke timing: the first j moved off the scene cut (beat 21, not 20) and
-  a off the confirm cut (beat 31), so the viewer sees each screen before it
-  changes.
+- Keystroke timing in timing.json puts j, j, Space, a and y on beats 21, 22,
+  23, 32 and 35. The first j and a follow their scene cuts so the viewer sees
+  each screen before it changes.
 - Left-out row: the TUI renders `[ ]` for a finding left out (src/tui.rs,
   `(true, true) => "[ ] "`); the film takes the x away from `[x]`.
 - Style lock (stills at frames 0, 290, 1010): kept the site's hierarchy —

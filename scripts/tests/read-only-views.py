@@ -18,7 +18,7 @@ import tempfile
 import termios
 import time
 
-from tui import render_screen, stale_project, write_script
+from tui import project_home, render_screen, stale_project, write_script
 
 
 class View:
@@ -190,7 +190,7 @@ def verdicts(binary):
     `node_modules` read OFFERED, the projects folder HOLDS 2, and `f` keeps
     only those. A quit while the scan is still running kills the command it
     is waiting on and exits as an interrupted scan does."""
-    with tempfile.TemporaryDirectory(prefix="devtrim-readonly-", dir=binary.parent) as directory:
+    with project_home() as directory:
         home = Path(directory).resolve()
         project = stale_project(home)
         (home / "elsewhere").mkdir()

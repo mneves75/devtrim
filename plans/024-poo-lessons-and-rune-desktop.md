@@ -6,6 +6,14 @@ Primary sources audited directly on 2026-12-06:
 - `anomalyco/rune` (`dev` @ `7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a`, pushed `2026-12-06T18:17:19Z`, MIT)
 - Live host evidence on Apple Silicon macOS (`rustc 1.100.0` active, `1.88.0` MSRV installed)
 
+## Shipped scope
+
+The [0.21.0 release](../CHANGELOG.md#0210---2026-12-06) narrowed the proposal below.
+`growth --since <days>` writes only with `--record`. Live MCP apply also requires
+`mcp --allow-apply` and a Trash-only plan. Superseded Claude Code versions are
+report-only. Snapshot names suggest a source without proving ownership.
+Custom `-derivedDataPath` locations gained no cleanup authority.
+
 ## Approved Product & Architecture Decisions (Owner Confirmed 2026-12-06)
 
 1. **Desktop ↔ Core Boundary (Hybrid):**

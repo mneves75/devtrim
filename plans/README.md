@@ -1,5 +1,9 @@
 # Implementation Plans
 
+These plans record proposals and measurements at their stated revisions.
+Use [the changelog](../CHANGELOG.md) for shipped scope and the
+[verification guide](../docs/agents/verification.md) for current checks.
+
 Generated on 2026-08-23 from devtrim commit `8dbbd6c`, after comparison with
 `tw93/mole` commit `9f2a9a3` and independent reviews by Claude Opus 5 and
 GPT-5.6 Sol. Plans 001–007 intentionally hardened devtrim's narrow cleanup
@@ -31,12 +35,17 @@ Ratatui interface and its shared safety/release boundaries.
 | [018](018-measured-space-and-explain.md) | Measure what an apply frees, size APFS clones, explain a path | P1 | L | 017 | DONE in 0.14.0 |
 | [019](019-overview-and-explorer.md) | Overview on open, scan and apply progress, stop between targets, culprit and verdicts in analyze | P2 | L | 018 | SHIPPED 0.15.0 |
 | [020](020-agent-era-perf-ux.md) | APFS `getattrlistbulk` walks, local Docker buildx pruning, enriched worktrees/leftovers, Mole-inspired TUI & 2026+ site | P1 | L | 019 | SHIPPED 0.16.0 |
-| [025](025-agentrinse-lessons.md) | Lessons from agentrinse: an empty Git answer is not proof; temporary packs and detached commits in the reports | P1 | M | 024 | DONE on its branch; unreleased |
+| [021](021-tui-clarity.md) | TUI overview, decision-first rows and confirmations | — | — | — | SHIPPED 0.17.0 |
+| [022](022-mole-lessons.md) | Mole lessons and incident checks | — | — | — | SHIPPED 0.17.2 |
+| [023](023-0.19-hillclimb.md) | Performance measurements, state models and regression properties | — | — | — | SHIPPED 0.19.0 |
+| [024](024-poo-lessons-and-rune-desktop.md) | Disk planning, MCP and the native macOS companion | — | — | — | SHIPPED 0.21.0 |
+| [025](025-agentrinse-lessons.md) | Lessons from agentrinse: an empty Git answer is not proof; temporary packs and detached commits in the reports | P1 | M | 024 | SHIPPED 0.24.0 |
 | [026](026-0.25-hillclimb.md) | Update dependencies, cut processes, bytes and gate time, fix an audit's findings | P1 | L | 025 | SHIPPED 0.25.0 |
 | [027](027-0.25.2-audit.md) | Audit what 0.25.1 shipped without one, and fix what it finds | P1 | S | 026 | SHIPPED 0.25.3 |
 | [028](028-0.26-overhaul.md) | Read processes from the kernel, one build for every planted fault, fix a second audit's findings | P1 | L | 026 | SHIPPED 0.26.0 |
+| [029](029-0.27-overhaul.md) | Process liveness, ACL checks, worktree reporting and formal verification | — | — | — | STAGING [0.27.0-beta1](https://github.com/mneves75/devtrim/releases/tag/v0.27.0-beta1) |
 
-Status values: TODO | IN PROGRESS | DONE | BLOCKED | REJECTED
+Status values: TODO | IN PROGRESS | DONE | STAGING | SHIPPED | BLOCKED | REJECTED
 
 ## Dependency notes
 
