@@ -1,5 +1,39 @@
 # devtrim performance measurements
 
+## 0.28.0 candidate (2026-12-29)
+
+The Linux microbenchmark copied the ranking and selection routines from
+`4f87d47` and the candidate into an optimized Rust 1.100.1 executable. The
+synthetic finding owned label, display path, target, note and project strings.
+Each of 100,000 rows had size `(index * 3571) % 9781`. Times are medians
+of 13 iterations with input and output behind `black_box`. Peak RSS comes
+from Linux VmHWM and includes the fixture and correctness checks.
+
+| Operation | Baseline | Bounded selection | With cutoff, final replay |
+|---|---:|---:|---:|
+| Top five, 100,000 rows | 78.714 ms | 1.873 ms | 0.698 ms |
+| Peak process RSS | 83,356 KiB | 38,336 KiB | 38,296 KiB |
+| Top five, 100 rows | 27.803 µs | — | 0.749 µs |
+
+On the large input this isolated operation took 113 times less time and
+peak RSS fell 54%. The omitted subtotal stayed 488,929,780 bytes. The
+fixed-seed property `scan_highlights_match_full_ranking` compares the
+actual report routine with a stable full sort and a wider integer sum.
+Looking up the middle highlighted row 100 times without filtering fell from
+69.789 ms to 395 ns in the harness. An indexed lookup does almost no work.
+That result excludes keyboard events, rendering and scanning.
+
+For the Linux CI installer, the serial runs took 18.258 and 13.276 s.
+Parallel runs took 9.787 and 8.031 s. The medians fell 43.5% (15.767 to
+8.909 s). A checksum mismatch and a failed download both withheld all tool
+paths. Two runs cannot isolate network noise or predict total CI duration.
+
+The synthetic Rust measurements exclude real filesystem calls, child
+processes and Apple frameworks. Recheck end-to-end latency and memory on a
+Mac with `scripts/perf/corpus.sh` and `scripts/perf/counters.py` before
+extrapolating to a whole scan. No application-wide or test-suite multiplier
+has been established.
+
 ## Page budget (2026-12-28)
 
 Run `python3 -B scripts/perf/site.py <chrome>`. It serves the tracked site

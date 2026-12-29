@@ -32,6 +32,8 @@ devtrim disk --warn-below 20GiB
 ### 2. Full read-only disk inventory
 ```bash
 devtrim scan --json
+# Report directories outside current offers. The limit counts eligible results.
+devtrim suggest --top 15 --json
 devtrim worktrees --json
 devtrim clean leftovers --json
 devtrim largest --top 20 --json

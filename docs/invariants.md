@@ -165,8 +165,8 @@ but stops responding.
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
 | DW1 | A rejected send reports that cleanup did not start and leaves quit available. | `dispatch_confirmed_apply` checks admission before entering `Applying`. | model-checked (formal/DesktopWorker `OnlyAdmitted`, mutant IgnoreRejection) | `_ReachRejected` |
-| DW2 | After an accepted send, polling a disconnected worker with no result reports an unknown outcome and releases the quit guard. | `poll` distinguishes an empty queue from a disconnected one. | model-checked (formal/DesktopWorker `LossReleasesQuit`, mutant IgnoreLoss) | `_ReachUnknown` |
-| DW3 | A queued result takes precedence over a subsequent disconnect. | `poll` delivers `ApplyDone` before handling worker loss. | model-checked (formal/DesktopWorker `KeepResult`, mutant DiscardReply) | `_ReachQueuedReply` |
+| DW2 | After an accepted send, polling a disconnected worker with no result reports an unknown outcome and releases the quit guard. | `drain_worker` distinguishes an empty queue from a disconnected one. | model-checked (formal/DesktopWorker `LossReleasesQuit`, mutant IgnoreLoss) | `_ReachUnknown` |
+| DW3 | A queued result takes precedence over a subsequent disconnect. | `drain_worker` delivers `ApplyDone` before handling worker loss. | model-checked (formal/DesktopWorker `KeepResult`, mutant DiscardReply) | `_ReachQueuedReply` |
 | DW4 | One confirmation permits at most one send attempt, even after loss of a result. | `dispatch_confirmed_apply` consumes the review. | model-checked (formal/DesktopWorker `OneAttempt`, mutant Retry) | — |
 
 ## Growth snapshot publication (`src/growth.rs`)

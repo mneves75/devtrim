@@ -21,7 +21,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 16 bounded models
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 17 bounded models, 96 configurations
 python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew
@@ -30,6 +30,7 @@ scripts/release.sh <version>-beta<N>                 # staging immutable tag; sc
 ## Critical Invariants & Gotchas
 
 - **Deletion & command authority:** Only `safety::validate_path_for_deletion` creates `VerifiedTarget` and only the private sink in `src/ops/mod.rs` consumes it (`ast-grep` blocks raw fs deletion elsewhere). Every new/widened `DeletionEntry` requires vendor/observed evidence. Never add shell-string execution: `Finding::command` binds the closed `CommandAuthority` enum, verified before `ops::run_command_authority`.
+- **Desktop worker:** Only an accepted send enters Applying. Drain queued results before handling a disconnect. A missing result leaves the outcome unknown. Never resend an apply automatically.
 - **Preview-to-apply integrity:** Apply consumes exact previewed `PathBuf`/typed `Action`s—never rescan or parse display text back into authority. `-y` skips `y/N` only; `--yolo` skips all prompts; `--confirm=<gb>` measures previewed findings, not the whole Trash. Trash moves use `NSFileManager` (never Finder AppleScript); permanent quarantine/restore use `RENAME_EXCL`. Docker volumes and Xcode Archives are never pruned.
 - **Paused checkouts and reviewed plans:** Respect `DISK_SPACE_KEEP` at the root of the owning Git checkout, or of a superproject that records it as a submodule, for artifacts and `node_modules`. To apply a reviewed CLI preview, pass its `plan_digest` to `--expect-digest`. If the plan changes, stop for fresh review.
 - **Fail closed & isolation:** Unknown activity/ownership/liveness/path/measurement withholds scope, discloses failure, and returns nonzero. Protect `/Volumes`, home and above, and `Library` outside `safety::MANAGED_LIBRARY_SUBPATHS` and `safety::MANAGED_LIBRARY_CACHES`. Treat scanned Git repos as hostile (scrubbed environment, fixed Git overrides, no hooks or pagers). Only the read-only macOS calls in `crates/` may use `unsafe`.
