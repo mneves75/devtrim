@@ -42,7 +42,7 @@ A timeout or an unrelated error proves nothing.
 
 At the 48-row baseline, 34 distinct negative controls exercised these
 regressions. Ten additional mappings brought that to 44/48 (91.7%).
-The browser failure brings the total to 45/49 (91.8%). D-06,
+The browser failure and empty Toolchains directory bring the total to 46/50 (92%). D-06,
 D-11 and D-12 retain ordinary executable checks. D-15 also relies on the
 simulator fixture completing in time. The ledger measures known incidents.
 A changelog entry can describe several problems, an editorial correction
@@ -102,3 +102,4 @@ for the wider review and limits.
 | D-47 | 0.26.2 | Gradle's `caches` and Wrapper distributions were offered while a Wrapper whose jar had been renamed ran, started without its script | 3c5c193 | caches/gradle-renamed |
 | D-48 | 0.27.0 | `started_jar` scanned past the main class, `--`, `-m`, and JVM option values, so benign Java processes passing `-jar` as an application argument failed the Gradle probe | 318dd94 | liveness/started-jar-boundary |
 | D-49 | 0.27.0 | The Chrome probe stopped with an invalid URL before measuring delayed paint on PR #181. Reading an incomplete `DevToolsActivePort` file reproduces the failure. The commit identifies the original reader. | adbadf4 | pageload/latepaint.html |
+| D-50 | Unreleased | With only Xcode selected, Swiftly created an empty Toolchains directory and devtrim failed the scan because it required a `swift-latest` link there | — | toolchains/empty-directory |

@@ -4,6 +4,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ## [Unreleased]
 
+### Fixed
+
+- `scan` and `clean toolchains` now accept the empty Toolchains folder that Swiftly creates when only Xcode is installed. A broken `swift-latest` link still reports an error.
+
 ### Documentation
 
 - The homepage and manual now link to the immutable 0.27.0 release. The terminal walkthrough was captured from the published arm64 binary.
