@@ -389,6 +389,8 @@ impl AppState {
 
     /// Asks for a fresh overview in the chosen mode.
     pub fn rescan(&mut self) {
+        // Invalidate both an open review and a Free request still in the queue.
+        self.invalidate_confirmation();
         if !matches!(self.worker, WorkerState::Running(_)) {
             return;
         }
@@ -401,6 +403,7 @@ impl AppState {
             shred: self.shred_preview,
             request: self.overview_request,
         });
+        self.update_tray();
     }
 
     /// Shows the reply to the latest request. Its rows are new, so none is selected; a scan that
@@ -421,19 +424,32 @@ impl AppState {
             }
             Err(error) => self.status_banner = Some(format!("Scan failed: {error}")),
         }
+        self.update_tray();
+    }
+
+    pub fn update_tray(&self) {
+        if let Some(tray) = &self.tray {
+            let (title, summary) = self.tray_status();
+            tray.update_status(&title, &summary);
+        }
     }
 
     /// The menu bar's title and summary, with no figure from before a scan that failed.
     pub fn tray_status(&self) -> (String, String) {
         let unmeasured = || "devtrim".to_owned();
+        let status = |en, pt| (unmeasured(), self.locale.text(en, pt).to_owned());
+        if matches!(self.worker, WorkerState::Stopped) {
+            return status("Worker stopped", "Processo interrompido");
+        }
+        if self.loading_overview {
+            return status("Scanning…", "Analisando…");
+        }
         let Some(overview) = &self.overview else {
-            let scan = if self.loading_overview {
-                "Scanning…"
-            } else {
-                "Last scan failed"
-            };
-            return (unmeasured(), scan.into());
+            return status("Last scan failed", "Falha na última análise");
         };
+        if !overview.errors.is_empty() {
+            return status("Scan incomplete", "Análise incompleta");
+        }
         let title = overview.disk.as_ref().map_or_else(unmeasured, |disk| {
             format!(
                 "{} {}",
@@ -529,7 +545,6 @@ impl AppState {
 
     pub fn toggle_shred_preview(&mut self) {
         self.shred_preview = !self.shred_preview;
-        self.invalidate_confirmation();
         self.rescan();
     }
 

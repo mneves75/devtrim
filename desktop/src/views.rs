@@ -353,6 +353,7 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppState| {
                     s.locale = s.locale.toggle();
+                    s.update_tray();
                 })
                 .build(kit),
         )
@@ -372,10 +373,7 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
             Button::new(scan_label)
                 .variant(ButtonVariant::Contrast)
                 .disabled(state.loading_overview || matches!(state.worker, WorkerState::Stopped))
-                .on_press(|s: &mut AppState| {
-                    s.invalidate_confirmation();
-                    s.rescan();
-                })
+                .on_press(AppState::rescan)
                 .build(kit),
         )
 }

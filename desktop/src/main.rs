@@ -31,24 +31,13 @@ fn drain_worker(state: &mut AppState) -> bool {
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
                 state.worker_stopped();
-                if let Some(tray) = &state.tray {
-                    tray.update_status(
-                        "devtrim",
-                        state.locale.text("Worker stopped", "Processo interrompido"),
-                    );
-                }
+                state.update_tray();
                 return true;
             }
         };
         dirty = true;
         match msg {
-            WorkerMsg::Overview { request, result } => {
-                state.show_overview(request, result);
-                if let Some(tray) = &state.tray {
-                    let (title, summary) = state.tray_status();
-                    tray.update_status(&title, &summary);
-                }
-            }
+            WorkerMsg::Overview { request, result } => state.show_overview(request, result),
             WorkerMsg::FreePlan {
                 gib,
                 shred,
@@ -100,6 +89,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
 
     if state.tray.is_none() && matches!(state.worker, WorkerState::Running(_)) {
         state.tray = tray::TrayHandle::start("devtrim");
+        state.update_tray();
     }
 
     let mut dirty = drain_worker(state);
@@ -115,10 +105,7 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
         dirty = true;
         match action {
             TrayAction::Activate => state.nav = NavSection::Overview,
-            TrayAction::Rescan => {
-                state.invalidate_confirmation();
-                state.rescan();
-            }
+            TrayAction::Rescan => state.rescan(),
             TrayAction::Free20G => state.ask_free_plan(20, false),
             TrayAction::OpenExplorer => state.nav = NavSection::Explorer,
             TrayAction::OpenGrowth => state.nav = NavSection::Growth,
@@ -814,18 +801,30 @@ error: /a\nerror: /b: x\ny",
         state.open_confirm_category("caches");
         assert!(!state.confirm.is_open(), "a list older than a failed scan");
 
-        let (bridge, asked, _replies) = worker::WorkerBridge::channels();
+        let (bridge, asked, replies) = worker::WorkerBridge::channels();
         state.worker = WorkerState::Running(bridge);
         state.ask_free_plan(10, false);
         state.ask_free_plan(10, false);
-        assert_eq!(asked.try_iter().count(), 1, "a second click, a second scan");
-        state.show_free_plan(
-            10,
-            false,
-            state.selection_epoch - 1,
-            Ok(free_plan(overview)),
-        );
-        assert!(!state.confirm.is_open(), "a plan for another selection");
+        let WorkerCmd::FreePlan {
+            selection_epoch, ..
+        } = asked.try_recv().unwrap()
+        else {
+            panic!("expected a Free request");
+        };
+        assert!(asked.try_recv().is_err(), "a second click, a second scan");
+        state.nav = NavSection::Growth;
+        state.rescan();
+        assert!(matches!(asked.try_recv(), Ok(WorkerCmd::Overview { .. })));
+        replies
+            .send(WorkerMsg::FreePlan {
+                gib: 10,
+                shred: false,
+                selection_epoch,
+                result: Ok(free_plan(overview)),
+            })
+            .unwrap();
+        assert!(drain_worker(&mut state));
+        assert!(!state.confirm.is_open(), "a plan from before the refresh");
         state.ask_free_plan(10, false);
         assert_eq!(asked.try_iter().count(), 1, "the button works again");
     }
