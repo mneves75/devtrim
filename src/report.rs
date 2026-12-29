@@ -1,6 +1,7 @@
 //! Findings model + human/JSON rendering.
 
 use colored::Colorize;
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -806,6 +807,18 @@ fn danger_tag(danger: u8) -> colored::ColoredString {
     }
 }
 
+pub(crate) fn preview_actions(findings: &[Finding], shred: bool) -> Cow<'_, [Finding]> {
+    let mut preview = Cow::Borrowed(findings);
+    if shred
+        && findings
+            .iter()
+            .any(|finding| finding.action == Action::Trash)
+    {
+        effective_actions(preview.to_mut(), true);
+    }
+    preview
+}
+
 pub fn effective_actions(findings: &mut [Finding], shred: bool) {
     if !shred {
         return;
@@ -1019,25 +1032,38 @@ fn scan_text(
     all: bool,
     roots: &str,
 ) -> String {
-    let mut ordered: Vec<(&str, &[Finding])> = sections
+    let mut ordered: Vec<_> = sections
         .iter()
         .filter_map(|section| {
             findings
                 .get(section.range.clone())
-                .map(|part| (section.category, part))
+                .map(|part| (CategoryTotal::of(section.category, part), part))
         })
         .filter(|(_, part)| !part.is_empty())
         .collect();
-    ordered.sort_by_key(|(name, part)| {
-        std::cmp::Reverse(CategoryTotal::of(name, part).actionable_bytes)
-    });
+    ordered.sort_by_key(|(total, _)| std::cmp::Reverse(total.actionable_bytes));
 
     let mut output = String::new();
     if !ordered.is_empty() || !failed.is_empty() {
         output.push_str(&format!("{}\n", "Categories".bold()));
     }
-    for (name, part) in &ordered {
-        let total = CategoryTotal::of(name, part);
+    if failed.is_empty()
+        && ordered.iter().all(|(total, _)| total.errors == 0)
+        && let Some((total, _)) = ordered.iter().find(|(total, part)| {
+            total.actionable_bytes > 0
+                && part.iter().all(|finding| {
+                    !finding.action.is_actionable() || finding.action == Action::Trash
+                })
+        })
+    {
+        output.push_str(&format!(
+            "  Review first: {} ({}, Trash only). This preview changes nothing.\n",
+            clean(total.category, roots).cyan(),
+            size_range(total.frees_at_least_bytes, total.actionable_bytes),
+        ));
+    }
+    for (total, part) in &ordered {
+        let name = total.category;
         let next = if total.offers {
             // Under `scan --shred` the rows show SHRED; the command that
             // performs what they show must say so too.
@@ -1068,7 +1094,8 @@ fn scan_text(
             clean(name, roots).cyan()
         ));
     }
-    for (name, part) in &ordered {
+    for (total, part) in &ordered {
+        let name = total.category;
         output.push_str(&format!("\n{}\n", name.bold()));
         if all || part.len() <= SCAN_FULL_LISTING {
             output.push_str(&findings_text(part));

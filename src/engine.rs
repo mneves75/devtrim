@@ -481,15 +481,17 @@ fn overview(ctx: &safety::Ctx, scan: &ops::ScanResult, shred: bool) -> OverviewS
         available_bytes: s.available,
         total_bytes: s.total,
     });
-    let mut categories = Vec::new();
-    let mut findings = Vec::new();
+    let mut categories = Vec::with_capacity(scan.sections.len());
+    let mut findings = Vec::with_capacity(scan.findings.len());
     let mut by_rebuild_cost: BTreeMap<String, u64> = BTreeMap::new();
     let mut actionable_bytes = 0u64;
 
     for section in &scan.sections {
         let supports_shred = !matches!(section.category, "docker" | "simulators" | "leftovers");
-        let mut effective = scan.findings[section.range.clone()].to_vec();
-        report::effective_actions(&mut effective, shred && supports_shred);
+        let effective = report::preview_actions(
+            &scan.findings[section.range.clone()],
+            shred && supports_shred,
+        );
         let cat_bytes = report::actionable_bytes(&effective);
         actionable_bytes = actionable_bytes.saturating_add(cat_bytes);
         let actionable_count = effective
@@ -506,10 +508,11 @@ fn overview(ctx: &safety::Ctx, scan: &ops::ScanResult, shred: bool) -> OverviewS
             max_danger,
             plan_digest: digest,
         });
-        for finding in &effective {
+        for finding in effective.iter() {
             if finding.action.is_actionable() {
                 let key = finding.effective_rebuild_cost().as_str().to_owned();
-                *by_rebuild_cost.entry(key).or_default() += finding.size_bytes;
+                let subtotal = by_rebuild_cost.entry(key).or_default();
+                *subtotal = subtotal.saturating_add(finding.size_bytes);
             }
             findings.push(to_finding_item(section.category, finding));
         }

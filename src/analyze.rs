@@ -1163,10 +1163,8 @@ impl Explorer {
         let anchor = arrived.or_else(|| self.highlighted_path());
         sort_entries_by_size(&mut self.entries);
         if let Some(anchor) = anchor {
-            self.selected = self
-                .shown()
-                .position(|entry| entry.path == anchor)
-                .unwrap_or(self.selected);
+            let position = self.shown().position(|entry| entry.path == anchor);
+            self.selected = position.unwrap_or(self.selected);
         }
     }
 
