@@ -1,5 +1,13 @@
 # Progress
 
+## 0.27.2 (released 2026-12-29)
+
+Shipped at `38333b5` via [PR #186](https://github.com/mneves75/devtrim/pull/186) and [PR #187](https://github.com/mneves75/devtrim/pull/187).
+
+- Verified four configurations in a disposable home with the published program. Empty and correctly linked directories passed. A dangling link and an unreferenced installation each returned an error. All four previews left the files unchanged.
+- Added a regression test and a planted violation for D-50. The suite now checks 355 boundaries with 350 cases. The incident ledger has 46 distinct controls across 50 incidents.
+- Promoted the verified beta archive unchanged, tested Homebrew commit `04be126`, and recaptured nine terminal screens with the published program. The film evidence check accepted all 37 citations.
+
 ## 0.27.1 (released 2026-12-29)
 
 Shipped on 2026-12-29 at `9c5c14d` via [PR #183](https://github.com/mneves75/devtrim/pull/183) and [PR #184](https://github.com/mneves75/devtrim/pull/184). See [ADR-0001](docs/adr/0001-stay-on-rust-do-not-port-to-blood.md), [invariants](docs/invariants.md), and [tests.json](tests.json).

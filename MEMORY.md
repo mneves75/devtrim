@@ -1,6 +1,14 @@
 # Project Memory
 
-## Current production state (0.27.1)
+## Current production state (0.27.2)
+
+[Version 0.27.2](https://github.com/mneves75/devtrim/releases/tag/v0.27.2) shipped on 2026-12-29 at `38333b5a8590b9b91d22d3e06cf0ac63a16dd10a` (tree `85d23793941e2bb743c820745fdae6f8f67fcb08`). [#186](https://github.com/mneves75/devtrim/pull/186) fixed the empty Swiftly directory case. [#187](https://github.com/mneves75/devtrim/pull/187) recorded its merge in D-50.
+
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/52543150959), [beta1](https://github.com/mneves75/devtrim/actions/runs/52543995645) and [production](https://github.com/mneves75/devtrim/actions/runs/52546082210) passed. The immutable archives matched byte for byte. See [tests.json](tests.json) for the checksums and test results.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/04be126f35fc5f3625ce7d8c16f83708e3bde7e9) installs the verified binary. With an empty Toolchains directory, the published CLI reports no findings. A dangling link or an unreferenced installation still stops the preview with an error.
+
+## Previous production state (0.27.1)
 
 [Version 0.27.1](https://github.com/mneves75/devtrim/releases/tag/v0.27.1) shipped on 2026-12-29 at `9c5c14ddbdb415c15223b57cb1d95c97aa43f569` (tree `6442b451402900114016351b5e2e17f84c97f0df`), after [#183](https://github.com/mneves75/devtrim/pull/183) (`3a65579`) and [#184](https://github.com/mneves75/devtrim/pull/184) (`9c5c14d`).
 
