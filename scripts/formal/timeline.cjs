@@ -1,5 +1,5 @@
 // Check the two films' scene schedules. This models mounting, not visible pixels or audio.
-// npm install --prefix .scratch/film --ignore-scripts tla@0.0.36 esbuild@0.28.1 react@19.3.1 react-dom@19.3.1 remotion@4.0.550
+// npm install --prefix .scratch/film --ignore-scripts tla@0.0.36 esbuild@0.28.1 react@19.3.1 react-dom@19.3.1 remotion@4.0.552
 // node scripts/formal/timeline.cjs .scratch/film
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
