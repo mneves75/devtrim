@@ -162,6 +162,14 @@ CASES = (
         target="eval_safety",
     ),
     Case(
+        name="suggest/eligible-results",
+        relative_path="src/suggest.rs",
+        before="let findings = ranked\n        .into_iter()",
+        after="let findings = ranked\n        .into_iter().take(100)",
+        tests=("growth_snapshots_suggest_and_skill_honor_read_only_contracts",),
+        target="eval_poo_features",
+    ),
+    Case(
         name="growth/staging-reuse",
         relative_path="src/growth.rs",
         before="    if metadata.mode() & 0o777 != 0o600 || acl_grants {\n",

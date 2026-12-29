@@ -196,7 +196,11 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     assert!(suggest_out.status.success(), "{suggest_doc}");
     assert_eq!(suggest_doc["operation"], "suggest");
     let findings = suggest_doc["findings"].as_array().unwrap();
-    assert_eq!(findings.len(), 1, "{suggest_doc}");
+    assert_eq!(
+        findings.len(),
+        1,
+        "PV suggest/eligible-results: {suggest_doc}"
+    );
     assert_eq!(
         findings[0]["path"],
         sandbox

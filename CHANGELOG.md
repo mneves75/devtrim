@@ -2,7 +2,24 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.28.0] - 2026-12-29
+
+### Changed
+
+- A complete scan suggests one read-only category preview. Desktop opens its existing review dialog, keeps confirmation separate and defers detailed Growth probes until the page opens.
+- Long scan summaries keep the top five findings while streaming through the category. The disk explorer avoids allocating a row index for each cursor lookup. TUI and Desktop borrow unchanged previews.
+- CI downloads independent tools in parallel. It still verifies every checksum and version before publishing any tool path. Updated the Rust, Remotion and Python dependency locks.
+
+### Fixed
+
+- `suggest` applies the result limit after excluding protected and already-covered directories. Previously a hundred larger excluded directories could hide the first eligible result.
+- Desktop distinguishes a rejected request from an unknown outcome. It preserves queued results and never retries a cleanup on its own.
+- Switching languages keeps Copy, the language button and the dashboard legend in place. Searching from halfway down the manual brings the first matching heading into view.
+
+### Verification
+
+- Added a bounded model for Desktop worker delivery, controls for missing and overlapping video scenes and a fixed-seed property comparing scan highlights with a full stable sort.
+- Local Linux tools included Rust 1.100.1 and 1.88.0, Python 3.14.10, Node 26.15.1, cccc 1.11.1, actionlint 1.7.12, ShellCheck 0.12.0 and ast-grep 0.51.4. See [the verification record](tests.json) for the precise scope of each result.
 
 ### Documentation
 
