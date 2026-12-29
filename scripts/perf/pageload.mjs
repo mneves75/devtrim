@@ -4,8 +4,8 @@
 //
 // usage: node scripts/perf/pageload.mjs <chrome> <base-url> <runs> <budget-ms> [--slow-flows] <page>...
 // --slow-flows exercises the shipped site on 400 ms RTT, 500/250 kbit/s.
-// It loads each page as an English and as a Portuguese reader and fails on any
-// observed layout shift, including shifts after input.
+// It loads each page in English and Portuguese. Only the section deliberately
+// moved by the final filter is reported separately from unexpected shifts.
 //
 // Every sample opens a fresh tab with the HTTP cache disabled, so it is a cold
 // load of the page and every subresource it requests; one unmeasured load per
@@ -284,6 +284,12 @@ async function exerciseSite() {
         const visible = sections.filter(s => !s.hidden).length;
         const matches = sections.filter(s => s.textContent.toLowerCase().includes(query));
         if (visible !== matches.length || matches.some(s => s.hidden)) throw new Error("Filtering failed: " + query);
+        if (query && matches.length) {
+          const title = matches[0].querySelector("h2").getBoundingClientRect();
+          if (title.top < document.querySelector(".bar").getBoundingClientRect().bottom || title.bottom > innerHeight) {
+            throw new Error("The first matching heading is outside the viewport");
+          }
+        }
       }
     };
     await find(["docker", "no-such-section-xyz", ""]);
@@ -356,24 +362,33 @@ async function exerciseSite() {
     }
   }
   await settle();
-  const observed = { shifts: [...window.__shifts], csp: window.__csp };
   if (language) {
-    // Translated lines may wrap. The version stays put and search follows the new text.
+    // Check the language control even for movements below Chrome's shift threshold.
+    const bounds = () => JSON.stringify(language.getBoundingClientRect());
+    const resting = bounds();
     const before = language.textContent;
     const version = document.querySelector(".manual-title .chip");
     const position = () => [version.offsetLeft, version.offsetTop].join(",");
     const original = version && position();
     language.click();
     await settle();
+    if (bounds() !== resting) throw new Error("Translation moved the language control");
     if (version && original !== position()) throw new Error("Translation moved the manual version");
     if (language.textContent === before) throw new Error("The language did not change");
     translated();
-    if (find) {
-      const heading = document.querySelector("#h-quickstart").textContent.toLowerCase();
-      await find([heading, ""]);
-    }
   }
-  return observed;
+  const shifts = [...window.__shifts];
+  if (language && find) {
+    // Filtering from midway down the manual intentionally moves the surviving
+    // section. Keep this separate from the language switch that precedes it.
+    const heading = document.querySelector("#h-quickstart").textContent.toLowerCase();
+    await find([heading, ""]);
+  }
+  const filter_shifts = window.__shifts.slice(shifts.length);
+  if (filter_shifts.some(s => !s.sources?.length || s.sources.some(id => id !== "quickstart"))) {
+    throw new Error("Unexpected shift during filtering: " + JSON.stringify(filter_shifts));
+  }
+  return { shifts, filter_shifts, csp: window.__csp };
 }
 
 async function sample(cdp, url, viewport, locale, exercise) {
@@ -478,7 +493,7 @@ try {
         load: round(s.load),
         lcp: round(s.lcp),
         lcp_element_id: s.lcp_element_id,
-        shifts: s.shifts,
+        shifts: s.shifts, filter_shifts: s.filter_shifts,
       })),
     });
   }
