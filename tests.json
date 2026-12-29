@@ -1,32 +1,34 @@
 {
-  "target_version": "0.27.0",
-  "base_commit": "8964ee953a17377536357779e82bd80f1f95d61c",
-  "updated_at": "2026-12-28",
-  "note": "Local development trials are separate from the release evidence below. The release measurements precede the update to the public download links.",
+  "target_version": "0.27.1",
+  "base_commit": "e99237fa04233d2d9003deef71b71fddb71cbaab",
+  "updated_at": "2026-12-29",
+  "note": "Release evidence for devtrim 0.27.1 (previous tag v0.27.0 resolves to 190ff112ef36db85f92a3dcfe9300f4e4dc23b37; e99237f is the post-release docs commit with identical code/dependencies/CI). Shared-Mac Chrome timings are recorded honestly below; hosted CI Linux Chrome is authoritative for the 1,000 ms budget.",
   "checks": [
     {
       "id": "rust-1.100.1",
       "result": "pass",
-      "passed": 718,
+      "passed": 722,
       "ignored": 3,
       "command": "cargo test --locked --all-targets --all-features"
     },
     {
       "id": "rust-1.88.0",
       "result": "pass",
-      "passed": 718,
+      "passed": 722,
       "ignored": 3,
       "command": "cargo test --locked --all-targets --all-features"
     },
     {
-      "id": "cli-regressions",
+      "id": "desktop",
       "result": "pass",
-      "passed": 3
+      "passed": 15,
+      "ignored": 0,
+      "command": "cargo fmt -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked"
     },
     {
-      "id": "terminal",
+      "id": "fuzz-check",
       "result": "pass",
-      "note": "Isolated PTY and read-only view tests passed with the binary on an external drive. The original PTY fixture there had been refused because the volume ignored ownership."
+      "command": "RUSTFLAGS='--cfg fuzzing' cargo check --locked --manifest-path fuzz/Cargo.toml --bins"
     },
     {
       "id": "lint-and-policy",
@@ -40,8 +42,9 @@
         "actionlint",
         "release-policy",
         "workflow-policy --plant",
-        "cargo audit (root and fuzz)",
-        "gitleaks with positive control"
+        "cargo audit (root 194 crates and fuzz 176 crates)",
+        "gitleaks with positive control (356 commits, 0 leaks)",
+        "trufflehog 3.101.0 (13029 chunks, 0 secrets) with secret-scan-controls"
       ]
     },
     {
@@ -49,44 +52,24 @@
       "result": "pass",
       "ledger_rows": 49,
       "distinct_negative_controls": 45,
-      "planted_audit_failures_refused": 25,
-      "fix_commits": 80,
-      "fix_commits_with_ci_reference": 76
+      "planted_audit_failures_refused": 25
     },
     {
       "id": "site-and-video-integrity",
       "result": "pass",
       "checks": [
         "CSP and stylesheet synchronization",
-        "film controls",
-        "film facts and 37 citations",
-        "npm ci, audit, lint, format and bundle"
+        "csp-controls (52 planted policy breaks failed)",
+        "film controls (ffmpeg-full)",
+        "film facts and 37 citations"
       ]
     },
     {
       "id": "planted-violations",
       "result": "pass",
-      "cases": 346,
-      "assertions": 351,
+      "cases": 349,
+      "assertions": 354,
       "harness_controls": "pass"
-    },
-    {
-      "id": "chrome-controls",
-      "result": "pass",
-      "passed": 9,
-      "note": "All eight negative controls passed locally. Empty, port-only and truncated DevTools records previously caused an invalid URL. The corrected reader reached the intended delayed element in all six samples. On the shared Mac, the synthetic healthy page exceeded its 200 ms limit (208 ms and 376 ms in two runs). The limit and the separate 1,000 ms site budget are unchanged. The subsequent local run passed 9/9, as did CI on 190ff11.",
-      "total": 9
-    },
-    {
-      "id": "slow-site-controls",
-      "result": "pass",
-      "expected_failures": [
-        "document status 404",
-        "layout shifts",
-        "Missing contents link",
-        "Missing or unstyled danger scale",
-        "Copy feedback"
-      ]
     },
     {
       "id": "chrome",
@@ -100,135 +83,53 @@
       },
       "trials": [
         {
-          "name": "live-before-timings-only",
-          "pages": {
-            "MANUAL.html": {
-              "samples": 12,
-              "under_budget": 11,
-              "max_load_ms": 1014.9,
-              "max_lcp_ms": 624,
-              "shifts": null
-            },
-            "index.html": {
-              "samples": 12,
-              "under_budget": 1,
-              "max_load_ms": 1133.9,
-              "max_lcp_ms": 1152,
-              "shifts": null
-            }
-          }
+          "name": "live-0.27.1-shared-mac-run1",
+          "samples": 24,
+          "under_budget": 10,
+          "max_load_ms": 1186.6,
+          "max_lcp_ms": 1100,
+          "shifts": 0
         },
         {
-          "name": "embedded-css",
-          "pages": {
-            "MANUAL.html": {
-              "samples": 12,
-              "under_budget": 12,
-              "max_load_ms": 958.2,
-              "max_lcp_ms": 624,
-              "shifts": 0
-            },
-            "index.html": {
-              "samples": 12,
-              "under_budget": 12,
-              "max_load_ms": 780.8,
-              "max_lcp_ms": 824,
-              "shifts": 0
-            }
-          }
-        },
-        {
-          "name": "shorter-manual-with-concurrent-builds",
-          "pages": {
-            "MANUAL.html": {
-              "samples": 12,
-              "under_budget": 11,
-              "max_load_ms": 934.4,
-              "max_lcp_ms": 1052,
-              "shifts": 0
-            },
-            "index.html": {
-              "samples": 12,
-              "under_budget": 12,
-              "max_load_ms": 800.1,
-              "max_lcp_ms": 916,
-              "shifts": 0
-            }
-          }
-        },
-        {
-          "name": "manual-title-space-reserved",
-          "pages": {
-            "MANUAL.html": {
-              "samples": 12,
-              "under_budget": 12,
-              "max_load_ms": 943.2,
-              "max_lcp_ms": 628,
-              "shifts": 0
-            },
-            "index.html": {
-              "samples": 12,
-              "under_budget": 12,
-              "max_load_ms": 804.6,
-              "max_lcp_ms": 828,
-              "shifts": 0
-            }
-          }
-        },
-        {
-          "name": "shared-site-server-with-controls",
-          "pages": {
-            "MANUAL.html": {
-              "samples": 12,
-              "under_budget": 12,
-              "max_load_ms": 931.2,
-              "max_lcp_ms": 596,
-              "shifts": 0
-            },
-            "index.html": {
-              "samples": 12,
-              "under_budget": 12,
-              "max_load_ms": 823.9,
-              "max_lcp_ms": 860,
-              "shifts": 0
-            }
-          }
+          "name": "live-0.27.1-shared-mac-run2",
+          "samples": 24,
+          "under_budget": 7,
+          "max_load_ms": 1185.9,
+          "max_lcp_ms": 1104,
+          "shifts": 0
         }
       ]
     }
   ],
   "release": {
-    "commit": "190ff112ef36db85f92a3dcfe9300f4e4dc23b37",
-    "version": "0.27.0",
-    "beta": "0.27.0-beta2",
-    "zip_sha256": "65b66d35536b3d6dae2b01a80a1b711ea4a8f6b058d3e31570afb45c31a74bc2",
-    "homebrew_commit": "134e34042b2a2f4abefc5878a1aad712ebb85409",
+    "commit": "9c5c14ddbdb415c15223b57cb1d95c97aa43f569",
+    "tree": "6442b451402900114016351b5e2e17f84c97f0df",
+    "version": "0.27.1",
+    "beta": "0.27.1-beta1",
+    "zip_sha256": "d7a3d2b998fdfff72975cb52215fc2d0e0052ed85b1a2d06d5bf495510d9e459",
+    "binary_sha256": "a3eae9766a11dde874732df6c13d73878a1d6f4590a524ac92478f773017b4d3",
+    "homebrew_commit": "5c221e8e6beb2c285587a90fac2fcd43c2051e1d",
     "verify_live": "pass",
+    "security_gate": "WAIVED SEC-16 SEC-17 SEC-21 (expires 2027-01-12T00:00:00Z, independent_acceptance: pass)",
     "runs": {
-      "main": 52228363685,
-      "beta": 52229217103,
-      "production": 52230863168
+      "main_3a65579": 52464908327,
+      "main": 52466563714,
+      "beta": 52467222103,
+      "production": 52468555520
     },
     "cold_visits": {
-      "hosted_checkout": {
+      "live_shared_mac_run1": {
         "samples": 24,
-        "under_budget": 24,
-        "max_load_ms": 916.3,
-        "max_lcp_ms": 744,
+        "under_budget": 10,
+        "max_load_ms": 1186.6,
+        "max_lcp_ms": 1100,
         "shifts": 0
       },
-      "live_shared_mac": {
+      "live_shared_mac_run2": {
         "samples": 24,
-        "under_budget": 15,
-        "max_load_ms": 1091.2,
-        "max_lcp_ms": 2208,
-        "shifts": 0
-      },
-      "live_second_mac": {
-        "samples": 24,
-        "under_budget": 24,
-        "max_load_ms": 929.9,
-        "max_lcp_ms": 752,
+        "under_budget": 7,
+        "max_load_ms": 1185.9,
+        "max_lcp_ms": 1104,
         "shifts": 0
       }
     }

@@ -2240,6 +2240,99 @@ mod tests {
         );
     }
 
+    #[test]
+    fn journal_sync_failure_blocks_filesystem_mutation() {
+        let fixture = TestFixture::new("devtrim-journal-sync-fault");
+        let root = fixture.path().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let home = root.canonicalize().unwrap();
+        let target = home.join("dev/cache-item");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "keep").unwrap();
+        let finding = Finding::new("caches", Some(target.clone()), 4, "test", 9, Action::Shred);
+        let ctx = context(home.clone());
+
+        let error = {
+            let _fault = crate::journal::inject_next_write_fault(
+                crate::journal::WriteFault::SyncDataIoError,
+            );
+            apply_filesystem_finding("caches", &finding, &ctx)
+        };
+        assert!(
+            error.is_err(),
+            "PV journal/sync-before-mutate: sync_data failure did not refuse mutation"
+        );
+        assert!(
+            target.exists(),
+            "PV journal/sync-before-mutate: target was removed after sync_data failed"
+        );
+
+        // Positive control: once sync_data succeeds, shred completes and journals attempt+result.
+        apply_filesystem_finding("caches", &finding, &ctx).unwrap();
+        assert!(!target.exists());
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&ctx.journal_path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(records.iter().any(|record| record["phase"] == "attempt"));
+        assert!(records.iter().any(|record| record["phase"] == "result"));
+    }
+
+    #[test]
+    fn journal_enospc_partial_write_blocks_mutation_and_recovers_cleanly() {
+        let fixture = TestFixture::new("devtrim-journal-enospc-fault");
+        let root = fixture.path().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let home = root.canonicalize().unwrap();
+        let target = home.join("dev/cache-item");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "keep").unwrap();
+        let finding = Finding::new("caches", Some(target.clone()), 4, "test", 9, Action::Shred);
+        let ctx = context(home.clone());
+
+        let error = {
+            let _fault = crate::journal::inject_next_write_fault(
+                crate::journal::WriteFault::PartialWriteEnospc(16),
+            );
+            apply_filesystem_finding("caches", &finding, &ctx)
+        };
+        assert!(
+            error.is_err(),
+            "PV journal/enospc-write-ahead: ENOSPC partial write did not refuse mutation"
+        );
+        assert!(
+            target.exists(),
+            "PV journal/enospc-write-ahead: target was removed despite ENOSPC journal failure"
+        );
+        let torn = std::fs::read(&ctx.journal_path).unwrap();
+        assert_eq!(torn.len(), 16);
+        assert!(!torn.ends_with(b"\n"));
+
+        apply_filesystem_finding("caches", &finding, &ctx).unwrap();
+        assert!(!target.exists());
+        let content = std::fs::read_to_string(&ctx.journal_path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "PV journal/torn-tail-newline: recovery fused record onto torn tail: {content:?}"
+        );
+        assert_eq!(lines[0].len(), 16);
+        assert!(serde_json::from_str::<serde_json::Value>(lines[1]).is_ok());
+        assert!(serde_json::from_str::<serde_json::Value>(lines[2]).is_ok());
+
+        let journal_path = &ctx.journal_path;
+        let history = crate::journal::read_history(journal_path, 20).unwrap();
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].status.as_deref(), Some("ok"));
+        assert_eq!(history.errors.len(), 1);
+        assert!(
+            crate::journal::read_complete_history(journal_path).is_err(),
+            "incomplete/torn history must fail closed for complete-history readers"
+        );
+    }
+
     /// A tool that hangs is not a tool that is absent: only `NotFound` may
     /// become "not installed", so `docker` or `xcrun` timing out must fail its
     /// category instead of reading as a clean machine.

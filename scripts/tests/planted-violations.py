@@ -3203,6 +3203,65 @@ CASES = (
         tests=("eval_leftovers_reports_git_tmp_objdir_and_local_model_stores_read_only",),
         target="evals",
     ),
+    Case(
+        name="journal/sync-before-mutate",
+        relative_path="src/journal.rs",
+        before="    sync_journal_file(file)?;\n",
+        after="    let _ = sync_journal_file(file);\n",
+        tests=("ops::tests::journal_sync_failure_blocks_filesystem_mutation",),
+    ),
+    Case(
+        name="journal/enospc-write-ahead",
+        relative_path="src/ops/mod.rs",
+        before="""    let attempt = crate::journal::begin(
+        ctx,
+        crate::journal::JournalRecord::filesystem_attempt(
+            operation,
+            action,
+            target,
+            finding.size_bytes,
+        )
+        .with_trashed_identity(trashed),
+    )
+    .with_context(|| format!("cannot write apply journal: {}", ctx.journal_path.display()))?;
+    let result = crate::safety::validate_path_for_deletion(target, &ctx.home, &ctx.protect)
+        .and_then(grant)
+        .and_then(|verified| {
+            let expected = finding
+                .identity()
+                .ok_or_else(|| anyhow::anyhow!("finding lacks preview identity"))?;
+            remove_path(verified, permanent, expected)
+        });
+""",
+        after="""    let result = crate::safety::validate_path_for_deletion(target, &ctx.home, &ctx.protect)
+        .and_then(grant)
+        .and_then(|verified| {
+            let expected = finding
+                .identity()
+                .ok_or_else(|| anyhow::anyhow!("finding lacks preview identity"))?;
+            remove_path(verified, permanent, expected)
+        });
+    let attempt = crate::journal::begin(
+        ctx,
+        crate::journal::JournalRecord::filesystem_attempt(
+            operation,
+            action,
+            target,
+            finding.size_bytes,
+        )
+        .with_trashed_identity(trashed),
+    )
+    .with_context(|| format!("cannot write apply journal: {}", ctx.journal_path.display()))?;
+""",
+        tests=("ops::tests::journal_enospc_partial_write_blocks_mutation_and_recovers_cleanly",),
+    ),
+    Case(
+        name="journal/torn-tail-newline",
+        relative_path="src/journal.rs",
+        before="        if last != *b\"\\n\" {\n            line.insert(0, b'\\n');\n        }\n",
+        after="        let _ = last;\n",
+        tests=("ops::tests::journal_enospc_partial_write_blocks_mutation_and_recovers_cleanly",),
+    ),
 )
 
 

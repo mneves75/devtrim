@@ -10,7 +10,28 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Documentation
 
-- The homepage and manual now link to the immutable 0.27.0 release. The terminal walkthrough was captured from the published arm64 binary.
+- The homepage and manual now link to the immutable 0.27.1 release. The terminal walkthrough was captured from the published arm64 binary.
+
+## [0.27.1] - 2026-12-29
+
+### Added
+
+- **Journal write-ahead fault injection & live `JournalWAL` conformance (`src/journal.rs`, `src/ops/mod.rs`):** Added a `#[cfg(test)]` RAII fault-injection seam (`WriteFault::PartialWriteEnospc`, `WriteFault::SyncDataIoError`) inside `append_at`, a live `wal_conformance` suite verifying `J1`–`J3`, `J6`, and `J7` against the shipping Rust code (including a blocking-reader check, crash control, and `JournalWAL_MutantEarlyUnlock` negative control), and end-to-end shred-mode deletion tests proving ENOSPC and `sync_data` failures refuse before mutation and recover cleanly across torn tails.
+- **Live `PlanApplyBinding` conformance tests (`src/mcp.rs`, `desktop/src/model.rs`):** Added a full `allow_apply × approved_by_user × drifted_digest` matrix test against `tool_apply` (using an un-protected `TestFixture` home with a directory blocking the journal) and a stale-epoch/truncated-digest check on `ConfirmPhase::can_confirm` and `show_free_plan`.
+- **Three new planted-violation proofs (`scripts/tests/planted-violations.py`):** `journal/sync-before-mutate`, `journal/enospc-write-ahead` (mutating `apply_verified_finding` to delete before `journal::begin`), and `journal/torn-tail-newline` (total 349 cases).
+- **[ADR-0001](docs/adr/0001-stay-on-rust-do-not-port-to-blood.md):** Recorded the counciled decision to keep `devtrim` in Rust rather than porting to Blood (`v0.0.25`), along with six falsifiable re-evaluation gates.
+
+### Changed
+
+- Updated `docs/invariants.md` (`J1`–`J3`, `J6`, `A1`–`A3`) to reflect the new mutation proofs (`J6` promoted from `unit-tested` to `mutation-proven`; counts 24 mutation-proven, 9 unit-tested, 79 total) and linked ADR-0001 from `plans/README.md`.
+
+### Documentation
+
+- Published the verified v0.27.0 download links and terminal walkthrough on the site; the packaged manual linked to v0.27.0 while 0.27.1 was in staging.
+
+### Verification
+
+- Local tools: Rust 1.100.1 and 1.88.0, Python 3.15.3, Node 26.15.0, npm 11.21.3, actionlint 1.7.12, ShellCheck 0.11.0, ast-grep 0.51.3, Gitleaks 8.30.1, TruffleHog 3.101.0, cargo-audit 0.23.0, and cccc 1.8.0. Hosted checks use the pins in `scripts/ci/install-tools.sh` and `rust-toolchain.toml`.
 
 ## [0.27.0] - 2026-12-28
 

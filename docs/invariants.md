@@ -72,12 +72,12 @@ exist, both are listed.
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| J1 | Write-ahead: every mutation has a synced attempt record before it. | `apply_verified_finding` calls `begin` before `remove_path`, `append_at` | model-checked (formal/JournalWAL `WriteAhead`; `_MutantMutateFirst` fails) | — |
-| J2 | An attempt and its result never land in two rotation generations. | `JournalAttempt.rotation_lock`, held until `finish_record_at`; `rotate_if_needed` | model-checked (formal/JournalWAL `PairInOneGeneration`; `_MutantEarlyUnlock`, `_MutantRotationNoLock` fail) | unit-tested `attempt_guard_keeps_a_pair_in_one_rotation_generation` |
-| J3 | A complete history read never shows a live attempt as interrupted. | `acquire_history_lock`; `read_complete_history` | model-checked (formal/JournalWAL `NoLiveOrphanRead`; `_MutantReaderNoLock` fails) | assumes nobody deletes `journal.lock` by hand (display only, fails safe) |
+| J1 | Write-ahead: every mutation has a synced attempt record before it. | `apply_verified_finding` calls `begin` before `remove_path`, `append_at` | model-checked (formal/JournalWAL `WriteAhead`; `_MutantMutateFirst` fails) | mutation-proven `journal/sync-before-mutate`, `journal/enospc-write-ahead`; live conformance `journal::tests::wal_conformance` |
+| J2 | An attempt and its result never land in two rotation generations. | `JournalAttempt.rotation_lock`, held until `finish_record_at`; `rotate_if_needed` | model-checked (formal/JournalWAL `PairInOneGeneration`; `_MutantEarlyUnlock`, `_MutantRotationNoLock` fail) | unit-tested `attempt_guard_keeps_a_pair_in_one_rotation_generation`; live conformance `journal::tests::wal_conformance` (with early-unlock negative control) |
+| J3 | A complete history read never shows a live attempt as interrupted. | `acquire_history_lock`; `read_complete_history` | model-checked (formal/JournalWAL `NoLiveOrphanRead`; `_MutantReaderNoLock` fails) | live conformance `journal::tests::wal_conformance` (blocking reader + crash control); assumes nobody deletes `journal.lock` by hand (display only, fails safe) |
 | J4 | Rotation shifts generations and drops only the oldest, never truncating, and only from `check_writable`. | `check_writable`; `rotate_if_needed` | unit-tested `rotation_shifts_files_and_clobbers_the_oldest_generation` | model: JournalWAL `Rotate` |
 | J5 | Concurrent writers never interleave or lose records. | `append_at` exclusive flock | unit-tested `concurrent_writers_preserve_every_record` | — |
-| J6 | A record after a torn tail starts on its own line. | `append_at` | unit-tested `a_record_after_a_truncated_line_starts_on_its_own_line` | — |
+| J6 | A record after a torn tail starts on its own line. | `append_at` | mutation-proven `journal/torn-tail-newline` | unit-tested `a_record_after_a_truncated_line_starts_on_its_own_line`; live conformance `journal::tests::wal_conformance` |
 | J7 | A failed result write keeps the operation's own result. | `preserve_operation_result` | unit-tested `finish_keeps_successful_result_when_journal_write_fails` | — |
 | J8 | A result's failure text is cut to an 8 KiB excerpt. | `error_excerpt` | mutation-proven `journal/bounded-error` | — |
 | J9 | Journal and lock leaves are regular files, owned by the user and singly linked, never followed. | `open_regular_at` | mutation-proven `journal/foreign-owner`, `eval/safety-journal-symlink`, `eval/safety-hardlink-journal` | — |
@@ -132,9 +132,9 @@ exist, both are listed.
 
 | ID | Invariant | Enforced | Primary | Also |
 |---|---|---|---|---|
-| A1 | MCP stays strictly read-only unless launched with `--allow-apply`, and unattended MCP `apply` never runs when `plan_danger >= 9` or any actionable action is not a Trash move (permanent `Shred`, or a typed `Command` such as a Docker prune or a simulator delete). | `mcp::tool_apply` (`!allow_apply`, `danger <= MAX_UNATTENDED_DANGER && trash_only`) | model-checked for the read-only default, the danger bound and Shred mode (formal/PlanApplyBinding `NoHighDangerUnattended`; `_MutantAllowHighDangerUnattended` and `_MutantAllowSelfApproval` fail); the model has no typed-command state, so that half rests on the eval and the planted case | mutation-proven `mcp/read-only-default` and `mcp/trash-only` (eval `eval_mcp_apply_refuses_a_plan_holding_a_permanent_command`); unit-tested `mcp_apply_refuses_without_approval_and_refuses_drifted_digest` |
-| A2 | Digest-bound CLI (`--expect-digest`) and MCP `apply` hash the operation, labels, projects, targets, identities, sizes, danger, actions and complete `CommandAuthority` (including Buildx backing nodes) and refuse whenever the fresh preview digest differs, even when the fresh plan is empty. | `report::plan_digest`; `app.rs` `run_plan`; `mcp.rs` `tool_apply` | model-checked (formal/PlanApplyBinding `NoDriftedApply`; `_MutantNoDigestCheck` and `_MutantOmitBuildxNode` fail) | mutation-proven `mcp/digest-drift`, `cli/expect-digest-drift`; property-tested `plan_digest_detects_any_target_size_danger_or_action_mutation` |
-| A3 | Desktop `ConfirmPhase::Reviewing` is invalidated on any selection, shred-mode, or rescan change via monotonic `selection_epoch`. | `desktop/src/model.rs` `invalidate_confirmation`, `ConfirmPhase::can_confirm` | model-checked (formal/PlanApplyBinding `NoStaleSelectionApply`; `_MutantNoEpochInvalidation` fails) | unit-tested `selection_change_invalidates_open_confirmation_review` |
+| A1 | MCP stays strictly read-only unless launched with `--allow-apply`, and unattended MCP `apply` never runs when `plan_danger >= 9` or any actionable action is not a Trash move (permanent `Shred`, or a typed `Command` such as a Docker prune or a simulator delete). | `mcp::tool_apply` (`!allow_apply`, `danger <= MAX_UNATTENDED_DANGER && trash_only`) | model-checked for the read-only default, the danger bound and Shred mode (formal/PlanApplyBinding `NoHighDangerUnattended`; `_MutantAllowHighDangerUnattended` and `_MutantAllowSelfApproval` fail); the model has no typed-command state, so that half rests on the eval and the planted case | mutation-proven `mcp/read-only-default` and `mcp/trash-only` (eval `eval_mcp_apply_refuses_a_plan_holding_a_permanent_command`); unit-tested `mcp_apply_refuses_without_approval_and_refuses_drifted_digest`; live conformance `mcp::tests::plan_apply_binding_conformance_matches_tla_matrix` |
+| A2 | Digest-bound CLI (`--expect-digest`) and MCP `apply` hash the operation, labels, projects, targets, identities, sizes, danger, actions and complete `CommandAuthority` (including Buildx backing nodes) and refuse whenever the fresh preview digest differs, even when the fresh plan is empty. | `report::plan_digest`; `app.rs` `run_plan`; `mcp.rs` `tool_apply` | model-checked (formal/PlanApplyBinding `NoDriftedApply`; `_MutantNoDigestCheck` and `_MutantOmitBuildxNode` fail) | mutation-proven `mcp/digest-drift`, `cli/expect-digest-drift`; property-tested `plan_digest_detects_any_target_size_danger_or_action_mutation`; live conformance `mcp::tests::plan_apply_binding_conformance_matches_tla_matrix` |
+| A3 | Desktop `ConfirmPhase::Reviewing` is invalidated on any selection, shred-mode, or rescan change via monotonic `selection_epoch`. | `desktop/src/model.rs` `invalidate_confirmation`, `ConfirmPhase::can_confirm` | model-checked (formal/PlanApplyBinding `NoStaleSelectionApply`; `_MutantNoEpochInvalidation` fails) | unit-tested `selection_change_invalidates_open_confirmation_review`, `confirm_phase_and_free_plan_reject_stale_epochs_and_invalid_digests` |
 
 ## Multi-category routed cleanup (`src/ops/mod.rs`, `src/app.rs`, `src/mcp.rs`)
 
@@ -193,9 +193,9 @@ exist, both are listed.
 | Status | Count | IDs |
 |---|---|---|
 | model-checked | 38 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 G1 G2 TI1 TI2 TI3 PL1 PL2 SK1 MF1 MF2 MF3 |
-| mutation-proven | 23 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
+| mutation-proven | 24 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J6 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
-| unit-tested | 10 | T3 T7 T8 F4 F6 J4 J5 J6 J7 Q5 |
+| unit-tested | 9 | T3 T7 T8 F4 F6 J4 J5 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 6 | P4 F3 Q6 O10 B4 SK2 |
 | **total** | **79** | |

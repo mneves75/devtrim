@@ -559,8 +559,78 @@ fn append_at(location: &JournalLocation, record: &JournalRecord) -> Result<()> {
             line.insert(0, b'\n');
         }
     }
-    file.write_all(&line)?;
+    write_journal_line(file, &line)?;
+    sync_journal_file(file)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WriteFault {
+    PartialWriteEnospc(usize),
+    SyncDataIoError,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static NEXT_WRITE_FAULT: std::cell::Cell<Option<WriteFault>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[must_use = "dropping the fault guard clears any unconsumed fault"]
+pub(crate) struct WriteFaultGuard;
+
+#[cfg(test)]
+impl Drop for WriteFaultGuard {
+    fn drop(&mut self) {
+        NEXT_WRITE_FAULT.with(|slot| slot.set(None));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn inject_next_write_fault(fault: WriteFault) -> WriteFaultGuard {
+    NEXT_WRITE_FAULT.with(|slot| slot.set(Some(fault)));
+    WriteFaultGuard
+}
+
+#[cfg(not(test))]
+fn write_journal_line(file: &mut File, line: &[u8]) -> io::Result<()> {
+    file.write_all(line)
+}
+
+#[cfg(test)]
+fn write_journal_line(file: &mut File, line: &[u8]) -> io::Result<()> {
+    let fault = NEXT_WRITE_FAULT.with(|slot| slot.take());
+    if let Some(WriteFault::PartialWriteEnospc(prefix)) = fault {
+        let written = prefix.min(line.len());
+        file.write_all(&line[..written])?;
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "injected ENOSPC during journal write",
+        ));
+    }
+    if let Some(other) = fault {
+        NEXT_WRITE_FAULT.with(|slot| slot.set(Some(other)));
+    }
+    file.write_all(line)
+}
+
+#[cfg(not(test))]
+fn sync_journal_file(file: &File) -> io::Result<()> {
+    file.sync_data()
+}
+
+#[cfg(test)]
+fn sync_journal_file(file: &File) -> io::Result<()> {
     file.sync_data()?;
+    let fault = NEXT_WRITE_FAULT.with(|slot| slot.take());
+    if matches!(fault, Some(WriteFault::SyncDataIoError)) {
+        return Err(io::Error::other("injected sync_data I/O error"));
+    }
+    if let Some(other) = fault {
+        NEXT_WRITE_FAULT.with(|slot| slot.set(Some(other)));
+    }
     Ok(())
 }
 
@@ -2185,6 +2255,239 @@ mod tests {
                 "{trace}"
             );
             eprintln!("D-07 replayed:\n{trace}");
+        }
+    }
+
+    /// Live conformance suite binding `formal/JournalWAL.tla` (`J1`–`J3`, `J6`, `J7`)
+    /// directly to `begin`, `JournalAttempt::finish`, `rotate_if_needed`,
+    /// `read_history`, and `read_complete_history`.
+    mod wal_conformance {
+        use super::*;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        fn pair_in_one_generation(generations: &[Vec<JournalRecord>]) -> Option<String> {
+            for (generation, records) in generations.iter().enumerate() {
+                for (index, record) in records.iter().enumerate() {
+                    if record.phase == "result" {
+                        let matched = records[..index]
+                            .iter()
+                            .any(|earlier| earlier.phase == "attempt" && earlier.id == record.id);
+                        if !matched {
+                            return Some(format!(
+                                "generation {generation} contains orphaned result {:?}",
+                                record.id
+                            ));
+                        }
+                    }
+                }
+            }
+            None
+        }
+
+        fn read_generations(path: &Path) -> Vec<Vec<JournalRecord>> {
+            (0..=KEEP_ROTATED)
+                .map(|generation| {
+                    let file_path = if generation == 0 {
+                        path.to_path_buf()
+                    } else {
+                        rotated_path(path, generation)
+                    };
+                    std::fs::read_to_string(file_path)
+                        .unwrap_or_default()
+                        .lines()
+                        .filter_map(|line| serde_json::from_str::<JournalRecord>(line).ok())
+                        .collect()
+                })
+                .collect()
+        }
+
+        #[test]
+        fn j1_j2_j3_j6_j7_conform_to_journal_wal_model() {
+            // J1: attempt write faults (ENOSPC partial write and sync failure)
+            // refuse before any mutation step can run.
+            for fault in [
+                WriteFault::PartialWriteEnospc(16),
+                WriteFault::SyncDataIoError,
+            ] {
+                let root = temp("wal-j1");
+                let ctx = Ctx::for_test(root.clone());
+                let mut mutated = false;
+                let record =
+                    JournalRecord::filesystem_attempt("caches", "shred", &root.join("item"), 10);
+                {
+                    let _guard = inject_next_write_fault(fault);
+                    let attempt = begin(&ctx, record);
+                    assert!(attempt.is_err(), "fault {fault:?} must refuse begin");
+                    if attempt.is_ok() {
+                        mutated = true;
+                    }
+                }
+                assert!(!mutated, "J1 violated under {fault:?}");
+                crate::ops::remove_test_path(root);
+            }
+
+            // J2: rotation skips while an attempt is live and keeps the pair
+            // intact in `.1` once the attempt finishes.
+            let root = temp("wal-j2");
+            let path = root.join("journal.jsonl");
+            let mut oversized = File::create(&path).unwrap();
+            oversized.set_len(MAX_JOURNAL_BYTES + 1).unwrap();
+            oversized.seek(SeekFrom::End(0)).unwrap();
+            oversized.write_all(b"\n").unwrap();
+            drop(oversized);
+            let ctx = Ctx {
+                journal_path: path.clone(),
+                ..Ctx::for_test(root.clone())
+            };
+            let record =
+                JournalRecord::filesystem_attempt("caches", "trash", &root.join("item"), 4);
+            let attempt = begin(&ctx, record).unwrap();
+            let warnings = rotate_if_needed(&path).unwrap();
+            assert!(
+                warnings.iter().any(|w| w.contains("already held")),
+                "J2: expected rotation skipped while locked, got {warnings:?}"
+            );
+            attempt.finish(&ctx, Ok(())).unwrap();
+            let warnings = rotate_if_needed(&path).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(pair_in_one_generation(&read_generations(&path)), None);
+            crate::ops::remove_test_path(root);
+
+            // J3: a concurrent history reader blocks until finish and never
+            // sees a live attempt as interrupted; dropping an attempt without
+            // finish (crash) IS reported as interrupted.
+            let root = temp("wal-j3");
+            let path = root.join("journal.jsonl");
+            let ctx = Ctx {
+                journal_path: path.clone(),
+                ..Ctx::for_test(root.clone())
+            };
+            let record =
+                JournalRecord::filesystem_attempt("caches", "trash", &root.join("item"), 4);
+            let attempt = begin(&ctx, record).unwrap();
+
+            let (started_tx, started_rx) = mpsc::channel();
+            let (done_tx, done_rx) = mpsc::channel();
+            let reader_path = path.clone();
+            let reader = std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                let history = read_history(&reader_path, 20).unwrap();
+                let complete = read_complete_history(&reader_path).unwrap();
+                done_tx.send((history, complete)).unwrap();
+            });
+            started_rx.recv().unwrap();
+            assert!(
+                done_rx.recv_timeout(Duration::from_millis(120)).is_err(),
+                "J3: history reader did not wait on journal.lock"
+            );
+
+            attempt.finish(&ctx, Ok(())).unwrap();
+            let (history, complete) = done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            reader.join().unwrap();
+            assert!(
+                history
+                    .entries
+                    .iter()
+                    .all(|entry| entry.status.as_deref() != Some("interrupted")),
+                "J3: live attempt appeared interrupted: {:?}",
+                history.entries
+            );
+            assert!(
+                complete
+                    .entries
+                    .iter()
+                    .any(|record| record.status.as_deref() == Some("ok"))
+            );
+
+            // Crash control: dropping an attempt without finish DOES surface as interrupted.
+            let crash_record =
+                JournalRecord::filesystem_attempt("caches", "trash", &root.join("crashed"), 4);
+            let crashed = begin(&ctx, crash_record).unwrap();
+            drop(crashed);
+            let after_crash = read_history(&path, 20).unwrap();
+            assert!(
+                after_crash
+                    .entries
+                    .iter()
+                    .any(|entry| entry.status.as_deref() == Some("interrupted")),
+                "control: dropped attempt must read as interrupted"
+            );
+            crate::ops::remove_test_path(root);
+
+            // J6 + J7: result write fault preserves Ok(value), records a journal
+            // error, leaves a torn tail recovered on the next write, and keeps
+            // a clean newline-terminated tail free of blank lines.
+            let root = temp("wal-j6-j7");
+            let path = root.join("journal.jsonl");
+            let ctx = Ctx {
+                journal_path: path.clone(),
+                ..Ctx::for_test(root.clone())
+            };
+            let first =
+                JournalRecord::filesystem_attempt("caches", "shred", &root.join("first"), 4);
+            let attempt = begin(&ctx, first).unwrap();
+            let preserved = {
+                let _guard = inject_next_write_fault(WriteFault::PartialWriteEnospc(12));
+                attempt.finish(&ctx, Ok("deleted"))
+            };
+            assert_eq!(preserved.unwrap(), "deleted");
+            assert!(
+                ctx.take_journal_errors()
+                    .iter()
+                    .any(|error| error.contains("journal result could not be written"))
+            );
+            let next =
+                JournalRecord::filesystem_attempt("caches", "shred", &root.join("second"), 4);
+            let second = begin(&ctx, next).unwrap();
+            second.finish(&ctx, Ok(())).unwrap();
+            let contents = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = contents.lines().collect();
+            assert_eq!(
+                lines.len(),
+                4,
+                "torn result + newline + attempt + result: {contents:?}"
+            );
+            assert!(serde_json::from_str::<JournalRecord>(lines[2]).is_ok());
+            assert!(serde_json::from_str::<JournalRecord>(lines[3]).is_ok());
+            crate::ops::remove_test_path(root);
+
+            // Negative control (JournalWAL_MutantEarlyUnlock): dropping the
+            // rotation lock before writing the result allows rotation to split
+            // an attempt/result pair across generations, which our checker catches.
+            let root = temp("wal-mutant-early-unlock");
+            let path = root.join("journal.jsonl");
+            let mut oversized = File::create(&path).unwrap();
+            oversized.set_len(MAX_JOURNAL_BYTES + 1).unwrap();
+            oversized.seek(SeekFrom::End(0)).unwrap();
+            oversized.write_all(b"\n").unwrap();
+            drop(oversized);
+            let ctx = Ctx {
+                journal_path: path.clone(),
+                ..Ctx::for_test(root.clone())
+            };
+            let started = Instant::now();
+            let mut attempt = begin(
+                &ctx,
+                JournalRecord::filesystem_attempt("caches", "trash", &root.join("split"), 4),
+            )
+            .unwrap();
+            let split_record = JournalRecord::result(&attempt.record, &Ok::<(), anyhow::Error>(()));
+            drop(attempt.rotation_lock);
+            // Re-open location after dropping lock to simulate an unlocked writer.
+            let warnings = rotate_if_needed(&path).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            attempt.location = JournalLocation::open(&path, ParentMode::Create)
+                .unwrap()
+                .unwrap();
+            append_at(&attempt.location, &split_record).unwrap();
+            let split = pair_in_one_generation(&read_generations(&path));
+            assert!(
+                split.is_some(),
+                "negative control failed: early unlock did not split pair within {:?}",
+                started.elapsed()
+            );
+            crate::ops::remove_test_path(root);
         }
     }
 }
