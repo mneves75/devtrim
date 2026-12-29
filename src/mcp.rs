@@ -1035,4 +1035,115 @@ mod tests {
         );
         assert!(cache.exists());
     }
+
+    #[test]
+    fn plan_apply_binding_conformance_matches_tla_matrix() {
+        let fixture = ops::TestFixture::new("devtrim-mcp-binding");
+        let root = fixture.path().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let home = root.canonicalize().unwrap();
+        let cache = home.join(".claude/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("changelog.md"), "hello").unwrap();
+        let ctx = test_ctx(home);
+        // Block the journal with a directory so the lone eligible combination
+        // proves it passed all authorization/digest/danger checks without ever
+        // reaching NSFileManager Trash.
+        std::fs::create_dir_all(&ctx.journal_path).unwrap();
+
+        let preview = call_tool(&ctx, true, "plan", &json!({"operation": "agents"})).unwrap();
+        assert!(
+            preview.payload["actionable_bytes"].as_u64().unwrap() > 0,
+            "fixture must produce an actionable finding so the eligible branch reaches journal::check_writable"
+        );
+        let fresh_digest = preview.payload["plan_digest"].as_str().unwrap().to_owned();
+        let stale_digest = "0".repeat(64);
+
+        for allow_apply in [false, true] {
+            for approved in [false, true] {
+                for drifted in [false, true] {
+                    let digest = if drifted {
+                        &stale_digest
+                    } else {
+                        &fresh_digest
+                    };
+                    let result = call_tool(
+                        &ctx,
+                        allow_apply,
+                        "apply",
+                        &json!({
+                            "operation": "agents",
+                            "dry_run": false,
+                            "approved_by_user": approved,
+                            "plan_digest": digest,
+                        }),
+                    );
+                    let message = format!("{:#}", result.err().expect("journal dir blocks apply"));
+                    let expected = if !allow_apply {
+                        "running read-only"
+                    } else if !approved {
+                        "approved_by_user"
+                    } else if drifted {
+                        "plan drifted"
+                    } else {
+                        "cannot write apply journal"
+                    };
+                    assert!(
+                        message.contains(expected),
+                        "allow={allow_apply} approved={approved} drifted={drifted}: expected {expected:?}, got {message:?}"
+                    );
+                    assert!(cache.exists());
+                }
+            }
+        }
+
+        // Report-only operations stay unplannable even when allow_apply is enabled.
+        let leftovers = call_tool(
+            &ctx,
+            true,
+            "apply",
+            &json!({
+                "operation": "leftovers",
+                "dry_run": false,
+                "approved_by_user": true,
+                "plan_digest": fresh_digest,
+            }),
+        );
+        assert!(
+            format!(
+                "{:#}",
+                leftovers
+                    .err()
+                    .expect("report-only leftovers must refuse apply")
+            )
+            .contains("report-only")
+        );
+
+        // Non-trash / high-danger plans are ineligible for unattended MCP apply.
+        let permanent = report::Finding::new(
+            "artifacts",
+            Some(cache.clone()),
+            5,
+            "test",
+            MAX_UNATTENDED_DANGER,
+            report::Action::Shred,
+        );
+        assert!(!unattended_eligible(
+            MAX_UNATTENDED_DANGER,
+            std::slice::from_ref(&permanent)
+        ));
+        let high_trash = report::Finding::new(
+            "caches",
+            Some(cache.clone()),
+            5,
+            "test",
+            MAX_UNATTENDED_DANGER + 1,
+            report::Action::Trash,
+        );
+        assert!(!unattended_eligible(
+            MAX_UNATTENDED_DANGER + 1,
+            std::slice::from_ref(&high_trash)
+        ));
+        assert!(cache.exists());
+    }
 }

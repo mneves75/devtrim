@@ -1066,4 +1066,58 @@ mod explorer_tests {
         explorer.navigate("/new".into());
         assert_eq!(explorer.take_request(true), Some("/new".into()));
     }
+
+    #[test]
+    fn confirm_phase_and_free_plan_reject_stale_epochs_and_invalid_digests() {
+        let mut state = AppState::sample_fixture();
+        state.open_confirm_category("caches");
+        let original_epoch = state.selection_epoch;
+        assert!(state.confirm.can_confirm(original_epoch));
+        assert!(
+            !state.confirm.can_confirm(original_epoch + 1),
+            "mismatched selection_epoch must block confirmation"
+        );
+
+        if let ConfirmPhase::Reviewing { plan_digest, .. } = &mut state.confirm {
+            *plan_digest = "short".into();
+        }
+        assert!(
+            !state.confirm.can_confirm(original_epoch),
+            "truncated plan_digest must block confirmation"
+        );
+
+        state.invalidate_confirmation();
+        assert!(!state.confirm.is_open());
+
+        let stale_plan = FreePlanSnapshot {
+            target_bytes: 1_073_741_824,
+            selected_bytes: 1_073_741_824,
+            total_available_bytes: 1_073_741_824,
+            shortfall_bytes: 0,
+            plan_danger: 2,
+            plan_digest: "a".repeat(64),
+            findings: vec![devtrim::engine::FindingItem {
+                category: "caches".into(),
+                label: "uv cache".into(),
+                path: Some("/Users/dev/.cache/uv".into()),
+                size_bytes: 1_073_741_824,
+                frees_at_least_bytes: Some(1_073_741_824),
+                note: "cache".into(),
+                danger: 2,
+                rebuild_cost: RebuildCost::Redownload,
+                rebuild_hint: None,
+                action: Action::Trash,
+                project: None,
+                is_actionable: true,
+                path_exact: true,
+                exact_target: None,
+            }],
+            errors: Vec::new(),
+        };
+        state.show_free_plan(1, false, original_epoch, Ok(stale_plan));
+        assert!(
+            !state.confirm.is_open(),
+            "stale free plan reply must not open a confirmation modal"
+        );
+    }
 }
