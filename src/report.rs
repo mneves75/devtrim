@@ -992,6 +992,26 @@ pub fn print_scan_human(
     write_stdout(scan_text(findings, sections, failed, all, roots).as_bytes())
 }
 
+/// Keep ties in scan order. Count a row once, when it misses the cut or a
+/// later row displaces it. Subtracting from a saturated total loses bytes.
+pub(crate) fn scan_highlights(part: &[Finding]) -> (Vec<Finding>, u64) {
+    let mut top: Vec<&Finding> = Vec::with_capacity(SCAN_LARGEST);
+    let mut rest = 0u64;
+    for finding in part {
+        if let Some(last) = top.get(SCAN_LARGEST - 1) {
+            if finding.size_bytes <= last.size_bytes {
+                rest = rest.saturating_add(finding.size_bytes);
+                continue;
+            }
+            rest = rest.saturating_add(last.size_bytes);
+            top.pop();
+        }
+        let at = top.partition_point(|row| row.size_bytes >= finding.size_bytes);
+        top.insert(at, finding);
+    }
+    (top.into_iter().cloned().collect(), rest)
+}
+
 fn scan_text(
     findings: &[Finding],
     sections: &[ScanSection],
@@ -1054,9 +1074,7 @@ fn scan_text(
             output.push_str(&findings_text(part));
             continue;
         }
-        let mut largest: Vec<Finding> = part.to_vec();
-        largest.sort_by_key(|finding| std::cmp::Reverse(finding.size_bytes));
-        let rest = largest.split_off(SCAN_LARGEST);
+        let (mut largest, rest_bytes) = scan_highlights(part);
         // Project headers come from consecutive runs, so the shown findings
         // are grouped by project, the project holding the largest first.
         let mut shown = Vec::with_capacity(largest.len());
@@ -1071,10 +1089,8 @@ fn scan_text(
         output.push_str(&findings_text(&shown));
         output.push_str(&format!(
             "           … {} more ({}); `{}` lists them, `devtrim scan --all{roots}` lists everything\n",
-            rest.len(),
-            gb(rest
-                .iter()
-                .fold(0, |total: u64, finding| total.saturating_add(finding.size_bytes))),
+            part.len() - shown.len(),
+            gb(rest_bytes),
             clean(name, roots)
         ));
     }
