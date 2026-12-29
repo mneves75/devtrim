@@ -175,16 +175,32 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     let samples = std::fs::read_to_string(state.join("snapshots.jsonl")).unwrap();
     assert_eq!(samples.lines().count(), 1, "{samples}");
 
-    // `devtrim suggest --json` surfaces the unexplained large directory as Info only.
-    let suggest_out = run(&sandbox, &["suggest", "--root", "dev", "--json"]);
+    // The public largest list stops at 100. A full page of bigger protected
+    // trees must not hide an eligible result from the suggest command.
+    write(
+        &sandbox.path().join(".config/devtrim.toml"),
+        "protect = [\"~/dev/protected\"]\n",
+    );
+    let contents = "b".repeat(65_536);
+    for i in 0..101 {
+        write(
+            &sandbox.path().join(format!("dev/protected/{i}/blob")),
+            &contents,
+        );
+    }
+    let suggest_out = run(
+        &sandbox,
+        &["suggest", "--root", "dev", "--top", "1", "--json"],
+    );
     let suggest_doc = json(&suggest_out);
     assert_eq!(suggest_doc["operation"], "suggest");
     let findings = suggest_doc["findings"].as_array().unwrap();
-    assert!(
-        findings
-            .iter()
-            .all(|finding| finding["action"]["type"] == "info")
+    assert_eq!(findings.len(), 1, "{suggest_doc}");
+    assert_eq!(
+        findings[0]["path"],
+        sandbox.path().join("dev/mystery").to_str().unwrap()
     );
+    assert_eq!(findings[0]["action"]["type"], "info");
 }
 
 /// Claude Code keeps each version as its program or, as seen since 2.1.352, as a
