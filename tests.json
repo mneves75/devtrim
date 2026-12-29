@@ -1,152 +1,229 @@
 {
-  "target_version": "0.27.2",
-  "base_commit": "d380e729b09a31a1ac39cc3fb9fcd797a80cd24e",
+  "target_version": "0.28.0",
+  "base_commit": "4f87d47eac65ab2dd1b6bfce4fe82129543c95f3",
   "updated_at": "2026-12-29",
-  "note": "Local code checks ran on the head of PR #186. Only the D-50 commit in the incident ledger changed between that head and the release. Chrome measured the recaptured site served locally with a cold cache. The hosted workflow checks the same budget on Linux.",
+  "note": "Candidate evidence. Commit IDs identify the sources exercised by each check. Individual local checks cover the indicated inputs only. The earlier release record is preserved in Git at 4f87d47.",
   "checks": [
     {
       "id": "rust-1.100.1",
       "result": "pass",
-      "passed": 723,
+      "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",
+      "passed": 724,
       "ignored": 3,
-      "command": "cargo test --locked --all-targets --all-features",
-      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
+      "run": "https://github.com/mneves75/devtrim/actions/runs/52626974436/job/162855449338"
     },
     {
       "id": "rust-1.88.0",
       "result": "pass",
-      "passed": 723,
+      "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",
+      "passed": 724,
       "ignored": 3,
-      "command": "cargo test --locked --all-targets --all-features",
-      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
+      "run": "https://github.com/mneves75/devtrim/actions/runs/52626974436/job/162855449283"
+    },
+    {
+      "id": "macos-including-d51",
+      "result": "pass",
+      "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",
+      "gates": [
+        "macOS checks including PTY",
+        "MSRV tests",
+        "arm64 release build",
+        "planted violations 1/2",
+        "planted violations 2/2"
+      ],
+      "run": "https://github.com/mneves75/devtrim/actions/runs/52626974436",
+      "cases": 351,
+      "cutoff_caught": "https://github.com/mneves75/devtrim/actions/runs/52626974436/job/162855449336"
     },
     {
       "id": "desktop",
-      "result": "pass",
-      "passed": 15,
-      "ignored": 0,
-      "command": "cargo fmt --manifest-path desktop/Cargo.toml -- --check && cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings && cargo test --locked --manifest-path desktop/Cargo.toml",
-      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
-    },
-    {
-      "id": "fuzz-check",
-      "result": "pass",
-      "command": "RUSTFLAGS='--cfg fuzzing' cargo check --locked --manifest-path fuzz/Cargo.toml --bins",
-      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
-    },
-    {
-      "id": "lint-and-policy",
-      "result": "pass",
-      "checks": [
-        "rustfmt",
-        "clippy",
-        "ast-grep",
-        "shell syntax",
-        "ShellCheck",
-        "actionlint",
-        "release-policy",
-        "workflow-policy --plant",
-        "cargo audit on the root and fuzz lockfiles"
+      "result": "cross-check-only",
+      "commit": "59f5e2c458c0a167822859c29be21879ebfe5680",
+      "target": "aarch64-apple-darwin",
+      "host": "x86_64 Linux",
+      "passed": [
+        "cargo check --manifest-path desktop/Cargo.toml --all-targets --locked",
+        "cargo clippy --manifest-path desktop/Cargo.toml --all-targets --locked -- -D warnings"
       ],
-      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
-    },
-    {
-      "id": "incident-audit",
-      "result": "pass",
-      "ledger_rows": 50,
-      "distinct_negative_controls": 46,
-      "planted_audit_failures_refused": 25,
-      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
-    },
-    {
-      "id": "site-and-video-integrity",
-      "result": "pass",
-      "checks": [
-        "CSP on both pages and 52 planted failures",
-        "576 film facts and 37 citations",
-        "Chrome refused five planted page defects"
-      ],
-      "commit": "7df1a6f888ce9ca2fa3a8dcaa04c516595fd5f74"
-    },
-    {
-      "id": "planted-violations",
-      "result": "pass",
-      "cases": 350,
-      "assertions": 355,
-      "harness_controls": "pass",
-      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
-    },
-    {
-      "id": "chrome",
-      "result": "measured",
-      "profile": {
-        "latency_ms": 400,
-        "download_kbit_s": 500,
-        "upload_kbit_s": 250,
-        "cache": false,
-        "budget_ms_exclusive": 1000
-      },
-      "trials": [
-        {
-          "name": "local-0.27.2-recaptured-site",
-          "samples": 24,
-          "under_budget": 24,
-          "max_load_ms": 922.9,
-          "max_lcp_ms": 768,
-          "shifts": 0
-        }
-      ],
-      "commit": "7df1a6f888ce9ca2fa3a8dcaa04c516595fd5f74"
-    },
-    {
-      "id": "release-secret-scans",
-      "result": "pass",
-      "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
-      "job": "https://github.com/mneves75/devtrim/actions/runs/52546082210/job/162576203383",
-      "checks": [
-        "Gitleaks on the full history",
-        "TruffleHog on the full history",
-        "secret-scan-controls.py"
+      "unverified": [
+        "native execution",
+        "visual review on macOS"
       ]
     },
     {
-      "id": "published-toolchain-previews",
+      "id": "free-plan-epoch",
+      "result": "pass",
+      "commit": "59f5e2c458c0a167822859c29be21879ebfe5680",
+      "scope": "Linux harness with extracted request and response methods and a stub transport. Before refresh opened an old plan. After refresh rejects it and a fresh reply still opens."
+    },
+    {
+      "id": "fuzz",
+      "result": "blocked",
+      "commit": "8f92040cb37fb594b71d7d1475f8adbe7c2f0169",
+      "details": "Linux cross-build lacks the complete Apple SDK for libfuzzer-sys. No native fuzz runs recorded."
+    },
+    {
+      "id": "formal",
+      "result": "pass",
+      "commit": "bd2f918171171ca159412437437020e36f8f6c6e",
+      "models": 17,
+      "configurations": 96,
+      "engine": "everystate 0.4.13 WASM",
+      "note": "All expected outcomes including controls. Desktop base model visited 14 states. See docs/state-machines.md for the four reconstructed mutant paths."
+    },
+    {
+      "id": "timeline",
+      "result": "pass",
+      "commit": "4577c4c2b20ecbcd572d36c6bf4c9b918496f61d",
+      "tool": "tla 0.0.36, Remotion 4.0.552",
+      "frames": [1440, 645],
+      "injected_gap": 150,
+      "injected_overlap": 149,
+      "scope": "Scene intervals extracted from both React compositions. No TSX source edited."
+    },
+    {
+      "id": "film-and-video",
+      "result": "pass",
+      "commit": "4577c4c2b20ecbcd572d36c6bf4c9b918496f61d",
+      "checks": [
+        "video npm ci, audit, lint, format and bundle",
+        "archived Remotion typecheck and bundle"
+      ]
+    },
+    {
+      "id": "portable",
+      "result": "pass",
+      "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",
+      "run": "https://github.com/mneves75/devtrim/actions/runs/52626974436/job/162855449417",
+      "checks": [
+        "eight browser profiles within budget",
+        "film controls and citations",
+        "workflow and dependency gates"
+      ]
+    },
+    {
+      "id": "site-controls",
+      "result": "pass",
+      "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",
+      "cases": [
+        "HTTP 404",
+        "layout shift",
+        "missing contents link",
+        "danger scale",
+        "copy feedback"
+      ]
+    },
+    {
+      "id": "streamed-manual",
+      "result": "pass",
+      "commit": "7407e7fc43d6cb92822cfd157eca76ed51e938cc",
+      "breakpoints": 13,
+      "before_shifting_cases": 2,
+      "after_shifting_cases": 0,
+      "scope": "1280x800 en-US local uncompressed response with a 240 ms pause at each boundary, one per visit"
+    },
+    {
+      "id": "cold-pages",
+      "result": "budget-exceeded",
+      "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",
+      "baseline": {
+        "visits": 24,
+        "under_1000_ms": 19,
+        "max_load_ms": 1141.3,
+        "max_lcp_ms": 1228,
+        "unexpected_shifts": 0,
+        "filter_events": 0
+      },
+      "candidate_runs": [
+        {
+          "visits": 24,
+          "under_1000_ms": 22,
+          "max_load_ms": 1156.7,
+          "max_lcp_ms": 880,
+          "unexpected_shifts": 0,
+          "filter_events": 8
+        },
+        {
+          "visits": 24,
+          "under_1000_ms": 23,
+          "max_load_ms": 1022.7,
+          "max_lcp_ms": 900,
+          "unexpected_shifts": 0,
+          "filter_events": 8
+        }
+      ],
+      "command": "python3 -B scripts/perf/site.py /usr/bin/chromium",
+      "chromium": "159.0.8154.112",
+      "network": "400 ms, 500/250 kbit/s, cache disabled, gzip 6, three cold visits per profile. Interactions on first visit.",
+      "columns": [
+        "cold response bytes",
+        "response bytes through interaction",
+        "requests through interaction",
+        "load ms",
+        "LCP ms",
+        "intentional quickstart movement on filter and reset"
+      ],
+      "first": {
+        "MANUAL.html/desktop/en-US": [30588, 31145, 2, [941.8, 920.4, 932], [636, 564, 604], [0.553903, 0.553903]],
+        "MANUAL.html/desktop/pt-BR": [30588, 30588, 1, [1156.7, 946.5, 929.9], [604, 652, 592], [0.553903, 0.553903]],
+        "MANUAL.html/mobile/en-US": [30588, 30588, 1, [940.6, 935.1, 933], [560, 592, 560], [0.544896, 0.544896]],
+        "MANUAL.html/mobile/pt-BR": [30588, 30588, 1, [1036.9, 963.8, 918.5], [572, 608, 544], [0.544896, 0.544896]],
+        "index.html/desktop/en-US": [17896, 79366, 4, [766.4, 831.2, 829.2], [792, 864, 864], []],
+        "index.html/desktop/pt-BR": [17896, 79366, 4, [784.8, 841.5, 770.9], [828, 880, 800], []],
+        "index.html/mobile/en-US": [17896, 79366, 4, [735.8, 830.1, 750.1], [760, 852, 808], []],
+        "index.html/mobile/pt-BR": [17896, 79366, 4, [734.7, 826.4, 808.1], [760, 856, 832], []]
+      },
+      "second": {
+        "MANUAL.html/desktop/en-US": [30588, 31145, 2, [931.9, 944.4, 925.2], [628, 644, 652], [0.553903, 0.553903]],
+        "MANUAL.html/desktop/pt-BR": [30588, 30588, 1, [947.6, 936.7, 949.8], [612, 636, 620], [0.553903, 0.553903]],
+        "MANUAL.html/mobile/en-US": [30588, 30588, 1, [923.8, 945.3, 939.2], [592, 612, 592], [0.544896, 0.544896]],
+        "MANUAL.html/mobile/pt-BR": [30588, 30588, 1, [928.1, 925.1, 1022.7], [588, 588, 596], [0.544896, 0.544896]],
+        "index.html/desktop/en-US": [17896, 79366, 4, [761, 729.6, 834.6], [840, 796, 868], []],
+        "index.html/desktop/pt-BR": [17896, 79366, 4, [851.2, 750.9, 719.9], [900, 796, 772], []],
+        "index.html/mobile/en-US": [17896, 79366, 4, [728.8, 746.8, 788.8], [760, 772, 816], []],
+        "index.html/mobile/pt-BR": [17896, 79366, 4, [787.3, 717.3, 797.5], [812, 788, 820], []]
+      }
+    },
+    {
+      "id": "dashboard-fixture",
+      "result": "pass",
+      "commit": "643032a3128b62a94ef1733628ea363c8a57c482",
+      "visits": 12,
+      "under_1000_ms": 12,
+      "max_load_ms": 908,
+      "max_lcp_ms": 932,
+      "unexpected_shifts": 0,
+      "filter_events": 0,
+      "scope": "Real HTML template, CSS, JS and CSP with 240 synthetic children and a warning. No native report generator."
+    },
+    {
+      "id": "production-baseline",
       "result": "pass",
       "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
-      "command": "devtrim clean toolchains --json",
-      "exit_codes": {
-        "empty": 0,
-        "dangling": 1,
-        "nonempty_unreferenced": 1,
-        "linked": 0
-      },
-      "fixtures_unchanged": true
+      "command": "scripts/verify-live.sh 0.27.2",
+      "pages": "4f87d47eac65ab2dd1b6bfce4fe82129543c95f3",
+      "checks": [
+        "immutable release",
+        "attestation",
+        "archive checksum",
+        "source provenance",
+        "live HTML, CSS and CSP"
+      ]
     }
   ],
-  "release": {
-    "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
-    "tree": "85d23793941e2bb743c820745fdae6f8f67fcb08",
-    "version": "0.27.2",
-    "beta": "0.27.2-beta1",
-    "zip_sha256": "3cc13f7d0e417ccd95131729cec1190152c88a8b8364718c461bb9bcb6a7fb69",
-    "binary_sha256": "0274bb4fbbfc2c2e972b56bf4517c9e94c02e0756806417682f8130427b139f0",
-    "homebrew_commit": "04be126f35fc5f3625ce7d8c16f83708e3bde7e9",
-    "verify_live": "pass",
-    "security_gate": "The owner approved SEC-16, SEC-17 and SEC-21 for 0.27.2 and its site only through 2027-01-04T23:59:00Z. The private release record includes the independent CLI acceptance.",
-    "runs": {
-      "main_680c8de": 52537432367,
-      "main": 52543150959,
-      "beta": 52543995645,
-      "production": 52546082210
-    },
-    "cold_visits": {
-      "local_recaptured_site": {
-        "samples": 24,
-        "under_budget": 24,
-        "max_load_ms": 922.9,
-        "max_lcp_ms": 768,
-        "shifts": 0
-      }
+  "microbenchmarks": {
+    "scope": "Linux, extracted routines, simplified fixture, median of 13 at 100000 rows. See docs/performance.md.",
+    "top_five_ns": [78713956, 1872982, 690246, 697568],
+    "peak_kib": [83356, 38336, 38424, 38296],
+    "cursor_100_ns": [69789008, 395],
+    "ci_installer_s": {
+      "serial": [18.258, 13.276],
+      "parallel": [9.787, 8.031]
     }
+  },
+  "release": {
+    "status": "candidate",
+    "previous_verified_tag": "v0.27.2",
+    "previous_verified_commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a"
   }
 }
