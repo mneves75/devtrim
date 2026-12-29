@@ -81,3 +81,6 @@ fixed; the rejected ones are listed below with their reason.
   before the plan was displayed — was fixed instead.
 - Byte-reproducible archive metadata: deferred; checksums plus exact-commit CI
   evidence already bind the artifact to a reviewed commit.
+- Porting `devtrim` or `desktop/` to Blood (`v0.0.25`): rejected after
+  independent council deliberation; see
+  [ADR-0001](../docs/adr/0001-stay-on-rust-do-not-port-to-blood.md).
