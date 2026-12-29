@@ -2100,6 +2100,16 @@ CASES = (
         target="eval_system",
     ),
     Case(
+        name="toolchains/empty-directory",
+        relative_path="src/ops/toolchains.rs",
+        # Require swift-latest even for an empty directory created by swiftly.
+        before="        if entries.peek().is_none() {\n            return Ok(Vec::new());\n        }\n",
+        after="        let _ = entries.peek();\n",
+        tests=("eval_toolchains_accepts_an_empty_xcode_only_directory",),
+        marker="PV eval/toolchains-empty",
+        target="eval_system",
+    ),
+    Case(
         name="toolchains/swiftly-scan",
         relative_path="src/ops/toolchains.rs",
         # swiftly's configuration is read but no listed toolchain is kept.

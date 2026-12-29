@@ -402,6 +402,48 @@ fn eval_clean_toolchains_removes_only_unreferenced_toolchains() {
     assert_journaled(&sandbox, "toolchains", "shred", &targets);
 }
 
+#[test]
+fn eval_toolchains_accepts_an_empty_xcode_only_directory() {
+    let sandbox = Sandbox::in_target("eval-toolchains-xcode-only");
+    let directory = sandbox.path().join("Library/Developer/Toolchains");
+    std::fs::create_dir_all(&directory).unwrap();
+    swiftly_config(
+        sandbox.path(),
+        r#"{"inUse":"xcode","installedToolchains":[]}"#,
+    );
+    let pristine = Tree::snapshot(sandbox.path());
+    let preview = run(&sandbox, &["clean", "toolchains", "--json"]);
+    let document = json(&preview);
+    assert!(
+        preview.status.success(),
+        "PV eval/toolchains-empty: Xcode alone needs no swift-latest link: {document}"
+    );
+    assert_eq!(document["errors"], serde_json::json!([]));
+    assert_eq!(document["findings"], serde_json::json!([]));
+    pristine.assert_only(
+        &Tree::snapshot(sandbox.path()),
+        &Allowed::default(),
+        "eval/toolchains-empty-preview",
+    );
+
+    // A broken reference is an entry, even when no installed toolchain remains.
+    symlink(
+        "missing.xctoolchain",
+        directory.join("swift-latest.xctoolchain"),
+    )
+    .unwrap();
+    let broken = run(&sandbox, &["clean", "toolchains", "--json"]);
+    let document = json(&broken);
+    assert!(!broken.status.success());
+    assert!(
+        document["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("cannot resolve Swift toolchain reference")
+    );
+    assert!(actionable_targets(&document).is_empty());
+}
+
 /// Without a verifiable `swift-latest`, or with a swiftly configuration that
 /// cannot be read whole, nothing is offered and nothing removed: the category
 /// fails closed rather than guessing which toolchain is in use.

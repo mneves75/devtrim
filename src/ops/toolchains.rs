@@ -32,6 +32,13 @@ impl Op for Toolchains {
         if !is_directory_if_present(&directory)? {
             return Ok(Vec::new());
         }
+        // Swiftly creates this directory even when Xcode is the only toolchain.
+        let mut entries = std::fs::read_dir(&directory)
+            .with_context(|| format!("cannot read {}", directory.display()))?
+            .peekable();
+        if entries.peek().is_none() {
+            return Ok(Vec::new());
+        }
         // A reference that cannot be proven withholds the whole category: the
         // toolchain it could not name may be any of them.
         let references = match References::read(&ctx.home, &directory) {
@@ -48,9 +55,7 @@ impl Op for Toolchains {
         // A toolchain that cannot be inspected or measured offers nothing and
         // is named in one error finding (S8); the others are still judged.
         let mut unread = Vec::new();
-        for entry in std::fs::read_dir(&directory)
-            .with_context(|| format!("cannot read {}", directory.display()))?
-        {
+        for entry in entries {
             let entry = entry.with_context(|| format!("cannot read {}", directory.display()))?;
             let path = entry.path();
             let file_type = entry

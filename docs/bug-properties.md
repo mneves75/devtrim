@@ -204,6 +204,12 @@ Each ID links the failure to a specific check in `docs/incidents.md`.
 
 Additional `0.27.0` pure properties in `src/properties.rs`: `liveness_is_version_matches_three_part_semver_grammar` and `processes_parse_command_line_roundtrips_and_rejects_short_blocks` (fixed seed `0xB06_F1C5`). Red control for D-48 was captured directly via `started_jar_stops_at_main_class_module_and_option_values` failing on naive `.find("-jar")` (`Some("nonexistent.jar") != None`).
 
+### 0.27.2 incidents
+
+| Incident | Class | Catcher | Why |
+|---|---|---|---|
+| D-50 | not-pure | `toolchains/empty-directory` | Swiftly creates an empty user Toolchains directory even for Xcode. The CLI must distinguish that state from a dangling link. |
+
 ## Historical red evidence
 
 Each property runs 256 cases from the fixed seed `0xB06_F1C5` with no
