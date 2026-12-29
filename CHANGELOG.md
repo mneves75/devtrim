@@ -2,7 +2,7 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## [Unreleased]
+## [0.27.2] - 2026-12-29
 
 ### Fixed
 
@@ -11,6 +11,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 ### Documentation
 
 - The homepage and manual now link to the immutable 0.27.1 release. The terminal walkthrough was captured from the published arm64 binary.
+
+### Verification
+
+- Local tools include Rust 1.100.1 and 1.88.0, Python 3.15.3, Node 26.15.0, npm 11.21.3, actionlint 1.7.12, ShellCheck 0.12.0, ast-grep 0.51.4, Gitleaks 8.30.1, TruffleHog 3.101.0, cargo-audit 0.22.2, and cccc 1.8.0. Hosted checks use the pins in `scripts/ci/install-tools.sh` and `rust-toolchain.toml`.
 
 ## [0.27.1] - 2026-12-29
 
