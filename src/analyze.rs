@@ -938,17 +938,12 @@ impl Explorer {
         }
     }
 
-    /// Indexes into `entries` of the rows on screen: every entry, or with
-    /// the filter on and verdicts loaded, those that are or hold an offer.
-    fn shown(&self) -> Vec<usize> {
-        (0..self.entries.len())
-            .filter(|index| {
-                !self.filtering()
-                    || self
-                        .verdict(&self.entries[*index])
-                        .is_some_and(Verdict::holds_offers)
-            })
-            .collect()
+    /// Iterate visible entries without allocating one index per measured path.
+    fn shown(&self) -> impl Iterator<Item = &Entry> {
+        let filter = self.filtering();
+        self.entries
+            .iter()
+            .filter(move |entry| !filter || self.verdict(entry).is_some_and(Verdict::holds_offers))
     }
 
     fn filtering(&self) -> bool {
@@ -956,8 +951,11 @@ impl Explorer {
     }
 
     fn highlighted(&self) -> Option<&Entry> {
-        let shown = self.shown();
-        shown.get(self.selected).map(|index| &self.entries[*index])
+        if self.filtering() {
+            self.shown().nth(self.selected)
+        } else {
+            self.entries.get(self.selected)
+        }
     }
 
     fn highlighted_path(&self) -> Option<PathBuf> {
@@ -1053,13 +1051,8 @@ impl Explorer {
     /// on screen changed; the first row when that row is gone.
     fn reposition(&mut self, anchor: Option<PathBuf>) {
         let anchor = anchor.or_else(|| self.highlighted_path());
-        let shown = self.shown();
         self.selected = anchor
-            .and_then(|anchor| {
-                shown
-                    .iter()
-                    .position(|index| self.entries[*index].path == anchor)
-            })
+            .and_then(|anchor| self.shown().position(|entry| entry.path == anchor))
             .unwrap_or(0);
     }
 
@@ -1169,13 +1162,11 @@ impl Explorer {
         }
         let anchor = arrived.or_else(|| self.highlighted_path());
         sort_entries_by_size(&mut self.entries);
-        let shown = self.shown();
-        if let Some(anchor) = anchor
-            && let Some(index) = shown
-                .iter()
-                .position(|index| self.entries[*index].path == anchor)
-        {
-            self.selected = index;
+        if let Some(anchor) = anchor {
+            self.selected = self
+                .shown()
+                .position(|entry| entry.path == anchor)
+                .unwrap_or(self.selected);
         }
     }
 
@@ -1318,7 +1309,12 @@ impl Explorer {
     /// Moves the cursor to `index`, clamped to the listing; the operator has
     /// chosen a row, so a pending reselection no longer applies.
     fn select(&mut self, index: usize) {
-        self.selected = index.min(self.shown().len().saturating_sub(1));
+        let count = if self.filtering() {
+            self.shown().count()
+        } else {
+            self.entries.len()
+        };
+        self.selected = index.min(count.saturating_sub(1));
         self.reselect = None;
     }
 
@@ -1544,7 +1540,8 @@ fn render(frame: &mut Frame, explorer: &Explorer) {
         ),
     );
 
-    let shown = explorer.shown();
+    let mut shown = explorer.shown().peekable();
+    let empty = shown.peek().is_none();
     let tagged = matches!(explorer.verdicts, VerdictState::Loaded(_));
     let largest = explorer.entries.first().map_or(0, |entry| entry.size);
     let bar_width = usize::from(body.width)
@@ -1554,8 +1551,7 @@ fn render(frame: &mut Frame, explorer: &Explorer) {
     let offset = explorer
         .selected
         .saturating_sub(visible_rows.saturating_sub(1));
-    let items = shown.iter().skip(offset).take(visible_rows).map(|index| {
-        let entry = &explorer.entries[*index];
+    let items = shown.skip(offset).take(visible_rows).map(|entry| {
         let mut spans = vec![
             Span::styled(
                 format!("{:>9}", report::gb(entry.size)),
@@ -1595,7 +1591,7 @@ fn render(frame: &mut Frame, explorer: &Explorer) {
         ListItem::new(Line::from(spans))
     });
     let mut state = ListState::default();
-    state.select((!shown.is_empty()).then_some(explorer.selected - offset));
+    state.select((!empty).then_some(explorer.selected - offset));
     let title = format!(
         " {}{} ",
         if explorer.scanning {
@@ -1628,7 +1624,7 @@ fn render(frame: &mut Frame, explorer: &Explorer) {
     // The footer shows this folder's errors, the count saying the first is
     // not the only one; every error and lower bound of the session is
     // printed when analyze exits.
-    let (status, token) = status_line(explorer, partial, shown.is_empty());
+    let (status, token) = status_line(explorer, partial, empty);
     crate::tui::render_footer_rows(
         frame,
         footer,
@@ -1805,13 +1801,18 @@ fn run_loop(
             explorer.cancel.store(true, Ordering::Relaxed);
             crate::tui::restore_and_exit(signal);
         }
+        let before = explorer.entries.len();
         redraw |= explorer.drain_progress();
         redraw |= explorer.poll_verdicts();
         if redraw {
             terminal.draw(|frame| render(frame, &explorer))?;
             redraw = false;
         }
-        let poll_interval = if explorer.progress.is_some() || explorer.verdicts_loading() {
+        // A full batch can mean more results are already waiting. Still give
+        // keyboard input a turn before draining another batch.
+        let poll_interval = if explorer.entries.len().saturating_sub(before) == DRAIN_BUDGET {
+            Duration::ZERO
+        } else if explorer.progress.is_some() || explorer.verdicts_loading() {
             ACTIVE_POLL_INTERVAL
         } else {
             POLL_INTERVAL
@@ -2421,14 +2422,14 @@ mod tests {
         let (mut explorer, _fixture) = loaded(planted("analyze-verdicts-4"), Theme::from_env());
         explorer.select(2);
         explorer.handle_key(key(KeyCode::Char('f')));
-        assert_eq!(explorer.shown().len(), 1);
+        assert_eq!(explorer.shown().count(), 1);
         assert!(explorer.highlighted().unwrap().path.ends_with("dev"));
         let output = screen(&explorer, 64, 18).concat();
         assert!(output.contains("Contents · filtered"), "{output}");
         assert!(!output.contains("NOT OFFERED"), "{output}");
         assert!(output.contains("f all"), "{output}");
         explorer.handle_key(key(KeyCode::Char('f')));
-        assert_eq!(explorer.shown().len(), 3);
+        assert_eq!(explorer.shown().count(), 3);
 
         // Asking for the verdicts again shows every row while the scan runs:
         // the cursor stays on its entry, which is no longer the first one.
@@ -2440,7 +2441,7 @@ mod tests {
             receiver,
         });
         assert!(
-            explorer.shown().len() == 3 && explorer.highlighted().unwrap().path.ends_with("dev"),
+            explorer.shown().count() == 3 && explorer.highlighted().unwrap().path.ends_with("dev"),
             "PV analyze/cursor-kept"
         );
     }
@@ -2604,8 +2605,7 @@ mod tests {
         finish(&mut explorer);
         let small = explorer
             .shown()
-            .iter()
-            .position(|index| explorer.entries[*index].path.ends_with("small"))
+            .position(|entry| entry.path.ends_with("small"))
             .unwrap();
         explorer.select(small);
         explorer.entries.iter_mut().for_each(|entry| {
@@ -2927,7 +2927,7 @@ mod tests {
         explorer.handle_key(key(KeyCode::Char('f')));
         let output = screen(&explorer, 64, 18).concat();
         assert_eq!(
-            explorer.shown().len(),
+            explorer.shown().count(),
             1,
             "REVIEW: filter hid an IN OFFER entry: {output}"
         );
