@@ -7,6 +7,7 @@ Shipped at `38333b5` via [PR #186](https://github.com/mneves75/devtrim/pull/186)
 - Verified four configurations in a disposable home with the published program. Empty and correctly linked directories passed. A dangling link and an unreferenced installation each returned an error. All four previews left the files unchanged.
 - Added a regression test and a planted violation for D-50. The suite now checks 355 boundaries with 350 cases. The incident ledger has 46 distinct controls across 50 incidents.
 - Promoted the verified beta archive unchanged, tested Homebrew commit `04be126`, and recaptured nine terminal screens with the published program. The film evidence check accepted all 37 citations.
+- The bundled manual identifies 0.27.2. Its Releases link still points to 0.27.1, the stable version at packaging time. The [online manual](https://mneves75.github.io/devtrim/MANUAL.html) links to 0.27.2.
 
 ## 0.27.1 (released 2026-12-29)
 

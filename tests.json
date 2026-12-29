@@ -45,6 +45,7 @@
         "ShellCheck",
         "actionlint",
         "release-policy",
+        "workflow-policy --plant",
         "cargo audit on the root and fuzz lockfiles"
       ],
       "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
@@ -98,6 +99,17 @@
       "commit": "7df1a6f888ce9ca2fa3a8dcaa04c516595fd5f74"
     },
     {
+      "id": "release-secret-scans",
+      "result": "pass",
+      "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
+      "job": "https://github.com/mneves75/devtrim/actions/runs/52546082210/job/162576203383",
+      "checks": [
+        "Gitleaks on the full history",
+        "TruffleHog on the full history",
+        "secret-scan-controls.py"
+      ]
+    },
+    {
       "id": "published-toolchain-previews",
       "result": "pass",
       "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
@@ -120,7 +132,7 @@
     "binary_sha256": "0274bb4fbbfc2c2e972b56bf4517c9e94c02e0756806417682f8130427b139f0",
     "homebrew_commit": "04be126f35fc5f3625ce7d8c16f83708e3bde7e9",
     "verify_live": "pass",
-    "security_gate": "WAIVED SEC-16 SEC-17 SEC-21 for 0.27.2 and its site through 2027-01-04T23:59:00Z. Independent acceptance passed.",
+    "security_gate": "The owner approved SEC-16, SEC-17 and SEC-21 for 0.27.2 and its site only through 2027-01-04T23:59:00Z. The private release record includes the independent CLI acceptance.",
     "runs": {
       "main_680c8de": 52537432367,
       "main": 52543150959,
