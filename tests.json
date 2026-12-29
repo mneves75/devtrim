@@ -1,34 +1,38 @@
 {
-  "target_version": "0.27.1",
-  "base_commit": "e99237fa04233d2d9003deef71b71fddb71cbaab",
+  "target_version": "0.27.2",
+  "base_commit": "d380e729b09a31a1ac39cc3fb9fcd797a80cd24e",
   "updated_at": "2026-12-29",
-  "note": "Release evidence for devtrim 0.27.1 (previous tag v0.27.0 resolves to 190ff112ef36db85f92a3dcfe9300f4e4dc23b37; e99237f is the post-release docs commit with identical code/dependencies/CI). Shared-Mac Chrome timings are recorded honestly below; hosted CI Linux Chrome is authoritative for the 1,000 ms budget.",
+  "note": "Local code checks ran on the head of PR #186. Only the D-50 commit in the incident ledger changed between that head and the release. Chrome measured the recaptured site served locally with a cold cache. The hosted workflow checks the same budget on Linux.",
   "checks": [
     {
       "id": "rust-1.100.1",
       "result": "pass",
-      "passed": 722,
+      "passed": 723,
       "ignored": 3,
-      "command": "cargo test --locked --all-targets --all-features"
+      "command": "cargo test --locked --all-targets --all-features",
+      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
     },
     {
       "id": "rust-1.88.0",
       "result": "pass",
-      "passed": 722,
+      "passed": 723,
       "ignored": 3,
-      "command": "cargo test --locked --all-targets --all-features"
+      "command": "cargo test --locked --all-targets --all-features",
+      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
     },
     {
       "id": "desktop",
       "result": "pass",
       "passed": 15,
       "ignored": 0,
-      "command": "cargo fmt -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked"
+      "command": "cargo fmt --manifest-path desktop/Cargo.toml -- --check && cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings && cargo test --locked --manifest-path desktop/Cargo.toml",
+      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
     },
     {
       "id": "fuzz-check",
       "result": "pass",
-      "command": "RUSTFLAGS='--cfg fuzzing' cargo check --locked --manifest-path fuzz/Cargo.toml --bins"
+      "command": "RUSTFLAGS='--cfg fuzzing' cargo check --locked --manifest-path fuzz/Cargo.toml --bins",
+      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
     },
     {
       "id": "lint-and-policy",
@@ -42,34 +46,35 @@
         "actionlint",
         "release-policy",
         "workflow-policy --plant",
-        "cargo audit (root 194 crates and fuzz 176 crates)",
-        "gitleaks with positive control (356 commits, 0 leaks)",
-        "trufflehog 3.101.0 (13029 chunks, 0 secrets) with secret-scan-controls"
-      ]
+        "cargo audit on the root and fuzz lockfiles"
+      ],
+      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
     },
     {
       "id": "incident-audit",
       "result": "pass",
-      "ledger_rows": 49,
-      "distinct_negative_controls": 45,
-      "planted_audit_failures_refused": 25
+      "ledger_rows": 50,
+      "distinct_negative_controls": 46,
+      "planted_audit_failures_refused": 25,
+      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
     },
     {
       "id": "site-and-video-integrity",
       "result": "pass",
       "checks": [
-        "CSP and stylesheet synchronization",
-        "csp-controls (52 planted policy breaks failed)",
-        "film controls (ffmpeg-full)",
-        "film facts and 37 citations"
-      ]
+        "CSP on both pages and 52 planted failures",
+        "576 film facts and 37 citations",
+        "Chrome refused five planted page defects"
+      ],
+      "commit": "7df1a6f888ce9ca2fa3a8dcaa04c516595fd5f74"
     },
     {
       "id": "planted-violations",
       "result": "pass",
-      "cases": 349,
-      "assertions": 354,
-      "harness_controls": "pass"
+      "cases": 350,
+      "assertions": 355,
+      "harness_controls": "pass",
+      "commit": "dd9bcd7d6a25b8842b27244ed77ed74fb5f4953b"
     },
     {
       "id": "chrome",
@@ -83,53 +88,63 @@
       },
       "trials": [
         {
-          "name": "live-0.27.1-shared-mac-run1",
+          "name": "local-0.27.2-recaptured-site",
           "samples": 24,
-          "under_budget": 10,
-          "max_load_ms": 1186.6,
-          "max_lcp_ms": 1100,
-          "shifts": 0
-        },
-        {
-          "name": "live-0.27.1-shared-mac-run2",
-          "samples": 24,
-          "under_budget": 7,
-          "max_load_ms": 1185.9,
-          "max_lcp_ms": 1104,
+          "under_budget": 24,
+          "max_load_ms": 922.9,
+          "max_lcp_ms": 768,
           "shifts": 0
         }
+      ],
+      "commit": "7df1a6f888ce9ca2fa3a8dcaa04c516595fd5f74"
+    },
+    {
+      "id": "release-secret-scans",
+      "result": "pass",
+      "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
+      "job": "https://github.com/mneves75/devtrim/actions/runs/52546082210/job/162576203383",
+      "checks": [
+        "Gitleaks on the full history",
+        "TruffleHog on the full history",
+        "secret-scan-controls.py"
       ]
+    },
+    {
+      "id": "published-toolchain-previews",
+      "result": "pass",
+      "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
+      "command": "devtrim clean toolchains --json",
+      "exit_codes": {
+        "empty": 0,
+        "dangling": 1,
+        "nonempty_unreferenced": 1,
+        "linked": 0
+      },
+      "fixtures_unchanged": true
     }
   ],
   "release": {
-    "commit": "9c5c14ddbdb415c15223b57cb1d95c97aa43f569",
-    "tree": "6442b451402900114016351b5e2e17f84c97f0df",
-    "version": "0.27.1",
-    "beta": "0.27.1-beta1",
-    "zip_sha256": "d7a3d2b998fdfff72975cb52215fc2d0e0052ed85b1a2d06d5bf495510d9e459",
-    "binary_sha256": "a3eae9766a11dde874732df6c13d73878a1d6f4590a524ac92478f773017b4d3",
-    "homebrew_commit": "5c221e8e6beb2c285587a90fac2fcd43c2051e1d",
+    "commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a",
+    "tree": "85d23793941e2bb743c820745fdae6f8f67fcb08",
+    "version": "0.27.2",
+    "beta": "0.27.2-beta1",
+    "zip_sha256": "3cc13f7d0e417ccd95131729cec1190152c88a8b8364718c461bb9bcb6a7fb69",
+    "binary_sha256": "0274bb4fbbfc2c2e972b56bf4517c9e94c02e0756806417682f8130427b139f0",
+    "homebrew_commit": "04be126f35fc5f3625ce7d8c16f83708e3bde7e9",
     "verify_live": "pass",
-    "security_gate": "WAIVED SEC-16 SEC-17 SEC-21 (expires 2027-01-12T00:00:00Z, independent_acceptance: pass)",
+    "security_gate": "The owner approved SEC-16, SEC-17 and SEC-21 for 0.27.2 and its site only through 2027-01-04T23:59:00Z. The private release record includes the independent CLI acceptance.",
     "runs": {
-      "main_3a65579": 52464908327,
-      "main": 52466563714,
-      "beta": 52467222103,
-      "production": 52468555520
+      "main_680c8de": 52537432367,
+      "main": 52543150959,
+      "beta": 52543995645,
+      "production": 52546082210
     },
     "cold_visits": {
-      "live_shared_mac_run1": {
+      "local_recaptured_site": {
         "samples": 24,
-        "under_budget": 10,
-        "max_load_ms": 1186.6,
-        "max_lcp_ms": 1100,
-        "shifts": 0
-      },
-      "live_shared_mac_run2": {
-        "samples": 24,
-        "under_budget": 7,
-        "max_load_ms": 1185.9,
-        "max_lcp_ms": 1104,
+        "under_budget": 24,
+        "max_load_ms": 922.9,
+        "max_lcp_ms": 768,
         "shifts": 0
       }
     }
