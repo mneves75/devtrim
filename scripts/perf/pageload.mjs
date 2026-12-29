@@ -153,7 +153,12 @@ const observe = (locale) => `
     for (const entry of list.getEntries()) {
       window.__shifts.push({
         ms: entry.startTime, value: entry.value, recentInput: entry.hadRecentInput,
-        sources: entry.sources.map(({ node }) => node?.id || node?.className || node?.nodeName),
+        sources: entry.sources.map(({ node }) => {
+          const el = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+          return el?.id || el?.className || el?.nodeName;
+        }),
+        movement: entry.sources.map(({ previousRect: a, currentRect: b }) =>
+          [a.x, a.y, b.x, b.y]),
       });
     }
   }).observe({ type: "layout-shift", buffered: true });
@@ -388,7 +393,14 @@ async function exerciseSite() {
   if (filter_shifts.some(s => !s.sources?.length || s.sources.some(id => id !== "quickstart"))) {
     throw new Error("Unexpected shift during filtering: " + JSON.stringify(filter_shifts));
   }
-  return { shifts, filter_shifts, csp: window.__csp };
+  // Include deferred posters and any requests triggered by the interaction.
+  // Chrome reports encoded response transfers, excluding upload and TLS costs.
+  const entries = [...performance.getEntriesByType("navigation"), ...performance.getEntriesByType("resource")];
+  return {
+    shifts, filter_shifts, csp: window.__csp,
+    flow_requests: entries.length,
+    flow_response_bytes: entries.reduce((sum, entry) => sum + entry.transferSize, 0),
+  };
 }
 
 async function sample(cdp, url, viewport, locale, exercise) {
@@ -494,6 +506,7 @@ try {
         lcp: round(s.lcp),
         lcp_element_id: s.lcp_element_id,
         shifts: s.shifts, filter_shifts: s.filter_shifts,
+        flow_requests: s.flow_requests, flow_response_bytes: s.flow_response_bytes,
       })),
     });
   }
