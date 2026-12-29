@@ -2,6 +2,7 @@ import React from "react";
 import { useCurrentFrame } from "remotion";
 import {
   C,
+  ENTER,
   MONO,
   PANEL,
   enter,
@@ -54,9 +55,9 @@ export const Confirm: React.FC = () => {
   const length = sceneLength("confirm");
   const a = at("a");
   const y = at("y");
-  // The body clears first, so no row shows through the box as it rises.
-  const clear = enter(frame, a, 8);
-  const raise = enter(frame, a + 4, 14);
+  const clearFrames = 8;
+  const clear = enter(frame, a, clearFrames);
+  const raise = enter(frame, a + clearFrames, ENTER - clearFrames);
   const collapse = leave(frame, y + 48, 12);
   const lineIn = (n: number) => enter(frame, a + 10 + n * 8, 14);
   return (
