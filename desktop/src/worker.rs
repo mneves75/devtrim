@@ -57,7 +57,9 @@ pub enum WorkerCmd {
     },
     Explain(PathBuf),
     Explorer(PathBuf),
-    Growth,
+    Growth {
+        request: u64,
+    },
     Vitals,
     History,
     Config(Vec<String>),
@@ -83,9 +85,12 @@ pub enum WorkerMsg {
         dir: PathBuf,
         result: Result<DirListing, String>,
     },
+    Runway {
+        request: u64,
+        growth: GrowthReport,
+    },
     Growth {
-        /// None after a scan that failed, which says why itself.
-        growth: Option<GrowthReport>,
+        request: u64,
         snapshots: Probe,
         suggest: Probe,
     },
@@ -106,31 +111,32 @@ pub struct WorkerBridge {
 }
 
 impl WorkerBridge {
-    pub fn spawn() -> Self {
+    pub fn channels() -> (Self, Receiver<WorkerCmd>, Sender<WorkerMsg>) {
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
         let (msg_tx, msg_rx) = mpsc::channel::<WorkerMsg>();
-        std::thread::spawn(move || worker_loop(cmd_rx, msg_tx));
-        Self {
-            tx: cmd_tx,
-            rx: msg_rx,
-        }
+        (
+            Self {
+                tx: cmd_tx,
+                rx: msg_rx,
+            },
+            cmd_rx,
+            msg_tx,
+        )
     }
 
-    pub fn try_recv(&self) -> Option<WorkerMsg> {
-        self.rx.try_recv().ok()
+    pub fn spawn() -> Self {
+        let (bridge, cmd_rx, msg_tx) = Self::channels();
+        std::thread::spawn(move || worker_loop(cmd_rx, msg_tx));
+        bridge
+    }
+
+    pub fn try_recv(&self) -> Result<WorkerMsg, mpsc::TryRecvError> {
+        self.rx.try_recv()
     }
 
     /// Whether the worker is there to take the request.
     pub fn send(&self, command: WorkerCmd) -> bool {
         self.tx.send(command).is_ok()
-    }
-
-    /// A bridge nobody answers, and what was asked over it.
-    #[cfg(test)]
-    pub fn silent() -> (Self, Receiver<WorkerCmd>) {
-        let (tx, asked) = mpsc::channel();
-        let (_, rx) = mpsc::channel();
-        (Self { tx, rx }, asked)
     }
 }
 
@@ -150,9 +156,14 @@ fn worker_loop(rx: Receiver<WorkerCmd>, tx: Sender<WorkerMsg>) {
                 // A scan that fails leaves none to answer from.
                 home = None;
                 let read = HomeScan::read(&roots);
-                WorkerMsg::Overview {
+                let result = said(read.map(|scan| home.insert(scan).overview(shred)));
+                if tx.send(WorkerMsg::Overview { request, result }).is_err() {
+                    break;
+                }
+                let Some(scan) = &home else { continue };
+                WorkerMsg::Runway {
                     request,
-                    result: said(read.map(|scan| home.insert(scan).overview(shred))),
+                    growth: scan.growth(GROWTH_DAYS),
                 }
             }
             WorkerCmd::FreePlan {
@@ -177,10 +188,10 @@ fn worker_loop(rx: Receiver<WorkerCmd>, tx: Sender<WorkerMsg>) {
                 let result = said(devtrim::engine::list_directory_entries(&dir));
                 WorkerMsg::Explorer { dir, result }
             }
-            WorkerCmd::Growth => {
+            WorkerCmd::Growth { request } => {
                 let probe = |(items, errors)| Probe { items, errors };
                 WorkerMsg::Growth {
-                    growth: home.as_ref().map(|scan| scan.growth(GROWTH_DAYS)),
+                    request,
                     snapshots: probe(devtrim::engine::load_snapshots()),
                     suggest: home
                         .as_ref()

@@ -8,7 +8,7 @@
 //! - Mutations carry an immutable SHA-256 `plan_digest` forwarded to the
 //!   `devtrim` subprocess via `--expect-digest`.
 
-use crate::worker::{Probe, WorkerCmd};
+use crate::worker::{Probe, WorkerBridge, WorkerCmd};
 use devtrim::engine::{
     Action, CategoryOverview, ConfigSummary, DirEntryItem, DirListing, ExplainSnapshot,
     FindingItem, FreePlanSnapshot, GrowthReport, HistorySnapshot, Locale, OverviewSnapshot,
@@ -86,7 +86,7 @@ pub struct ConfirmTarget {
     pub is_permanent_command: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum ConfirmPhase {
     Closed,
     Reviewing {
@@ -196,13 +196,25 @@ impl Explorer {
     }
 }
 
+pub enum WorkerState {
+    Fixture,
+    Starting,
+    Running(WorkerBridge),
+    Stopped,
+}
+
+pub enum GrowthDetails {
+    Dormant,
+    Loading,
+    Ready { snapshots: Probe, suggest: Probe },
+}
+
 pub struct AppState {
     pub nav: NavSection,
     pub theme: ThemePref,
     pub locale: Locale,
     pub frame_saved: bool,
     pub loading_overview: bool,
-    pub loading_growth: bool,
     pub loading_vitals: bool,
     pub loading_free: bool,
     pub status_banner: Option<String>,
@@ -212,8 +224,7 @@ pub struct AppState {
     /// The latest overview request; a reply to an older one is dropped.
     pub overview_request: u64,
     pub growth: Option<GrowthReport>,
-    pub snapshots: Probe,
-    pub suggest: Probe,
+    pub growth_details: GrowthDetails,
     pub vitals: Option<StatusReport>,
     pub history: Option<HistorySnapshot>,
     pub config: Option<ConfigSummary>,
@@ -233,9 +244,7 @@ pub struct AppState {
     // Confirmation & Apply state machine
     pub confirm: ConfirmPhase,
 
-    // Live worker bridge (None in headless/test scenes; spawned lazily on first poll tick)
-    pub is_live: bool,
-    pub worker: Option<crate::worker::WorkerBridge>,
+    pub worker: WorkerState,
     pub tray: Option<crate::tray::TrayHandle>,
 }
 
@@ -250,16 +259,14 @@ impl AppState {
             locale: Locale::detect_macos_gui(),
             frame_saved: false,
             loading_overview: true,
-            loading_growth: true,
-            loading_vitals: true,
+            loading_vitals: false,
             loading_free: false,
             status_banner: None,
             roots: Vec::new(),
             overview: None,
             overview_request: 0,
             growth: None,
-            snapshots: Probe::default(),
-            suggest: Probe::default(),
+            growth_details: GrowthDetails::Dormant,
             vitals: None,
             history: None,
             config: None,
@@ -275,37 +282,72 @@ impl AppState {
                 phase: ExplorerPhase::Dormant,
             },
             confirm: ConfirmPhase::Closed,
-            is_live: true,
-            worker: None,
+            worker: WorkerState::Starting,
             tray: None,
         }
     }
 
     pub fn ensure_live_started(&mut self) {
-        if !self.is_live || self.worker.is_some() {
+        if !matches!(self.worker, WorkerState::Starting) {
             return;
         }
-        self.worker = Some(crate::worker::WorkerBridge::spawn());
+        self.worker = WorkerState::Running(WorkerBridge::spawn());
         self.rescan();
-        self.ask_vitals();
         self.send(WorkerCmd::History);
         self.send(WorkerCmd::Config(self.roots.clone()));
-        // Last: it walks the whole home folder.
-        self.ask_growth();
     }
 
     fn send(&self, command: WorkerCmd) -> bool {
-        let worker = self.worker.as_ref();
-        worker.is_some_and(|worker| worker.send(command))
+        matches!(&self.worker, WorkerState::Running(worker) if worker.send(command))
+    }
+
+    /// A closed reply channel says nothing about the subprocess. Keep any
+    /// delivered result and never retry a request whose outcome is unknown.
+    pub fn worker_stopped(&mut self) {
+        self.worker = WorkerState::Stopped;
+        self.loading_overview = false;
+        self.loading_free = false;
+        self.loading_vitals = false;
+        self.growth_details = GrowthDetails::Dormant;
+        self.overview = None;
+        self.invalidate_confirmation();
+        if let ConfirmPhase::Applying { operation, .. } = &self.confirm {
+            self.confirm = ConfirmPhase::Finished {
+                operation: operation.clone(),
+                ok: false,
+                summary: self.locale.text(
+                    "Cleanup outcome unknown. The worker stopped before reporting a result.",
+                    "Resultado da limpeza desconhecido. O processo parou antes de informar o resultado.",
+                ).into(),
+                detail: self.locale.text(
+                    "The command may still be running. Check devtrim history and the Trash before trying again.",
+                    "O comando pode estar em execução. Confira devtrim history e a Lixeira antes de tentar de novo.",
+                ).into(),
+            };
+        }
     }
 
     pub fn ask_vitals(&mut self) {
         self.loading_vitals = self.send(WorkerCmd::Vitals);
     }
 
-    /// Compares the last scan with the recorded samples.
-    pub fn ask_growth(&mut self) {
-        self.loading_growth = self.send(WorkerCmd::Growth);
+    /// The whole-home walk is only needed on the Growth page. Both the
+    /// sidebar and tray can open it, so request once per accepted overview.
+    pub fn start_growth_if_visible(&mut self) -> bool {
+        if self.nav != NavSection::Growth
+            || self.loading_overview
+            || self.overview.is_none()
+            || !matches!(self.growth_details, GrowthDetails::Dormant)
+        {
+            return false;
+        }
+        if !self.send(WorkerCmd::Growth {
+            request: self.overview_request,
+        }) {
+            return false;
+        }
+        self.growth_details = GrowthDetails::Loading;
+        true
     }
 
     pub fn ask_explain(&self, path: PathBuf) {
@@ -347,10 +389,12 @@ impl AppState {
 
     /// Asks for a fresh overview in the chosen mode.
     pub fn rescan(&mut self) {
-        if self.worker.is_none() {
+        if !matches!(self.worker, WorkerState::Running(_)) {
             return;
         }
         self.overview_request += 1;
+        self.growth = None;
+        self.growth_details = GrowthDetails::Dormant;
         self.status_banner = None;
         self.loading_overview = self.send(WorkerCmd::Overview {
             roots: self.roots.clone(),
@@ -391,11 +435,56 @@ impl AppState {
             return (unmeasured(), scan.into());
         };
         let title = overview.disk.as_ref().map_or_else(unmeasured, |disk| {
-            format!("{} free", format_bytes(disk.available_bytes))
+            format!(
+                "{} {}",
+                format_bytes(disk.available_bytes),
+                self.locale.text("free", "livres")
+            )
         });
         let reclaimable = format_bytes(overview.actionable_bytes);
-        let summary = format!("{title} · {reclaimable} reclaimable");
+        let summary = match self.locale {
+            Locale::EnUs => format!("{title} · up to {reclaimable} reclaimable"),
+            Locale::PtBr => format!("{title} · até {reclaimable} recuperáveis"),
+        };
         (title, summary)
+    }
+
+    /// The engine emits one contiguous run of findings per category. Inspect
+    /// each run once and keep the first category on a tie, as in the TUI.
+    pub fn trash_review(&self) -> Option<&CategoryOverview> {
+        let overview = self.overview.as_ref()?;
+        if self.loading_overview
+            || self.shred_preview
+            || overview.shred
+            || !overview.errors.is_empty()
+        {
+            return None;
+        }
+        let mut rows = overview.findings.as_slice();
+        let mut largest = None;
+        let mut bytes = 0;
+        for category in &overview.categories {
+            let (section, rest) = rows.split_at_checked(category.total_findings)?;
+            rows = rest;
+            if category.actionable_bytes <= bytes || category.actionable_count == 0 {
+                continue;
+            }
+            let mut count = 0;
+            let all_trash = section
+                .iter()
+                .filter(|item| item.is_actionable)
+                .all(|item| {
+                    count += 1;
+                    item.category == category.category
+                        && item.action == Action::Trash
+                        && (item.exact_target.is_some() || (item.path_exact && item.path.is_some()))
+                });
+            if all_trash && count == category.actionable_count {
+                largest = Some(category);
+                bytes = category.actionable_bytes;
+            }
+        }
+        largest
     }
 
     pub fn select_finding(&mut self, index: Option<usize>) {
@@ -447,7 +536,7 @@ impl AppState {
     pub fn open_confirm_category(&mut self, category: &str) {
         // An apply in flight owns the dialog. A review opened over it would replace its state,
         // let the app quit mid-apply and queue a second apply behind the first.
-        if matches!(self.confirm, ConfirmPhase::Applying { .. }) {
+        if self.loading_overview || matches!(self.confirm, ConfirmPhase::Applying { .. }) {
             return;
         }
         let Some(overview) = &self.overview else {
@@ -455,7 +544,7 @@ impl AppState {
         };
         let supports_shred = !matches!(category, "docker" | "simulators" | "leftovers");
         let effective_shred = self.shred_preview && supports_shred;
-        if overview.shred != effective_shred && self.worker.is_some() {
+        if overview.shred != effective_shred && matches!(self.worker, WorkerState::Running(_)) {
             // The overview follows the Shred preview switch, so for a category with no
             // permanent mode no matching preview will ever arrive while the switch is on.
             self.status_banner = Some(if supports_shred || !self.shred_preview {
@@ -608,24 +697,45 @@ impl AppState {
             danger,
             shred,
             ..
-        } = self.confirm.clone()
+        } = std::mem::replace(&mut self.confirm, ConfirmPhase::Closed)
         else {
             return;
         };
-        self.confirm = ConfirmPhase::Applying {
+        let accepted = self.send(WorkerCmd::Apply(crate::worker::ApplyRequest {
             operation: operation.clone(),
-            title: title.clone(),
-            plan_digest: plan_digest.clone(),
-            total_bytes,
-        };
-        self.send(WorkerCmd::Apply(crate::worker::ApplyRequest {
-            operation,
             size_arg,
-            plan_digest,
+            plan_digest: plan_digest.clone(),
             danger,
             shred,
             roots: self.roots.clone(),
         }));
+        self.confirm = if accepted {
+            ConfirmPhase::Applying {
+                operation,
+                title,
+                plan_digest,
+                total_bytes,
+            }
+        } else {
+            ConfirmPhase::Finished {
+                operation,
+                ok: false,
+                summary: self
+                    .locale
+                    .text(
+                        "Cleanup did not start. The worker could not receive the request.",
+                        "A limpeza não começou. O processo não recebeu a solicitação.",
+                    )
+                    .into(),
+                detail: self
+                    .locale
+                    .text(
+                        "Reopen devtrim and review a fresh scan.",
+                        "Reabra o devtrim e revise uma nova varredura.",
+                    )
+                    .into(),
+            }
+        };
     }
 
     /// Deterministic offline fixture state for headless visual snapshots,
@@ -952,7 +1062,6 @@ impl AppState {
             locale: Locale::EnUs,
             frame_saved: true,
             loading_overview: false,
-            loading_growth: false,
             loading_vitals: false,
             loading_free: false,
             status_banner: None,
@@ -960,8 +1069,10 @@ impl AppState {
             overview: Some(overview),
             overview_request: 0,
             growth: Some(growth),
-            snapshots: Probe::default(),
-            suggest: Probe::default(),
+            growth_details: GrowthDetails::Ready {
+                snapshots: Probe::default(),
+                suggest: Probe::default(),
+            },
             vitals: None,
             history: Some(history),
             config: Some(config),
@@ -980,8 +1091,7 @@ impl AppState {
                 }),
             },
             confirm: ConfirmPhase::Closed,
-            is_live: false,
-            worker: None,
+            worker: WorkerState::Fixture,
             tray: None,
         }
     }
@@ -1016,7 +1126,7 @@ fn confirm_target_from_finding(finding: &FindingItem) -> ConfirmTarget {
 }
 
 #[cfg(test)]
-mod explorer_tests {
+mod tests {
     use super::*;
 
     fn listing() -> DirListing {
@@ -1024,6 +1134,42 @@ mod explorer_tests {
             entries: Vec::new(),
             unread_entries: 3,
         }
+    }
+
+    #[test]
+    fn review_follows_the_largest_complete_trash_only_category() {
+        let mut state = AppState::sample_fixture();
+        assert_eq!(state.trash_review().unwrap().category, "artifacts");
+        for action in [
+            Action::Shred,
+            Action::Command {
+                program: "test".into(),
+                args: vec![],
+            },
+        ] {
+            state.overview.as_mut().unwrap().findings[0].action = action;
+            let category = state.trash_review().unwrap();
+            assert_eq!(category.category, "caches");
+            let digest = category.plan_digest.clone();
+            state.open_confirm_category("caches");
+            assert!(
+                matches!(&state.confirm, ConfirmPhase::Reviewing { plan_digest, shred: false, .. } if *plan_digest == digest)
+            );
+            state.invalidate_confirmation();
+        }
+        state.loading_overview = true;
+        assert!(state.trash_review().is_none());
+        state.loading_overview = false;
+        state.shred_preview = true;
+        assert!(state.trash_review().is_none());
+        state.shred_preview = false;
+        state
+            .overview
+            .as_mut()
+            .unwrap()
+            .errors
+            .push("partial scan".into());
+        assert!(state.trash_review().is_none());
     }
 
     #[test]

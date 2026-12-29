@@ -14,7 +14,9 @@ use rune_kit::{
     Divider, Kit, LineChart, Switch, TextInput, root,
 };
 
-use crate::model::{AppState, ConfirmPhase, ExplorerPhase, NavSection, ThemePref};
+use crate::model::{
+    AppState, ConfirmPhase, ExplorerPhase, GrowthDetails, NavSection, ThemePref, WorkerState,
+};
 
 /// OpenType tabular figures, so sizes in a column line up digit for digit.
 const TNUM: &str = "'tnum' 1";
@@ -190,14 +192,14 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
             }
         });
 
-    let reclaimable_text = state
+    let measured_text = state
         .overview
         .as_ref()
         .map(|overview| {
             format!(
                 "{} {}",
                 format_bytes(overview.actionable_bytes),
-                locale.text("reclaimable", "recuperáveis")
+                locale.text("in scope", "no escopo")
             )
         })
         .unwrap_or_else(|| "—".into());
@@ -282,7 +284,7 @@ fn build_sidebar(state: &AppState, kit: &Kit) -> El {
                         .color(kit.c.text_base),
                 )
                 .child(
-                    text(reclaimable_text)
+                    text(measured_text)
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 ),
@@ -369,7 +371,7 @@ fn build_topbar(state: &AppState, dark: bool, kit: &Kit) -> El {
         .child(
             Button::new(scan_label)
                 .variant(ButtonVariant::Contrast)
-                .disabled(state.loading_overview)
+                .disabled(state.loading_overview || matches!(state.worker, WorkerState::Stopped))
                 .on_press(|s: &mut AppState| {
                     s.invalidate_confirmation();
                     s.rescan();
@@ -386,6 +388,18 @@ fn build_active_page(state: &AppState, kit: &Kit, wide: bool) -> El {
         .padding(20.0)
         .gap(16.0)
         .scroll(ScrollSpec::default());
+
+    if matches!(state.worker, WorkerState::Stopped) {
+        return container.child(
+            Callout::danger()
+                .title(state.locale.text("Worker stopped", "Processo interrompido"))
+                .description(state.locale.text(
+                    "Reopen devtrim to scan again. If a cleanup was in progress, check devtrim history before retrying.",
+                    "Reabra o devtrim para escanear de novo. Se havia uma limpeza em andamento, consulte devtrim history antes de tentar novamente.",
+                ))
+                .build(kit),
+        );
+    }
 
     if let Some(banner) = &state.status_banner {
         container = container.child(
@@ -506,18 +520,25 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
                     .single_line(),
                 )
                 .child(
-                    text(format!("of {}", format_bytes(disk.total_bytes)))
-                        .font(kit.ty.body.features(TNUM))
-                        .color(kit.c.text_muted)
-                        .single_line()
-                        .mb(3.0),
+                    text(format!(
+                        "{} {}",
+                        locale.text("of", "de"),
+                        format_bytes(disk.total_bytes)
+                    ))
+                    .font(kit.ty.body.features(TNUM))
+                    .color(kit.c.text_muted)
+                    .single_line()
+                    .mb(3.0),
                 );
         }
         None => {
             headline = headline.child(
-                text("Disk capacity unavailable")
-                    .font(headline_font)
-                    .color(kit.c.text_strong),
+                text(locale.text(
+                    "Disk capacity unavailable",
+                    "Capacidade do disco indisponível",
+                ))
+                .font(headline_font)
+                .color(kit.c.text_strong),
             );
         }
     }
@@ -538,52 +559,27 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
     );
     if disk.is_some() {
         usage = usage.child(
-            text(format!("{:.0}% used", used_frac * 100.0))
-                .font(kit.ty.ui_medium.features(TNUM))
-                .color(kit.c.text_base)
-                .single_line(),
+            text(format!(
+                "{:.0}% {}",
+                used_frac * 100.0,
+                locale.text("used", "em uso")
+            ))
+            .font(kit.ty.ui_medium.features(TNUM))
+            .color(kit.c.text_base)
+            .single_line(),
         );
     }
 
+    let (actions, hint) = review_actions(state, overview, kit, runway_badge);
+    let scope = format_bytes(overview.actionable_bytes);
     let hero = panel(kit, None, None)
         .gap(14.0)
         .child(col().w_full().gap(4.0).child(headline).child(muted(
             kit,
-            format!(
-                "{} reclaimable across {} categories",
-                format_bytes(overview.actionable_bytes),
-                overview.categories.len()
-            ),
+            format!("{scope} {} · {hint}", locale.text("in scope", "no escopo")),
         )))
         .child(usage)
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .center_y()
-                .gap(8.0)
-                .child(runway_badge)
-                .child(el().grow(1.0))
-                .child(
-                    Button::new("Review Caches")
-                        .variant(ButtonVariant::Outline)
-                        .on_press(|s: &mut AppState| s.open_confirm_category("caches"))
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Review Artifacts")
-                        .variant(ButtonVariant::Outline)
-                        .on_press(|s: &mut AppState| s.open_confirm_category("artifacts"))
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Preview: Free 10 GiB")
-                        .variant(ButtonVariant::Contrast)
-                        .disabled(state.loading_free)
-                        .on_press(|s: &mut AppState| s.ask_free_plan(10, s.shred_preview))
-                        .build(kit),
-                ),
-        );
+        .child(actions);
     page = page.child(hero);
 
     // 2. Rebuild-cost tiers: what cleaning costs you.
@@ -622,12 +618,12 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
         ));
     page = page.child(tiers);
 
-    // 3. Reclaimable space by category.
+    // 3. Measured space by category.
     let mut bar_chart = BarChart::new("overview-categories-chart")
         .horizontal()
-        .label("Reclaimable space by category, GB")
+        .label(locale.text("Measured by category, GB", "Medido por categoria, GB"))
         .format(|gb| format!("{gb:.1} GB"));
-    let mut sorted_cats = overview.categories.clone();
+    let mut sorted_cats: Vec<_> = overview.categories.iter().collect();
     sorted_cats.sort_by_key(|cat| std::cmp::Reverse(cat.actionable_bytes));
     for cat in sorted_cats.iter().take(7) {
         if cat.actionable_bytes > 0 {
@@ -636,24 +632,116 @@ fn build_overview(state: &AppState, kit: &Kit, mut page: El) -> El {
         }
     }
     page = page.child(
-        panel(kit, Some("Reclaimable by category".into()), None).child(bar_chart.build(kit)),
+        panel(
+            kit,
+            Some(
+                locale
+                    .text("Measured by category", "Medido por categoria")
+                    .into(),
+            ),
+            None,
+        )
+        .child(bar_chart.build(kit)),
     );
 
-    // 4. Largest reclaimable targets.
     let mut top_rows = col().w_full().gap(2.0);
-    let mut ranked: Vec<(usize, &FindingItem)> = overview
-        .findings
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| f.is_actionable)
-        .collect();
-    ranked.sort_by_key(|(_, f)| std::cmp::Reverse(f.size_bytes));
-    for (idx, finding) in ranked.into_iter().take(6) {
+    for (idx, finding) in largest_rows(&overview.findings) {
         top_rows = top_rows.child(finding_row(idx, finding, false, kit));
     }
-    page = page.child(panel(kit, Some("Largest reclaimable targets".into()), None).child(top_rows));
+    page = page.child(
+        panel(
+            kit,
+            Some(
+                locale
+                    .text("Largest items in scope", "Maiores itens no escopo")
+                    .into(),
+            ),
+            None,
+        )
+        .child(top_rows),
+    );
 
     with_warnings(page, kit, &overview.errors)
+}
+
+fn review_actions(
+    state: &AppState,
+    overview: &devtrim::engine::OverviewSnapshot,
+    kit: &Kit,
+    runway_badge: El,
+) -> (El, &'static str) {
+    let locale = state.locale;
+    let mut actions = row()
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(runway_badge)
+        .child(el().grow(1.0));
+    let hint = if state.loading_overview {
+        locale.text(
+            "Refreshing the previous scan…",
+            "Atualizando a varredura anterior…",
+        )
+    } else if !overview.errors.is_empty() {
+        locale.text(
+            "Incomplete scan. Check the warnings below before choosing a category.",
+            "Varredura incompleta. Confira os avisos abaixo antes de escolher uma categoria.",
+        )
+    } else if overview.actionable_bytes == 0 {
+        locale.text(
+            "Nothing to clean in this scan.",
+            "Nada para limpar nesta varredura.",
+        )
+    } else {
+        actions = actions.child(
+            Button::new(locale.text("Preview 10 GiB plan", "Ver plano de 10 GiB"))
+                .variant(ButtonVariant::Outline)
+                .disabled(state.loading_free)
+                .on_press(|s: &mut AppState| s.ask_free_plan(10, s.shred_preview))
+                .build(kit),
+        );
+        if let Some(category) = state.trash_review() {
+            let name = category.category.clone();
+            actions = actions.child(
+                Button::new(shown(&format!(
+                    "{} {} · {}",
+                    locale.text("Review", "Revisar"),
+                    title_case(&name),
+                    format_bytes(category.actionable_bytes)
+                )))
+                .variant(ButtonVariant::Contrast)
+                .disabled(state.loading_free)
+                .on_press(move |s: &mut AppState| s.open_confirm_category(&name))
+                .build(kit),
+            );
+            locale.text(
+                "Review the largest Trash-only category. Space may stay in use until you empty the Trash.",
+                "Revise a maior categoria que só usa a Lixeira. O espaço pode continuar ocupado até esvaziá-la.",
+            )
+        } else {
+            locale.text(
+                "No Trash-only plan in this preview. Check the actions in Categories.",
+                "Nenhum plano usa só a Lixeira nesta prévia. Confira as ações em Categorias.",
+            )
+        }
+    };
+    (actions, hint)
+}
+
+/// Keep only the visible rows. Equal sizes retain their original scan order.
+fn largest_rows(findings: &[FindingItem]) -> Vec<(usize, &FindingItem)> {
+    let mut ranked: Vec<(usize, &FindingItem)> = Vec::with_capacity(6);
+    for (idx, finding) in findings.iter().enumerate().filter(|(_, f)| f.is_actionable) {
+        let at = ranked.partition_point(|(_, f)| f.size_bytes >= finding.size_bytes);
+        if at < 6 {
+            if ranked.len() == 6 {
+                ranked.pop();
+            }
+            ranked.insert(at, (idx, finding));
+        }
+    }
+    ranked
 }
 
 /// Adds what a probe could not read, so an empty list never passes for "nothing there".
@@ -1179,11 +1267,8 @@ fn build_explorer(state: &AppState, kit: &Kit, mut page: El) -> El {
 fn build_growth(state: &AppState, kit: &Kit, mut page: El) -> El {
     let refresh = Button::new("Refresh Growth")
         .variant(ButtonVariant::Outline)
-        .disabled(state.loading_overview || state.loading_growth)
-        .on_press(|s: &mut AppState| {
-            s.rescan();
-            s.ask_growth();
-        })
+        .disabled(state.loading_overview || matches!(state.growth_details, GrowthDetails::Loading))
+        .on_press(|s: &mut AppState| s.rescan())
         .build(kit);
     let record_hint = col()
         .w_full()
@@ -1268,34 +1353,55 @@ fn build_growth(state: &AppState, kit: &Kit, mut page: El) -> El {
         None => {
             page = page.child(
                 panel(kit, Some("Free space (GB)".into()), Some(refresh))
-                    .child(muted(kit, "No growth samples loaded."))
+                    .child(muted(
+                        kit,
+                        if state.overview.is_none() && !state.loading_overview {
+                            scan_failed(state.locale)
+                        } else {
+                            state
+                                .locale
+                                .text("Reading growth samples…", "Lendo amostras de crescimento…")
+                        },
+                    ))
                     .child(record_hint),
             );
         }
     }
 
     let growth_errors = state.growth.iter().flat_map(|growth| &growth.errors);
+    let GrowthDetails::Ready { snapshots, suggest } = &state.growth_details else {
+        page = with_warnings(page, kit, growth_errors);
+        if state.overview.is_some() && !state.loading_overview {
+            page = page.child(muted(
+                kit,
+                state.locale.text(
+                    "Reading local snapshots and looking for unexplained folders…",
+                    "Lendo snapshots locais e buscando pastas sem categoria…",
+                ),
+            ));
+        }
+        return page;
+    };
     page = with_warnings(
         page,
         kit,
         growth_errors
-            .chain(&state.snapshots.errors)
-            .chain(&state.suggest.errors),
+            .chain(&snapshots.errors)
+            .chain(&suggest.errors),
     );
 
     // Local APFS snapshots + Unexplained directories (read-only)
-    let snap_desc = match state.snapshots.items.len() {
-        0 if state.loading_growth => "Reading local snapshots…".into(),
-        0 if !state.snapshots.errors.is_empty() => "Local snapshots could not be read.".into(),
+    let snap_desc = match snapshots.items.len() {
+        0 if !snapshots.errors.is_empty() => "Local snapshots could not be read.".into(),
         0 => "No local APFS / Time Machine snapshots reported.".into(),
         count => format!("{count} local APFS snapshot(s) holding freed blocks until thinned."),
     };
     page =
         page.child(panel(kit, Some("Local snapshots".into()), None).child(muted(kit, snap_desc)));
 
-    if !state.suggest.items.is_empty() {
+    if !suggest.items.is_empty() {
         let mut s_rows = col().w_full().gap(2.0);
-        for item in state.suggest.items.iter().take(8) {
+        for item in suggest.items.iter().take(8) {
             s_rows = s_rows.child(
                 row()
                     .w_full()
@@ -1821,49 +1927,55 @@ fn build_confirm_dialog(state: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                     .build(kit)
             } else {
                 Callout::danger()
-                    .title(shown(&format!("'{operation}' ended with errors")))
+                    .title(shown(&format!(
+                        "{} {operation}",
+                        state.locale.text("Check cleanup", "Confira a limpeza de")
+                    )))
                     .description(shown(summary))
                     .build(kit)
             };
             let footer = row().w_full().child(el().grow(1.0)).child(
-                Button::new("Close")
+                Button::new(state.locale.text("Close", "Fechar"))
                     .variant(ButtonVariant::Contrast)
                     .on_press(|s: &mut AppState| s.confirm = ConfirmPhase::Closed)
                     .build(kit),
             );
-            Dialog::new("confirm-apply-dialog", "Apply Result")
-                .open(true)
-                .fit()
-                .width(520.0)
-                .on_close(|s: &mut AppState| s.confirm = ConfirmPhase::Closed)
-                .child(
-                    col()
-                        .w_full()
-                        .px(DIALOG_INSET)
-                        .pb(DIALOG_INSET)
-                        .gap(10.0)
-                        .child(callout)
-                        .child(
-                            col()
-                                .key("apply-result-list")
-                                .w_full()
-                                .max_h(240.0)
-                                .shrink()
-                                .min_h(0.0)
-                                .scroll(ScrollSpec::default())
-                                .child(
-                                    // CLI output arrives as lines, so line breaks stay.
-                                    rune::text(devtrim::engine::display_block(detail))
-                                        .key("apply-result-detail")
-                                        .font(small_mono(kit))
-                                        .color(kit.c.text_muted)
-                                        .wrap_anywhere()
-                                        .w_full(),
-                                ),
-                        ),
-                )
-                .footer(footer)
-                .build(kit, layer);
+            Dialog::new(
+                "confirm-apply-dialog",
+                state.locale.text("Apply Result", "Resultado da limpeza"),
+            )
+            .open(true)
+            .fit()
+            .width(520.0)
+            .on_close(|s: &mut AppState| s.confirm = ConfirmPhase::Closed)
+            .child(
+                col()
+                    .w_full()
+                    .px(DIALOG_INSET)
+                    .pb(DIALOG_INSET)
+                    .gap(10.0)
+                    .child(callout)
+                    .child(
+                        col()
+                            .key("apply-result-list")
+                            .w_full()
+                            .max_h(240.0)
+                            .shrink()
+                            .min_h(0.0)
+                            .scroll(ScrollSpec::default())
+                            .child(
+                                // CLI output arrives as lines, so line breaks stay.
+                                rune::text(devtrim::engine::display_block(detail))
+                                    .key("apply-result-detail")
+                                    .font(small_mono(kit))
+                                    .color(kit.c.text_muted)
+                                    .wrap_anywhere()
+                                    .w_full(),
+                            ),
+                    ),
+            )
+            .footer(footer)
+            .build(kit, layer);
         }
     }
 }

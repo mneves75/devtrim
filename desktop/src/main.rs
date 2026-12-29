@@ -16,32 +16,30 @@ mod tray;
 mod views;
 mod worker;
 
-use model::{AppState, ConfirmPhase, NavSection, ThemePref};
+use model::{AppState, ConfirmPhase, GrowthDetails, NavSection, ThemePref, WorkerState};
 use rune::AppSpec;
+use std::sync::mpsc::TryRecvError;
 use tray::TrayAction;
 use worker::{WorkerCmd, WorkerMsg};
 
-fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
+fn drain_worker(state: &mut AppState) -> bool {
     let mut dirty = false;
-
-    state.ensure_live_started();
-
-    if !state.frame_saved && state.worker.is_some() {
-        state.frame_saved = rune_mac::remember_frame("devtrim-desktop");
-    }
-
-    if state.tray.is_none() && state.worker.is_some() {
-        state.tray = tray::TrayHandle::start("devtrim");
-    }
-
-    // Drain background worker messages without blocking the UI thread.
-    let mut pending = Vec::new();
-    if let Some(worker) = &state.worker {
-        while let Some(msg) = worker.try_recv() {
-            pending.push(msg);
-        }
-    }
-    for msg in pending {
+    while let WorkerState::Running(worker) = &state.worker {
+        // A final ApplyDone can still be queued when the worker exits.
+        let msg = match worker.try_recv() {
+            Ok(msg) => msg,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                state.worker_stopped();
+                if let Some(tray) = &state.tray {
+                    tray.update_status(
+                        "devtrim",
+                        state.locale.text("Worker stopped", "Processo interrompido"),
+                    );
+                }
+                return true;
+            }
+        };
         dirty = true;
         match msg {
             WorkerMsg::Overview { request, result } => {
@@ -59,15 +57,19 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
             } => state.show_free_plan(gib, shred, selection_epoch, result),
             WorkerMsg::Explain { path, result } => state.show_explain(&path, result),
             WorkerMsg::Explorer { dir, result } => state.explorer.finish(dir, result),
+            WorkerMsg::Runway { request, growth } => {
+                if request == state.overview_request {
+                    state.growth = Some(growth);
+                }
+            }
             WorkerMsg::Growth {
-                growth,
+                request,
                 snapshots,
                 suggest,
             } => {
-                state.loading_growth = false;
-                state.snapshots = snapshots;
-                state.suggest = suggest;
-                state.growth = growth;
+                if request == state.overview_request {
+                    state.growth_details = GrowthDetails::Ready { snapshots, suggest };
+                }
             }
             WorkerMsg::Vitals(report) => {
                 state.loading_vitals = false;
@@ -86,6 +88,21 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
             } => state.finish_apply(operation, ok, summary, detail),
         }
     }
+    dirty
+}
+
+fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
+    state.ensure_live_started();
+
+    if !state.frame_saved && matches!(state.worker, WorkerState::Running(_)) {
+        state.frame_saved = rune_mac::remember_frame("devtrim-desktop");
+    }
+
+    if state.tray.is_none() && matches!(state.worker, WorkerState::Running(_)) {
+        state.tray = tray::TrayHandle::start("devtrim");
+    }
+
+    let mut dirty = drain_worker(state);
 
     // Handle native macOS menu bar tray actions.
     let mut tray_actions = Vec::new();
@@ -117,7 +134,8 @@ fn poll(state: &mut AppState, _dt: f64, _tx: &mut rune::Tx) -> bool {
         }
     }
 
-    if let Some(worker) = &state.worker
+    dirty |= state.start_growth_if_visible();
+    if let WorkerState::Running(worker) = &state.worker
         && let Some(dir) = state
             .explorer
             .take_request(state.nav == NavSection::Explorer)
@@ -183,6 +201,105 @@ fn main() {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+
+    #[test]
+    fn worker_loss_distinguishes_rejection_unknown_and_a_queued_result() {
+        for (accepted, completed, expected) in [
+            (false, false, "did not start"),
+            (true, false, "outcome unknown"),
+            (true, true, "result delivered"),
+        ] {
+            let mut state = AppState::sample_fixture();
+            let (bridge, requests, replies) = worker::WorkerBridge::channels();
+            state.worker = WorkerState::Running(bridge);
+            state.open_confirm_category("caches");
+            if accepted {
+                state.dispatch_confirmed_apply();
+                assert!(matches!(requests.try_recv(), Ok(WorkerCmd::Apply(_))));
+                assert!(!drain_worker(&mut state), "empty channel is still live");
+                assert!(matches!(state.confirm, ConfirmPhase::Applying { .. }));
+                if completed {
+                    replies
+                        .send(WorkerMsg::ApplyDone {
+                            operation: "caches".into(),
+                            ok: true,
+                            summary: expected.into(),
+                            detail: String::new(),
+                        })
+                        .unwrap();
+                }
+                drop(requests);
+            } else {
+                drop(requests);
+                state.dispatch_confirmed_apply();
+                assert!(!matches!(state.confirm, ConfirmPhase::Applying { .. }));
+            }
+            drop(replies);
+            assert!(drain_worker(&mut state));
+            assert!(
+                matches!(&state.confirm, ConfirmPhase::Finished { ok, summary, .. }
+                if *ok == completed && summary.contains(expected))
+            );
+            assert!(matches!(state.worker, WorkerState::Stopped));
+            assert!(!drain_worker(&mut state));
+        }
+    }
+
+    #[test]
+    fn growth_walks_once_on_demand_and_discards_a_previous_scans_replies() {
+        let mut state = AppState::sample_fixture();
+        let (bridge, requests, replies) = worker::WorkerBridge::channels();
+        state.worker = WorkerState::Running(bridge);
+        state.growth_details = GrowthDetails::Dormant;
+        assert!(!state.start_growth_if_visible());
+        state.nav = NavSection::Growth;
+        assert!(state.start_growth_if_visible());
+        assert!(!state.start_growth_if_visible());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerCmd::Growth { request: 0 })
+        ));
+        let previous = state.growth.take().unwrap();
+        state.rescan();
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerCmd::Overview { request: 1, .. })
+        ));
+        let details = |request| WorkerMsg::Growth {
+            request,
+            snapshots: worker::Probe::default(),
+            suggest: worker::Probe::default(),
+        };
+        replies
+            .send(WorkerMsg::Runway {
+                request: 0,
+                growth: previous,
+            })
+            .unwrap();
+        replies.send(details(0)).unwrap();
+        assert!(drain_worker(&mut state));
+        assert!(state.growth.is_none());
+        assert!(matches!(state.growth_details, GrowthDetails::Dormant));
+        assert!(!state.start_growth_if_visible());
+
+        let current = state.overview.take().unwrap();
+        replies
+            .send(WorkerMsg::Overview {
+                request: 1,
+                result: Ok(current),
+            })
+            .unwrap();
+        assert!(drain_worker(&mut state));
+        assert!(state.start_growth_if_visible());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerCmd::Growth { request: 1 })
+        ));
+        replies.send(details(1)).unwrap();
+        assert!(drain_worker(&mut state));
+        assert!(matches!(state.growth_details, GrowthDetails::Ready { .. }));
+        assert!(!state.start_growth_if_visible());
+    }
 
     #[test]
     fn headless_overview_renders_all_nav_sections_without_panicking() {
@@ -453,8 +570,11 @@ mod tests {
         let overview = state.overview.as_mut().unwrap();
         overview.findings.iter_mut().for_each(taint_finding);
         overview.errors.push(HOSTILE.into());
-        state.snapshots.items.iter_mut().for_each(taint_finding);
-        state.suggest.items = overview.findings.clone();
+        let GrowthDetails::Ready { snapshots, suggest } = &mut state.growth_details else {
+            panic!("sample growth details missing");
+        };
+        snapshots.items.iter_mut().for_each(taint_finding);
+        suggest.items = overview.findings.clone();
         let history = state.history.as_mut().unwrap();
         for entry in &mut history.entries {
             taint(&mut entry.op);
@@ -694,8 +814,8 @@ error: /a\nerror: /b: x\ny",
         state.open_confirm_category("caches");
         assert!(!state.confirm.is_open(), "a list older than a failed scan");
 
-        let (bridge, asked) = worker::WorkerBridge::silent();
-        state.worker = Some(bridge);
+        let (bridge, asked, _replies) = worker::WorkerBridge::channels();
+        state.worker = WorkerState::Running(bridge);
         state.ask_free_plan(10, false);
         state.ask_free_plan(10, false);
         assert_eq!(asked.try_iter().count(), 1, "a second click, a second scan");
@@ -788,7 +908,10 @@ error: /a\nerror: /b: x\ny",
         assert!(text_on(nothing, NavSection::Overview).contains("caches: unreadable"));
 
         let mut failed = AppState::sample_fixture();
-        failed.snapshots.errors.push("tmutil failed".into());
+        let GrowthDetails::Ready { snapshots, .. } = &mut failed.growth_details else {
+            panic!("sample growth details missing");
+        };
+        snapshots.errors.push("tmutil failed".into());
         let history = failed.history.as_mut().unwrap();
         history.entries.clear();
         history.errors.push("unreadable journal".into());
