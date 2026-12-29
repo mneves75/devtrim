@@ -22,7 +22,7 @@ def main(chrome: str) -> int:
     ]
     # Only edit markup. A stale inline hash or any other unrelated error must fail the control.
     for before, after, reason in (
-        (b'href="#philosophy"', b'href="#gone"', "Missing contents link"),
+        (b'<a href="#philosophy"', b'<a href="#gone"', "Missing contents link"),
         (b'class="scale-strip"', b'class="missing"', "Missing or unstyled danger scale"),
         (b'<main id="content">', b'<main id="content"><button class="copy-btn">Copy</button>', "Copy feedback"),
     ):
