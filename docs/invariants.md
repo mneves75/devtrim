@@ -15,8 +15,9 @@ this order:
 1. **COUNTEREXAMPLE** — a model run (`_Limit*` cfg) shows a reachable
    violation. Every counterexample below is a documented limit, not a new
    defect.
-2. **model-checked (formal/X)** — a passing `formal/X.cfg`. At least one
-   mutant of the guarded step fails it, so the pass is not vacuous.
+2. **model-checked (formal/X)** — the invariant holds in a passing
+   `formal/X.cfg`. Each model has mutation and reachability controls. The
+   table identifies which properties have their own failing mutant.
 3. **mutation-proven (case)** — `scripts/tests/planted-violations.py` breaks
    the guarded code and requires the named test to fail.
 4. **property-tested (test)** — a bounded exhaustive or randomized Rust test.
@@ -151,6 +152,23 @@ exist, both are listed.
 | E1 | A listing starts only when Explorer is visible and has no request in flight. | `Explorer::take_request`, `poll` | model-checked (formal/Explorer `DemandOnly`, mutants Eager and Duplicate) | `explorer_defers_until_visible_and_coalesces_navigation` |
 | E2 | Only a reply for the selected path can supply rows or an error. Navigation clears the previous result. | `Explorer::navigate`, `Explorer::finish`, `build_explorer` | model-checked (formal/Explorer `ResultMatchesSelection`, mutants KeepRows and Stale) | `explorer_discards_rows_before_a_failed_navigation_and_waits_for_retry` |
 
+## Desktop apply delivery (`desktop/src/model.rs`, `desktop/src/main.rs`, `desktop/src/worker.rs`)
+
+The model starts with one eligible review and allows one worker to exit
+before admission, after admission or after queuing a result. `Rejected`,
+`Unknown` and `Reported` distinguish the three user-visible outcomes of
+`ConfirmPhase::Finished`. A reported result can include a cleanup failure.
+The check assumes the UI polls after disconnection. It cannot determine
+what a subprocess changed on disk or detect a worker that stays connected
+but stops responding.
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| DW1 | A rejected send reports that cleanup did not start and leaves quit available. | `dispatch_confirmed_apply` checks admission before entering `Applying`. | model-checked (formal/DesktopWorker `OnlyAdmitted`, mutant IgnoreRejection) | `_ReachRejected` |
+| DW2 | After an accepted send, polling a disconnected worker with no result reports an unknown outcome and releases the quit guard. | `poll` distinguishes an empty queue from a disconnected one. | model-checked (formal/DesktopWorker `LossReleasesQuit`, mutant IgnoreLoss) | `_ReachUnknown` |
+| DW3 | A queued result takes precedence over a subsequent disconnect. | `poll` delivers `ApplyDone` before handling worker loss. | model-checked (formal/DesktopWorker `KeepResult`, mutant DiscardReply) | `_ReachQueuedReply` |
+| DW4 | One confirmation permits at most one send attempt, even after loss of a result. | `dispatch_confirmed_apply` consumes the review. | model-checked (formal/DesktopWorker `OneAttempt`, mutant Retry) | — |
+
 ## Growth snapshot publication (`src/growth.rs`)
 
 | ID | Invariant | Enforced | Primary | Also |
@@ -165,6 +183,14 @@ exist, both are listed.
 | TI1 | A folder committed in `HEAD` is never offered for deletion, whether the index is intact, missing/empty, partially repopulated, or stages a removal. | `TrackedIndex::list` (combines `ls-files` and `ls-tree -r HEAD`) | model-checked (formal/TrackedIndexGate `NoCommittedFolderOffered`; `_MutantIndexOnly`, `_MutantEmptyIndexFallbackOnly` fail) | mutation-proven `project/empty-index`, `project/partial-index`; property-tested `tracked_ancestors_union_matches_reference_for_index_and_head` |
 | TI2 | A failed listing is treated as an unborn branch only when no commit exists and full `for-each-ref` output is empty (never `--count=1`). | `TrackedIndex::list`; `unborn_branch` | model-checked (formal/TrackedIndexGate `NoRefusedTreeTreatedAsUnborn`; `_MutantUnbornCountOne` fails) | mutation-proven `project/unreadable-last-commit`, `project/unborn-every-ref` |
 | TI3 | A folder tracked in the Git index is never offered for deletion. | `TrackedIndex::list` | model-checked (formal/TrackedIndexGate `NoIndexTrackedFolderOffered`; `_ReachOffer` confirms `Offer` is reachable) | property-tested `tracked_ancestors_union_matches_reference_for_index_and_head` |
+
+## Dashboard list (`src/dashboard/app.js`)
+
+| ID | Invariant | Enforced | Primary | Also |
+|---|---|---|---|---|
+| DL1 | Whenever “Show more” is enabled, displayed rows match the current folder, query and page count. | The input handler disables the button and `renderList` discards stale searches using `searchSeq`. | model-checked (formal/DashboardList `RowsAreCurrent`, mutants MoreWhileTyping and StaleSearch) | `_ReachDropped` |
+| DL2 | When the button is disabled, a frame is scheduled or a current search is pending. | The input handler schedules `renderList`, which enables the button on completion. | model-checked (formal/DashboardList `NeverStuck`) | No dedicated mutant. |
+| DL3 | Switching languages preserves the item in the detail panel. | `applyLang` restores `viewState.described` after rendering. | model-checked (formal/DashboardList `SwitchKeepsDetail`, mutant LanguageResetsDetail) | — |
 
 ## Process liveness (`src/liveness.rs`)
 
@@ -192,13 +218,13 @@ exist, both are listed.
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 38 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 G1 G2 TI1 TI2 TI3 PL1 PL2 SK1 MF1 MF2 MF3 |
+| model-checked | 45 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 DW1 DW2 DW3 DW4 G1 G2 TI1 TI2 TI3 DL1 DL2 DL3 PL1 PL2 SK1 MF1 MF2 MF3 |
 | mutation-proven | 24 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J6 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 9 | T3 T7 T8 F4 F6 J4 J5 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 6 | P4 F3 Q6 O10 B4 SK2 |
-| **total** | **79** | |
+| **total** | **86** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new
