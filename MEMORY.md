@@ -1,6 +1,14 @@
 # Project Memory
 
-## Current production state (0.27.0)
+## Current production state (0.27.1)
+
+[Version 0.27.1](https://github.com/mneves75/devtrim/releases/tag/v0.27.1) shipped on 2026-12-29 at `9c5c14ddbdb415c15223b57cb1d95c97aa43f569` (tree `6442b451402900114016351b5e2e17f84c97f0df`), after [#183](https://github.com/mneves75/devtrim/pull/183) (`3a65579`) and [#184](https://github.com/mneves75/devtrim/pull/184) (`9c5c14d`).
+
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/52466563714) (and [52464908327](https://github.com/mneves75/devtrim/actions/runs/52464908327) on `3a65579`), [beta1](https://github.com/mneves75/devtrim/actions/runs/52467222103) and [production](https://github.com/mneves75/devtrim/actions/runs/52468555520) passed. The immutable stable arm64 ZIP matches beta1 byte for byte. Its SHA-256 is `d7a3d2b998fdfff72975cb52215fc2d0e0052ed85b1a2d06d5bf495510d9e459`; the installed binary SHA-256 is `a3eae9766a11dde874732df6c13d73878a1d6f4590a524ac92478f773017b4d3`. The tag records `WAIVED SEC-16 SEC-17 SEC-21` (owner `@mneves75`, expiring `2027-01-12T00:00:00Z`), with independent cross-model acceptance `pass`.
+
+The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/5c221e8e6beb2c285587a90fac2fcd43c2051e1d) was updated and tested, and `/opt/homebrew/bin/devtrim --version` reports `devtrim 0.27.1`. `scripts/verify-live.sh 0.27.1` checked the hosted files, release attestation, checksum and build provenance.
+
+## Previous production state (0.27.0)
 
 [Version 0.27.0](https://github.com/mneves75/devtrim/releases/tag/v0.27.0) shipped on 2026-12-28 at `190ff112ef36db85f92a3dcfe9300f4e4dc23b37` (tree `532c316d98fe4bccc66d712baadc056dc9d12b48`), after [#181](https://github.com/mneves75/devtrim/pull/181).
 

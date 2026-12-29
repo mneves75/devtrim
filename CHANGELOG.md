@@ -2,6 +2,12 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## [Unreleased]
+
+### Documentation
+
+- The homepage and manual now link to the immutable 0.27.1 release. The terminal walkthrough was captured from the published arm64 binary.
+
 ## [0.27.1] - 2026-12-29
 
 ### Added
