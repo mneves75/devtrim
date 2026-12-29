@@ -102,6 +102,13 @@
       ]
     },
     {
+      "id": "chrome-profile-cleanup",
+      "result": "failed",
+      "commit": "d0418566a90c7717e89d007d24f80c8e85638316",
+      "run": "https://github.com/mneves75/devtrim/actions/runs/52627722043/job/162858018369",
+      "observed": "The missing-link control raised the expected error. ENOTEMPTY during Chrome profile cleanup overrode exit 2 with exit 1."
+    },
+    {
       "id": "site-controls",
       "result": "pass",
       "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",

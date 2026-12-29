@@ -9,6 +9,8 @@ See the [source comparisons and acceptance plan](plans/030-review-and-responsive
 
 [All six hosted gates](https://github.com/mneves75/devtrim/actions/runs/52626974436) passed at `3bfbb6b`. Both toolchains passed 724 tests with three ignored each. Hosted Chromium passed all eight site profiles. The local misses below remain part of the record.
 
+[The documentation follow-up](https://github.com/mneves75/devtrim/actions/runs/52627722043/job/162858018369) exposed a race while removing Chrome’s disposable profile. The missing-link check raised the right diagnostic, then a late file made profile removal fail with `ENOTEMPTY`. The browser probe now allows three filesystem retries. The five site controls and nine page-load controls retained their exact expected statuses locally. No page or measurement is retried.
+
 ### What changed and why
 
 - The CLI and Desktop direct a first review to a measured Trash-only category from a complete scan. Opening it grants no additional authority. A fresh digest and the existing confirmation still govern cleanup. No claim about user preference or exact disk recovery follows from a review shortcut.

@@ -68,7 +68,8 @@ async function cleanup() {
     browser.kill();
     await exited;
   }
-  rmSync(profile, { recursive: true, force: true });
+  // A Chrome helper can finish a profile write after the parent exits.
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 }
 
 function deadline(promise, what) {
