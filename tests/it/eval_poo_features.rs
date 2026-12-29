@@ -190,15 +190,22 @@ fn growth_snapshots_suggest_and_skill_honor_read_only_contracts() {
     }
     let suggest_out = run(
         &sandbox,
-        &["suggest", "--root", "dev", "--top", "1", "--json"],
+        &["suggest", "--root", "~/dev", "--top", "1", "--json"],
     );
     let suggest_doc = json(&suggest_out);
+    assert!(suggest_out.status.success(), "{suggest_doc}");
     assert_eq!(suggest_doc["operation"], "suggest");
     let findings = suggest_doc["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 1, "{suggest_doc}");
     assert_eq!(
         findings[0]["path"],
-        sandbox.path().join("dev/mystery").to_str().unwrap()
+        sandbox
+            .path()
+            .join("dev/mystery")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert_eq!(findings[0]["action"]["type"], "info");
 }

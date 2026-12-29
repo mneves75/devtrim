@@ -928,8 +928,8 @@ CASES = (
     Case(
         name="eval/report-scan-summary",
         relative_path="src/report.rs",
-        before="split_off(SCAN_LARGEST)",
-        after="split_off(SCAN_LARGEST + 1)",
+        before="top.get(SCAN_LARGEST - 1)",
+        after="top.get(SCAN_LARGEST)",
         tests=("eval_scan_human_summarizes_large_categories_and_all_lists_every_target",),
         marker="PV eval/scan-summary", target="eval_reports",
     ),
