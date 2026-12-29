@@ -1,5 +1,14 @@
 # Progress
 
+## 0.27.1 (released 2026-12-29)
+
+Shipped on 2026-12-29 at `9c5c14d` via [PR #183](https://github.com/mneves75/devtrim/pull/183) and [PR #184](https://github.com/mneves75/devtrim/pull/184). See [ADR-0001](docs/adr/0001-stay-on-rust-do-not-port-to-blood.md), [invariants](docs/invariants.md), and [tests.json](tests.json).
+
+- Kept `devtrim` in Rust after independent council deliberation on Blood (`v0.0.25`); documented six falsifiable re-evaluation gates and clarified the `#[cfg(test)]` fault-injection seam versus `#[cfg(not(test))]` delegation and `macOS 13+` documented support versus Mach-O `minos 11.0`.
+- Added test-only `WriteFault::{PartialWriteEnospc, SyncDataIoError}` injection inside `src/journal.rs::append_at`, live `wal_conformance` (`J1`–`J3`, `J6`, `J7` + early-unlock negative control), end-to-end shred-mode tests in `src/ops/mod.rs`, `PlanApplyBinding` matrix test in `src/mcp.rs`, and stale-epoch/truncated-digest checks in `desktop/src/model.rs`.
+- Added three planted-violation proofs (`journal/sync-before-mutate`, `journal/enospc-write-ahead`, `journal/torn-tail-newline` — 349 cases / 354 proven boundaries) and promoted `J6` to `mutation-proven`.
+- Published immutable `v0.27.1-beta1` and `v0.27.1` with Homebrew tap commit `5c221e8`, recaptured homepage terminal screens from `/opt/homebrew/bin/devtrim`, refreshed CSP hashes and `video/film/facts.json` (`37/37`).
+
 ## CI, site and documentation (2026-12-28)
 
 The review started at `8964ee9`. [PR #181](https://github.com/mneves75/devtrim/pull/181)
