@@ -18,7 +18,7 @@ from tui import Session, render_screen, screen_text
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(home, work):
+def build(home, work, *, prepare=None):
     for name in ("workspace.blood", "package.lock"):
         shutil.copyfile(ROOT / name, work / name)
     for name in ("blood", "blood-cli", "blood-desktop"):
@@ -45,6 +45,8 @@ def build(home, work):
                f"#define FIXTURE_INODE {st.st_ino}ULL\n"
                + Path(__file__).with_name("blood-fixture.c").read_text())
     sink.write_text(source[:first] + fixture + "\n" + move + source[end:])
+    if prepare is not None:
+        prepare(work)
     cli = work / "devtrim"
     subprocess.run(["blood", "build", "devtrim_cli.main", "--dev", "--frozen", "-o", cli],
                    cwd=work, timeout=300, check=True)

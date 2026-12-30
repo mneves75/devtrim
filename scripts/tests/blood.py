@@ -65,10 +65,13 @@ def exercise(binary, home, external):
         counts.append(json.loads(out)["sample_count"])
     assert sorted(counts) == [2, 3, 4], counts
     assert report("growth")["sample_count"] == 4
-    history.write_text("".join(json.dumps(dict(first["current"], ts=i)) + "\n" for i in range(720)))
+    # Keep a unique nearest prior sample, even when the latest record
+    # becomes eligible between the two reads at a second boundary.
+    week = first["current"]["ts"] - 7 * 86400
+    history.write_text("".join(json.dumps(dict(first["current"], ts=week - 719 + i)) + "\n" for i in range(720)))
     recorded = report("growth", "--record")
     kept = [json.loads(line) for line in history.read_text().splitlines()]
-    assert len(kept) == 720 and kept[0]["ts"] == 1 and kept[-1] == recorded["current"]
+    assert len(kept) == 720 and kept[0]["ts"] == week - 718 and kept[-1] == recorded["current"]
     assert not (state / ".snapshots.tmp").exists()
     saved = history.read_bytes()
     baseline_read = report("growth")
@@ -76,7 +79,7 @@ def exercise(binary, home, external):
         fcntl.flock(lock, fcntl.LOCK_EX)
         refused = report("growth", "--record", code=1)
         assert not refused["recorded"] and refused["sample_count"] == baseline_read["sample_count"] == 720
-        assert refused["baseline_ts"] == baseline_read["baseline_ts"]
+        assert refused["baseline_ts"] == baseline_read["baseline_ts"] == week
         assert history.read_bytes() == saved
     staging = state / ".snapshots.tmp"
     staging.write_bytes(b"unfinished")

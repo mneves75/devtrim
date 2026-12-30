@@ -1,0 +1,42 @@
+namespace devtrim
+
+// The displayed command and the action in the digest are projections of
+// this approval. Neither argv from a report nor text from the UI is executed.
+priv fn simulator_permitted(home: str, state: str, device: SimulatorApproval) -> bool
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Process } {
+    let path = "$home/Library/Developer/CoreSimulator/Devices/${device.udid}"
+    let id = PlanIdentity { dev: device.dev, ino: device.ino }
+    account_home_matches(home) && path != state && !path.starts_with("$state/") &&
+        !state.starts_with("$path/") && outside_cache(home, state, id) && simulator_current(home, device)
+}
+
+priv fn simulator_matches(row: Finding, device: SimulatorApproval) -> bool {
+    let expected = simulator_finding(device)
+    expected.category = .None
+    std.json.encode(row) == std.json.encode(expected)
+}
+
+priv fn dispatch_simulator(home: str, state: str, device: SimulatorApproval, mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    let argv: Vec<str> = ["xcrun", "simctl", "delete", device.udid.clone()]
+    let ticket = journal_command_begin(state, "simulators", argv, device.bytes)?
+    defer journal_close(ticket)
+    if !simulator_permitted(home, ticket.dir, device) {
+        item.error = .Some("simulator changed, available or protected after journaling: ${device.udid}")
+    } else {
+        let command = std.sys.Command {
+            program: "/usr/bin/xcrun"
+            args: ["simctl", "delete", device.udid.clone()]
+            cwd: "/"
+            env: .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "HOME=$home"])
+            stdout: .Capture
+            stderr: .Capture
+            timeout_ns: 900_000_000_000
+        }
+        item.status = "unknown"
+        item.error = command_failure(command, std.text.join(argv, " "))?
+    }
+    item.status = if item.error.is_none() { "ok" } else { "error" }
+    let _ = journal_finish(ticket, item.error, .None)?
+}

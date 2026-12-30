@@ -328,7 +328,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
             (args.get("category") is .None || (category.as_str() ?? "") == "simulators")
         let with_devices: Vec<str> = ["overview", "growth", "suggest", "explain_path"]
         if inventory || with_devices.contains(tool) {
-            config.simulators = .Some(simulator_inventory(home, config.protect).report)
+            config.simulators = .Some(simulator_inventory(home, config.protect))
         }
     }
     if tool == "scan" || tool == "list_findings" {

@@ -2,7 +2,7 @@ namespace devtrim
 
 // Preview data never carries a writable handle. A command preview cannot
 // supply a filesystem identity to the Trash mover.
-priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(str), Disclosure }
+priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(SimulatorApproval), Disclosure }
 
 priv struct ReviewItem {
     finding: Finding
@@ -25,8 +25,8 @@ priv fn review_entry(item: ReviewItem) -> PlanEntry {
             entry.identity = .Some(id)
             if item.finding.action.kind == "shred" { entry.action = .Shred }
         }
-        .Simulator(udid) => entry.action = .Command(PlanCommand {
-            program: "xcrun", args: ["simctl", "delete", udid.clone()], binding: .DeleteSimulator(udid.clone())
+        .Simulator(device) => entry.action = .Command(PlanCommand {
+            program: "xcrun", args: ["simctl", "delete", device.udid.clone()], binding: .DeleteSimulator(device.udid.clone())
         })
     }
     entry
@@ -35,7 +35,7 @@ priv fn review_entry(item: ReviewItem) -> PlanEntry {
 priv struct ReviewedPlan {
     operation: str
     roots: Vec<str> = []
-    identities: Vec<Option<PlanIdentity>> = []
+    sources: Vec<ReviewSource> = []
     actionable_bytes: u64
     plan_danger: u8
     plan_digest: str
@@ -45,7 +45,7 @@ priv struct ReviewedPlan {
 
 priv struct ReviewedFree {
     roots: Vec<str> = []
-    identities: Vec<Option<PlanIdentity>> = []
+    sources: Vec<ReviewSource> = []
     target_bytes: u64
     selected_bytes: u64
     shortfall_bytes: u64
@@ -241,20 +241,20 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         }
     }
     let entries: Vec<PlanEntry> = []
-    let identities: Vec<Option<PlanIdentity>> = []
+    let sources: Vec<ReviewSource> = []
     let findings: Vec<Finding> = []
     let total: u64 = 0
     let danger: u8 = 1
     for item in move items {
         if goal is .Some(target) && total >= target { break }
         if item.source is .Disclosure {
-            identities.push(.None)
+            sources.push(.Disclosure)
             item.finding.category = .None
             findings.push(move item.finding)
             continue
         }
         let entry = review_entry(item)
-        identities.push(entry.identity)
+        sources.push(move item.source)
         entries.push(move entry)
         let row = move item.finding
         if row.size_bytes > std.u64.MAX - total { return .Err("preview size overflow") }
@@ -266,7 +266,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     .Ok(ReviewedPlan {
         operation: scan.operation.clone()
         roots: move projects
-        identities: move identities
+        sources: move sources
         actionable_bytes: total
         plan_danger: review_danger(danger, total)
         plan_digest: plan_digest(scan.operation, entries)
@@ -299,7 +299,7 @@ priv fn reviewed_free(home: str, roots: Vec<str>, size: str, settings: Settings)
     }
     .Ok(ReviewedFree {
         roots: move plan.roots
-        identities: move plan.identities
+        sources: move plan.sources
         target_bytes: target
         selected_bytes: plan.actionable_bytes
         shortfall_bytes: std.u64.saturating_sub(target, plan.actionable_bytes)

@@ -210,7 +210,7 @@ pub struct Settings {
     environment: ScanEnvironment = ScanEnvironment {}
     preview_shred: bool = false
     cache_layout_verified: bool = false
-    simulators: Option<Report> = .None
+    simulators: Option<SimulatorInventory> = .None
     roots: Vec<str> = []
     protect: Vec<Protection> = []
     codex_homes: Vec<str> = []

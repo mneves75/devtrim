@@ -220,7 +220,7 @@ priv fn cli_inventory(home: str, roots: Vec<str>, category: str, operation: str,
             (move rows, std.tasks.Task.join_ok(move pending))
         }
         for message in devices.diagnostics { std.sys.Stdio.eprintln("info ${terminal_safe(message)}") }
-        settings.simulators = .Some(move devices.report)
+        settings.simulators = .Some(move devices)
         return finish_inventory(home, category, settings, move local)
     }
     if settings.environment.probe_simulators && category == "simulators" {
@@ -258,7 +258,7 @@ priv fn finish_inventory(home: str, category: str, settings: Settings, move repo
     needs { std.os.Libc, std.sys.Clock } {
     if category == "all" || category == "simulators" {
         if settings.simulators is .Some(devices) {
-            append_report(mut report, devices.clone())
+            append_report(mut report, devices.report.clone())
         } else {
             let walk = Walk { mode: .Totals }
             list_source(mut walk, "$home/Library/Developer/CoreSimulator/Devices", .Simulator, "Simulator data", 0)

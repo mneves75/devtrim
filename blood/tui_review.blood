@@ -32,7 +32,7 @@ priv fn tui_begin_review(mut s: TuiState, home: str, roots: Vec<str>)
         let row = s.report.findings[i]
         if row.action.kind != "trash" || row.size_bytes > std.u64.MAX - plan.actionable_bytes { return }
         entries.push(review_entry(ReviewItem { finding: row.clone(), source: .Filesystem(candidate.identity) }))
-        plan.identities.push(.Some(candidate.identity))
+        plan.sources.push(.Filesystem(candidate.identity))
         // Match review_scan's public row. Retain the original category
         // only in the pinned candidate for the second review.
         let reviewed = row.clone()
@@ -158,7 +158,7 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
     let details: Vec<str> = []
     for i in 0..outcome.results.len() {
         let item = outcome.results[i]
-        if !matches || item.finding != i || plan.findings[i].path != .Some(item.path.clone()) ||
+        if !matches || item.finding != i || plan.findings[i].path != item.path ||
            outcome.findings[i].path != plan.findings[i].path || outcome.findings[i].action.kind != "trash" ||
            outcome.findings[i].size_bytes != plan.findings[i].size_bytes || (item.status == "ok" && item.error.is_some()) {
             unknown = true
@@ -180,7 +180,7 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
                 if s.pt { "Resultado desconhecido" } else { "Outcome unknown" }
             }
         }
-        details.push("$status · ${terminal_safe(item.path)}")
+        details.push("$status · ${terminal_safe(item.path ?? "")}")
     }
     if count != outcome.summary.items_touched || bytes != outcome.summary.bytes_trashed_estimate { unknown = true }
     let stopped = connected && outcome.errors.len() == 1 && outcome.errors[0].starts_with("stopped by you:") &&

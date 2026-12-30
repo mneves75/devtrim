@@ -285,7 +285,7 @@ priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings
     if args.len() != supplied { return rpc_error(id, -32602, "unexpected $tool arguments") }
     let with_devices: Vec<str> = ["free", "clean", "simulators"]
     if settings.environment.probe_simulators && with_devices.contains(operation) && !(tool == "plan" && operation == "free") {
-        settings.simulators = .Some(simulator_inventory(home, settings.protect).report)
+        settings.simulators = .Some(simulator_inventory(home, settings.protect))
     }
     if operation == "free" {
         if tool == "plan" { return mcp_failure(id, "use `free_plan` to preview a goal-based free plan") }
@@ -305,7 +305,7 @@ priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings
         let reviewed = ReviewedPlan {
             operation: "free"
             roots: plan.roots.clone()
-            identities: move plan.identities
+            sources: move plan.sources
             actionable_bytes: plan.selected_bytes
             plan_danger: plan.plan_danger
             plan_digest: move plan.plan_digest

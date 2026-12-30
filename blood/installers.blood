@@ -96,7 +96,7 @@ priv fn move_installer(home: str, state: str, operation: str, row: Finding, expe
                        stop: std.sync.Atomic<bool>, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
-    let path = item.path.clone()
+    let .Some(path) = item.path else { fail HistoryError { message: "missing installer path" } }
     if !installer_path(home, path) { fail HistoryError { message: "unrecognized installer: $path" } }
     let relative = path[home.len() + 1..].clone()
     let parts = relative.split("/")

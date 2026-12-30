@@ -189,7 +189,7 @@ priv fn empty_one(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
                   item: EmptyItem, mut result: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, EmptyWriter, std.sys.Clock }
     fails { HistoryError } {
-    let path = result.path.clone()
+    let .Some(path) = result.path else { fail HistoryError { message: "missing Trash entry path" } }
     let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
     let fd = dir.open_at_bytes(item.name, flags, 0) catch {
         std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed Trash item: $path" }
@@ -233,7 +233,7 @@ priv fn empty_run(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
     let out = CacheOutcome { operation: "trash-empty", findings: [], summary: CacheSummary { op: "trash-empty" } }
     let before = free_space(home)
     for item in move items {
-        let result = CacheResult { finding: out.findings.len(), path: (item.finding.path ?? "").clone() }
+        let result = CacheResult { finding: out.findings.len(), path: item.finding.path.clone() }
         if out.errors.is_empty() {
             empty_one(home, state, dir, root, item, mut result) catch {
                 HistoryError { message } => out.errors.push(move message)
@@ -338,7 +338,7 @@ priv fn apply_empty(home: str, opts: Options) -> u8
             .Ok(true) => {}
         }
     }
-    if !maintenance_account(home) {
+    if !account_home_matches(home) {
         return empty_refusal(items, "trash-empty requires the current non-root macOS account's home directory", opts.json)?
     }
     let state = journal_root(home) catch {

@@ -151,8 +151,23 @@ def guarded(home, work):
     retained = [home / ".npm/_npx", home / BREW / "source"]
     before = [COMMON["snapshot"](folder) for folder in retained]
     entries = [(target, target.stat().st_ino, contents(target)) for target in expected]
-    result = subprocess.run([cli, "clean", "caches", "--apply", "--expect-digest", digest, "-y", "--json"],
-                            cwd=home, env=env, capture_output=True, input=b"", timeout=45)
+    journal = home / ".local/state/devtrim/journal.jsonl"
+    apply = [cli, "clean", "caches", "--apply", "--expect-digest", digest, "-y", "--json"]
+
+    def refused(settings):
+        result = subprocess.run(apply, cwd=home, env=settings, capture_output=True, input=b"", timeout=45)
+        assert result.returncode == 1 and json.loads(result.stdout)["errors"], result
+        assert not journal.exists() and not any(trash.iterdir())
+        assert all(contents(path) == data for path, _, data in entries)
+
+    refused(dict(env, npm_config_cache=str(home / ".cache/npm")))
+    last = expected[-1]
+    held = last.rename(home / "previous")
+    last.write_bytes(held.read_bytes())
+    assert last.stat().st_ino != held.stat().st_ino
+    refused(env)
+    held.replace(last)
+    result = subprocess.run(apply, cwd=home, env=env, capture_output=True, input=b"", timeout=45)
     assert result.returncode == 0, result
     doc = json.loads(result.stdout)
     assert doc["applied"] and not doc["errors"] and doc["summary"]["items_touched"] == len(expected), doc
@@ -160,7 +175,6 @@ def guarded(home, work):
     assert [COMMON["snapshot"](folder) for folder in retained] == before
     assert os.readlink(home / BREW / "leave") == "downloads/data"
     assert {path.name for path in trash.iterdir()} == {path.name for path in expected}
-    journal = home / ".local/state/devtrim/journal.jsonl"
     rows = [json.loads(line) for line in journal.read_bytes().splitlines()]
     assert len(rows) == 2 * len(entries)
     for i, (target, inode, data) in enumerate(entries):

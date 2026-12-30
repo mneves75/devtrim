@@ -20,7 +20,7 @@ priv fn worker_settings(home: str, category: str, settings: Settings) -> Setting
         config.cache_layout_verified = settings.environment.default_cache_paths && cache_locations_clear(home, settings.environment.cache_search_path)
     }
     if config.environment.probe_simulators && config.simulators.is_none() && (category == "all" || category == "simulators") {
-        config.simulators = .Some(simulator_inventory(home, config.protect).report)
+        config.simulators = .Some(simulator_inventory(home, config.protect))
     }
     config
 }
@@ -46,7 +46,7 @@ pub fn desktop_preview(home: str, roots: Vec<str>, category: str, target: u64, s
     }
     match reviewed {
         .Ok(plan) => {
-            if plan.findings.len() != plan.identities.len() {
+            if plan.findings.len() != plan.sources.len() {
                 result.errors.push("Missing reviewed identities")
                 return move result
             }
@@ -55,7 +55,7 @@ pub fn desktop_preview(home: str, roots: Vec<str>, category: str, target: u64, s
             let has_toolchain = false
             let i: u64 = 0
             for row in move plan.findings {
-                let identified = plan.identities[i].is_some()
+                let identified = plan.sources[i] is .Filesystem(_)
                 i += 1
                 if reviewed_note(row) {
                     if identified { eligible = false }
@@ -166,9 +166,10 @@ pub fn desktop_confirmed(bytes: [u8], category: str, paths: Vec<str>, selected: 
     for i in 0..count {
         let row = out.results[i]
         let finding = out.findings[i]
-        if row.finding != i || row.status != "ok" || row.error.is_some() || row.path != paths[i] ||
-            finding.path != .Some(row.path.clone()) || finding.action.kind != "trash" ||
-            !seen.insert(row.path.clone()) || finding.size_bytes == 0 ||
+        let .Some(path) = row.path else { return false }
+        if row.finding != i || row.status != "ok" || row.error.is_some() || path != paths[i] ||
+            finding.path != row.path || finding.action.kind != "trash" ||
+            !seen.insert(path.clone()) || finding.size_bytes == 0 ||
             finding.size_bytes > std.u64.MAX - total { return false }
         total += finding.size_bytes
     }
