@@ -33,7 +33,10 @@
       {
         "name": "Chromium load and LCP under one second",
         "result": "fail",
-        "scope": "Concurrent Linux run, 24 measurements"
+        "scope": "Linux run without concurrent builds, 24 measurements, 8 viewport/locale combinations",
+        "passed_combinations": 1,
+        "peak_load_ms": 2118.6,
+        "peak_lcp_ms": 2564
       }
     ],
     "remaining": [
