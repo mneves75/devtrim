@@ -126,8 +126,8 @@ priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str,
     // Apply keeps a separate measurement after the preflight walk. Preview
     // can count strict entries during the second traversal after inventory.
     let uv = relative == ".cache/uv"
-    let store = owner_cache_scope(home, path).is_some()
-    if uv || (preview && (static_cache_label(relative).is_some() || store || relative.starts_with("Library/Caches/pnpm/"))) {
+    let store = owner_cache_scope(home, path)
+    if uv || (preview && (static_cache_label(relative).is_some() || store.is_some() || relative.starts_with("Library/Caches/pnpm/"))) {
         return strict_cache_bytes(dir, path, settings, cache_policy(uv, settings.preview_shred, store))
     }
     project_review_size(dir, path, device)

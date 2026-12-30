@@ -8,10 +8,11 @@ priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> boo
 }
 
 @derive(Copy, Eq)
-priv enum LinkPolicy { Strict, PackageStore, MoveProject, MoveAgentCache, UvRoot, UvTrash, UvBucket, UvWheels }
+priv enum LinkPolicy { Strict, PackageStore, BrewTrash, MoveProject, MoveAgentCache, UvRoot, UvTrash, UvBucket, UvWheels }
 
-priv fn cache_policy(uv: bool, permanent: bool, package_store: bool) -> LinkPolicy {
-    if package_store { return .PackageStore }
+priv fn cache_policy(uv: bool, permanent: bool, store: Option<TargetScope>) -> LinkPolicy {
+    if !permanent && (store == .Some(.BrewEntry) || store == .Some(.BrewCache)) { return .BrewTrash }
+    if store.is_some() { return .PackageStore }
     if !uv { .Strict } else if permanent { .UvRoot } else { .UvTrash }
 }
 
@@ -87,7 +88,7 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
     let refs = false
     for name in names {
         let folded = project_fold(name)
-        if links == .PackageStore && folded == "_npx" { return false }
+        if (links == .PackageStore || links == .BrewTrash) && folded == "_npx" { return false }
         if folded == ".git" && (links != .UvBucket || name != ".git") { return false }
         if folded == "disk_space_keep" || folded == "sourcepackages" ||
             folded.ends_with("-keypair.json") ||
@@ -136,6 +137,14 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
                 if name.ends_with(".lock") || std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
                     std.sys.stat_nlink(before) != 1 ||
                     !uv_wheel_pointer(link_target(dir, name, before)?, depth) { return false }
+            }
+            .Symlink if links == .BrewTrash => {
+                if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    std.sys.stat_nlink(before) != 1 { return false }
+                let target = link_target(dir, name, before)?
+                let leaf = std.path.file_name(target) catch { std.NotFound {} => return false }
+                if (target != leaf && target != "downloads/$leaf") || leaf.starts_with(".") ||
+                    !package_entry_name(leaf) { return false }
             }
             .Symlink if links == .MoveProject => {
                 if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||

@@ -8,6 +8,7 @@ priv struct TuiTally {
     bytes: u64 = 0
     count: u64 = 0
     issue: Option<str> = .None
+    inventory_only: bool = false
 }
 
 priv struct TuiCandidate { original: Finding, identity: PlanIdentity }
@@ -47,13 +48,33 @@ priv struct TuiState {
     full: Report = Report { operation: "", findings: [], errors: [] }
 }
 
+priv fn tui_can_review(category: str, report: Report, settings: Settings) -> bool {
+    tui_writable_category(category) && report.errors.is_empty() &&
+        (category != "caches" || settings.cache_layout_verified)
+}
+
+// These diagnostics distinguish a measured inventory from a failed walk
+// for display only. Every diagnostic still blocks review of that group.
+priv fn tui_scan_failure(report: Report) -> Option<str> {
+    for message in report.errors {
+        if report.operation == "caches" || report.operation == "all" {
+            if message == "Cannot verify npm cache location. Inventory only." ||
+                message == "Cannot verify brew cache location. Inventory only." ||
+                message == "Cannot verify go cache location. Inventory only." ||
+                message == "Cannot confirm the Go module cache layout. Inventory only." { continue }
+        }
+        return .Some(message.clone())
+    }
+    .None
+}
+
 priv fn tui_scan(home: str, opts: Options, category: str) -> TuiInventory
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     if category == "icloud" { return TuiInventory { report: icloud(home) } }
     let settings = worker_settings(home, category, opts.settings)
     let scan = scan_with_settings(home, opts.roots, category, category, settings)
     let candidates: Vec<Option<TuiCandidate>> = []
-    if tui_writable_category(category) && scan.errors.is_empty() {
+    if tui_can_review(category, scan, settings) {
         let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
         for i in 0..scan.findings.len() {
             let candidate: Option<TuiCandidate> = .None
@@ -65,15 +86,14 @@ priv fn tui_scan(home: str, opts: Options, category: str) -> TuiInventory
             }
             candidates.push(move candidate)
         }
-    } else if category == "installers" || category == "xcode" || category == "toolchains" || category == "agents" {
-        qualify_inventory(mut scan, home, opts.roots, settings)
     }
     TuiInventory { report: move scan, candidates: move candidates }
 }
 
 priv fn tui_progress(replies: std.sync.Channel<TuiReply>, name: str, part: Report) {
     let tally = TuiTally { name: name.clone() }
-    if !part.errors.is_empty() { tally.issue = .Some(part.errors[0].clone()) }
+    tally.issue = tui_scan_failure(part)
+    tally.inventory_only = !part.errors.is_empty() && tally.issue.is_none()
     for row in part.findings {
         if (row.category ?? "") != name { continue }
         tally.bytes = std.u64.saturating_add(tally.bytes, row.size_bytes)
@@ -91,12 +111,12 @@ priv fn tui_all(home: str, opts: Options, replies: std.sync.Channel<TuiReply>) -
         if name == "artifacts" || name == "node-modules" { continue }
         let config = worker_settings(home, name, opts.settings)
         let part = collect_scan(home, opts.roots, name, name, config)
-        if tui_writable_category(name) { qualify_inventory(mut part, home, opts.roots, config) }
+        if tui_can_review(name, part, config) { qualify_inventory(mut part, home, opts.roots, config) }
         tui_progress(replies, name, part)
         append_report(mut full, move part)
     }
     let projects = collect_scan(home, opts.roots, "purge", "purge", opts.settings)
-    qualify_inventory(mut projects, home, opts.roots, opts.settings)
+    if projects.errors.is_empty() { qualify_inventory(mut projects, home, opts.roots, opts.settings) }
     tui_progress(replies, "artifacts", projects)
     tui_progress(replies, "node-modules", projects)
     append_report(mut full, move projects)
@@ -133,11 +153,11 @@ priv fn tui_show(mut s: TuiState, move report: Report) {
 }
 
 priv fn tui_toggle(mut s: TuiState, all: bool) {
-    if s.report.operation == "all" {
+    if s.report.operation == "all" && tui_review_category(s).is_some() {
         s.notice = if s.pt { "Use o para revisar a categoria." } else { "Press o to review the category." }
-    } else if !s.report.errors.is_empty() {
+    } else if !s.report.errors.is_empty() && tui_scan_failure(s.report).is_some() {
         s.notice = if s.pt { "Resultado parcial. Use r para tentar de novo." } else { "Incomplete report. Press r to retry." }
-    } else if s.choices == 0 {
+    } else if !s.report.errors.is_empty() || s.choices == 0 {
         s.notice = if s.pt { "Nenhum item disponível para seleção." } else { "No items available for selection." }
     } else if all {
         let mark_all = for i in 0..s.marked.len() {
@@ -160,6 +180,18 @@ priv fn tui_scan_offer(home: str, row: Finding) -> bool {
     tui_writable_category(row.category ?? "") && row.action.kind == "trash" && target_scope(home, row).is_some()
 }
 
+priv fn tui_review_category(s: TuiState) -> Option<u64> {
+    let errors = s.report.errors.len()
+    if s.cursor < errors || s.cursor - errors >= s.report.findings.len() { return .None }
+    let row = s.report.findings[s.cursor - errors]
+    if row.action.kind != "trash" { return .None }
+    let category = row.category ?? ""
+    for i in 1..s.items.len() {
+        if s.items[i].category == category && s.items[i].review_bytes > 0 { return .Some(i) }
+    }
+    .None
+}
+
 priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
     s.busy = false
     if !(s.view is .Scanning) { return }
@@ -173,9 +205,11 @@ priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
     s.full = move report
     s.items = tui_menu(s.pt)
     for tally in s.completed {
-        if tally.issue.is_none() { continue }
         for i in 1..s.items.len() {
-            if s.items[i].category == tally.name { s.items[i].failed = true }
+            if s.items[i].category == tally.name {
+                s.items[i].failed = tally.issue.is_some()
+                s.items[i].inventory_only = tally.inventory_only
+            }
         }
     }
     for row in s.full.findings {
@@ -187,7 +221,7 @@ priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
                 let total = std.u64.saturating_add(s.items[i].bytes, row.size_bytes)
                 s.items[i].bytes = total
                 s.items[i].count += 1
-                if offer {
+                if offer && !s.items[i].failed && !s.items[i].inventory_only {
                     let reviewable = std.u64.saturating_add(s.items[i].review_bytes, row.size_bytes)
                     s.items[i].review_bytes = reviewable
                 }
@@ -201,9 +235,12 @@ priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
             s.selected = i
         }
     }
-    if !s.full.errors.is_empty() {
+    if tui_scan_failure(s.full).is_some() {
         s.notice = if s.pt { "Varredura parcial. v mostra os erros · 1 repete" }
                    else { "Partial scan. v shows errors · 1 scans again" }
+    } else if !s.full.errors.is_empty() {
+        s.notice = if s.pt { "Caches somente leitura. v mostra os avisos" }
+                   else { "Caches are read-only. v shows warnings" }
     }
     s.view = .Menu
 }
@@ -276,15 +313,13 @@ priv fn tui_request(mut s: TuiState, home: str, key: str, page: u64) -> bool {
             } else if key == "o" && s.report.operation == "all" {
                 if s.cursor >= s.report.errors.len() && s.cursor < total {
                     let row = s.report.findings[s.cursor - s.report.errors.len()]
-                    let category = row.category ?? ""
-                    if !tui_scan_offer(home, row) {
-                        s.notice = if s.pt { "Item informativo. Enter mostra os detalhes." }
-                                   else { "Informational row. Press Enter for details." }
-                        return false
+                    if tui_scan_offer(home, row) && tui_review_category(s) is .Some(index) {
+                        s.selected = index
+                        return true
                     }
-                    for i in 1..s.items.len() {
-                        if s.items[i].category == category { s.selected = i; return true }
-                    }
+                    s.notice = if s.pt { "Item informativo. Enter mostra os detalhes." }
+                               else { "Informational row. Press Enter for details." }
+                    return false
                 }
                 s.notice = if s.pt { "Sem categoria para revisar. Use r para reler." }
                            else { "No category to review. Press r to rescan." }

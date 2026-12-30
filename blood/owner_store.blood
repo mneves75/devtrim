@@ -93,7 +93,7 @@ priv fn brew_layout(home: str) -> BrewLayout needs { std.os.Libc, Volume } fails
             .File => ()
             _ => fail std.os.Errno { code: std.os.EINVAL }
         }
-        layout.entries.push(move name)
+        if !name.starts_with(".") && package_entry_name(name) { layout.entries.push(move name) }
     }
     if tagged_directory(dir, path)? != root { fail std.os.Errno { code: std.os.EINVAL } }
     layout

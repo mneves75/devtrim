@@ -514,6 +514,13 @@ static void check_package_caches(void) {
     create_proof(BREW_FILE, "{}");
     check_scope(BREW_ROOT, FIXED_CACHE, -1, 0);
     check_scope(BREW_ROOT, BREW_CACHE, -1, 1);
+    CHECK(!symlinkat("downloads/archive", home_fd, BREW_ROOT "/bottle"));
+    check_scope(BREW_ROOT, BREW_CACHE, -1, 1);
+    cache_permanent(BREW_ROOT, BREW_CACHE, MOVE_REFUSED);
+    CHECK(!unlinkat(home_fd, BREW_ROOT "/bottle", 0));
+    CHECK(!symlinkat("../archive", home_fd, BREW_ROOT "/bottle"));
+    check_scope(BREW_ROOT, BREW_CACHE, -1, 0);
+    CHECK(!unlinkat(home_fd, BREW_ROOT "/bottle", 0));
     check_scope(BREW_DIR, BREW_ENTRY, -1, 0);
     cache_permanent(BREW_FILE, BREW_ENTRY, MOVE_REFUSED);
     CHECK(!symlinkat("../downloads", home_fd, BREW_CLONE "/.git"));

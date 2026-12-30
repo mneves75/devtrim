@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED, MOVE_BUSY = 5 };
-enum SnapshotPolicy { STANDARD_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_TREE };
+enum SnapshotPolicy { STANDARD_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_TREE, BREW_TRASH_TREE };
 
 #ifdef __APPLE__
 #include <dirent.h>
@@ -594,7 +594,7 @@ static int open_removable(int parent, const char *name, const struct stat *expec
     return -1;
 }
 
-enum MarkerPolicy { STRICT_MARKERS, PACKAGE_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
+enum MarkerPolicy { STRICT_MARKERS, PACKAGE_MARKERS, BREW_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
                     UV_TRASH_UNTAGGED, UV_TRASH_ROOT, UV_WHEELS };
 
 static int uv_bucket(const char *name, const char *prefix) {
@@ -632,25 +632,32 @@ static int check_uv_lock_entry(int dir, const char *name, const struct stat *obs
     return !close(fd) && valid;
 }
 
-static int uv_wheel_link(int dir, const char *name, const struct stat *expected, unsigned depth) {
-    if (!strcmp(name, ".lock")) return 0;
+static int cache_link(int dir, const char *name, const struct stat *expected,
+                      unsigned depth, enum MarkerPolicy markers) {
+    if (markers == UV_WHEELS && !strcmp(name, ".lock")) return 0;
     if (expected->st_uid != geteuid() || expected->st_nlink != 1 ||
         (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
     char link[PATH_MAX];
     ssize_t n = readlinkat(dir, name, link, sizeof link);
     if (n <= 0 || (size_t)n >= sizeof link) return 0;
     link[n] = '\0';
-    char *bucket = link;
-    for (unsigned i = 0; i < depth; ++i) {
-        if (strncmp(bucket, "../", 3)) return 0;
-        bucket += 3;
-    }
-    char *leaf = strchr(bucket, '/');
-    if (!leaf) return 0;
-    *leaf++ = '\0';
-    static const char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
-    if (!uv_bucket(bucket, "archive-v") || !*leaf || strlen(leaf) > 255 ||
-        strspn(leaf, allowed) != strlen(leaf)) return 0;
+    if (markers == BREW_MARKERS) {
+        const char *file = !strncmp(link, "downloads/", 10) ? link + 10 : link;
+        if (*file == '.' || !strcasecmp(file, "_npx") || !safe_component(file, strlen(file)) ||
+            !removable_name(file)) return 0;
+    } else if (markers == UV_WHEELS) {
+        char *bucket = link;
+        for (unsigned i = 0; i < depth; ++i) {
+            if (strncmp(bucket, "../", 3)) return 0;
+            bucket += 3;
+        }
+        char *leaf = strchr(bucket, '/');
+        if (!leaf) return 0;
+        *leaf++ = '\0';
+        static const char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+        if (!uv_bucket(bucket, "archive-v") || !*leaf || strlen(leaf) > 255 ||
+            strspn(leaf, allowed) != strlen(leaf)) return 0;
+    } else return 0;
     struct stat now;
     return !fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) && S_ISLNK(now.st_mode) &&
            now.st_uid == expected->st_uid && now.st_nlink == 1 &&
@@ -663,7 +670,8 @@ static int uv_wheel_link(int dir, const char *name, const struct stat *expected,
 static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode **head,
                          unsigned depth, unsigned *remaining, enum MarkerPolicy markers) {
     int uv_trash = markers == UV_TRASH_UNTAGGED || markers == UV_TRASH_ROOT || markers == UV_WHEELS;
-    if (depth > 64 || !removable_fd(fd, expected) || (head && uv_trash)) return 0;
+    int package = markers == PACKAGE_MARKERS || markers == BREW_MARKERS;
+    if (depth > 64 || !removable_fd(fd, expected) || (head && (uv_trash || markers == BREW_MARKERS))) return 0;
     if (S_ISREG(expected->st_mode)) return 1;
     int listing = openat(fd, ".", dir_flags);
     if (listing < 0) return 0;
@@ -681,7 +689,7 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         // prevent source builds from discovering an enclosing checkout.
         int sentinel = markers == UV_SDIST_BUCKET && depth == 1 && !strcmp(name, ".git");
         if (!*remaining || (!sentinel && !removable_name(name)) ||
-            (markers == PACKAGE_MARKERS && !strcasecmp(name, "_npx"))) break;
+            (package && !strcasecmp(name, "_npx"))) break;
         --*remaining;
         if (!strcasecmp(name, "HEAD")) bare |= 1;
         if (!strcasecmp(name, "objects")) bare |= 2;
@@ -694,8 +702,8 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
             if (depth >= 64 || !check_uv_lock_entry(fd, name, &observed, markers != UV_TRASH_UNTAGGED)) break;
             continue;
         }
-        if (markers == UV_WHEELS && S_ISLNK(observed.st_mode)) {
-            if (depth >= 64 || !uv_wheel_link(fd, name, &observed, depth)) break;
+        if ((markers == UV_WHEELS || markers == BREW_MARKERS) && S_ISLNK(observed.st_mode)) {
+            if (depth >= 64 || !cache_link(fd, name, &observed, depth, markers)) break;
             continue;
         }
         // Only the destructive pass reuses this snapshot. Validation alone
@@ -713,7 +721,7 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         }
         int child = open_removable(fd, name, &observed);
         if (child < 0) break;
-        enum MarkerPolicy next = markers == PACKAGE_MARKERS ? PACKAGE_MARKERS : STRICT_MARKERS;
+        enum MarkerPolicy next = package ? markers : STRICT_MARKERS;
         if (!depth && (markers == UV_TAGGED_ROOT || markers == UV_TRASH_ROOT) &&
             uv_bucket(name, "sdists-v")) next = UV_SDIST_BUCKET;
         if (markers == UV_WHEELS || (!depth && markers == UV_TRASH_ROOT &&
@@ -820,6 +828,7 @@ static int permanent_snapshot(int fd, const char *leaf, const struct stat *expec
                  tagged_output(fd, "uv", expected->st_dev);
     enum MarkerPolicy markers = policy == UV_TRASH_TREE ? UV_TRASH_UNTAGGED : STRICT_MARKERS;
     if (policy == PACKAGE_TREE) markers = PACKAGE_MARKERS;
+    if (policy == BREW_TRASH_TREE) markers = BREW_MARKERS;
     if (tagged) markers = policy == UV_TRASH_TREE ? UV_TRASH_ROOT : UV_TAGGED_ROOT;
     return snapshot_tree(fd, expected, children, 0, &remaining, markers) && at_path(fd, path) &&
            (!tagged || tagged_output(fd, "uv", expected->st_dev));
@@ -1014,6 +1023,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     memcpy(parent_path, path, parent_len);
     parent_path[parent_len] = '\0';
     int package = package_cache(authority);
+    enum SnapshotPolicy tree = authority == BREW_CACHE || authority == BREW_ENTRY ? BREW_TRASH_TREE : PACKAGE_TREE;
     int cache_home = authority == GRADLE_CACHE || package ? fcntl(user, F_DUPFD_CLOEXEC, 0) : -1;
     int parent = walk_dirs(user, parent_path + n + 1, expected.st_dev, 0, project);
     if (trash < 0 || parent < 0 || fstat(trash, &st) || (st.st_mode & 0777) != 0700 ||
@@ -1022,7 +1032,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         (!project && !file &&
          !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
         (package && disposition == TO_TRASH &&
-         !permanent_snapshot(fd, leaf, &expected, NULL, PACKAGE_TREE)) ||
+         !permanent_snapshot(fd, leaf, &expected, NULL, tree)) ||
         (package && !package_evidence(cache_home, parent, authority, relative, &expected)) ||
         !at_path(trash, trash_path) || !at_path(parent, parent_path) || !at_path(fd, path) ||
         fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named)) goto done;

@@ -74,6 +74,64 @@ def scan_board(cli, home, environment, pt):
     assert not (home / "state/devtrim/journal.jsonl").exists()
 
 
+def owner_inventory(cli, home, language):
+    pt = language == "pt-BR"
+    session = Session(cli, home, rows=18, columns=64, arguments=["tui"])
+    session.environment.pop("XDG_CACHE_HOME")
+    session.environment.update(DEVTRIM_LANG=language, LANG=language.replace("-", "_") + ".UTF-8")
+    helper = home / "bin/npm"
+    helper.write_text('#!/bin/sh\necho called > "$HOME/unexpected-owner-call"\n')
+    helper.chmod(0o755)
+    contents = os.urandom(8192)
+    files = [home / "Library/Caches/pip/payload", home / ".npm/_cacache/payload"]
+    for file in files:
+        file.parent.mkdir(parents=True)
+        file.write_bytes(contents)
+    amount = f"{sum(file.stat().st_blocks for file in files) // 2} KB"
+    badge = "SÓ LEITURA" if pt else "READ-ONLY"
+    with session as s:
+        s.wait_for_screen("2  Caches")
+        s.send(b"1")
+        s.wait_for_screen("Caches somente leitura" if pt else "Caches are read-only")
+        menu = render_screen(s.output, s.rows, s.columns)
+        assert any(line.startswith("▶ 1  ") for line in menu), menu
+        assert any("2  Caches" in line and amount in line and badge in line for line in menu), menu
+        s.send(b"j")
+        s.wait_for_screen("Enter mostra os itens" if pt else "Enter shows findings")
+        s.send(b"v")
+        s.wait_for_screen("Inventory only.", "pip package cache", "npm package cache")
+        s.send(b"/pip\r")
+        s.wait_for_screen("n/N próxima/anterior" if pt else "n/N next/previous")
+        assert ("o categoria" if pt else "o category") not in screen_text(render_screen(s.output, s.rows, s.columns))
+        s.send(b"o")
+        s.wait_for_screen("Item informativo" if pt else "Informational row")
+        s.send(b"b")
+        s.wait_for_screen("2  Caches")
+        s.send(b"\r")
+        s.wait_for_screen("SOMENTE LEITURA" if pt else "READ-ONLY", "Inventory only.", "pip package cache")
+        s.send(b"a")
+        s.wait_for_screen("Nenhum arquivo será removido" if pt else "No files will be removed")
+
+        # A real measurement failure in the same group must take precedence
+        # over the unverified owner warning, even when reported second.
+        blocked = home / ".gradle/caches"
+        blocked.parent.mkdir()
+        blocked.symlink_to(files[0].parent, target_is_directory=True)
+        s.send(b"b")
+        s.wait_for_screen("2  Caches")
+        s.send(b"1")
+        failed = "FALHOU" if pt else "FAILED"
+        s.wait_for_screen(failed, "Varredura parcial" if pt else "Partial scan")
+        menu = render_screen(s.output, s.rows, s.columns)
+        assert any("2  Caches" in line and failed in line for line in menu), menu
+        s.send(b"v")
+        s.wait_for_screen("Inventory only.", "cannot open cache")
+        s.quit(expected_status=1)
+    assert not (home / "unexpected-owner-call").exists()
+    assert not (home / "state/devtrim/journal.jsonl").exists()
+    assert all(file.read_bytes() == contents for file in files)
+
+
 def terminal(cli, home, language):
     payload = home / "Library/Caches/pip/payload"
     payload.parent.mkdir(parents=True)
@@ -246,6 +304,8 @@ if __name__ == "__main__":
     for locale in ("en-US", "pt-BR"):
         with tempfile.TemporaryDirectory(dir=location) as tmp:
             terminal(binary, Path(tmp), locale)
+        with tempfile.TemporaryDirectory(dir=location) as tmp:
+            owner_inventory(binary, Path(tmp), locale)
     with tempfile.TemporaryDirectory(dir=location) as tmp:
         worktrees(binary, Path(tmp))
     print("Blood bilingual terminal and reciprocal worktree contracts passed")

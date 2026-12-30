@@ -8,6 +8,7 @@ priv struct TuiItem {
     review_bytes: u64 = 0
     count: u64 = 0
     failed: bool = false
+    inventory_only: bool = false
 }
 
 priv fn tui_menu(pt: bool) -> Vec<TuiItem> {
@@ -116,7 +117,9 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
     let disk = "  ${s.space}"
     let count = s.full.findings.len()
     let errors = s.full.errors.len()
-    let summary = if pt { "$count itens · $errors erros" } else { "$count findings · $errors errors" }
+    let summary = if errors > 0 && tui_scan_failure(s.full).is_none() {
+        if pt { "$count itens · avisos: $errors" } else { "$count findings · warnings: $errors" }
+    } else if pt { "$count itens · $errors erros" } else { "$count findings · $errors errors" }
     if s.scanned && rows == 18 {
         screen.push(explorer_clip("  $summary · ${s.space}", width))
     } else {
@@ -130,7 +133,7 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
         let text = "${item.key}  ${item.title}"
         let badge = if item.failed {
             if pt { "FALHOU" } else { "FAILED" }
-        } else if tui_writable_category(item.category) && (item.count == 0 || item.review_bytes > 0) {
+        } else if !item.inventory_only && tui_writable_category(item.category) && (item.count == 0 || item.review_bytes > 0) {
             if pt { "REVISAR" } else { "REVIEW" }
         } else if pt { "SÓ LEITURA" } else { "READ-ONLY" }
         let amount = if i > 0 && item.review_bytes > 0 { item.review_bytes } else { item.bytes }
@@ -150,6 +153,10 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
     else if s.items[s.selected].failed {
         if pt { "Falha na varredura. Enter tenta de novo · v mostra erros" }
         else { "Scan failed. Enter retries · v shows errors" }
+    }
+    else if s.items[s.selected].inventory_only {
+        if pt { "Somente leitura. Enter mostra os itens e avisos" }
+        else { "Read-only. Enter shows findings and warnings" }
     }
     else { tui_description(s.items[s.selected].category, pt) }
     terminal_footer(mut screen, keys, status, width, rows)
@@ -186,7 +193,11 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
     } else if s.pt { "SOMENTE LEITURA" } else { "READ-ONLY" }
     let title = if s.pt { " $mode · $count itens · ${gb(bytes)} · risco-$danger" }
                 else { " $mode · $count finding(s) · ${gb(bytes)} · danger-$danger" }
-    if errors > 0 { title.push(if s.pt { " · $errors erros" } else { " · $errors failed" }) }
+    if errors > 0 {
+        if tui_scan_failure(s.report).is_none() {
+            title.push(if s.pt { " · avisos: $errors" } else { " · warnings: $errors" })
+        } else { title.push(if s.pt { " · $errors erros" } else { " · $errors failed" }) }
+    }
     title.push(" ")
     terminal_border(mut screen, title, width, false)
     let chart = std.num.min(12, width - 48)
@@ -243,7 +254,7 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
     let keys = if s.choices > 0 {
         if s.pt { "Espaço item · A todos · a revisar · Enter detalhes · / buscar" }
         else { "Space item · A all · a review · Enter details · / find · r" }
-    } else if s.report.operation == "all" {
+    } else if s.report.operation == "all" && tui_review_category(s).is_some() {
         if s.pt { "Enter detalhes · o categoria · / buscar · r reler · b voltar" }
         else { "Enter details · o category · / find · r rescan · b back · ?" }
     } else {
@@ -371,6 +382,7 @@ priv fn tui_board(mut screen: str, s: TuiState, width: u64) {
                     if count == 1 { "finding" } else { "findings" }
                 }
                 status = "$amount · $count $noun"
+                if tally.inventory_only { status.push(if s.pt { " · SÓ LEITURA" } else { " · READ-ONLY" }) }
             }
             break
         }

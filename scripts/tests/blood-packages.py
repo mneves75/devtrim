@@ -58,8 +58,10 @@ def seed(home, npm, *, split, ordered):
         (brew / "leave").symlink_to("downloads/data")
         payload(brew / "z.tar.gz")
         payload(brew / "a bottle", 4096)
+        (brew / "downloads/alias").symlink_to("data")
         expected.extend([brew / "a bottle", brew / "downloads", brew / "z.tar.gz"])
     else:
+        (brew / "bottle").symlink_to("downloads/data")
         expected.append(brew)
     if ordered:
         payload(home / ".cache/gh/data", 4096)
@@ -128,6 +130,13 @@ def compare(binaries, home, npm, split):
         config.write_text(f'protect = ["~/{protected}"]\n')
         preview(binaries[1], home, candidate, None)
     config.write_text("")
+    if split:
+        payload(home / BREW / ".private")
+        preview(binaries[1], home, candidate, expected)
+    link = home / BREW / ("downloads/alias" if split else "bottle")
+    link.unlink()
+    link.symlink_to(home / npm / "_npx/keep")
+    preview(binaries[1], home, candidate, None)
     hostile = home / "hostile"
     hostile.mkdir()
     for name in ("npm", "brew"):
@@ -206,6 +215,33 @@ def guarded(home, work):
         assert start["id"] == finish["id"] and start["target"] == str(target)
         assert start["identity"]["ino"] == inode and start["action"] == "trash"
         assert finish["status"] == "ok" and "trash_entry_changed" in finish
+    assert os.readlink(trash / "downloads/alias") == "data"
+
+    # Reuse the same fixture-bound binary. Keep the old receipts and move
+    # a different npm store plus a whole Homebrew cache with MCP opt-in.
+    (trash / "_cacache").rename(trash / "prior-npm")
+    (home / BREW).rename(home / "retained-checkout")
+    targets = seed(home, ".cache/npm", split=False, ordered=False)
+    identity = [(str(p), p.stat().st_ino) for p in targets]
+    env = environment(home, ".cache/npm", BLOOD_PATH)
+    digest, _, _ = preview(cli, home, env, targets)
+
+    def mcp_apply(approved):
+        args = dict(operation="caches", plan_digest=digest, dry_run=False, approved_by_user=approved)
+        call = dict(id=1, jsonrpc="2.0", method="tools/call", params=dict(name="apply", arguments=args))
+        result = subprocess.run([cli, "mcp", "--allow-apply", "--structured-only"], cwd=home, env=env,
+                                capture_output=True, input=(json.dumps(call) + "\n").encode(), timeout=45, check=True)
+        return json.loads(result.stdout)["result"]
+
+    saved = journal.read_bytes()
+    assert mcp_apply(False)["isError"] and journal.read_bytes() == saved
+    reply = mcp_apply(True)
+    assert not reply["isError"] and reply["structuredContent"]["applied"], reply
+    assert [(r["path"], r["status"]) for r in reply["structuredContent"]["results"]] == [
+        (path, "ok") for path, _ in identity]
+    for path, inode in identity:
+        assert not os.path.lexists(path) and (trash / Path(path).name).stat().st_ino == inode
+    assert os.readlink(trash / "Homebrew/bottle") == "downloads/data"
 
 
 def main():
@@ -231,7 +267,7 @@ def main():
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp, \
             tempfile.TemporaryDirectory(prefix="devtrim-build-") as work:
         guarded(Path(tmp), Path(work))
-    print(json.dumps(dict(sha256=hashes, previews=8, guarded_moves=5)))
+    print(json.dumps(dict(sha256=hashes, previews=8, guarded_moves=5, mcp_moves=2)))
 
 
 if __name__ == "__main__":
