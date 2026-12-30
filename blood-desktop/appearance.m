@@ -25,7 +25,7 @@ static char appearanceContext;
 @interface DevtrimMenu : NSObject
 @property(nonatomic, strong) NSStatusItem *status;
 @property(nonatomic) int writer;
-@property(nonatomic) BOOL gated;
+@property(nonatomic) int32_t gate; // 1 blocks navigation, 2 also blocks Quit during apply.
 @property(nonatomic) BOOL portuguese;
 @end
 
@@ -54,7 +54,8 @@ static int reader = -1;
 
 - (void)choose:(NSMenuItem *)sender {
     NSInteger code = sender.tag;
-    if (self != bridge || code < Overview || code > Quit || (self.gated && code != Overview)) return;
+    if (self != bridge || code < Overview || code > Quit) return;
+    if (self.gate && code != Overview && (code != Quit || self.gate == 2)) return;
     if (code != Quit) {
         for (NSWindow *window in NSApp.windows) {
             if (window.level != NSNormalWindowLevel || ![window.title isEqualToString:@"devtrim"]) continue;
@@ -65,7 +66,7 @@ static int reader = -1;
             break;
         }
     }
-    if (!self.gated) [self sendEventCode:(uint8_t)code];
+    if (!self.gate || code == Quit) [self sendEventCode:(uint8_t)code];
 }
 
 - (void)localize:(BOOL)portuguese {
@@ -159,10 +160,11 @@ int32_t devtrim_menu_update(int32_t portuguese, int32_t gated, const char *title
             status.button.toolTip = [@"devtrim · " stringByAppendingString:detail];
         }
         if (bridge.portuguese != !!portuguese) [bridge localize:!!portuguese];
-        if (bridge.gated != !!gated) {
-            bridge.gated = !!gated;
-            for (NSInteger code = Rescan; code <= Quit; ++code)
+        if (bridge.gate != gated) {
+            bridge.gate = gated;
+            for (NSInteger code = Rescan; code < Quit; ++code)
                 [status.menu itemWithTag:code].enabled = !gated;
+            [status.menu itemWithTag:Quit].enabled = gated != 2;
         }
         return 0;
     }

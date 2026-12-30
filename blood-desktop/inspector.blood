@@ -2,6 +2,7 @@ namespace devtrim_desktop
 
 // Marks refer to original inventory rows. They never change a preview or leave this window.
 priv struct Review {
+    cost: str = ""
     suggestion: Option<Suggestion> = .None
     marked: Vec<bool> = []
     count: u64 = 0
@@ -45,8 +46,12 @@ priv fn largest_trash_category(home: str, rows: Vec<devtrim.Finding>) -> Option<
     best
 }
 
+priv fn filtered(s: State) -> bool {
+    !s.filter.is_empty() || s.review.only_marked || !s.review.cost.is_empty()
+}
+
 priv fn source_index(s: State, position: u64) -> u64 {
-    if s.filter.is_empty() && !s.review.only_marked { position } else { s.matches[position] }
+    if filtered(s) { s.matches[position] } else { position }
 }
 
 priv fn review_controls(s: State, mut v: ui.View<Msg>, p: Palette) {

@@ -121,11 +121,25 @@ test "Desktop suggests a complete category and requests a fresh preview without 
     interact(mut scene, mut shell, mut state, .Activate { id: root.child("toolbar").child("refresh") }, requests, replies)
     let .Ok(scan) = requests.try_recv() else { assert false; return }
     assert scan.category == "all" && !scan.preview
-    assert replies.try_send(Reply { revision: scan.revision, findings: move rows }) is .Ok(_)
+    rows[2].rebuild_cost = .Some("rebuild")
+    let costs: Map<str, u64> = Map.new()
+    costs.insert("rebuild", 8192)
+    costs.insert("redownload", 40960)
+    assert replies.try_send(Reply { revision: scan.revision, findings: move rows, costs: move costs }) is .Ok(_)
     update(mut state, .Poll, mut cmds, requests, replies)
     scene.invalidate()
     let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     assert scene.a11y.speak(shortcut).contains("Tool caches") && scene.a11y.speak(shortcut).contains("8 KB")
+    let rebuild = root.child("costs1").child("rebuild")
+    assert scene.a11y.speak(rebuild).contains("8 KB")
+    interact(mut scene, mut shell, mut state, .Activate { id: rebuild }, requests, replies)
+    assert result_count(state) == 1 && source_index(state, 0) == 2
+    assert scene.a11y.node(shortcut).is_none() && !can_prepare(state)
+    let filtered_revision = state.revision
+    update(mut state, .PreviewLargest(filtered_revision), mut cmds, requests, replies)
+    assert requests.try_recv() is .Err(.Empty)
+    interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+    assert result_count(state) == 5 && can_prepare(state)
     let mark = row_actions(state, 0).child("mark").child("action")
     interact(mut scene, mut shell, mut state, .Activate { id: mark }, requests, replies)
     assert scene.a11y.node(shortcut).is_none()
@@ -384,9 +398,13 @@ test "Menu navigation issues previews only and stale commands cannot displace a 
         let (failed_title, failed) = menu_status(state)
         assert failed_title == "devtrim" && failed == "Análise incompleta"
         let revision = state.revision
-        for phase in [Phase.Busy, Phase.Confirming, Phase.Applying, Phase.Finished] {
+        state.result.preview = true
+        state.review.count = 1
+        update(mut state, .Menu(.Activate), mut cmds, requests, replies)
+        assert state.revision == revision && state.review.count == 1 && state.result.preview
+        for phase in [Phase.Busy, Phase.Confirming, Phase.Applying, Phase.Finished, Phase.Unavailable] {
             state.phase = phase
-            for code in [1i32, 2i32, 3i32, 4i32, 5i32, 6i32] {
+            for code in [1i32, 2i32, 3i32, 4i32, 5i32] {
                 let .Some(action) = menu_message(code) else { assert false; return }
                 assert runner.send(mut state, ui.app.MAIN, move action,
                     { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
@@ -398,8 +416,9 @@ test "Menu navigation issues previews only and stale commands cannot displace a 
         assert runner.send(mut state, ui.app.MAIN, .Quit,
             { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
         assert !runner.should_exit()
-        state.phase = .Ready
-        assert runner.send(mut state, ui.app.MAIN, .Menu(.Quit),
+        state.phase = .Finished
+        let .Some(quit) = menu_message(6) else { assert false; return }
+        assert runner.send(mut state, ui.app.MAIN, move quit,
             { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
         assert runner.should_exit()
     }
@@ -455,6 +474,8 @@ test "Desktop settings display effective scope and reject stale data after refre
     // ui.Access.speak replaces each non-ASCII byte of the arrow with '?'.
     let paths = scene.a11y.speak(rows.index(4).child("value"))
     assert paths.contains("/fixture/a\\tb ") && paths.contains(" /fixture/real")
+    interact(mut scene, mut shell, mut state, .Activate { id: root.child("shred").child("action") }, requests, replies)
+    assert state.shred_preview && !can_review(state) && requests.try_recv() is .Err(.Empty)
     interact(mut scene, mut shell, mut state, .Key { key: .Char { ch: 114u32 }, mods: ui.Mods { cmd: true } }, requests, replies)
     let .Ok(next) = requests.try_recv() else { assert false; return }
     assert next.revision != first.revision && state.result.settings.is_empty()
@@ -498,6 +519,16 @@ test "Desktop worker preserves the configured Swiftly owner and current toolchai
     assert preview.report.errors.is_empty() && preview.digest.is_some()
     assert preview.findings.len() == 1 && preview.selected == preview.findings[0].size_bytes
     assert preview.findings[0].path == .Some("$home/Library/Developer/Toolchains/swift-6.0-RELEASE.xctoolchain")
+    assert reply.reclaimable == preview.selected
+    assert reply.costs.get_cloned(devtrim.rebuild_cost(preview.findings[0])) == .Some(preview.selected)
+    request.shred_preview = true
+    let permanent = provide { std.os.Libc, devtrim.Volume, devtrim.Journal,
+                              std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
+        measure(request, stop, env)
+    }
+    assert permanent.digest.is_none() && permanent.findings.len() == 1
+    assert permanent.findings[0].action.kind == "shred" && permanent.findings[0].danger >= 9
+    request.shred_preview = false
     env.environment.swiftly_home = .None
     let missing = provide { std.os.Libc, devtrim.Volume, devtrim.Journal,
                             std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {

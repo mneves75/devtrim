@@ -71,6 +71,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             if !s.category.is_empty() {
                 if s.review.position.is_some() { v.key(.Escape, ui.Mods {}, .CloseInspector) }
                 else if !s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Filter("")) }
+                else if !s.review.cost.is_empty() { v.key(.Escape, ui.Mods {}, .Cost { name: "", revision: s.revision }) }
                 else if s.review.only_marked { v.key(.Escape, ui.Mods {}, .ShowMarked(false)) }
                 else { v.key(.Escape, ui.Mods {}, .Section(false)) }
                 v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Category(s.category.clone()))
@@ -198,7 +199,12 @@ priv fn appearance_controls(s: State, mut v: ui.View<Msg>, p: Palette) {
 
 priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
     let pt = s.pt
-    if s.category == "settings" { appearance_controls(s, mut v, p) }
+    if s.category == "settings" {
+        appearance_controls(s, mut v, p)
+        let check: ui.kit.CheckState = if s.shred_preview { .Checked } else { .Unchecked }
+        ui.kit.checkbox(mut v, "shred", if pt { "Simular exclusão permanente (somente leitura)" }
+            else { "Preview permanent deletion (read only)" }, check, .ToggleShred(s.revision), p.kit)
+    }
     let errors = s.result.report.errors.len()
     if s.result.vitals is .Some(text) {
         v.scroll("vitals", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
@@ -220,6 +226,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
     }
     let count = result_count(s)
     let total = count + errors
+    if !s.result.costs.is_empty() { cost_controls(s, mut v, p) }
     if s.outcome_unknown && !s.result.findings.is_empty() && (clean_scope(s.category) || s.category == "free") {
         v.text_box("unknown", if pt { "Resultado anterior incerto. Não repita a operação. Confira o histórico e a Lixeira." }
             else { "Previous outcome unknown. Do not retry. Check History and Trash." }, .Fill, .Hug, p.warning)
@@ -266,7 +273,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
         if s.review.count > 0 { review_controls(s, mut v, p) }
     }
     if total == 0 {
-        let message = if !s.filter.is_empty() {
+        let message = if filtered(s) {
             if pt { "Nenhum item corresponde ao filtro." } else { "No matching items." }
         } else if s.category == "history" {
             if pt { "Nenhuma operação registrada." } else { "No operations recorded." }
@@ -283,7 +290,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
         if pt { "Maiores pastas" } else { "Largest folders" }
     } else if pt { "Conteúdo da pasta" } else { "Folder contents" }
     v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        let amount = if s.filter.is_empty() && !s.review.only_marked { "$count" } else { "$count / ${s.result.findings.len()}" }
+        let amount = if filtered(s) { "$count / ${s.result.findings.len()}" } else { "$count" }
         v.text("count", "$heading · $amount", p.primary)
         v.describe_live_polite()
         v.space()

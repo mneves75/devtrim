@@ -25,6 +25,10 @@ priv fn category_label(name: str, pt: bool) -> str {
 
 priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bool, p: Palette) {
     let pt = s.pt
+    if s.shred_preview && (s.category.is_empty() || clean_scope(s.category) || s.category == "free") {
+        v.text_box("permanent", if pt { "Simulação de exclusão permanente. Desative em Configurações para usar a Lixeira." }
+            else { "Permanent deletion preview. Turn it off in Settings to use Trash." }, .Fill, .Hug, p.warning)
+    }
     if s.category.is_empty() {
         let heading = v.style(ui.Style { color: .Some(p.theme.text), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
         let label = if pt { "Analisar tudo" } else { "Scan all categories" }
@@ -69,8 +73,10 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
             else { "Goal $goal · Selected $selected · Shortfall $gap" }
         }
         v.text_box("goal-summary", summary, .Fill, .Hug, p.primary)
-        v.text_box("preview", if pt { "Mover itens para a Lixeira não garante espaço livre." }
-            else { "Moving items to Trash does not guarantee free space." }, .Fill, .Hug, p.secondary)
+        if !s.shred_preview {
+            v.text_box("preview", if pt { "Mover itens para a Lixeira não garante espaço livre." }
+                else { "Moving items to Trash does not guarantee free space." }, .Fill, .Hug, p.secondary)
+        }
         return
     }
     let capacity = if s.result.volume is .Some(space) {
@@ -83,7 +89,7 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
         if pt { "Espaço livre indisponível" } else { "Free space unavailable" }
     }
     v.text_box("capacity", capacity, .Fill, .Hug, p.secondary)
-    if s.result.volume is .Some(space) {
+    if s.result.volume is .Some(space) && space.total > 0 && space.available <= space.total {
         let used = (space.total - space.available).to_f32() / space.total.to_f32()
         ui.kit.progress_bar(mut v, "usage", used, 0.0, p.kit)
     }
@@ -193,6 +199,31 @@ priv fn rebuild_label(cost: str, pt: bool) -> str {
     }
 }
 
+priv fn cost_controls(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let names = ["none", "redownload", "rebuild", "irreplaceable"]
+    let columns: u64 = if v.width() < 720.0 { 2 } else { 4 }
+    let pt = s.pt
+    for group in 0..(4 / columns) {
+        v.row("costs$group", ui.Box { gap: 6.0 }) { mut v =>
+            for column in 0..columns {
+                let name = names[group * columns + column]
+                let bytes = s.result.costs.get_cloned(name)
+                let size = devtrim.gb(bytes ?? 0)
+                let selected = s.review.cost == name
+                let label = if pt && name == "none" { "Sem custo" }
+                    else if pt && name == "redownload" { "Baixar" }
+                    else { rebuild_label(name, pt) }
+                let style = ui.kit.ButtonStyle {
+                    fill: true, size: .Sm, disabled: bytes.is_none(), kind: if selected { .Secondary } else { .Ghost }
+                }
+                ui.kit.button(mut v, name, "$label · $size", style, p.kit,
+                    .Cost { name: name.clone(), revision: s.revision })
+                if bytes.is_some() { v.describe_radio(selected) }
+            }
+        }
+    }
+}
+
 priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
                 p: Palette, detailed: bool) {
     v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
@@ -212,10 +243,14 @@ priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
             let label = if pt { "Projeto" } else { "Project" }
             v.text_box("project", "$label · ${devtrim.terminal_safe(path)}", .Fill, .Hug, p.secondary)
         }
-        if row.action.kind == "trash" {
+        if row.action.kind == "trash" || row.action.kind == "shred" || row.action.kind == "command" {
             let risk = if pt { "Risco" } else { "Danger" }
             let cost = rebuild_label(devtrim.rebuild_cost(row), pt)
-            let preview = if pt { "Prévia da Lixeira" } else { "Trash preview" }
+            let preview = if row.action.kind == "shred" {
+                if pt { "Exclusão permanente simulada" } else { "Permanent deletion preview" }
+            } else if row.action.kind == "command" {
+                if pt { "Comando exclusivo da CLI" } else { "CLI-only command" }
+            } else if pt { "Prévia da Lixeira" } else { "Trash preview" }
             v.text_box("review", "$preview · $risk ${row.danger}/10 · $cost", .Fill, .Hug,
                 if row.danger >= 4 { p.warning } else { p.primary })
         }

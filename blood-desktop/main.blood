@@ -7,6 +7,7 @@ priv struct Request {
     target: u64 = 0
     revision: u64 = 0
     preview: bool = false
+    shred_preview: bool = false
     approved: Option<Approval> = .None
 }
 
@@ -42,6 +43,7 @@ priv struct Reply {
     complete: bool = false
     selected: u64 = 0
     reclaimable: u64 = 0
+    costs: Map<str, u64> = Map.new()
     preview: bool = false
     digest: Option<str> = .None
     cli: Option<devtrim.DesktopCli> = .None
@@ -139,6 +141,7 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
             truncated: log.truncated
         }
     }
+    settings.preview_shred = request.shred_preview
     let data = if request.category == "icloud" {
         devtrim.icloud(request.path)
     } else if request.category == "free" || request.preview {
@@ -155,19 +158,23 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
     }
     let selected: u64 = 0
     let reclaimable: u64 = 0
+    let costs: Map<str, u64> = Map.new()
     let preview = request.category == "free" || request.preview
     if preview {
         if !data.errors.is_empty() { data.findings.clear() }
         for row in data.findings { selected = std.u64.saturating_add(selected, row.size_bytes) }
-    } else if request.category == "all" && data.errors.is_empty() {
+    } else if data.errors.is_empty() {
         for row in data.findings {
-            if row.action.kind == "trash" || row.action.kind == "command" {
+            if row.action.kind == "trash" || row.action.kind == "command" || row.action.kind == "shred" {
                 reclaimable = std.u64.saturating_add(reclaimable, row.size_bytes)
+                let cost = devtrim.rebuild_cost(row)
+                let previous = costs.get_cloned(cost) ?? 0
+                costs.insert(cost.clone(), std.u64.saturating_add(previous, row.size_bytes))
             }
         }
     }
     Reply {
-        digest: if preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
+        digest: if preview && !request.shred_preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
         preview
         roots: move roots
         report: devtrim.Inventory { rows: [], errors: data.errors }
@@ -175,6 +182,7 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         volume
         selected
         reclaimable
+        costs: move costs
     }
 }
 
@@ -190,6 +198,8 @@ priv enum Msg {
     CancelPlan
     Language
     SetAppearance(Appearance)
+    ToggleShred(u64)
+    Cost { name: str, revision: u64 }
     SystemDark(bool)
     MenuReady
     Menu(MenuAction)
@@ -221,6 +231,7 @@ priv struct State {
     home: str
     appearance: Appearance = .System
     system_dark: bool = true
+    shred_preview: bool = false
     explorer: bool = false
     category: str = ""
     path: str = ""
@@ -250,11 +261,12 @@ priv fn filter_findings(mut s: State) {
     s.matches.clear()
     s.offset = 0
     s.revision += 1
-    if s.filter.is_empty() && !s.review.only_marked { return }
+    if !filtered(s) { return }
     let query = std.text.ascii_lower_str(s.filter)
     for i in 0..s.result.findings.len() {
         if s.review.only_marked && !s.review.marked[i] { continue }
         let row = s.result.findings[i]
+        if !s.review.cost.is_empty() && devtrim.rebuild_cost(row) != s.review.cost { continue }
         if query.is_empty() || std.text.ascii_lower_str(row.label).contains(query) ||
             std.text.ascii_lower_str(row.path ?? "").contains(query) ||
             std.text.ascii_lower_str(row.note).contains(query) ||
@@ -356,6 +368,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         }
         return
     }
+    if s.phase is .Unavailable { return }
     if s.phase is .Finished && !(msg is .Section(_)) && !(msg is .Category("history")) { return }
     if s.phase is .Busy {
         if msg is .Poll {
@@ -369,11 +382,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                         s.review.explanation = report.explanation.clone()
                         s.review.errors = report.report.errors.clone()
                     } else {
-                        s.result = report.clone()
-                        if s.category == "all" && !report.preview && report.report.errors.is_empty() {
+                        if s.category == "all" && !s.shred_preview && !report.preview && report.report.errors.is_empty() {
                             s.review.suggestion = largest_trash_category(s.home, report.findings)
                         }
                         for _ in report.findings { s.review.marked.push(false) }
+                        s.result = report.clone()
                     }
                     s.phase = .Results
                 }
@@ -390,21 +403,35 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         .Menu(action) => {
             if menu_gated(s) { return }
             match action {
-                .Overview | .Explorer => {
-                    reset_section(mut s, action is .Explorer)
+                .Activate => {
+                    // AppKit already raised the window. Keep any ongoing review intact.
+                    if s.phase is .Ready && s.explorer && s.path == s.home { reset_section(mut s, false) }
                     return
                 }
+                .Explorer => { reset_section(mut s, true); return }
                 .Rescan | .Free20 | .Growth => {
                     s.explorer = false
                     s.category = if action is .Growth { "growth" } else if action is .Free20 { "free" } else { "all" }
                     if action is .Free20 { s.goal = "20GiB" }
                 }
-                .Quit => { cmds.quit(); return }
             }
         }
         .Language | .Poll | .Acknowledge(_) | .ConfirmPlan(_) | .CancelPlan => return
         .SetAppearance(choice) => {
             if !s.explorer && s.category == "settings" && s.phase is .Results { s.appearance = choice }
+            return
+        }
+        .ToggleShred(revision) => {
+            if revision != s.revision || s.explorer || s.category != "settings" || !(s.phase is .Results) { return }
+            s.shred_preview = !s.shred_preview
+            s.revision += 1
+            return
+        }
+        .Cost { name, revision } => {
+            if revision != s.revision || s.review.position.is_some() || !(s.phase is .Results) ||
+                (!name.is_empty() && s.result.costs.get_cloned(name).is_none()) { return }
+            s.review.cost = if name == s.review.cost { "" } else { name.clone() }
+            filter_findings(mut s)
             return
         }
         .Prepare(revision) => {
@@ -562,7 +589,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         return
     }
     let target = if s.category == "free" { devtrim.parse_size(s.goal) ?? 0 } else { 0 }
-    let request = Request { path, largest: s.largest, category: s.category.clone(), target, revision: s.revision, preview }
+    let shred_preview = s.shred_preview && (clean_scope(s.category) || s.category == "free")
+    let request = Request { path, largest: s.largest, category: s.category.clone(), target, revision: s.revision, preview, shred_preview }
     if requests.try_send(move request) is .Err(_) {
         s.phase = .Unavailable
         return
@@ -588,7 +616,7 @@ priv fn result_count(s: State) -> u64 {
     if s.explorer { return s.result.report.rows.len() }
     if s.category == "history" { return s.result.entries.len() }
     if s.category == "settings" { return s.result.settings.len() }
-    if !s.filter.is_empty() || s.review.only_marked { return s.matches.len() }
+    if filtered(s) { return s.matches.len() }
     s.result.findings.len()
 }
 

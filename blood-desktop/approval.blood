@@ -18,8 +18,8 @@ priv struct Approval {
 }
 
 priv fn whole_list(s: State) -> bool {
-    !s.outcome_unknown && !s.explorer && s.review.position.is_none() && s.review.count == 0 &&
-        !s.review.only_marked && s.filter.is_empty() && s.result.report.errors.is_empty() &&
+    !s.outcome_unknown && !s.shred_preview && !s.explorer && s.review.position.is_none() && s.review.count == 0 &&
+        !filtered(s) && s.result.report.errors.is_empty() &&
         !s.result.findings.is_empty()
 }
 
