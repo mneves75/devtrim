@@ -337,4 +337,12 @@ test "Desktop worker preserves the configured Swiftly owner and current toolchai
             assert path.ends_with("/swift-6.0-RELEASE.xctoolchain") && row.action.kind == "trash"
         }
     }
+    request.preview = true
+    let preview = provide { std.os.Libc, devtrim.Volume, devtrim.Journal,
+                            std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
+        measure(request, stop, env)
+    }
+    assert preview.report.errors.is_empty() && preview.digest.is_some()
+    assert preview.findings.len() == 1 && preview.selected == preview.findings[0].size_bytes
+    assert preview.findings[0].path == .Some("$home/Library/Developer/Toolchains/swift-6.0-RELEASE.xctoolchain")
 }

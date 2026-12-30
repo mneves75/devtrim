@@ -29,10 +29,18 @@ static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT,
 
 #define XCODE "Library/Developer/Xcode"
 #define BUILD_ROOT XCODE "/DerivedData/Example"
+#define CHAINS "Library/Developer/Toolchains"
+#define OLD_CHAIN CHAINS "/old.xctoolchain"
+#define NEW_CHAIN CHAINS "/new.xctoolchain"
+#define LATEST_CHAIN CHAINS "/swift-latest.xctoolchain"
+#define CHAIN_ALIAS CHAINS "/alias"
+#define GRADLE_CACHES ".gradle/caches"
+#define GRADLE_DISTS ".gradle/wrapper/dists"
 static const char *const trash_only_dirs[] = {
     ".claude", ".claude/cache", ".claude/projects", "Downloads", "Downloads/folder.pkg",
     "Library/Developer", XCODE, XCODE "/iOS DeviceSupport", XCODE "/iOS DeviceSupport/18.1",
-    XCODE "/Archives", XCODE "/Archives/Example", XCODE "/DerivedData", BUILD_ROOT, BUILD_ROOT "/Build"
+    XCODE "/Archives", XCODE "/Archives/Example", XCODE "/DerivedData", BUILD_ROOT, BUILD_ROOT "/Build",
+    CHAINS, OLD_CHAIN, NEW_CHAIN, CHAINS "/.hidden.xctoolchain", OLD_CHAIN "/nested.xctoolchain"
 };
 
 static void fixture_cleanup(void) {
@@ -42,6 +50,13 @@ static void fixture_cleanup(void) {
         // first if a failed assertion interrupted the parent replacement.
         unlinkat(home_fd, ".cache", 0);
         const char *files[] = {
+            LATEST_CHAIN, CHAIN_ALIAS, OLD_CHAIN "/DISK_SPACE_KEEP",
+            ".git", "DISK_SPACE_KEEP", ".gradle/.git", ".gradle/DISK_SPACE_KEEP",
+            ".gradle/wrapper/.git", ".gradle/wrapper/DISK_SPACE_KEEP",
+            GRADLE_CACHES "/modules-2", GRADLE_DISTS "/gradle-9-bin",
+            ".cache/uv/.lock", ".cache/uv/saved", ".cache/uv/CACHEDIR.TAG",
+            ".cache/uv/sdists-v9/.git", ".cache/uv/sdists-v9/nested/.git",
+            ".Trash/uv/.lock", ".Trash/uv/saved", ".Trash/uv/CACHEDIR.TAG", ".Trash/uv/sdists-v9/.git",
             ".claude/cache/DISK_SPACE_KEEP", "Downloads/tool.dmg", "Downloads/link.dmg",
             "Downloads/review.txt",
             ".Trash/first", ".Trash/gh/caf\xc3\xa9",
@@ -58,6 +73,10 @@ static void fixture_cleanup(void) {
         for (size_t i = sizeof trash_only_dirs / sizeof *trash_only_dirs; i; --i)
             unlinkat(home_fd, trash_only_dirs[i - 1], AT_REMOVEDIR);
         const char *dirs[] = {
+            GRADLE_DISTS "/gradle-9-all", GRADLE_DISTS "/gradle-9-bin", GRADLE_DISTS "/gradle-9-src",
+            GRADLE_DISTS, ".gradle/wrapper", GRADLE_CACHES "/modules-2", GRADLE_CACHES, ".gradle",
+            ".cache/uv/sdists-v9/nested", ".cache/uv/sdists-v9", ".cache/uv",
+            ".Trash/uv/sdists-v9", ".Trash/uv",
             ".cache/gh/nested",
             "sample/.git", "sample/target", "sample/node_modules", "sample",
             "Library/Caches/pnpm/v10/metadata", "Library/Caches/pnpm/v10/dlx",
@@ -188,7 +207,8 @@ static void check_scope(const char *relative, enum TrashAuthority authority, int
     CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
                        authority, checkout, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
     CHECK(calls == allowed && secs == -1 && nanos == -1);
-    if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY || authority == INSTALLER))
+    if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY ||
+                    authority == INSTALLER || authority == TOOLCHAIN))
         CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
                            authority, checkout, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
     CHECK(close(fd) == 0);
@@ -198,6 +218,158 @@ static void create_proof(const char *relative, const char *content) {
     int fd = openat(home_fd, relative, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     CHECK(fd >= 0 && write(fd, content, strlen(content)) == (ssize_t)strlen(content));
     CHECK(close(fd) == 0);
+}
+
+static void check_lock_held(const char *relative) {
+    int other = openat(home_fd, relative, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    CHECK(other >= 0 && flock(other, LOCK_SH | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    CHECK(!close(other));
+}
+
+static int uv_dispatch(const char *path, char receipt[PATH_MAX], const struct stat *expected) {
+    struct stat st;
+    ++calls;
+    CHECK(!lstat(path, &st) && unchanged(expected, &st));
+    check_lock_held(".cache/uv/.lock");
+    if (behavior == REFUSE) return MOVE_REFUSED;
+    CHECK(!renameatx_np(home_fd, ".cache/uv", home_fd, ".Trash/uv", RENAME_EXCL));
+    check_lock_held(".Trash/uv/.lock");
+    if (behavior == WRONG_ITEM) {
+        CHECK(!renameatx_np(home_fd, ".Trash/uv/.lock", home_fd, ".Trash/uv/saved", RENAME_EXCL));
+        create_proof(".Trash/uv/.lock", "");
+    }
+    fixture_path(receipt, ".Trash/uv");
+    return MOVE_OK;
+}
+
+static void uv_attempt(int fd, enum Disposition disposition, int status, unsigned dispatches) {
+    struct stat plan;
+    char path[PATH_MAX];
+    fixture_path(path, ".cache/uv");
+    CHECK(!fstat(fd, &plan));
+    calls = 0;
+    int64_t secs = -1, nanos = -1;
+    CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
+                       UV_CACHE, -1, &secs, &nanos, disposition, uv_dispatch) == status);
+    CHECK(calls == dispatches);
+    if (status != MOVE_OK) CHECK(secs == -1 && nanos == -1);
+}
+
+static void check_uv(void) {
+    CHECK(!mkdirat(home_fd, ".cache/uv", 0700));
+    int uv = openat(home_fd, ".cache/uv", dir_flags);
+    CHECK(uv >= 0 && !mkdirat(uv, "sdists-v9", 0700));
+    create_proof(".cache/uv/sdists-v9/.git", "");
+    check_scope(".cache/uv", FIXED_CACHE, -1, 0);
+    check_scope(".cache/gh", UV_CACHE, -1, 0);
+    struct stat st;
+    CHECK(!fstat(uv, &st));
+    CHECK(!devtrim_uv_permanent_preflight(uv, (uint32_t)st.st_dev, st.st_ino, st.st_gen));
+    create_proof(".cache/uv/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+    CHECK(!fstat(uv, &st));
+    CHECK(!devtrim_permanent_preflight(uv, (uint32_t)st.st_dev, st.st_ino, st.st_gen));
+    CHECK(devtrim_uv_permanent_preflight(uv, (uint32_t)st.st_dev, st.st_ino, st.st_gen));
+    CHECK(absent(uv, ".lock"));
+    CHECK(!symlinkat("CACHEDIR.TAG", uv, ".lock"));
+    uv_attempt(uv, TO_TRASH, MOVE_REFUSED, 0);
+    CHECK(!unlinkat(uv, ".lock", 0));
+    char lock_path[PATH_MAX];
+    fixture_path(lock_path, ".cache/uv/.lock");
+    CHECK(!mkfifo(lock_path, 0600));
+    uv_attempt(uv, PERMANENT, MOVE_REFUSED, 0);
+    CHECK(!unlinkat(uv, ".lock", 0));
+
+    behavior = REFUSE;
+    uv_attempt(uv, TO_TRASH, MOVE_REFUSED, 1);
+    int running = openat(uv, ".lock", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(running >= 0 && !flock(running, LOCK_SH | LOCK_NB));
+    uv_attempt(uv, TO_TRASH, MOVE_BUSY, 0);
+    uv_attempt(uv, PERMANENT, MOVE_BUSY, 0);
+    CHECK(!flock(running, LOCK_UN) && !close(running));
+    CHECK(!linkat(uv, ".lock", uv, "saved", 0));
+    uv_attempt(uv, TO_TRASH, MOVE_REFUSED, 0);
+    CHECK(!unlinkat(uv, "saved", 0));
+
+    CHECK(!mkdirat(uv, "sdists-v9/nested", 0700));
+    create_proof(".cache/uv/sdists-v9/nested/.git", "");
+    uv_attempt(uv, TO_TRASH, MOVE_REFUSED, 0);
+    CHECK(!unlinkat(uv, "sdists-v9/nested/.git", 0));
+    CHECK(!unlinkat(uv, "sdists-v9/nested", AT_REMOVEDIR));
+    CHECK(!unlinkat(uv, "sdists-v9/.git", 0));
+    create_proof(".cache/uv/sdists-v9/.git", "gitdir: elsewhere\n");
+    uv_attempt(uv, PERMANENT, MOVE_REFUSED, 0);
+    CHECK(!unlinkat(uv, "sdists-v9/.git", 0));
+    create_proof(".cache/uv/sdists-v9/.git", "");
+
+    behavior = VERIFIED;
+    uv_attempt(uv, TO_TRASH, MOVE_OK, 1);
+    CHECK(!renameatx_np(home_fd, ".Trash/uv", home_fd, ".cache/uv", RENAME_EXCL));
+    uv_attempt(uv, PERMANENT, MOVE_OK, 0);
+    CHECK(absent(home_fd, ".cache/uv") && !close(uv));
+
+    // Replacing the lock after dispatch invalidates an otherwise valid receipt.
+    CHECK(!mkdirat(home_fd, ".cache/uv", 0700));
+    uv = openat(home_fd, ".cache/uv", dir_flags);
+    CHECK(uv >= 0);
+    behavior = WRONG_ITEM;
+    uv_attempt(uv, TO_TRASH, MOVE_UNKNOWN, 1);
+    CHECK(absent(home_fd, ".cache/uv") && !close(uv));
+}
+
+static void gradle_permanent(const char *relative, int status) {
+    char path[PATH_MAX];
+    fixture_path(path, relative);
+    int fd = openat(home_fd, relative, dir_flags);
+    struct stat st;
+    CHECK(fd >= 0 && !fstat(fd, &st));
+    int64_t secs = -1, nanos = -1;
+    CHECK(move_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
+                       GRADLE_CACHE, -1, &secs, &nanos, PERMANENT, NULL) == status);
+    if (status == MOVE_OK) CHECK(absent(home_fd, relative));
+    else CHECK(still_named(home_fd, relative, fd, &st));
+    CHECK(!close(fd));
+}
+
+static void check_gradle(void) {
+    CHECK(!mkdirat(home_fd, ".gradle", 0700));
+    CHECK(!mkdirat(home_fd, GRADLE_CACHES, 0700));
+    CHECK(!mkdirat(home_fd, ".gradle/wrapper", 0700));
+    CHECK(!mkdirat(home_fd, GRADLE_DISTS, 0700));
+    check_scope(".cache/gh", GRADLE_CACHE, -1, 0);
+    check_scope(".gradle/wrapper", GRADLE_CACHE, -1, 0);
+    check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 0);
+    gradle_permanent(GRADLE_DISTS, MOVE_REFUSED);
+    create_proof(GRADLE_CACHES "/modules-2", "");
+    check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 0);
+    CHECK(!unlinkat(home_fd, GRADLE_CACHES "/modules-2", 0));
+    CHECK(!symlinkat("../wrapper", home_fd, GRADLE_CACHES "/modules-2"));
+    check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 0);
+    CHECK(!unlinkat(home_fd, GRADLE_CACHES "/modules-2", 0));
+    CHECK(!mkdirat(home_fd, GRADLE_CACHES "/modules-2", 0700));
+    CHECK(!mkdirat(home_fd, GRADLE_DISTS "/gradle-9-src", 0700));
+    check_scope(GRADLE_DISTS, GRADLE_CACHE, -1, 0);
+    CHECK(!symlinkat("gradle-9-src", home_fd, GRADLE_DISTS "/gradle-9-bin"));
+    check_scope(GRADLE_DISTS, GRADLE_CACHE, -1, 0);
+    CHECK(!unlinkat(home_fd, GRADLE_DISTS "/gradle-9-bin", 0));
+    CHECK(!mkdirat(home_fd, GRADLE_DISTS "/gradle-9-bin", 0700));
+    check_scope(GRADLE_CACHES, FIXED_CACHE, -1, 0);
+    check_scope(GRADLE_DISTS, FIXED_CACHE, -1, 0);
+    check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 1);
+    check_scope(GRADLE_DISTS, GRADLE_CACHE, -1, 1);
+    CHECK(!renameatx_np(home_fd, GRADLE_DISTS "/gradle-9-bin", home_fd,
+                        GRADLE_DISTS "/gradle-9-all", RENAME_EXCL));
+    check_scope(GRADLE_DISTS, GRADLE_CACHE, -1, 1);
+    const char *markers[] = {".git", "DISK_SPACE_KEEP", ".gradle/.git", ".gradle/DISK_SPACE_KEEP",
+                             ".gradle/wrapper/.git", ".gradle/wrapper/DISK_SPACE_KEEP"};
+    for (size_t i = 0; i < sizeof markers / sizeof *markers; ++i) {
+        create_proof(markers[i], "");
+        check_scope(GRADLE_DISTS, GRADLE_CACHE, -1, 0);
+        gradle_permanent(GRADLE_DISTS, MOVE_REFUSED);
+        check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, i < 4 ? 0 : 1);
+        CHECK(!unlinkat(home_fd, markers[i], 0));
+    }
+    gradle_permanent(GRADLE_CACHES, MOVE_OK);
+    gradle_permanent(GRADLE_DISTS, MOVE_OK);
 }
 
 static void check_trash_only_scopes(void) {
@@ -228,6 +400,37 @@ static void check_trash_only_scopes(void) {
     check_scope("Downloads/review.txt", INSTALLER, -1, 0);
     CHECK(!linkat(home_fd, "Downloads/tool.dmg", home_fd, "Downloads/link.dmg", 0));
     check_scope("Downloads/tool.dmg", INSTALLER, -1, 0);
+}
+
+static void check_toolchains(void) {
+    CHECK(!non_project_shape(TOOLCHAIN, CHAINS "/Swift-Latest.xctoolchain", 1));
+    CHECK(!non_project_shape(TOOLCHAIN, CHAINS "/caf\xc3\xa9.xctoolchain", 1));
+    CHECK(!non_project_shape(TOOLCHAIN, CHAINS "/old.XCTOOLCHAIN", 1));
+    CHECK(!non_project_shape(TOOLCHAIN, "Downloads/old.xctoolchain", 1));
+    check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
+    CHECK(!symlinkat("./new.xctoolchain", home_fd, LATEST_CHAIN));
+    check_scope(OLD_CHAIN, TOOLCHAIN, -1, 1);
+    check_scope(NEW_CHAIN, TOOLCHAIN, -1, 0);
+    check_scope(CHAINS "/.hidden.xctoolchain", TOOLCHAIN, -1, 0);
+    check_scope(OLD_CHAIN "/nested.xctoolchain", TOOLCHAIN, -1, 0);
+    check_scope(OLD_CHAIN, FIXED_CACHE, -1, 0);
+    char absolute[PATH_MAX];
+    fixture_path(absolute, OLD_CHAIN);
+    CHECK(!symlinkat(absolute, home_fd, CHAIN_ALIAS));
+    check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
+    CHECK(!unlinkat(home_fd, CHAIN_ALIAS, 0));
+    CHECK(!unlinkat(home_fd, LATEST_CHAIN, 0));
+    CHECK(!symlinkat("alias", home_fd, LATEST_CHAIN));
+    check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
+    CHECK(!symlinkat("../Xcode", home_fd, CHAIN_ALIAS));
+    check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
+    CHECK(!unlinkat(home_fd, CHAIN_ALIAS, 0));
+    fixture_path(absolute, NEW_CHAIN);
+    CHECK(!symlinkat(absolute, home_fd, CHAIN_ALIAS));
+    check_scope(OLD_CHAIN, TOOLCHAIN, -1, 1);
+    check_scope(NEW_CHAIN, TOOLCHAIN, -1, 0);
+    create_proof(OLD_CHAIN "/DISK_SPACE_KEEP", "paused");
+    check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
 }
 
 static void check_scopes(void) {
@@ -282,7 +485,7 @@ static void check_permanent(void) {
     CHECK(!fstatat(target_fd, "nested/data", &before, AT_SYMLINK_NOFOLLOW));
     struct ShredNode *tree = NULL;
     unsigned remaining = 10;
-    CHECK(snapshot_tree(target_fd, &root, &tree, 0, &remaining));
+    CHECK(snapshot_tree(target_fd, &root, &tree, 0, &remaining, STRICT_MARKERS));
     // A descendant changes after inspection. The stale snapshot must
     // trigger exclusive restoration without removing any of its contents.
     CHECK(!fchmodat(target_fd, "nested/data", 0400, 0));
@@ -357,8 +560,11 @@ static void check_empty_entry(void) {
 
 int main(void) {
     fixture_setup();
+    check_uv();
+    check_gradle();
     check_scopes();
     check_trash_only_scopes();
+    check_toolchains();
     check_preflight();
     behavior = REFUSE;
     attempt(&original, MOVE_REFUSED, 1);

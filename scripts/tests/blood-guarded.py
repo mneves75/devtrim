@@ -1,5 +1,6 @@
 """macOS positive controls using only a disposable, inode-bound fixture home."""
 
+import fcntl
 import json
 import os
 import re
@@ -73,17 +74,24 @@ def exercise(cli, home):
         (target / "payload").write_bytes(data)
         return target, target.stat().st_ino
 
-    def check(target, inode):
-        moved = trash / target.name
-        assert not target.exists() and moved.stat().st_ino == inode
-        assert (moved / "payload" if moved.is_dir() else moved).read_bytes() == data
+    def check(target, inode, *, error=None, payload="payload", remaining=0):
+        location = target if error else trash / target.name
+        assert not (trash / target.name if error else target).exists()
+        assert location.stat().st_ino == inode
+        assert (location / payload if location.is_dir() else location).read_bytes() == data
         rows = [json.loads(line) for line in journal.read_bytes().splitlines()]
-        assert len(rows) == 2 * (len(completed) + 1)
-        start, finish = rows[-2:]
-        assert start["phase"] == "attempt" and finish["phase"] == "result" and finish["status"] == "ok"
+        offset = 2 * len(completed)
+        assert len(rows) == offset + 2 * (1 + remaining)
+        start, finish = rows[offset:offset + 2]
+        assert start["phase"] == "attempt" and finish["phase"] == "result"
         assert start["id"] == finish["id"] and start["id"] not in completed
         assert start["identity"]["ino"] == inode and start["target"] == str(target)
-        assert start["action"] == "trash" and "trash_entry_changed" in finish
+        assert start["action"] == "trash"
+        if error:
+            assert finish["status"] == "error" and error in finish["error"]
+            assert "trash_entry_changed" not in finish
+        else:
+            assert finish["status"] == "ok" and "trash_entry_changed" in finish
         completed.add(start["id"])
 
     def apply(relative, *args):
@@ -96,6 +104,93 @@ def exercise(cli, home):
 
     apply("Library/Caches/Yarn", "clean", "caches")
     apply("Library/Caches/pnpm/v10/metadata", "free", "1")
+
+    def uv_cache():
+        uv, inode = prepare(".cache/uv")
+        (uv / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        (uv / "sdists-v9").mkdir()
+        (uv / "sdists-v9/.git").touch()
+        return uv, inode
+
+    def apply_caches(digest, expected):
+        return run("clean", "caches", "--apply", "--expect-digest", digest, "-y", "--json", expected=expected)
+
+    uv, _ = uv_cache()
+    lock = uv / ".lock"
+    before = journal.read_bytes()
+    preview = run("clean", "caches", "--json")
+    assert [row["path"] for row in preview["findings"]] == [str(uv)]
+    assert not os.path.lexists(lock)
+    # Same layout and bytes, different cache identity. Refuse before
+    # touching the lock in either tree or opening a journal attempt.
+    uv.rename(home / "old-uv")
+    uv, inode = uv_cache()
+    stale = apply_caches(preview["plan_digest"], 1)
+    assert "plan drifted" in stale["errors"][0], stale
+    assert not os.path.lexists(lock) and not os.path.lexists(home / "old-uv/.lock")
+    digest = run("clean", "caches", "--json")["plan_digest"]
+    outside = home / "unexpected-lock"
+    lock.symlink_to(outside)
+    assert apply_caches(digest, 1)["errors"]
+    assert lock.is_symlink() and not os.path.lexists(outside)
+    assert uv.stat().st_ino == inode and journal.read_bytes() == before
+    lock.unlink()
+    with lock.open("xb") as held:
+        fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        digest = run("clean", "caches", "--json")["plan_digest"]
+        denied = apply_caches(digest, 1)
+        assert denied["summary"]["items_touched"] == 0 and denied["results"][0]["status"] == "error", denied
+        check(uv, inode, error="uv is using its cache")
+        assert lock.stat().st_ino == os.fstat(held.fileno()).st_ino
+        fcntl.flock(held, fcntl.LOCK_UN)
+    moved = apply_caches(digest, 0)
+    assert moved["summary"]["items_touched"] == 1 and not moved["errors"], moved
+    check(uv, inode)
+    assert (trash / "uv/sdists-v9/.git").read_bytes() == b""
+
+    # The fixture sink never replaces an existing receipt. Make room for
+    # a second cache, this time without a pre-existing lock file.
+    (trash / "uv").rename(trash / "uv-after-release")
+    uv, inode = uv_cache()
+    digest = run("clean", "caches", "--json")["plan_digest"]
+    assert not os.path.lexists(lock)
+    moved = apply_caches(digest, 0)
+    assert moved["summary"]["items_touched"] == 1 and not moved["errors"], moved
+    check(uv, inode)
+    created = trash / "uv/.lock"
+    assert created.is_file() and not created.is_symlink() and created.stat().st_size == 0
+
+    gradle = home / ".gradle"
+    caches, dists = gradle / "caches", gradle / "wrapper/dists"
+    for folder in (caches / "modules-2", dists / "gradle-9.8.1-bin"):
+        folder.mkdir(parents=True)
+        (folder / "download").write_bytes(data)
+    properties = gradle / "gradle.properties"
+    properties.write_bytes(b"org.gradle.parallel=true\n")
+    original = properties.stat()
+    cache_ino, dists_ino = caches.stat().st_ino, dists.stat().st_ino
+    plan = run("clean", "caches", "--json")
+    paths = [str(caches), str(dists)]
+    assert [row["path"] for row in plan["findings"]] == paths, plan
+    before = journal.read_bytes()
+    # Simulate daemon argv only, with a pipe keeping the child alive
+    # between the idle preview and the attempted dispatch.
+    with subprocess.Popen(["/usr/bin/python3", "-B", "-I", "-S", "-",
+                           "org.gradle.launcher.daemon.bootstrap.GradleDaemon"],
+                          stdin=subprocess.PIPE, cwd=home, env=env) as daemon:
+        denied = apply_caches(plan["plan_digest"], 1)
+        assert daemon.poll() is None and denied["errors"] and not denied.get("applied"), denied
+        assert journal.read_bytes() == before
+        assert caches.stat().st_ino == cache_ino and dists.stat().st_ino == dists_ino
+        assert not (trash / "caches").exists() and not (trash / "dists").exists()
+        daemon.communicate(b"", timeout=10)
+    moved = apply_caches(plan["plan_digest"], 0)
+    assert moved["summary"]["items_touched"] == 2 and not moved["errors"], moved
+    assert [item["path"] for item in moved["results"] if item["status"] == "ok"] == paths
+    check(caches, cache_ino, payload="modules-2/download", remaining=1)
+    check(dists, dists_ino, payload="gradle-9.8.1-bin/download")
+    assert properties.read_bytes() == b"org.gradle.parallel=true\n"
+    assert properties.stat().st_ino == original.st_ino and properties.stat().st_mtime_ns == original.st_mtime_ns
 
     def mcp(name, *, failed=False, **arguments):
         frame = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=arguments))
@@ -121,6 +216,46 @@ def exercise(cli, home):
     check(installer, inode)
     apply(".claude/cache", "clean", "agents")
     apply("Library/Developer/Xcode/iOS DeviceSupport/Device 19", "clean", "xcode")
+
+    root = home / "Library/Developer/Toolchains"
+    old, active, managed = [root / f"swift-{version}-RELEASE.xctoolchain" for version in ("6.0", "6.4", "6.1")]
+    identities = {}
+    for directory in (old, active, managed):
+        directory.mkdir(parents=True)
+        (directory / "compiler").write_bytes(data)
+        identities[directory] = directory.stat().st_ino
+    latest = root / "swift-latest.xctoolchain"
+    latest.symlink_to(active.name)
+    config = home / ".swiftly/config.json"
+    config.parent.mkdir()
+    settings = json.dumps(dict(inUse=None, installedToolchains=["6.1.0"]))
+    config.write_text(settings)
+    plan = run("clean", "toolchains", "--json")
+    assert [(row["path"], row["action"]["type"]) for row in plan["findings"]] == [
+        (str(old), "trash"), (str(managed), "none"),
+    ], plan
+    args = ("clean", "toolchains", "--apply", "-y", "--json", "--expect-digest")
+    before = journal.read_bytes()
+    latest.unlink()
+    latest.symlink_to(old.name)
+    denied = run(*args, plan["plan_digest"], expected=1)
+    assert "plan drifted" in denied["errors"][0] and journal.read_bytes() == before, denied
+    assert os.readlink(latest) == old.name and config.read_text() == settings
+    for directory, identity in identities.items():
+        assert directory.stat().st_ino == identity and (directory / "compiler").read_bytes() == data
+        assert not (trash / directory.name).exists()
+
+    latest.unlink()
+    latest.symlink_to(active.name)
+    restored = run("clean", "toolchains", "--json")
+    moved = run(*args, restored["plan_digest"])
+    assert moved["summary"]["items_touched"] == 1 and not moved["errors"], moved
+    assert [(row["path"], row["status"]) for row in moved["results"]] == [(str(old), "ok")], moved
+    check(old, identities[old], payload="compiler")
+    assert os.readlink(latest) == active.name and config.read_text() == settings
+    for directory in (active, managed):
+        assert directory.stat().st_ino == identities[directory] and (directory / "compiler").read_bytes() == data
+        assert not (trash / directory.name).exists()
 
     def confirm(s):
         screen = screen_text(render_screen(s.output, s.rows, s.columns))
@@ -209,6 +344,13 @@ def exercise(cli, home):
         assert not blocked["applied"] and blocked["results"][0]["status"] == "not_attempted"
         assert "previous apply outcome unknown" in blocked["errors"][0]
         assert target.stat().st_ino == inode and journal.read_bytes() == pending
+    target.rename(home / "blocked-typescript")
+    uv, inode = uv_cache()
+    refused = attempt()
+    assert "previous apply outcome unknown" in refused["errors"][0], refused
+    assert refused["results"][0]["status"] == "not_attempted"
+    assert uv.stat().st_ino == inode and (uv / "payload").read_bytes() == data
+    assert not os.path.lexists(uv / ".lock") and journal.read_bytes() == pending
 
 
 if __name__ == "__main__":

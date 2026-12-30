@@ -8,7 +8,7 @@ priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> boo
 }
 
 @derive(Copy, Eq)
-priv enum LinkPolicy { Strict, MoveProject, MoveAgentCache }
+priv enum LinkPolicy { Strict, MoveProject, MoveAgentCache, UvRoot, UvBucket }
 
 priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links: LinkPolicy) -> bool
     needs { std.os.Libc, Volume } {
@@ -18,10 +18,11 @@ priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links
 
 // Strict trees contain only directories and single-link regular files. The
 // same metadata that passed the identity checks gives their allocated size.
-priv fn strict_cache_bytes(dir: std.os.DirFd, path: str, settings: Settings) -> Option<u64>
+priv fn strict_cache_bytes(dir: std.os.DirFd, path: str, settings: Settings, uv: bool) -> Option<u64>
     needs { std.os.Libc, Volume } {
     let total: Option<u64> = .Some(0)
-    if !settings.cache_layout_verified || !inspect_output_tree(dir, path, settings, .Strict, mut total) {
+    let links: LinkPolicy = if uv { .UvRoot } else { .Strict }
+    if !settings.cache_layout_verified || !inspect_output_tree(dir, path, settings, links, mut total) {
         return .None
     }
     total
@@ -65,7 +66,8 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
     let refs = false
     for name in names {
         let folded = project_fold(name)
-        if folded == ".git" || folded == "disk_space_keep" || folded == "sourcepackages" ||
+        if folded == ".git" && (links != .UvBucket || name != ".git") { return false }
+        if folded == "disk_space_keep" || folded == "sourcepackages" ||
             folded.ends_with("-keypair.json") ||
             folded.ends_with(".tfstate") || folded.ends_with(".tfstate.backup") { return false }
         if folded == "head" { head = true }
@@ -73,6 +75,10 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
         if folded == "refs" { refs = true }
     }
     if head && objects && refs { return false }
+    // uv puts an empty file at sdists-v<N>/.git to stop Git discovery.
+    // Constrain that exception to one level under the exact tagged root.
+    // The native writer must prove it again under uv's exclusive lock.
+    let tagged_uv = links == .UvRoot && names.contains("CACHEDIR.TAG") && project_cache_tag(dir, expected.dev)?
 
     // protected_path checks overlap in both directions, including a
     // configured descendant of the root. No symlink may redirect this walk.
@@ -80,13 +86,19 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
         let child = std.path.join(path, name)
         let before = project_stat(dir, name, child, expected.dev) catch { DirectoryError { .. } => return false }
         let identity = snapshot_identity(before)
+        if name == ".git" && (!(std.sys.stat_meta(before).kind is .File) || std.sys.stat_size(before) != 0) {
+            return false
+        }
         match std.sys.stat_meta(before).kind {
             .Dir => {
                 let sub = inventory_child(dir, name, child, before, depth + 1) catch {
                     DirectoryError { .. } => return false
                 }
                 defer std.os.DirFd.close_quiet(move sub)
-                if !cache_directory_safe(sub, child, identity, links, depth + 1, mut buffer, mut total)? { return false }
+                let nested: LinkPolicy = if tagged_uv && name.starts_with("sdists-v") && cache_digits(name[8..]) {
+                    .UvBucket
+                } else if links == .UvRoot || links == .UvBucket { .Strict } else { links }
+                if !cache_directory_safe(sub, child, identity, nested, depth + 1, mut buffer, mut total)? { return false }
                 if snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
             }
             // A same-volume rename moves the link itself. Never traverse a
@@ -95,7 +107,7 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
                 if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
                     snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
             }
-            .File if links != .Strict && std.sys.stat_nlink(before) > 1 => {
+            .File if (links == .MoveProject || links == .MoveAgentCache) && std.sys.stat_nlink(before) > 1 => {
                 if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
                     (std.sys.stat_mode(before) & 0o022u16) != 0 ||
                     snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }

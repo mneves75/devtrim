@@ -146,9 +146,10 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
         item.status = "ok"
         let changed: Option<EntryChanged> = if permanent { .None } else { .Some(EntryChanged { secs: seconds, nanos }) }
         let _ = journal_finish(ticket, .None, changed)?
-    } else if outcome == 1 || outcome == 2 {
+    } else if outcome == 1 || outcome == 2 || (outcome == 5 && checked.scope == .UvCache) {
         item.status = "error"
-        item.error = if permanent { .Some("refused unsafe permanent removal: $path") }
+        item.error = if outcome == 5 { .Some("uv is using its cache. Retry after it exits: $path") }
+            else if permanent { .Some("refused unsafe permanent removal: $path") }
             else { .Some("refused unsafe or unsupported Trash destination: $path") }
         let _ = journal_finish(ticket, item.error, .None)?
     } else {
@@ -234,21 +235,30 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
     let bytes: u64 = 0
     for i in 0..plan.findings.len() {
         let row = plan.findings[i]
+        if reviewed_note(row) {
+            if plan.identities[i].is_some() { return false }
+            continue
+        }
         let .Some(path) = row.path else { return false }
         let .Some(identity) = plan.identities[i] else { return false }
         if !paths.insert(path.clone()) || !seen.insert(LinkId { dev: identity.dev, ino: identity.ino }) {
             return false
         }
+        let .Some(scope) = target_scope(home, row) else { return false }
         if (mode == .Trash && row.action.kind != "trash") || (mode == .Permanent && row.action.kind != "shred") ||
-            target_scope(home, row).is_none() || state == path || state.starts_with("$path/") ||
+            state == path || state.starts_with("$path/") ||
             path.starts_with("$state/") || !outside_cache(home, state, identity) ||
             row.size_bytes > std.u64.MAX - bytes { return false }
-        if target_scope(home, row) == .Some(.Installer) {
+        if scope == .Installer {
             if mode != .Trash || !installer_witness(home, row, identity) { return false }
         } else if std.os.macos() {
             let dir = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
             defer std.os.DirFd.close_quiet(move dir)
-            if mode == .Permanent &&
+            if scope == .UvCache {
+                if Volume.uv_preflight(dir.borrow().raw_fd(), identity.dev, identity.ino, identity.generation) != 1 {
+                    return false
+                }
+            } else if mode == .Permanent &&
                 Volume.permanent_preflight(dir.borrow().raw_fd(), identity.dev, identity.ino, identity.generation) != 1 {
                 return false
             }
@@ -256,7 +266,7 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
         }
         bytes += row.size_bytes
     }
-    bytes == plan.actionable_bytes
+    bytes > 0 && bytes == plan.actionable_bytes
 }
 
 priv fn execute_reviewed(home: str, plan: ReviewedPlan) -> Result<CacheOutcome, str>
@@ -285,6 +295,7 @@ priv fn execute_batch_until(home: str, plan: ReviewedPlan, mode: Disposition, st
     let state = journal_root(home) catch { HistoryError { message } => return .Err(move message) }
     let targets: Vec<ReviewedTarget> = []
     for i in 0..plan.findings.len() {
+        if reviewed_note(plan.findings[i]) { continue }
         let .Some(identity) = plan.identities[i] else { return .Err("missing filesystem identity") }
         targets.push(ReviewedTarget { finding: plan.findings[i].clone(), identity })
     }
@@ -331,16 +342,20 @@ priv fn apply_reviewed(home: str, opts: Options) -> u8
     if opts.digest is .Some(digest) && digest != plan.plan_digest {
         return refuse_plan(plan, "$operation plan drifted since preview (expected digest $digest); re-preview before applying", opts.json)?
     }
-    if plan.findings.is_empty() { return refuse_plan(plan, "nothing actionable to apply", opts.json)? }
-    if !growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"]) {
+    if plan.findings.is_empty() || plan.actionable_bytes == 0 {
+        return refuse_plan(plan, "nothing actionable to apply", opts.json)?
+    }
+    if !known_gradle_layout(home) {
         for row in plan.findings {
-            if target_scope(home, row) == .Some(.FixedCache) {
-                return refuse_plan(plan, "Gradle is preview-only. Cannot verify cache layout.", opts.json)?
+            if cache_scope(target_scope(home, row)) {
+                return refuse_plan(plan, "Cannot verify Gradle cache layout.", opts.json)?
             }
         }
     }
     if !opts.json {
-        for row in plan.findings { std.sys.Stdio.eprintln("${gb(row.size_bytes)}  ${terminal_safe(row.path ?? "")}") }
+        for row in plan.findings {
+            if !reviewed_note(row) { std.sys.Stdio.eprintln("${gb(row.size_bytes)}  ${terminal_safe(row.path ?? "")}") }
+        }
         std.sys.Stdio.eprintln("DATA-LOSS WARNING: Applying this plan can delete data. devtrim is provided AS IS, without warranties; you assume the risk for the exact targets shown. Keep backups and grant macOS permissions manually only when you understand the request.")
     }
     if opts.shred {

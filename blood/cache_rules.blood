@@ -110,9 +110,10 @@ priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str,
         !growth_sources_absent(home, ["$relative/cache/download"]) { return .None }
     // Apply keeps a separate measurement after the preflight walk. Preview
     // can count strict entries during the second traversal after inventory.
-    if preview && (relative == ".cache/uv" || static_cache_label(relative).is_some() ||
-                  relative.starts_with("Library/Caches/pnpm/")) {
-        return strict_cache_bytes(dir, path, settings)
+    let uv = relative == ".cache/uv"
+    if uv || (preview && (static_cache_label(relative).is_some() ||
+                         relative.starts_with("Library/Caches/pnpm/"))) {
+        return strict_cache_bytes(dir, path, settings, uv)
     }
     project_review_size(dir, path, device)
 }

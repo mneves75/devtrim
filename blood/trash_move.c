@@ -5,7 +5,7 @@
 #endif
 #include <stdint.h>
 
-enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED };
+enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED, MOVE_BUSY = 5 };
 
 #ifdef __APPLE__
 #include <dirent.h>
@@ -18,6 +18,7 @@ enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED };
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -85,8 +86,9 @@ static const int dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O
 // These discriminants are shared with the Blood dispatcher. A descriptor
 // for the reviewed checkout is mandatory only for project authorities.
 enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TAGGED_OUTPUT,
-                      AGENT_CACHE = 5, XCODE_DIRECTORY = 6, INSTALLER = 9,
-                      TRASH_CHILD /* internal only, never accepted by move_in_home */ };
+                      AGENT_CACHE = 5, XCODE_DIRECTORY = 6, UV_CACHE = 7, GRADLE_CACHE = 8, INSTALLER = 9,
+                      TRASH_CHILD = 10, /* internal only, never accepted by move_in_home */
+                      TOOLCHAIN = 11 };
 
 static int pnpm_metadata(const char *relative) {
     static const char prefix[] = "Library/Caches/pnpm/";
@@ -202,11 +204,136 @@ static int swiftpm_sibling(int parent, dev_t device) {
     return !close(packages) && ok;
 }
 
+// Read the pinned target itself. A similarly named file, symlink or nested
+// distribution cannot establish the Gradle layout.
+static int gradle_layout(int fd, int distributions, dev_t device) {
+    int listing = openat(fd, ".", dir_flags);
+    if (listing < 0) return 0;
+    DIR *stream = fdopendir(listing);
+    if (!stream) { close(listing); return 0; }
+    int found = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) { if (errno) found = 0; break; }
+        const char *name = entry->d_name;
+        if (distributions) {
+            size_t n = strlen(name);
+            if (n <= strlen("gradle--bin") || strncmp(name, "gradle-", 7) ||
+                (strcmp(name + n - 4, "-bin") && strcmp(name + n - 4, "-all"))) continue;
+        } else if (strcmp(name, "modules-2")) continue;
+        int proof = checked_child(fd, name, device);
+        if (proof < 0) { found = 0; break; }
+        int clean = absent(proof, ".git") && absent(proof, "DISK_SPACE_KEEP");
+        if (close(proof) || !clean) { found = 0; break; }
+        found = 1;
+    }
+    return !closedir(stream) && found;
+}
+
+// Reopen from the held HOME and bind the checked parent to the actual
+// parent of the target. Repeat after the permanent snapshot, before rename.
+static int gradle_evidence(int home, int parent, int fd, const char *leaf, dev_t device) {
+    int distributions = !strcmp(leaf, "dists");
+    if (home < 0 || (!distributions && strcmp(leaf, "caches")) ||
+        !gradle_layout(fd, distributions, device)) return 0;
+    int gradle = checked_child(home, ".gradle", device);
+    if (gradle < 0) return 0;
+    int base = distributions ? checked_child(gradle, "wrapper", device) : gradle;
+    struct stat held, current;
+    int ok = base >= 0 && !fstat(base, &current) && !fstat(parent, &held) && unchanged(&held, &current) &&
+             absent(home, ".git") && absent(home, "DISK_SPACE_KEEP") &&
+             absent(gradle, ".git") && absent(gradle, "DISK_SPACE_KEEP") &&
+             absent(parent, ".git") && absent(parent, "DISK_SPACE_KEEP");
+    if (distributions && base >= 0 && close(base)) ok = 0;
+    return !close(gradle) && ok;
+}
+
+static const char toolchain_root[] = "Library/Developer/Toolchains/";
+static const char latest_toolchain[] = "swift-latest.xctoolchain";
+
+static int toolchain_leaf(const char *name) {
+    static const char suffix[] = ".xctoolchain";
+    size_t n = strlen(name);
+    return n > sizeof suffix - 1 && *name != '.' && !strchr(name, '/') && safe_component(name, n) &&
+           !strcmp(name + n - (sizeof suffix - 1), suffix) && strcasecmp(name, latest_toolchain);
+}
+
+// Decode one sibling at a time. Never pass a multi-component link target to
+// the kernel, even when an absolute spelling appears to stay in Toolchains.
+static int other_toolchain(int parent, const char *base, const char *name, const struct stat *target) {
+    char link[PATH_MAX], sibling[NAME_MAX + 1];
+    size_t prefix = strlen(base);
+    for (unsigned depth = 0; depth <= 40; ++depth) {
+        struct stat st, after;
+        if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) || st.st_dev != target->st_dev ||
+            st.st_ino == target->st_ino) return 0;
+        if (S_ISDIR(st.st_mode)) {
+            if (!depth || !toolchain_leaf(name)) return 0;
+            int dir = checked_child(parent, name, target->st_dev);
+            if (dir < 0) return 0;
+            int ok = !fstat(dir, &after) && unchanged(&st, &after);
+            return !close(dir) && ok;
+        }
+        if (!S_ISLNK(st.st_mode) || depth == 40 || st.st_nlink != 1 || st.st_uid != geteuid()) return 0;
+        ssize_t n = readlinkat(parent, name, link, sizeof link);
+        if (n <= 0 || (size_t)n >= sizeof link || fstatat(parent, name, &after, AT_SYMLINK_NOFOLLOW) ||
+            !S_ISLNK(after.st_mode) || st.st_dev != after.st_dev || st.st_ino != after.st_ino ||
+            st.st_gen != after.st_gen || st.st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||
+            st.st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec) return 0;
+        link[n] = '\0';
+        const char *part = link;
+        if (*part == '/') {
+            if (strncmp(part, base, prefix) || part[prefix] != '/') return 0;
+            part += prefix + 1;
+        }
+        if (!strncmp(part, "./", 2)) part += 2;
+        size_t len = strlen(part);
+        if (strchr(part, '/') || !safe_component(part, len)) return 0;
+        memcpy(sibling, part, len + 1);
+        name = sibling;
+    }
+    return 0;
+}
+
+static int toolchain_unreferenced(int parent, int fd) {
+    struct stat before, target, after;
+    char base[PATH_MAX];
+    if (!checked_dir(parent, 0, &before) || !checked_dir(fd, 0, &target) ||
+        before.st_dev != target.st_dev || fcntl(parent, F_GETPATH, base) ||
+        !absent(parent, ".git") || !absent(parent, "DISK_SPACE_KEEP")) return 0;
+    int listing = openat(parent, ".", dir_flags);
+    if (listing < 0) return 0;
+    DIR *stream = fdopendir(listing);
+    if (!stream) { close(listing); return 0; }
+    int latest = 0, complete = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) { complete = !errno; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        struct stat st;
+        if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW)) break;
+        if (!strcasecmp(name, latest_toolchain)) {
+            if (strcmp(name, latest_toolchain) || !S_ISLNK(st.st_mode)) break;
+            latest = 1;
+        }
+        if (S_ISLNK(st.st_mode) && !other_toolchain(parent, base, name, &target)) break;
+    }
+    return !closedir(stream) && complete && latest && !fstat(parent, &after) && unchanged(&before, &after);
+}
+
 static int non_project_shape(enum TrashAuthority authority, const char *relative, int to_trash) {
     switch (authority) {
     case FIXED_CACHE: return fixed_cache(relative);
+    case UV_CACHE: return !strcmp(relative, ".cache/uv");
+    case GRADLE_CACHE: return !strcmp(relative, ".gradle/caches") || !strcmp(relative, ".gradle/wrapper/dists");
     case PNPM_METADATA: return pnpm_metadata(relative);
     case INSTALLER: return to_trash && installer(relative);
+    case TOOLCHAIN:
+        return to_trash && !strncmp(relative, toolchain_root, sizeof toolchain_root - 1) &&
+               toolchain_leaf(relative + sizeof toolchain_root - 1);
     case XCODE_DIRECTORY: return to_trash && xcode_output(relative);
     case AGENT_CACHE:
         return to_trash && (!strcmp(relative, ".claude/cache") || !strcmp(relative, ".codex/cache") ||
@@ -218,6 +345,7 @@ static int non_project_shape(enum TrashAuthority authority, const char *relative
 static int directory_evidence(enum TrashAuthority authority, int fd, int parent,
                               const char *relative, dev_t device) {
     if (!absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP") || !absent(fd, "SourcePackages")) return 0;
+    if (authority == TOOLCHAIN) return toolchain_unreferenced(parent, fd);
     return authority != XCODE_DIRECTORY || xcode_output(relative) != 2 || swiftpm_sibling(parent, device);
 }
 
@@ -441,8 +569,17 @@ static int open_removable(int parent, const char *name, const struct stat *expec
     return -1;
 }
 
+enum MarkerPolicy { STRICT_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET };
+
+static int uv_bucket(const char *name) {
+    static const char prefix[] = "sdists-v";
+    if (strncmp(name, prefix, sizeof prefix - 1)) return 0;
+    const char *digits = name + sizeof prefix - 1;
+    return *digits && strspn(digits, "0123456789") == strlen(digits);
+}
+
 static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode **head,
-                         unsigned depth, unsigned *remaining) {
+                         unsigned depth, unsigned *remaining, enum MarkerPolicy markers) {
     if (depth > 64 || !removable_fd(fd, expected)) return 0;
     if (S_ISREG(expected->st_mode)) return 1;
     int listing = openat(fd, ".", dir_flags);
@@ -457,7 +594,10 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         if (!entry) { ok = !errno && bare != 7; break; }
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
-        if (!*remaining || !removable_name(name)) break;
+        // uv writes an empty file (never a gitfile or directory) here to
+        // prevent source builds from discovering an enclosing checkout.
+        int sentinel = markers == UV_SDIST_BUCKET && depth == 1 && !strcmp(name, ".git");
+        if (!*remaining || (!sentinel && !removable_name(name))) break;
         --*remaining;
         if (!strcasecmp(name, "HEAD")) bare |= 1;
         if (!strcasecmp(name, "objects")) bare |= 2;
@@ -468,10 +608,13 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         node->next = *head;
         *head = node;
         if (fstatat(fd, name, &node->expected, AT_SYMLINK_NOFOLLOW) ||
-            node->expected.st_dev != expected->st_dev) break;
+            node->expected.st_dev != expected->st_dev ||
+            (sentinel && (!S_ISREG(node->expected.st_mode) || node->expected.st_size != 0))) break;
         int child = open_removable(fd, name, &node->expected);
         if (child < 0) break;
-        int safe = snapshot_tree(child, &node->expected, &node->child, depth + 1, remaining);
+        enum MarkerPolicy next = markers == UV_TAGGED_ROOT && depth == 0 && uv_bucket(name)
+            ? UV_SDIST_BUCKET : STRICT_MARKERS;
+        int safe = snapshot_tree(child, &node->expected, &node->child, depth + 1, remaining, next);
         if (close(child) || !safe) break;
     }
     struct stat now;
@@ -561,7 +704,7 @@ static int quarantine_entry(int parent, const char *parent_path, const char *lea
 // Batch validation and the final sink use the same bounded snapshot.
 // Nothing from the veto-only pass is reused as deletion authority.
 static int permanent_snapshot(int fd, const char *leaf, const struct stat *expected,
-                              struct ShredNode **children) {
+                              struct ShredNode **children, int uv) {
     char path[PATH_MAX];
     struct statfs volume;
     if (fcntl(fd, F_GETPATH, path) || path[0] != '/' || fstatfs(fd, &volume) ||
@@ -569,18 +712,69 @@ static int permanent_snapshot(int fd, const char *leaf, const struct stat *expec
     const char *name = strrchr(path, '/') + 1;
     if ((leaf && strcmp(leaf, name)) || !removable_name(name)) return 0;
     unsigned remaining = 250000;
-    return snapshot_tree(fd, expected, children, 0, &remaining) && at_path(fd, path);
+    enum MarkerPolicy markers = uv && tagged_output(fd, "uv", expected->st_dev)
+        ? UV_TAGGED_ROOT : STRICT_MARKERS;
+    return snapshot_tree(fd, expected, children, 0, &remaining, markers) && at_path(fd, path) &&
+           (markers != UV_TAGGED_ROOT || tagged_output(fd, "uv", expected->st_dev));
+}
+
+struct UvLock {
+    int fd;
+    struct stat identity;
+};
+
+static int uv_lock_current(int dir, const struct UvLock *lock) {
+    struct stat st, named;
+    return checked_item(lock->fd, 0, 1, &st) && unchanged(&lock->identity, &st) &&
+           !fstatat(dir, ".lock", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&st, &named);
+}
+
+// Called only in the journaled sink, after checking the exact root and
+// parent. Never unlink a uv lock: a waiting uv may already hold its inode.
+static int acquire_uv_lock(int dir, struct stat *expected, struct UvLock *lock) {
+    struct stat named, root;
+    int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW;
+    int create = fstatat(dir, ".lock", &named, AT_SYMLINK_NOFOLLOW) != 0;
+    if (create) {
+        if (errno != ENOENT) return MOVE_REFUSED;
+        flags |= O_CREAT | O_EXCL;
+    } else if (!S_ISREG(named.st_mode) || named.st_nlink != 1 || named.st_dev != expected->st_dev) {
+        return MOVE_REFUSED;
+    }
+    int fd = openat(dir, ".lock", flags, 0600);
+    if (fd < 0) return MOVE_REFUSED;
+    if (!checked_item(fd, 0, 1, &lock->identity) || lock->identity.st_dev != expected->st_dev ||
+        (!create && !unchanged(&named, &lock->identity))) {
+        close(fd);
+        return MOVE_REFUSED;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB)) {
+        int result = errno == EWOULDBLOCK ? MOVE_BUSY : MOVE_REFUSED;
+        close(fd);
+        return result;
+    }
+    lock->fd = fd;
+    if (!uv_lock_current(dir, lock) || !checked_dir(dir, 0, &root) || !same_item(expected, &root) ||
+        expected->st_mode != root.st_mode || expected->st_flags != root.st_flags ||
+        (!create && !unchanged(expected, &root))) return MOVE_REFUSED;
+    // Creating .lock changed directory metadata. Only this pinned object
+    // can supply the updated timestamp for the snapshot and receipt.
+    *expected = root;
+    return MOVE_OK;
 }
 
 static int shred_entry(int parent, const char *parent_path, const char *leaf, int fd,
-                       const struct stat *expected, enum TrashAuthority authority, int checkout) {
+                       const struct stat *expected, enum TrashAuthority authority, int checkout,
+                       const struct UvLock *lock, int gradle_home) {
     struct ShredNode *children = NULL;
     int status = MOVE_REFUSED;
     struct stat begin, end;
     if (checked_dir(parent, 0, &begin) &&
         (authority != TRASH_CHILD || (begin.st_mode & 0777) == 0700) &&
-        permanent_snapshot(fd, leaf, expected, &children) &&
+        permanent_snapshot(fd, leaf, expected, &children, authority == UV_CACHE) &&
         (checkout == -1 || verified_output(authority, checkout, parent, fd, leaf, expected->st_dev)) &&
+        (authority != UV_CACHE || (lock && uv_lock_current(fd, lock))) &&
+        (authority != GRADLE_CACHE || gradle_evidence(gradle_home, parent, fd, leaf, expected->st_dev)) &&
         checked_dir(parent, 0, &end) && unchanged(&begin, &end))
         status = quarantine_entry(parent, parent_path, leaf, fd, expected, children);
     free_tree(children);
@@ -610,6 +804,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         expected.st_ino != ino || expected.st_gen != generation) return MOVE_REFUSED;
 
     int result = MOVE_REFUSED;
+    struct UvLock lock = { .fd = -1 };
     int root = open("/", dir_flags);
     if (root < 0) return result;
     if (!checked_dir(root, 1, &st)) { close(root); return result; }
@@ -624,19 +819,34 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     size_t parent_len = (size_t)(leaf - path - 1);
     memcpy(parent_path, path, parent_len);
     parent_path[parent_len] = '\0';
+    int gradle_home = authority == GRADLE_CACHE ? fcntl(user, F_DUPFD_CLOEXEC, 0) : -1;
     int parent = walk_dirs(user, parent_path + n + 1, expected.st_dev, 0, project);
     if (trash < 0 || parent < 0 || fstat(trash, &st) || (st.st_mode & 0777) != 0700 ||
         (project && !verified_output(authority, checkout, parent, fd, leaf, expected.st_dev)) ||
+        (authority == GRADLE_CACHE && !gradle_evidence(gradle_home, parent, fd, leaf, expected.st_dev)) ||
         (!project && authority != INSTALLER &&
          !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
         !at_path(trash, trash_path) || !at_path(parent, parent_path) || !at_path(fd, path) ||
         fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named)) goto done;
 
+    if (disposition != PERMANENT && (disposition != TO_TRASH || !dispatch)) goto done;
+    if (authority == UV_CACHE) {
+        int acquired = acquire_uv_lock(fd, &expected, &lock);
+        if (acquired != MOVE_OK) { result = acquired; goto done; }
+        if (disposition == TO_TRASH) {
+            struct ShredNode *children = NULL;
+            int safe = permanent_snapshot(fd, leaf, &expected, &children, 1);
+            free_tree(children);
+            if (!safe) goto done;
+        }
+        if (!at_path(fd, path) || !at_path(parent, parent_path) || !at_path(trash, trash_path) ||
+            fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named) ||
+            !uv_lock_current(fd, &lock)) goto done;
+    }
     if (disposition == PERMANENT) {
-        result = shred_entry(parent, parent_path, leaf, fd, &expected, authority, checkout);
+        result = shred_entry(parent, parent_path, leaf, fd, &expected, authority, checkout, &lock, gradle_home);
         goto done;
     }
-    if (disposition != TO_TRASH || !dispatch) goto done;
 
     // NSFileManager resolves the path again. A same-account process can race
     // that lookup. Only accept a receipt matching the held object in .Trash.
@@ -644,6 +854,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     int status = dispatch(path, receipt, &expected);
     if (status == MOVE_REFUSED) goto done;
     result = MOVE_UNKNOWN;
+    if (authority == UV_CACHE && !uv_lock_current(fd, &lock)) goto done;
     if (status == MOVE_FAILED) {
         if (at_path(fd, path) && at_path(parent, parent_path) &&
             !fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) &&
@@ -664,6 +875,11 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     *changed_nanos = st.st_ctimespec.tv_nsec;
     result = MOVE_OK;
 done:
+    if (gradle_home >= 0) close(gradle_home);
+    if (lock.fd >= 0) {
+        (void)flock(lock.fd, LOCK_UN);
+        close(lock.fd);
+    }
     if (parent >= 0) close(parent);
     if (trash >= 0) close(trash);
     return result;
@@ -692,7 +908,7 @@ static int empty_in_home(int fd, const char *home, const char *path, uint64_t de
     const char *leaf = path + n + 1;
     if (!fstat(trash, &st) && unchanged(&held, &st) && at_path(trash, trash_path) &&
         still_named(trash, leaf, fd, &expected))
-        result = shred_entry(trash, trash_path, leaf, fd, &expected, TRASH_CHILD, -1);
+        result = shred_entry(trash, trash_path, leaf, fd, &expected, TRASH_CHILD, -1, NULL, -1);
     close(trash);
     return result;
 }
@@ -716,19 +932,33 @@ int32_t devtrim_trash_move(int32_t fd, const char *home, const char *path, uint6
 #endif
 }
 
-int32_t devtrim_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+static int32_t permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation, int uv) {
 #ifdef __APPLE__
     struct stat expected;
     if (fstat(fd, &expected) || (uint32_t)expected.st_dev != dev ||
         expected.st_ino != ino || expected.st_gen != generation) return 0;
+    if (uv) {
+        char path[PATH_MAX];
+        static const char suffix[] = "/.cache/uv";
+        if (!S_ISDIR(expected.st_mode) || fcntl(fd, F_GETPATH, path) ||
+            strlen(path) < sizeof suffix || strcmp(path + strlen(path) - (sizeof suffix - 1), suffix)) return 0;
+    }
     struct ShredNode *children = NULL;
-    int ok = permanent_snapshot(fd, NULL, &expected, &children);
+    int ok = permanent_snapshot(fd, NULL, &expected, &children, uv);
     free_tree(children);
     return ok;
 #else
-    (void)fd; (void)dev; (void)ino; (void)generation;
+    (void)fd; (void)dev; (void)ino; (void)generation; (void)uv;
     return 0;
 #endif
+}
+
+int32_t devtrim_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, 0);
+}
+
+int32_t devtrim_uv_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, 1);
 }
 
 int32_t devtrim_shred(int32_t fd, const char *home, const char *path, uint64_t dev,

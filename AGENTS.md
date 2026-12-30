@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.10
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.11
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 Maintenance accepts only the closed task list. Never derive deletion authority

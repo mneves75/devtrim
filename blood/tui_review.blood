@@ -2,7 +2,7 @@ namespace devtrim
 
 priv fn tui_writable_category(name: str) -> bool {
     name == "caches" || name == "artifacts" || name == "node-modules" || name == "purge" ||
-        name == "agents" || name == "installers" || name == "xcode"
+        name == "agents" || name == "installers" || name == "xcode" || name == "toolchains"
 }
 
 priv fn tui_begin_review(mut s: TuiState, home: str, roots: Vec<str>)

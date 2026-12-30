@@ -84,6 +84,7 @@ priv fn swiftly_config(home: str, custom: Option<str>) -> Option<str>
 priv struct ToolchainRefs {
     linked: Set<LinkId> = Set.new()
     owners: Map<LinkId, str> = Map.new()
+    reserved: Set<str> = Set.new()
 }
 
 // Resolve only direct children of the pinned directory. A chain cannot
@@ -141,6 +142,9 @@ priv fn swiftly_owners(mut refs: ToolchainRefs, dir: std.os.DirFd, path: str, de
         let .Some(names) = swiftly_names(version) else { fail std.os.Errno { code: invalid } }
         for base in move names {
             let name = "$base.xctoolchain"
+            // Keep both Swiftly spellings even if the recorded installation
+            // is absent or has a different case on a case-sensitive volume.
+            let _ = refs.reserved.insert(project_fold(name))
             let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
                 e => {
                     if e.code == std.os.ENOENT { continue }
@@ -234,6 +238,11 @@ priv fn toolchain_inventory(mut walk: Walk, home: str, settings: Settings)
 
 priv fn review_toolchain(home: str, path: str, row: Finding, settings: Settings)
     -> Option<Finding> needs { std.os.Libc } {
+    toolchain_candidate(home, path, row, settings, .None)
+}
+
+priv fn toolchain_candidate(home: str, path: str, row: Finding, settings: Settings, pinned: Option<SnapshotIdentity>)
+    -> Option<Finding> needs { std.os.Libc } {
     let relative = "Library/Developer/Toolchains"
     let root = "$home/$relative"
     let name = std.path.file_name(path) ?? ""
@@ -253,6 +262,20 @@ priv fn review_toolchain(home: str, path: str, row: Finding, settings: Settings)
     if !(std.sys.stat_meta(st).kind is .Dir) || std.sys.stat_dev(st) != initial.dev { return .None }
     let id = LinkId { dev: initial.dev, ino: std.sys.stat_ino(st) }
     if refs.linked.contains(id) || refs.owners.get_cloned(id).is_some() { return .None }
+    if pinned is .Some(expected) {
+        let folded = project_fold(name)
+        let latest = "swift-latest.xctoolchain"
+        if snapshot_identity(st) != expected || !names.contains(latest) || name.starts_with(".") ||
+            folded == latest || refs.reserved.contains(folded) { return .None }
+        for i in 0..name.len() {
+            if name.byte(i) < 32 || name.byte(i) >= 127 { return .None }
+        }
+        for other in names {
+            let key = project_fold(other)
+            if key == ".git" || key == "disk_space_keep" ||
+                (other != name && key == folded) || (other != latest && key == latest) { return .None }
+        }
+    }
     .Some(Finding {
         category: .Some("toolchains")
         label: "Swift toolchain $name"
@@ -262,4 +285,24 @@ priv fn review_toolchain(home: str, path: str, row: Finding, settings: Settings)
         danger: review_danger(6, row.size_bytes)
         action: Info { kind: "trash" }
     })
+}
+
+// Recreate the finding from current links and Swiftly state after the
+// potentially slow tree and mapping checks. The caller checks size and
+// generation and repeats the check under the journal lock.
+priv fn writable_toolchain(home: str, path: str, row: Finding, dir: std.os.DirFd, settings: Settings)
+    -> bool needs { std.os.Libc, Volume } {
+    if row.action.kind != "trash" || row.size_bytes == 0 || row.danger > 8 ||
+        builtin_protection(path, home).is_some() { return false }
+    let pinned = tagged_directory(dir, path) catch { std.os.Errno { .. } => return false }
+    if settings.environment.swiftly_home is .Some(custom) {
+        let target = PlanIdentity { dev: pinned.dev, ino: pinned.ino }
+        if !outside_cache(home, custom, target) { return false }
+    }
+    // Despite the ABI name, the probe examines all same-user mappings.
+    if !safe_output_tree(dir, path, settings, .MoveProject) ||
+        Volume.codex_mapped(dir.borrow().raw_fd()) != 0 { return false }
+    let .Some(current) = toolchain_candidate(home, path, row, settings, .Some(pinned)) else { return false }
+    current.category = row.category.clone()
+    std.json.encode(current) == std.json.encode(row)
 }

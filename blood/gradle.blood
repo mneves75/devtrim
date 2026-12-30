@@ -17,10 +17,28 @@ priv fn gradle_layout(dir: std.os.DirFd, relative: str, path: str) -> bool
     let names = inventory_names(listing, path, mut buffer, mut errors)
     if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
     for name in names {
-        if name.starts_with("gradle-") && (name.ends_with("-bin") || name.ends_with("-all")) &&
+        if name.len() > "gradle--bin".len() && name.starts_with("gradle-") &&
+            (name.ends_with("-bin") || name.ends_with("-all")) &&
             project_marker(dir, name)? is .Some(.Dir) { return true }
     }
     false
+}
+
+// An empty directory yields no measured row. Check the layout even then
+// before allowing other caches in the same batch to move.
+priv fn known_gradle_layout(home: str) -> bool needs { std.os.Libc } {
+    for relative in [".gradle/caches", ".gradle/wrapper/dists"] {
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code == std.os.ENOENT { continue }
+                return false
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let known = gradle_layout(dir, relative, "$home/$relative") catch { DirectoryError { .. } => return false }
+        if !known { return false }
+    }
+    true
 }
 
 priv fn review_gradle(home: str, path: str, bytes: u64) -> Option<Finding> needs { std.os.Libc, Volume } {

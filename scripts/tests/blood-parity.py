@@ -290,11 +290,11 @@ def main():
     results = []
     with tempfile.TemporaryDirectory(dir=args.parent.resolve(strict=True)) as folder:
         root = Path(folder)
-        expected = [b"devtrim 0.28.0\n", b"devtrim 0.29.0-alpha.10\n"]
+        expected = [b"devtrim 0.28.0\n", b"devtrim 0.29.0-alpha.11\n"]
         for exe, version in zip(binaries, expected):
             pristine = snapshot(root)
             if run(exe, "--version", root) != (0, version, b"") or snapshot(root) != pristine:
-                parser.error("Expected devtrim 0.28.0 and devtrim 0.29.0-alpha.10")
+                parser.error("Expected devtrim 0.28.0 and devtrim 0.29.0-alpha.11")
         suite = [(None, command) for command in cases()]
         for fixture, command in suite + list(PROBES):
             with tempfile.TemporaryDirectory(dir=root) as tmp:

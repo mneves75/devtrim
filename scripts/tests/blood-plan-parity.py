@@ -357,18 +357,21 @@ def uv_cases(binaries, home):
     (uv / "archive").write_bytes(os.urandom(8192))
     results = [compare(binaries, home, cmd, None, [str(uv)]) for cmd in
                ("clean caches --json", "free 1 --json")]
+    (uv / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    marker = uv / "sdists-v9/.git"
+    marker.parent.mkdir()
+    marker.touch()
+    results.append(compare(binaries, home, "clean caches --json", None, [str(uv)]))
     compare_growth(binaries, home, required=("caches",))
+    # Real binaries only preview. The fixture-bound Trash sink in
+    # blood-guarded.py exercises both the contested and idle lock.
+    assert not os.path.lexists(uv / ".lock")
     candidate = binaries[1]
-    _, raw, _ = COMMON["run"](candidate, "clean caches --json", home)
-    digest = json.loads(raw)["plan_digest"]
-    original = COMMON["snapshot"](home)
-    command = f"clean caches --apply -y --expect-digest {digest} --json"
-    code, raw, _ = COMMON["run"](candidate, command, home)
-    if not code or not json.loads(raw)["errors"] or COMMON["snapshot"](home) != original:
-        raise AssertionError("a preview must never authorize unlocked uv cleanup")
-    for name in (".git", "alias"):
+    for name in (".git", "alias", "sdists-v9/.git"):
         path = uv / name
-        if name == ".git":
+        if path == marker:
+            marker.write_text("gitdir: ../worktree\n")
+        elif name == ".git":
             path.mkdir()
         else:
             path.symlink_to(uv / "archive")
@@ -376,7 +379,9 @@ def uv_cases(binaries, home):
         code, raw, _ = COMMON["run"](candidate, "clean caches --json", home)
         if not code or "plan_digest" in json.loads(raw) or COMMON["snapshot"](home) != before:
             raise AssertionError("an unverified uv tree must withhold the plan")
-        if path.is_symlink():
+        if path == marker:
+            marker.write_bytes(b"")
+        elif path.is_symlink():
             path.unlink()
         else:
             path.rmdir()

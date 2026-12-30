@@ -131,8 +131,8 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
               extra_directory_scope(home, path) is .Some(scope) {
         if !extra_directory_safe(home, dir, path, scope, settings) { return .None }
     }
-    // uv remains read-only. A verified preview neither creates its lock
-    // nor qualifies the directory for a fixed-cache move.
+    // The uv preview never creates its lock. The native writer acquires
+    // it only after the journal admits the reviewed attempt.
     let size = if row.category is .Some("caches") && relative != "go/pkg/mod" {
         cache_review_size(dir, path, identity.dev, home, settings, true)
     } else { project_review_size(dir, path, identity.dev) }
@@ -194,6 +194,13 @@ priv fn cheaper_first(a: Finding, b: Finding) -> Ordering {
 priv fn disclosure(row: Finding) -> bool {
     row.action.kind == "none" || row.category is .Some("leftovers") ||
     (row.category is .Some("agents") && row.action.kind == "info" && row.rebuild_cost == .Some("none"))
+}
+
+// Category previews retain exclusions (e.g. Swiftly-managed installs).
+// They have no entry in the digest and must never enter the write queue.
+priv fn reviewed_note(row: Finding) -> bool {
+    (row.action.kind == "none" || row.action.kind == "info") &&
+        row.action.program.is_none() && row.action.args.is_none()
 }
 
 priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings, goal: Option<u64>)

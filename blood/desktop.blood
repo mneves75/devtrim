@@ -46,22 +46,29 @@ pub fn desktop_preview(home: str, roots: Vec<str>, category: str, target: u64, s
     }
     match reviewed {
         .Ok(plan) => {
-            let eligible = !plan.findings.is_empty() && plan.plan_danger <= 8 &&
-                plan.findings.len() == plan.identities.len()
-            let fixed_cache = false
-            for row in plan.findings {
-                let scope = target_scope(home, row)
-                if scope.is_none() || row.action.kind != "trash" { eligible = false }
-                if scope == .Some(.FixedCache) { fixed_cache = true }
+            if plan.findings.len() != plan.identities.len() {
+                result.errors.push("Missing reviewed identities")
+                return move result
             }
-            if fixed_cache && !growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"]) {
+            let eligible = plan.actionable_bytes > 0 && plan.plan_danger <= 8
+            let has_cache = false
+            let i: u64 = 0
+            for row in move plan.findings {
+                let identified = plan.identities[i].is_some()
+                i += 1
+                if reviewed_note(row) {
+                    if identified { eligible = false }
+                    continue
+                }
+                let scope = target_scope(home, row)
+                if !identified || scope.is_none() || row.action.kind != "trash" { eligible = false }
+                if cache_scope(scope) { has_cache = true }
+                result.findings.push(move row)
+            }
+            if has_cache && !known_gradle_layout(home) {
                 eligible = false
             }
-            for identity in plan.identities {
-                if identity.is_none() { eligible = false }
-            }
             if eligible { result.plan_digest = .Some(move plan.plan_digest) }
-            result.findings = move plan.findings
         }
         .Err(message) => result.errors.push(move message)
     }
