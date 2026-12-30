@@ -9,6 +9,8 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - [0.29.0-alpha.1 Blood workspace](docs/blood.md) with a read-only CLI, terminal explorer,
   MCP tools and a native Desktop inspector. The 0.28.0 Rust line remains the
   cleanup and release reference.
+- The Blood CLI supports a single macOS status sample, compact or expanded scan
+  results, application storage inspection and read-only journal history.
 
 ### Fixed
 

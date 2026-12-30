@@ -1,5 +1,6 @@
 """Black-box checks of the Blood CLI with a throwaway home and no user configuration."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -80,6 +81,9 @@ def exercise(binary, home):
     outcome = dict(attempt, ts=2, phase="result", status="ok")
     journal.with_suffix(".jsonl.1").write_text(json.dumps(attempt) + "\n")
     journal.write_text(json.dumps(outcome) + "\n")
+    with journal.with_suffix(".lock").open("wb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert not report("history", code=1)["entries"]
     assert report("history")["entries"] == [outcome]
     with journal.open("ab") as stream:
         stream.write(b"{bad}\n")
@@ -135,6 +139,21 @@ def exercise(binary, home):
     assert all(row["action"] == {"type": "info"} for row in scan["findings"])
     assert not scan["applied"] and "plan_digest" not in scan
 
+    summary = home / "summary"
+    (summary / ".git").mkdir(parents=True)
+    for i in range(10):
+        crate = summary / f"crate-{i}"
+        (crate / "target").mkdir(parents=True)
+        (crate / "Cargo.toml").touch()
+        (crate / "target" / "binary").write_bytes(os.urandom((i + 1) * 16384))
+    compact = run("scan", "--root", summary)
+    expanded = run("scan", "--root", summary, "--all")
+    assert compact.count(b"target artifacts") == 5 and b"5 more" in compact
+    assert b"crate-9/target" in compact and b"crate-0/target" not in compact
+    assert expanded.count(b"target artifacts") == 10
+    rows = report("scan", "--root", summary)["findings"]
+    assert sum(row["category"] == "artifacts" for row in rows) == 10
+
     bundle = outside / "work.screenstudio"
     bundle.mkdir()
     media = bundle / "clip"
@@ -154,6 +173,9 @@ def exercise(binary, home):
     assert len(partial["errors"]) == 33 and "5 additional" in partial["errors"][-1]
     assert len(partial["findings"]) == 37
     assert all("lower bound" in item["note"] for item in partial["findings"])
+    refused = report("purge", "--root", denied, code=1)
+    assert not refused["findings"]
+    assert len(refused["errors"]) == 33 and "5 additional" in refused["errors"][-1]
 
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),

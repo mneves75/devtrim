@@ -3,10 +3,10 @@
 ## Blood successor
 
 Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.1
-workspace lives in `blood/` (CLI and engine) and `blood-desktop/` (Blood UI).
+workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.26, `./init.sh` and [the port contract](docs/blood.md).
 The alpha accepts informational findings only. Never derive deletion authority
-from a path, a displayed row or an inventory result. Update both package versions
+from a path, a displayed row or an inventory result. Update all three package versions
 and `blood/main.blood` together. Keep production packaging on the Rust line
 until the documented release criteria have been verified.
 

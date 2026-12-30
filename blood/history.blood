@@ -6,7 +6,7 @@ pub extern service Journal {
     fn close(fds: [i32]) = "devtrim_history_close"
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct TrashIdentity {
     dev: u64
     ino: u64
@@ -14,7 +14,7 @@ priv struct TrashIdentity {
     birth_nanos: i64
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct EntryChanged {
     secs: i64
     nanos: i64

@@ -3,7 +3,29 @@ namespace devtrim
 // Metadata-only observations. No Git subprocess, project file contents or cleanup actions.
 priv struct ProjectScan {
     report: Report
+    issue_count: u64 = 0
     buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn ProjectScan.record_error(mut scan: ProjectScan, move message: str) {
+    scan.issue_count += 1
+    if scan.issue_count <= 32 {
+        scan.report.errors.push(move message)
+    } else if scan.issue_count == 33 {
+        scan.report.errors.push("1 additional project error omitted")
+    } else {
+        scan.report.errors[32] = "${scan.issue_count - 32} additional project errors omitted"
+    }
+}
+
+// A partial listing is unusable even after the report's error limit is reached.
+priv fn ProjectScan.names(mut scan: ProjectScan, dir: std.os.DirFd, path: str) -> Option<Vec<str>>
+    needs { std.os.Libc } {
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut scan.buffer, mut errors)
+    if errors.is_empty() { return .Some(names) }
+    for message in move errors { scan.record_error(move message) }
+    .None
 }
 
 priv fn project_fold(name: str) -> str {
@@ -83,9 +105,7 @@ priv fn project_stat(dir: std.os.DirFd, name: str, path: str, device: u64) -> st
 priv fn ProjectScan.measure(mut scan: ProjectScan, dir: std.os.DirFd, output: str, path: str, device: u64,
                            depth: u64, mut seen: Set<LinkId>) -> Option<u64>
     needs { std.os.Libc } fails { DirectoryError } {
-    let before = scan.report.errors.len()
-    let names = inventory_names(dir, path, mut scan.buffer, mut scan.report.errors)
-    if before != scan.report.errors.len() { return .None }
+    let .Some(names) = scan.names(dir, path) else { return .None }
     let total: u64 = 0
     for name in move names {
         let folded = project_fold(name)
@@ -138,6 +158,7 @@ priv fn ProjectScan.child(mut scan: ProjectScan, parent: std.os.DirFd, name: str
         let seen: Set<LinkId> = Set.new()
         let .Some(size) = scan.measure(dir, path, path, device, depth, mut seen)? else { return }
         scan.report.findings.push(Finding {
+            category: .Some(if node { "node-modules" } else { "artifacts" })
             label: if node { "node_modules" } else { "$name artifacts" }
             path: .Some(path.clone())
             size_bytes: size
@@ -155,9 +176,7 @@ priv fn ProjectScan.child(mut scan: ProjectScan, parent: std.os.DirFd, name: str
 priv fn ProjectScan.visit(mut scan: ProjectScan, dir: std.os.DirFd, path: str, device: u64,
                          depth: u64, inherited: bool)
     needs { std.os.Libc } fails { DirectoryError } {
-    let before = scan.report.errors.len()
-    let names = inventory_names(dir, path, mut scan.buffer, mut scan.report.errors)
-    if before != scan.report.errors.len() { return }
+    let .Some(names) = scan.names(dir, path) else { return }
     let git_context = inherited
     for name in names {
         if name.eq_ignore_ascii_case("DISK_SPACE_KEEP") {
@@ -175,7 +194,7 @@ priv fn ProjectScan.visit(mut scan: ProjectScan, dir: std.os.DirFd, path: str, d
         if name.eq_ignore_ascii_case(".git") { continue }
         let child = std.path.join(path, name)
         scan.child(dir, name, child, device, depth + 1, git_context) catch {
-            DirectoryError { message } => scan.report.errors.push("$child: $message")
+            DirectoryError { message } => scan.record_error("$child: $message")
         }
     }
 }
@@ -215,27 +234,27 @@ priv fn ProjectScan.root(mut scan: ProjectScan, root: str) needs { std.os.Libc }
     scan.visit(dir, root, std.sys.stat_dev(st), 0, git_context)?
 }
 
+priv fn project_covered(root: str, kept: Vec<str>) -> bool {
+    for parent in kept {
+        if root == parent || root.starts_with("$parent/") { return true }
+    }
+    false
+}
+
 pub fn project_output(roots: Vec<str>, category: str) -> Report needs { std.os.Libc } {
     let scan = ProjectScan { report: Report { operation: category.clone(), findings: [], errors: [] } }
     if category != "node-modules" && category != "artifacts" && category != "purge" {
-        scan.report.errors.push("unknown project category $category")
+        scan.record_error("unknown project category $category")
         return scan.report
     }
     let sorted = roots.clone()
     sorted.sort()
     let kept: Vec<str> = []
     for root in sorted {
-        let covered = false
-        for parent in kept {
-            if root == parent || root.starts_with("$parent/") {
-                covered = true
-                break
-            }
-        }
-        if covered { continue }
+        if project_covered(root, kept) { continue }
         kept.push(root.clone())
         scan.root(root) catch {
-            DirectoryError { message } => scan.report.errors.push("$root: $message")
+            DirectoryError { message } => scan.record_error("$root: $message")
         }
     }
     scan.report

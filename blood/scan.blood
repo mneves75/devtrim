@@ -1,6 +1,7 @@
 namespace devtrim
 
 // Kept separate from action plans. An inventory does not check process liveness.
+@derive(Copy)
 priv enum Source { DeviceSupport, DerivedData, Simulator, Toolchain, Installer }
 
 priv fn matches_source(source: Source, name: str) -> bool {
@@ -78,6 +79,12 @@ priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, now: 
         }
         if before != walk.issue_count { continue }
         walk.findings.push(Finding {
+            category: .Some(match source {
+                .DeviceSupport | .DerivedData => "xcode"
+                .Simulator => "simulators"
+                .Toolchain => "toolchains"
+                .Installer => "installers"
+            })
             label: label.clone()
             path: .Some(path)
             size_bytes: bytes
@@ -117,6 +124,33 @@ priv fn append_report(mut result: Report, move part: Report) {
     for message in move part.errors { result.errors.push(move message) }
 }
 
+// Findings are already ordered by size and path. Never hide a withheld scope.
+priv fn print_scan(report: Report, all: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = "Disk inventory · report only\n"
+    for name in ["caches", "node-modules", "artifacts", "xcode", "simulators", "toolchains", "installers", "Not measured"] {
+        let count: u64 = 0
+        for row in report.findings {
+            if (row.category ?? "Not measured") == name { count += 1 }
+        }
+        if count == 0 { continue }
+        text.push("\n$name · $count\n")
+        let limit = if all || count <= 8 || name == "Not measured" { count } else { 5 }
+        let shown: u64 = 0
+        for row in report.findings {
+            if (row.category ?? "Not measured") != name { continue }
+            show_finding(mut text, row)
+            shown += 1
+            if shown == limit { break }
+        }
+        if shown < count { text.push("${count - shown} more · use scan --all for the full list\n") }
+    }
+    if report.findings.is_empty() && report.errors.is_empty() { text.push("No findings.\n") }
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+    for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    if report.errors.is_empty() { 0 } else { 1 }
+}
+
 priv fn scan(home: str, opts: Options) -> u8
     needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let category = if opts.command == "purge" { "purge" } else { opts.operand ?? "all" }
@@ -135,5 +169,6 @@ priv fn scan(home: str, opts: Options) -> u8
     report.findings.sort_by { a, b =>
         if a.size_bytes == b.size_bytes { (a.path ?? "").cmp(b.path ?? "") } else { b.size_bytes.cmp(a.size_bytes) }
     }
+    if opts.command == "scan" && !opts.json { return print_scan(report, opts.all)? }
     print_report(report, opts.json)?
 }

@@ -1,6 +1,5 @@
 Package {
     name: "devtrim"
-    entry: "devtrim.main"
     version: "0.29.0-alpha.1"
     caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process]
     ffi: Ffi {

@@ -30,6 +30,7 @@ priv struct Info {
 
 @derive(std.Json)
 priv struct Finding {
+    @std.Json(omit_empty) category: Option<str> = .None
     label: str
     path: Option<str>
     size_bytes: u64
@@ -100,16 +101,18 @@ priv fn print_inventory(operation: str, data: Inventory, top: u64, json: bool) -
     if data.errors.is_empty() { 0 } else { 1 }
 }
 
+priv fn show_finding(mut text: str, row: Finding) {
+    if row.path is .Some(path) { text.push("${terminal_safe(path)}\n") }
+    text.push("${terminal_safe(row.label)}  ${gb(row.size_bytes)}\n  ${terminal_safe(row.note)}\n")
+}
+
 priv fn print_report(report: Report, json: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
     if json {
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
     } else {
         let text = "Report only · ${terminal_safe(report.operation)}\n"
-        for row in report.findings {
-            if row.path is .Some(path) { text.push("${terminal_safe(path)}\n") }
-            text.push("${terminal_safe(row.label)}  ${gb(row.size_bytes)}\n  ${terminal_safe(row.note)}\n")
-        }
+        for row in report.findings { show_finding(mut text, row) }
         if report.findings.is_empty() && report.errors.is_empty() { text.push("No findings.\n") }
         let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
         for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }

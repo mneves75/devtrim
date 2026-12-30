@@ -1,6 +1,6 @@
 namespace devtrim
 
-priv const COMMANDS: str = "scan clean purge app-storage analyze largest disk icloud snapshots history tui mcp skill manpage completions"
+priv const COMMANDS: str = "scan clean purge app-storage analyze largest status disk icloud snapshots history tui mcp skill manpage completions"
 
 priv fn output(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
@@ -11,7 +11,7 @@ priv fn help() -> str {
     let text = "devtrim $VERSION · Blood preview\n\n"
     text.push("Inspect disk usage. This build is read-only and cannot perform a cleanup.\n")
     text.push("\nUsage: devtrim [COMMAND] [OPTIONS]\n\n")
-    text.push("  scan [--all]                 Inventory supported storage categories\n")
+    text.push("  scan [--all]                 Show highlights or every measured item\n")
     text.push("  clean [CATEGORY]             Inspect one category or all supported categories\n")
     text.push("  purge                        Inspect project artifacts and node_modules\n")
     text.push("  app-storage [--root DIR]...  Measure WhatsApp and Screen Studio storage\n")
@@ -19,6 +19,7 @@ priv fn help() -> str {
     text.push("  largest [--root DIR]...      Rank project directories by allocated bytes\n")
     text.push("          [--top N] [--json]   Show 1–100 results (default 20)\n")
     text.push("  disk [--warn-below SIZE]     Check free space on the home volume\n")
+    text.push("  status                       Report macOS system metrics once\n")
     text.push("  icloud                       Report large iCloud Drive files from metadata\n")
     text.push("  snapshots                    List local APFS snapshots with tmutil\n")
     text.push("  history [--limit N]          Read up to 1000 recent cleanup records\n")

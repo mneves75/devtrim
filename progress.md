@@ -6,6 +6,18 @@
   records the same-repository decision and separate release boundary.
 - `26caf1a` introduced the native CLI, shared directory inventory and Blood UI.
   Follow-up work adds project, cache, developer storage and application reports.
+- [v0.28.0](https://github.com/mneves75/devtrim/releases/tag/v0.28.0) shipped
+  from `a274a1f`. It remains the stable download. The Blood build does not
+  replace it or modify the Homebrew formula.
+- At `139ef1e`, five hosted checks passed. The [Apple Silicon build](https://github.com/mneves75/devtrim/actions/runs/52662453250/job/162973887299)
+  verified the compiler and all 11 dependencies, then refused libc access
+  from the CLI entry when the same package was a Desktop dependency.
+  Split the entry points from the library and checked the CLI with zero lint findings.
+- Added a single `status` sample, grouped scan output, bounded project
+  errors and a bounded Desktop shutdown. The isolated CLI passed the compact
+  and expanded scan checks. Simulated Mac tools produced a complete report
+  and returned exit 1 for invalid volume data. The original terminal parser
+  mistook an SS3 function key for Back in a pseudo-terminal.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

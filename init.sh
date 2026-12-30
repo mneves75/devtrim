@@ -21,7 +21,8 @@ blood pkg fetch
 export BLOOD_OFFLINE=1
 blood check --frozen
 blood lint --frozen
-blood build devtrim.main "$mode" --frozen -o "$output/devtrim"
+blood build devtrim_cli.main "$mode" --frozen -o "$output/devtrim"
 python3 -B scripts/tests/blood.py "$output/devtrim"
+python3 -B scripts/tests/blood-status.py "$output/devtrim"
 blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
 printf 'Built CLI and Desktop in %s\n' "$output"

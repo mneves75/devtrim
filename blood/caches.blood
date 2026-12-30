@@ -12,6 +12,7 @@ priv fn measure_cache(mut report: Report, dir: std.os.DirFd, path: str, device: 
     }
     if bytes == 0 { return }
     report.findings.push(Finding {
+        category: .Some("caches")
         label: label.clone()
         path: .Some(path.clone())
         size_bytes: bytes

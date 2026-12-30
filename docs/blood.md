@@ -3,7 +3,9 @@
 **0.29.0-alpha.1 is a read-only development build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
-from Cargo and Rune. See [ADR-0002](adr/0002-blood-workspace.md).
+from Cargo and Rune. The shared `blood/` package declares the services it
+needs. Only `blood-cli/` and `blood-desktop/` provide them at their entry
+points. See [ADR-0002](adr/0002-blood-workspace.md).
 
 ## Build and verify
 
@@ -24,7 +26,8 @@ target/blood/dev/devtrim-desktop
 
 The script fetches locked packages, switches to offline mode, checks and
 lints the workspace, builds the CLI, runs black-box checks in a temporary
-home and builds Desktop. `./init.sh release` selects optimized output under
+home and builds Desktop. The status check reads the host's system metrics
+and process names without storing them. `./init.sh release` selects optimized output under
 `target/blood/release`. Neither mode installs anything. Verify the Mach-O
 architecture and minimum OS of both executables on a Mac before distributing
 a build. Treat Linux results as portability checks only.
@@ -34,8 +37,9 @@ a build. Treat Linux results as portability checks only.
 | Surface | Behavior in this build |
 | --- | --- |
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
+| `status` | One sample of macOS system metrics. Missing values are listed in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `analyze`, `largest`, `tui` | Directory inspection, allocated sizes, ranked project directories and interactive traversal. Use `--json` for noninteractive analysis. |
-| `scan`, `clean [category]`, `purge` | Size inventory only. All findings are informational. There is no action plan or reclaim estimate. |
+| `scan`, `clean [category]`, `purge` | Size inventory only. The text scan shows the largest five items in categories with more than eight findings. Use `scan --all` or `scan --json` for all rows. No action plan or reclaim estimate is produced. |
 | `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
@@ -46,7 +50,8 @@ a build. Treat Linux results as portability checks only.
 
 The project inventory recognizes local Git directories and regular gitfiles,
 project manifests and pause markers. It never reads a gitfile pointer to infer
-permission to clean. A withheld path shows the reason and zero measured bytes. Cache coverage includes fixed tool locations and selected pnpm
+permission to clean. A withheld path shows the reason and zero measured bytes.
+Cache coverage includes fixed tool locations and selected pnpm
 metadata. Dynamic package-manager locations remain outside this build.
 Xcode, simulator and Swift toolchain rows describe storage used, including
 potentially active installations. Installer inventory covers direct, regular
@@ -55,7 +60,7 @@ Docker, agent state and leftovers are outside the category set.
 The aggregate rows can overlap. Do not sum the results to predict free space.
 
 The CLI exits with 1 on incomplete measurements and 2 on unsupported
-arguments. Check the exit status and the JSON errors array. Paths are
+arguments. Check the exit status and the JSON errors array (`unavailable` for `status`). Paths are
 untrusted data. Never send a path from a report to a deletion command.
 The walker opens directory components without following symlinks, checks
 device and inode when descending and bounds recursion. On macOS both executables set and verify the process [file materialization
@@ -68,7 +73,7 @@ call can still delay exit. APFS clones can share blocks.
 
 - Compare every CLI verb, flag, exit status, JSON contract, locale, TUI flow,
   MCP tool and Desktop workflow with 0.28.0. Include config and environment
-  overrides, worktrees, growth, status, dashboard, explain, suggest, free,
+  overrides, worktrees, growth, status --watch, dashboard, explain, suggest, free,
   uninstall, optimize and Trash workflows.
 - Restore all ten categories with the original ownership, liveness, retention
   and Git checks. Match the exact plan digest, confirmation, write-ahead

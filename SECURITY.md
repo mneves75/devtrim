@@ -13,9 +13,11 @@ Supported security fixes target the latest release and `main`.
 ## Blood development build
 
 The [Blood alpha](docs/blood.md) accepts no destructive operations. It reads
-filesystem metadata and the existing local journal. Its only external command
-is the fixed snapshot listing through `/usr/bin/tmutil`. Treat paths and journal
-fields as untrusted. The FFI manifest allows native code in the engine and UI.
+filesystem metadata and the existing local journal. Only `snapshots` and
+`status` run external programs. Both use fixed absolute paths and arguments,
+a restricted environment and timeouts. The status report can include local
+process names. Treat those names, paths and journal fields as untrusted.
+The FFI manifest allows native code in the engine and UI.
 Review those sources and package hashes before changing the lock. Do not
 substitute this build for the CLI used by the Rust release or Rune Desktop.
 

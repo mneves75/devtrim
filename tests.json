@@ -14,7 +14,23 @@
       {
         "name": "CLI contracts and MCP frame probes",
         "result": "pass",
-        "scope": "Linux build from 26caf1a with the MCP EOF correction, before additional reports"
+        "scope": "Linux at 139ef1e, including mixed MCP frames, split terminal input, Git worktrees and pause markers"
+      },
+      {
+        "name": "Arm64 release build at 139ef1e",
+        "result": "fail",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52662453250/job/162973887299",
+        "diagnostic": "service_wiring on devtrim.main when included as a Desktop dependency"
+      },
+      {
+        "name": "Blood CLI and library lint after splitting entry points",
+        "result": "pass",
+        "findings": 0
+      },
+      {
+        "name": "Compact scan, --all and status with simulated macOS utilities",
+        "result": "pass",
+        "scope": "Linux dev CLI before package split. Complete status exited 0, invalid Data volume sample exited 1."
       },
       {
         "name": "CLI and Desktop, current sources",

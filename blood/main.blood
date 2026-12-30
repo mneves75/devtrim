@@ -20,11 +20,17 @@ priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
         "--root" => opts.roots.push(value.clone())
         "--warn-below" if opts.warn is .None => opts.warn = .Some(value.clone())
         "--limit" if opts.limit is .None => {
-            let count = std.num.parse_u64(value) catch { _ => return false }
+            let count = std.num.parse_u64(value) catch {
+                std.Malformed { .. } => return false
+                std.Overflow {} => return false
+            }
             opts.limit = .Some(std.num.clamp(count, 1, 1000))
         }
         "--top" if opts.top is .None => {
-            let count = std.num.parse_u64(value) catch { _ => return false }
+            let count = std.num.parse_u64(value) catch {
+                std.Malformed { .. } => return false
+                std.Overflow {} => return false
+            }
             opts.top = .Some(std.num.clamp(count, 1, 100))
         }
         _ => return false
@@ -88,7 +94,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     if opts.operand is .Some && cmd != "analyze" && cmd != "clean" && cmd != "completions" { return .Some("unexpected argument for $cmd") }
     if opts.json {
         match cmd {
-            "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "disk" | "history" | "icloud" | "snapshots" => ()
+            "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "disk" | "history" | "icloud" | "snapshots" | "status" => ()
             _ => return .Some("$cmd does not accept --json")
         }
     }
@@ -128,6 +134,7 @@ priv fn run(opts: Options, home: str) -> u8
     fails { std.sys.IoError } {
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
+        "status" => status(opts.json)?
         "scan" | "clean" | "purge" => scan(home, opts)?
         "app-storage" => print_report(app_storage(home, opts.roots), opts.json)?
         "snapshots" => print_report(snapshots(), opts.json)?
@@ -150,12 +157,14 @@ priv fn run(opts: Options, home: str) -> u8
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn run_cli() -> u8
+    needs { std.os.Libc, Volume, Journal, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError } {
     let raw = std.os.args_bytes()
     let args: Vec<str> = []
     let malformed = false
     for value in raw {
-        let arg = value.to_str() catch { _ => { malformed = true; continue } }
+        let arg = value.to_str() catch { std.Malformed { .. } => { malformed = true; continue } }
         args.push(arg)
     }
     let opts = Options { json: args.contains("--json") }
@@ -174,10 +183,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Pro
     if !home.starts_with("/") || home == "/" {
         return error_report(opts.command, "HOME must name an absolute home directory", 1, opts.json)?
     }
-    provide { std.os.Libc, Volume, Journal } {
-        if Volume.metadata_only() != 0 {
-            return error_report(opts.command, "cannot disable file downloads during inspection", 1, opts.json)?
-        }
-        run(opts, home)?
+    if Volume.metadata_only() != 0 {
+        return error_report(opts.command, "cannot disable file downloads during inspection", 1, opts.json)?
     }
+    run(opts, home)?
 }
