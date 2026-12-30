@@ -68,7 +68,8 @@ priv fn scratch_evidence(home: str, candidate: ScratchRepository) -> ScratchEvid
         defer std.os.DirFd.close_quiet(move dir)
         let target = "$root/.git/$name"
         let expected = tagged_directory(dir, target)?
-        if !cache_directory_safe(dir, target, expected, .Strict, 0, mut buffer)? {
+        let ignore: Option<u64> = .None
+        if !cache_directory_safe(dir, target, expected, .Strict, 0, mut buffer, mut ignore)? {
             fail std.os.Errno { code: std.os.EINVAL }
         }
     }

@@ -133,11 +133,8 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     }
     // uv remains read-only. A verified preview neither creates its lock
     // nor qualifies the directory for a fixed-cache move.
-    if row.category is .Some("caches") && (relative == ".cache/uv" || static_cache_label(relative).is_some() ||
-        relative.starts_with("Library/Caches/pnpm/")) &&
-        !safe_cache_tree(dir, path, settings) { return .None }
     let size = if row.category is .Some("caches") && relative != "go/pkg/mod" {
-        cache_review_size(dir, path, identity.dev, home)
+        cache_review_size(dir, path, identity.dev, home, settings, true)
     } else { project_review_size(dir, path, identity.dev) }
     if size != .Some(row.size_bytes) { return .None }
     let again = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }

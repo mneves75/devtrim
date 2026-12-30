@@ -12,6 +12,23 @@ priv enum LinkPolicy { Strict, MoveProject, MoveAgentCache }
 
 priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links: LinkPolicy) -> bool
     needs { std.os.Libc, Volume } {
+    let ignore: Option<u64> = .None
+    inspect_output_tree(dir, path, settings, links, mut ignore)
+}
+
+// Strict trees contain only directories and single-link regular files. The
+// same metadata that passed the identity checks gives their allocated size.
+priv fn strict_cache_bytes(dir: std.os.DirFd, path: str, settings: Settings) -> Option<u64>
+    needs { std.os.Libc, Volume } {
+    let total: Option<u64> = .Some(0)
+    if !settings.cache_layout_verified || !inspect_output_tree(dir, path, settings, .Strict, mut total) {
+        return .None
+    }
+    total
+}
+
+priv fn inspect_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links: LinkPolicy,
+                            mut total: Option<u64>) -> bool needs { std.os.Libc, Volume } {
     if !std.path.is_abs(path) || !std.path.is_normalized(path) ||
         protected_path(path, settings.protect).is_some() { return false }
     if project_fold(std.path.file_name(path) ?? "") == "sourcepackages" { return false }
@@ -28,7 +45,7 @@ priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links
     let fresh = base.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return false }
     defer std.os.DirFd.close_quiet(move fresh)
     let buffer = std.bytes.Bytes.new()
-    let safe = cache_directory_safe(fresh, path, root, links, 0, mut buffer) catch {
+    let safe = cache_directory_safe(fresh, path, root, links, 0, mut buffer, mut total) catch {
         std.os.Errno { .. } => return false
     }
     if !safe { return false }
@@ -37,7 +54,7 @@ priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links
 }
 
 priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIdentity,
-                             links: LinkPolicy, depth: u64, mut buffer: std.bytes.Bytes) -> bool
+                             links: LinkPolicy, depth: u64, mut buffer: std.bytes.Bytes, mut total: Option<u64>) -> bool
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
     if tagged_directory(dir, path)? != expected { return false }
     let errors: Vec<str> = []
@@ -69,7 +86,7 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
                     DirectoryError { .. } => return false
                 }
                 defer std.os.DirFd.close_quiet(move sub)
-                if !cache_directory_safe(sub, child, identity, links, depth + 1, mut buffer)? { return false }
+                if !cache_directory_safe(sub, child, identity, links, depth + 1, mut buffer, mut total)? { return false }
                 if snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
             }
             // A same-volume rename moves the link itself. Never traverse a
@@ -85,6 +102,11 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
             }
             .File => {
                 if tagged_file(dir, name, expected.dev)? != identity { return false }
+                if total is .Some(previous) {
+                    let .Some(bytes) = disk_allocation(before) else { return false }
+                    if bytes > std.u64.MAX - previous { return false }
+                    total = .Some(previous + bytes)
+                }
             }
             _ => return false
         }

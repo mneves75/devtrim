@@ -92,8 +92,8 @@ priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
 
 // Withhold an apparent Go module cache without an owner query and
 // writable-root proof. Recheck protected descendants on the pinned tree.
-priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str) -> Option<u64>
-    needs { std.os.Libc } {
+priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str,
+                          settings: Settings, preview: bool) -> Option<u64> needs { std.os.Libc, Volume } {
     if !path.starts_with("$home/") { return .None }
     for part in path.split("/") {
         if part.eq_ignore_ascii_case(".git") { return .None }
@@ -102,6 +102,12 @@ priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str) 
     let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
     if std.sys.stat_dev(st) != device || !cache_layout_disjoint(home, relative, storage_identity(st)) ||
         !growth_sources_absent(home, ["$relative/cache/download"]) { return .None }
+    // Apply keeps a separate measurement after the preflight walk. Preview
+    // can count strict entries during the second traversal after inventory.
+    if preview && (relative == ".cache/uv" || static_cache_label(relative).is_some() ||
+                  relative.starts_with("Library/Caches/pnpm/")) {
+        return strict_cache_bytes(dir, path, settings)
+    }
     project_review_size(dir, path, device)
 }
 

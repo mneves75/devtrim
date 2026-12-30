@@ -469,6 +469,17 @@ def exercise(binary, home, external):
                  b'"arguments":{"operation":"artifacts","dry_run":false,"approved_by_user":false,'
                  b'"approved_by_user":true}}}\n')
     assert json.loads(run("mcp", *enabled, data=ambiguous))["error"]["code"] == -32602
+    for envelope, fields, extra, code in (
+        ({"approved_by_user": True}, {}, {}, -32600),
+        ({}, {"dry_run": False}, {}, -32602),
+        ({}, {"_meta": False}, {}, -32602),
+        ({}, {}, {"size": "1GiB"}, -32602),
+        ({}, {}, {"plan_digest": "z" * 64}, -32602),
+    ):
+        params = dict(name="apply", arguments=dict(operation="artifacts", **extra), **fields)
+        request = dict(jsonrpc="2.0", method="tools/call", id=1, params=params, **envelope)
+        payload = json.dumps(request).encode() + b"\n"
+        assert json.loads(run("mcp", *enabled, data=payload))["error"]["code"] == code
 
     pnpm = home / "Library/Caches/pnpm/v10"
     for name in ("metadata", "store"):
