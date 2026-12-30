@@ -54,6 +54,7 @@ static void fixture_cleanup(void) {
         unlinkat(home_fd, ".cache", 0);
         const char *files[] = {
             ".cache/uv/" WHEEL, ".cache/uv/" WHEEL ".lock", ".cache/uv/link",
+            ".cache/uv/" WHEEL_DIR "/.lock",
             ".cache/uv/sdists-v9/link", ".cache/uv/tag-saved",
             LATEST_CHAIN, CHAIN_ALIAS, OLD_CHAIN "/DISK_SPACE_KEEP",
             ".git", "DISK_SPACE_KEEP", ".gradle/.git", ".gradle/DISK_SPACE_KEEP",
@@ -292,6 +293,10 @@ static void check_uv_wheels(int uv) {
     int wheel = openat(uv, WHEEL ".lock", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     CHECK(wheel >= 0 && !fchmod(wheel, 0666));
     uv_trash_only(uv, 1);
+    // Only the cache root has an unnamed shared lock. A wheel lock needs a stem.
+    CHECK(!renameatx_np(uv, WHEEL ".lock", uv, WHEEL_DIR "/.lock", RENAME_EXCL));
+    uv_trash_only(uv, 0);
+    CHECK(!renameatx_np(uv, WHEEL_DIR "/.lock", uv, WHEEL ".lock", RENAME_EXCL));
     CHECK(write(wheel, "x", 1) == 1);
     uv_trash_only(uv, 0);
     CHECK(!ftruncate(wheel, 0) && !close(wheel));
@@ -302,6 +307,9 @@ static void check_uv_wheels(int uv) {
     CHECK(!symlinkat(ARCHIVE_LINK, uv, WHEEL ".lock"));
     uv_trash_only(uv, 0);
     CHECK(!unlinkat(uv, WHEEL ".lock", 0));
+    CHECK(!symlinkat(ARCHIVE_LINK, uv, WHEEL_DIR "/.lock"));
+    uv_trash_only(uv, 0);
+    CHECK(!unlinkat(uv, WHEEL_DIR "/.lock", 0));
     CHECK(!symlinkat("archive-v0/leaf", uv, "link"));
     uv_trash_only(uv, 0);
     CHECK(!unlinkat(uv, "link", 0));

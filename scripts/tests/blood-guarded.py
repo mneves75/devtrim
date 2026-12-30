@@ -135,10 +135,25 @@ def exercise(cli, home):
     assert lock.is_symlink() and not os.path.lexists(outside)
     assert uv.stat().st_ino == inode and journal.read_bytes() == before
     lock.unlink()
+    # Neither an untagged root nor a nameless wheel lock inherits the
+    # shared-mode exception. Rejection must happen before journaling.
+    (uv / "sdists-v9").rename(home / "sdists-v9")
+    (uv / "CACHEDIR.TAG").rename(home / "CACHEDIR.TAG")
+    lock.write_bytes(b"unexpected")
+    assert run("clean", "caches", "--json", expected=1)["errors"]
+    assert journal.read_bytes() == before
+    lock.unlink()
+    (home / "sdists-v9").rename(uv / "sdists-v9")
+    (home / "CACHEDIR.TAG").rename(uv / "CACHEDIR.TAG")
     parity = runpy.run_path(str(ROOT / "scripts/tests/blood-plan-parity.py"))
     wheel, nested, archive = parity["uv_wheel_layout"](uv)
     link_text = os.readlink(wheel)
     contents = (archive / "module.py").read_bytes()
+    bare = nested.with_name(".lock")
+    nested.rename(bare)
+    assert run("clean", "caches", "--json", expected=1)["errors"]
+    assert journal.read_bytes() == before
+    bare.rename(nested)
     digest = run("clean", "caches", "--json")["plan_digest"]
     # Keep the reviewed path and layout while invalidating the permission
     # exception. Neither lock may reach the journal with arbitrary content.

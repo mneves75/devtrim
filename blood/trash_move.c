@@ -592,7 +592,24 @@ static int uv_trash_lock(int fd, const struct stat *expected, int tagged) {
            !fstat(fd, &now) && unchanged(expected, &now);
 }
 
+static int uv_lock_name(enum MarkerPolicy markers, const char *name) {
+    if (markers != UV_WHEELS) return !strcmp(name, ".lock");
+    size_t len = strlen(name);
+    return len > 5 && !strcmp(name + len - 5, ".lock");
+}
+
+static int check_uv_lock_entry(int dir, const char *name, const struct stat *observed, int tagged) {
+    if (!S_ISREG(observed->st_mode)) return 0;
+    int fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    struct stat named;
+    int valid = uv_trash_lock(fd, observed, tagged) &&
+                !fstatat(dir, name, &named, AT_SYMLINK_NOFOLLOW) && unchanged(observed, &named);
+    return !close(fd) && valid;
+}
+
 static int uv_wheel_link(int dir, const char *name, const struct stat *expected, unsigned depth) {
+    if (!strcmp(name, ".lock")) return 0;
     if (expected->st_uid != geteuid() || expected->st_nlink != 1 ||
         (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
     char link[PATH_MAX];
@@ -648,23 +665,13 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         if (fstatat(fd, name, &observed, AT_SYMLINK_NOFOLLOW) ||
             observed.st_dev != expected->st_dev ||
             (sentinel && (!S_ISREG(observed.st_mode) || observed.st_size != 0))) break;
-        if (uv_trash) {
-            size_t len = strlen(name);
-            if ((markers != UV_WHEELS && !strcmp(name, ".lock")) ||
-                (markers == UV_WHEELS && len >= 5 && !strcmp(name + len - 5, ".lock"))) {
-                if (depth >= 64 || !S_ISREG(observed.st_mode)) break;
-                int lock = openat(fd, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-                if (lock < 0) break;
-                struct stat named;
-                int valid = uv_trash_lock(lock, &observed, markers != UV_TRASH_UNTAGGED) &&
-                            !fstatat(fd, name, &named, AT_SYMLINK_NOFOLLOW) && unchanged(&observed, &named);
-                if (close(lock) || !valid) break;
-                continue;
-            }
-            if (markers == UV_WHEELS && S_ISLNK(observed.st_mode)) {
-                if (depth >= 64 || !uv_wheel_link(fd, name, &observed, depth)) break;
-                continue;
-            }
+        if (uv_trash && uv_lock_name(markers, name)) {
+            if (depth >= 64 || !check_uv_lock_entry(fd, name, &observed, markers != UV_TRASH_UNTAGGED)) break;
+            continue;
+        }
+        if (markers == UV_WHEELS && S_ISLNK(observed.st_mode)) {
+            if (depth >= 64 || !uv_wheel_link(fd, name, &observed, depth)) break;
+            continue;
         }
         // Only the destructive pass reuses this snapshot. Validation alone
         // needs the current ancestry, independent of the number of files.

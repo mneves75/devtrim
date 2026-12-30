@@ -111,7 +111,7 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
         if name == ".git" && (!(std.sys.stat_meta(before).kind is .File) || std.sys.stat_size(before) != 0) {
             return false
         }
-        let uv_lock = (links == .UvTrash && tagged_uv && name == ".lock") ||
+        let uv_lock = (links == .UvTrash && name == ".lock") ||
             (links == .UvWheels && name.len() > 5 && name.ends_with(".lock"))
         if uv_lock && (!(std.sys.stat_meta(before).kind is .File) || std.sys.stat_size(before) != 0 ||
             (std.sys.stat_mode(before) & 0o7111u16) != 0) { return false }
@@ -146,7 +146,8 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
                     snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
             }
             .File => {
-                if uv_lock && (std.sys.stat_mode(before) & 0o7777u16) == 0o666u16 {
+                if uv_lock && (tagged_uv || links == .UvWheels) &&
+                   (std.sys.stat_mode(before) & 0o7777u16) == 0o666u16 {
                     if std.sys.stat_nlink(before) != 1 ||
                         std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
                         snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
