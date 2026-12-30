@@ -36,6 +36,7 @@ tracked invariants, evidence, and limits.
 | 20. Blood guarded Trash request | review, journal, move, paired reply and restart | `formal/BloodGuardedMove.tla` |
 | 21. Blood uv cache lock | journal admission, lock, validation and receipt | `formal/BloodUvLock.tla` |
 | 22. Blood command execution | consent, batch validation, journal, dispatch and restart | `formal/BloodCommand.tla` |
+| 23. Blood history and releases | retention checks, installer exclusion and receipt | `formal/BloodRetention.tla` |
 
 ---
 
@@ -680,6 +681,29 @@ are reachable. The model bounds restart to one further request. It cannot
 exclude a change between the last check and an external command, or prove
 physical persistence of a journal write.
 
+## 23. Blood history and standalone releases
+
+One approved Trash target enters the model. A cooperating installer must
+yield a shared lock before a standalone release can enter the journal.
+History can proceed without that lock. Both targets need a durable attempt,
+a fresh check in Blood and an independent native check. The descriptor
+stays open through the receipt. A failed check before dispatch records
+a refusal. A missing receipt or changed eligibility after a move leaves the
+attempt pending for inspection.
+
+The base run reached 37 states. Five controls reached both kinds of success,
+a busy installer, a changed selection and a late writer. Seven deliberate
+faults violated an invariant each. The late-writer trace starts with an
+eligible session day. The attempt syncs, both checks pass and the directory
+moves. A transcript changes while its parent keeps the same inode. A
+mutant that accepts identity alone records success. The native fixture
+reproduced this on `155914b`. The corrected writer checks retention again
+at the destination and stops the next attempt.
+
+This models observations at specific checks. It cannot prevent an open
+writer from resuming, make the directory-lock fallback atomic, detect
+backdated writes or prove what happens after the last observation.
+
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
@@ -719,7 +743,7 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-30, all 149 configurations across 21 models
+**Local verification.** On 2026-12-30, all 162 configurations across 22 models
 gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
 
