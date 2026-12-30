@@ -77,14 +77,16 @@ def seed(home, npm, *, split, ordered):
     return expected
 
 
-def preview(binary, home, env, expected, *, mcp=False):
+def preview(binary, home, env, expected, *, mcp=False, goal=None):
     before = COMMON["snapshot"](home)
-    argv = ["devtrim", "clean", "caches", "--json"]
+    operation = "free" if goal else "caches"
+    argv = ["devtrim", "free", goal, "--json"] if goal else ["devtrim", "clean", "caches", "--json"]
     data = b""
     if mcp:
         argv = ["devtrim", "mcp", "--structured-only"]
-        request = dict(id=1, jsonrpc="2.0", method="tools/call",
-                       params=dict(name="plan", arguments={"operation": "caches"}))
+        params = (dict(name="free_plan", arguments={"size": goal}) if goal else
+                  dict(name="plan", arguments={"operation": "caches"}))
+        request = dict(id=1, jsonrpc="2.0", method="tools/call", params=params)
         data = (json.dumps(request) + "\n").encode()
     result = subprocess.run(argv, executable=binary, env=env, cwd=home,
                             input=data, capture_output=True, timeout=45)
@@ -102,7 +104,7 @@ def preview(binary, home, env, expected, *, mcp=False):
         assert not reply["isError"] and reply["content"] == [], reply
         doc = reply["structuredContent"]
         assert doc["eligible_for_mcp_apply"] is False, doc
-    assert doc["operation"] == "caches" and not doc["errors"] and not doc.get("applied"), doc
+    assert doc["operation"] == operation and not doc["errors"] and not doc.get("applied"), doc
     assert [row["path"] for row in doc["findings"]] == list(map(str, expected)), doc
     assert all(row["action"]["type"] == "trash" and row["size_bytes"] > 0 for row in doc["findings"])
     digest = doc["plan_digest"]
@@ -110,19 +112,54 @@ def preview(binary, home, env, expected, *, mcp=False):
     return digest, result.stdout, result.stderr
 
 
+def paired_preview(binaries, home, reference, candidate, expected, *, goal=None):
+    for mcp in (False, True):
+        rust = preview(binaries[0], home, reference, expected, mcp=mcp, goal=goal)
+        blood = preview(binaries[1], home, candidate, expected, mcp=mcp, goal=goal)
+        if rust != blood:
+            raise AssertionError((expected, goal, mcp, "Rust", rust, "Blood", blood))
+        if mcp:
+            assert blood[0] == cli_digest, "CLI and MCP returned different plan digests"
+        else:
+            cli_digest = blood[0]
+    return cli_digest
+
+
+def compare_pins(binaries, home):
+    # Both stores exist throughout. Change only the owner pin, keeping sizes
+    # identical so a stale choice of npm store cannot hide behind the totals.
+    tools = reference_tools(home)
+    seed(home, ".npm", split=False, ordered=False)
+    payload(home / ".cache/npm/_cacache/content-v2/aa/data")
+    payload(home / ".cache/npm/_npx/keep")
+    brew = home / BREW
+    digests = []
+    for npm in (".npm", ".cache/npm"):
+        reference = environment(home, npm, tools)
+        # Limit owner metadata to the Homebrew prefix. In particular, exposing
+        # /usr/bin to an aggregate scan would enable the system xcrun probe.
+        candidate = environment(home, npm, "/opt/homebrew/bin")
+        store = home / npm / "_cacache"
+        cache = paired_preview(binaries, home, reference, candidate, [store, brew])
+        small = paired_preview(binaries, home, reference, candidate, [brew], goal="1")
+        full = paired_preview(binaries, home, reference, candidate, [brew, store], goal="1GiB")
+        digests.append((cache, small, full))
+    old, new = digests
+    assert old[0] != new[0] and old[2] != new[2], "the selected npm store must bind the plan"
+    assert old[1] == new[1], "a Homebrew-only selection must be independent of the npm pin"
+
+
 def compare(binaries, home, npm, split):
     expected = seed(home, npm, split=split, ordered=True)
     reference = environment(home, npm, reference_tools(home))
     candidate = environment(home, npm, BLOOD_PATH)
-    for mcp in (False, True):
-        rust = preview(binaries[0], home, reference, expected, mcp=mcp)
-        blood = preview(binaries[1], home, candidate, expected, mcp=mcp)
-        if rust != blood:
-            raise AssertionError((npm, split, mcp, "Rust", rust, "Blood", blood))
-        if mcp:
-            assert blood[0] == cli_digest, "CLI and MCP returned different cache digests"
-        else:
-            cli_digest = blood[0]
+    human = []
+    for binary, env in zip(binaries, (reference, candidate), strict=True):
+        text = subprocess.run([binary, "clean", "caches"], cwd=home, env=env, input=b"",
+                              capture_output=True, check=True, timeout=45)
+        human.append((text.stdout, text.stderr))
+    assert human[0] == human[1], (npm, split, human)
+    paired_preview(binaries, home, reference, candidate, expected)
 
     config = home / ".config/devtrim.toml"
     config.parent.mkdir()
@@ -264,10 +301,12 @@ def main():
         for split in (False, True):
             with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp:
                 compare(binaries, Path(tmp), npm, split)
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-pins-") as tmp:
+        compare_pins(binaries, Path(tmp))
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp, \
             tempfile.TemporaryDirectory(prefix="devtrim-build-") as work:
         guarded(Path(tmp), Path(work))
-    print(json.dumps(dict(sha256=hashes, previews=8, guarded_moves=5, mcp_moves=2)))
+    print(json.dumps(dict(sha256=hashes, previews=24, guarded_moves=5, mcp_moves=2)))
 
 
 if __name__ == "__main__":

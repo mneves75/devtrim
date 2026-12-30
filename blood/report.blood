@@ -155,9 +155,10 @@ priv fn show_finding(mut text: str, row: Finding) {
     text.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
     text.push("  danger:${row.danger}  ${terminal_safe(row.label)}  ${terminal_safe(path)}\n")
     let action = match row.action.kind {
-        "trash" => "move to Trash (preview only)"
-        "command" => "preview only: ${terminal_safe(row.action.program ?? "")} ${terminal_safe(std.text.join(row.action.args ?? [], " "))}"
-        "shred" => "permanently delete (preview only)"
+        "trash" => "move to Trash"
+        "command" => "run `${terminal_safe(row.action.program ?? "")} ${terminal_safe(std.text.join(row.action.args ?? [], " "))}`"
+        "shred" => "permanently delete"
+        "none" => "excluded"
         _ => "information only"
     }
     text.push("           └─ ${terminal_safe(row.note)}")
@@ -169,16 +170,40 @@ priv fn show_finding(mut text: str, row: Finding) {
 
 priv fn print_report(report: Report, json: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
+    print_report_with_note(report, json, "")?
+}
+
+priv fn print_report_with_note(report: Report, json: bool, note: str) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
     if json {
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
     } else {
         let text = ""
         let total: u64 = 0
-        for row in report.findings {
+        let actionable: u64 = 0
+        let next_project: u64 = 0
+        for i in 0..report.findings.len() {
+            let row = report.findings[i]
+            if i >= next_project && row.project is .Some(root) {
+                next_project = i
+                let bytes: u64 = 0
+                while next_project < report.findings.len() && report.findings[next_project].project == row.project {
+                    bytes = std.u64.saturating_add(bytes, report.findings[next_project].size_bytes)
+                    next_project += 1
+                }
+                text.push("\n${terminal_safe(root)} · ${gb(bytes)} in ${next_project - i} item(s)\n")
+            }
             show_finding(mut text, row)
             total = std.u64.saturating_add(total, row.size_bytes)
+            if row.action.kind == "trash" || row.action.kind == "shred" || row.action.kind == "command" {
+                actionable = std.u64.saturating_add(actionable, row.size_bytes)
+            }
         }
-        if report.findings.is_empty() {
+        if report.plan_digest.is_some() && report.errors.is_empty() {
+            text.push("\n${gb(actionable)} actionable across ${report.findings.len()} finding(s)\n")
+            if !note.is_empty() { text.push("$note\n") }
+            text.push("\ndry-run no changes made. Re-run with --apply to act.\n")
+        } else if report.findings.is_empty() {
             text.push("\n0 B actionable across 0 finding(s)\n")
         } else {
             text.push("\n${gb(total)} reported across ${report.findings.len()} finding(s); report only, nothing here is removed\n")
