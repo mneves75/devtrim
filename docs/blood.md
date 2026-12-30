@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.6 is an experimental build.** The current release
+**0.29.0-alpha.7 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -29,7 +29,9 @@ lints the workspace, builds the CLI, runs black-box checks in a temporary
 home, exercises installation and rollback, and builds Desktop on macOS.
 It tests both terminal locales through a pseudo-terminal. The windowless
 Desktop test drives real scene events with fixture replies and verifies
-comparison, navigation and protection errors through the accessibility tree.
+comparison, navigation, refusal and recovery through the accessibility tree.
+On macOS a separate test build embeds a temporary home and replaces the
+system Trash move with an exclusive rename inside it. It is never packaged.
 The status check reads the host's system metrics
 and process names without storing them. `./init.sh release` selects optimized output under
 `target/blood/release`. Neither mode installs anything. Verify the Mach-O
@@ -131,9 +133,15 @@ next to the inner zip before extracting it. The archive contains the
 `devtrim-blood` CLI, `devtrim Blood.app`, these instructions and the license.
 After extraction, run `./devtrim-blood --version` from its folder.
 
-The app has an ad hoc signature for testing. It has no Developer ID signature
+The app includes a second copy of the CLI beside its executable, checked
+against the standalone file after extraction. The app has an ad hoc signature
+for testing. It has no Developer ID signature
 or [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 If macOS blocks the download, use the source build above. Leave Gatekeeper enabled.
+
+After a local `./init.sh release`, set `RUNNER_TEMP` to a disposable
+directory and run `bash scripts/ci/blood.sh --package-only` to reproduce
+the archive checks with those binaries. CI performs the full build.
 
 ## Select the CLI
 
@@ -188,7 +196,7 @@ disables Preview. Command-comma shows the effective settings.
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
-| `mcp` | Discovery lists 12 read-only tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. Only dry runs are available. History accepts limits of 1 through 200. |
+| `mcp` | Discovery lists 12 tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. The default is read-only. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
 | Desktop | Inspect folders and categories, mark items for comparison, review costs and preview a free-space goal. Use ⌘E on a finding to check protections. From Overview, ⌘, shows the effective scan roots, retention, protection rules and journal path. Refresh with ⌘R. |
 
@@ -208,7 +216,8 @@ previews exclude Swiftly-managed versions and targets of local installation
 links. An unresolved reference blocks the preview. Installer inventory covers direct, regular
 installer files under Downloads and Desktop aged at least the configured
 retention period, normally 30 days. Eligible installers produce a reviewed
-file identity for previews and free-space goals. They cannot be moved.
+file identity for previews, free-space goals and guarded moves. A file
+with more than one hard link cannot be moved.
 All ten category names are available in the CLI and the MCP filters.
 The three additional inventories have narrower coverage than Rust.
 
@@ -246,8 +255,10 @@ measured bytes. Its recorded path is never opened. Activity, uncommitted work
 and removal eligibility remain unknown.
 
 In a TUI category, Space toggles a reviewed row and A toggles all eligible
-rows. Enter shows details. The selection changes the size and risk summary
-only. A new scan resets it. Press R at the menu for project roots. In results,
+rows. Enter shows details. Press lowercase `a` to review the marked rows.
+Read the paths and totals, then type the eight displayed hex digits and
+press Enter. Escape cancels. A new scan resets the selection. Press R at
+the menu for project roots. In results,
 use / to search and n or N to move between matches without changing marks.
 The dashboard supports literal search, English and Brazilian Portuguese,
 sorting by size or name, folder filters and keyboard navigation.
@@ -315,22 +326,40 @@ one is supplied. For `list_findings`, use `min_bytes`, `max_danger`, `query`,
 `redownload`, `rebuild` or `irreplaceable`. `total_matched` counts matches
 before the limit. Check `structuredContent.errors` even when `isError` is
 false. A successful tool call can include partial measurements and scan
-errors together. The server rejects `dry_run: false` even with a matching digest.
+errors together.
 
-## Cache execution and recovery
+## Guarded Trash moves and recovery
 
-Only the macOS CLI accepts a write request for fixed caches. A fresh
-`devtrim clean caches --json` preview must be complete and nonempty.
-Review every path and size before passing its exact `plan_digest` to
-`clean caches --apply --expect-digest`. Interactive confirmation defaults
-to no. An automation caller must also explicitly confirm with `-y`.
-Neither confirmation nor `--yolo` bypasses the digest, rules or journal.
-The operation refuses a mixed plan containing pnpm metadata, an unsupported
-location, an unverified owner layout or a state directory outside the home.
-The published Rust CLI remains the supported way to clean.
+Use Rust 0.28.0 for routine cleanup. The Blood workflow is experimental.
+On macOS, every path to the writer requires a complete reviewed selection,
+danger at most 8 and a fresh digest. A preview alone grants no permission.
 
-The CLI rejects a journal inside the reviewed cache, including case aliases.
-It checks the fixed rule, settings, activity and pinned identity again
+- **CLI** — Review the full JSON from `clean [category]`, `purge` or
+  `free SIZE`. The same command requires `--apply --expect-digest` with
+  the exact `plan_digest`. Confirmation defaults to no. Automation also
+  needs `-y`. Even `--yolo` cannot skip the digest, rules or journal.
+- **MCP** — Start with `plan` or `free_plan`. The default server cannot
+  write. With `mcp --allow-apply`, check `eligible_for_mcp_apply`, show
+  the plan and obtain explicit approval. Only then may `apply` receive
+  `dry_run: false`, `approved_by_user: true` and the exact `plan_digest`.
+- **TUI** — The confirmation applies only to the rows on the review
+  screen. Pasted or queued keys cannot confirm a move.
+- **Desktop** — Clear marks and filters before choosing **Review full Trash
+  plan**. Check the full list, acknowledge it and confirm once. Desktop
+  verifies the sibling executable and runs the CLI with the digest. A
+  verified refusal permits a new preview. A missing reply blocks a retry.
+
+The supported targets are fixed caches, selected pnpm metadata, aged
+installers, verified Xcode output and device support, selected project
+output and four agent cache locations. Linked files, unsafe permissions,
+unsupported actions or an unverified owner layout can block the whole
+plan. A cache tag on its own cannot authorize a move. The uv, Gradle
+and Go module caches, agent history, toolchains and maintenance commands
+stay outside this writer. A plain uv tree can be previewed without
+creating a lock. Embedded Git metadata withholds that preview.
+
+The CLI rejects a journal inside a target, including case aliases.
+It checks the category rule, settings, activity and pinned identity again
 after syncing the journal. The destination must be the account's private Trash on the
 same local APFS volume. The CLI records an attempt before dispatch. It
 accepts success only when the receipt names the original object in Trash.
@@ -373,7 +402,8 @@ Any symlink or multiply linked file in a fixed cache withholds the complete
 plan. This can affect model stores and browser caches. Use `scan --all` to
 inspect the remaining rows without receiving an incomplete digest.
 The digest binds the operation, raw paths, project, identities, actions, danger
-and size using the Rust v1 format. Project and pnpm plans remain previews.
+and size using the Rust v1 format. A digest can describe a preview that
+the writer refuses. Eligibility requires checking every selected target.
 
 The Trash preview describes a permanent purge. A hard-linked item carries a
 conservative lower bound of zero. Private allocations of APFS clones still

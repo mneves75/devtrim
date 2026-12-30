@@ -1,0 +1,172 @@
+namespace devtrim
+
+priv fn desktop_cli_path(home: str) -> Option<str> needs { Volume } {
+    if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) { return .None }
+    let bytes = std.bytes.Bytes.zeroed(4096)
+    let out: [u8] = bytes.slice_mut(0, 4096)
+    let n = provide { std.mem.Arena } {
+        let base = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => return .None }
+        Volume.desktop_executable(base, mut out)
+    }
+    if n <= 0 || n >= 4096 { return .None }
+    let exe = bytes.to_str_range(0, n.to_u64()) catch { std.Malformed { .. } => return .None }
+    if !std.path.is_abs(exe) || !std.path.is_normalized(exe) || !exe.ends_with("/devtrim-desktop") {
+        return .None
+    }
+    let parent = std.path.parent(exe) catch { std.NotFound {} => return .None }
+    .Some(std.path.join(parent, "devtrim"))
+}
+
+// Same ancestor policy as engine::verify_trusted_executable. A sticky
+// shared ancestor such as /private/tmp is allowed only above the install dir.
+priv fn desktop_cli_identity(program: str) -> Option<SnapshotIdentity>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let parent = std.path.parent(program) catch { std.NotFound {} => return .None }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let parts = parent.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if !part.is_empty() {
+            let child = dir.open_dir_at_nofollow(part)?
+            let old = std.mem.replace(mut dir, move child)
+            std.os.DirFd.close_quiet(move old)
+        }
+        let st = dir.borrow().fstat()?
+        if config_permission_error(dir.borrow(), st, "installation directory", parent, i + 1 < parts.len())? is .Some {
+            return .None
+        }
+    }
+    let app = dir.fstatat("devtrim-desktop", std.os.AT_SYMLINK_NOFOLLOW)?
+    let named = dir.fstatat("devtrim", std.os.AT_SYMLINK_NOFOLLOW)?
+    let mode = std.sys.stat_mode(named)
+    if !(std.sys.stat_meta(app).kind is .File) || !(std.sys.stat_meta(named).kind is .File) ||
+        std.sys.stat_dev(app) != std.sys.stat_dev(named) || std.sys.stat_uid(app) != std.sys.stat_uid(named) ||
+        std.sys.stat_nlink(named) != 1 || (mode & 0o111u16) == 0 || (mode & 0o6000u16) != 0 { return .None }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes("devtrim", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if snapshot_identity(st) != snapshot_identity(named) ||
+        config_permission_error(fd.borrow(), st, "paired CLI", program, false)? is .Some { return .None }
+    // Only a native Mach-O binary or universal binary, never a script.
+    let magic = std.bytes.Bytes.zeroed(4)
+    let header: [u8] = magic.slice_mut(0, 4)
+    if fd.read(mut header)? != 4 { return .None }
+    let native = magic.byte(0) == 0xcf && magic.byte(1) == 0xfa && magic.byte(2) == 0xed && magic.byte(3) == 0xfe
+    let universal = magic.byte(0) == 0xca && magic.byte(1) == 0xfe && magic.byte(2) == 0xba &&
+        (magic.byte(3) == 0xbe || magic.byte(3) == 0xbf)
+    if !native && !universal { return .None }
+    .Some(snapshot_identity(st))
+}
+
+priv fn desktop_arguments(roots: Vec<str>, category: str, target: u64, digest: str) -> Option<Vec<str>> {
+    if digest.len() != 64 { return .None }
+    for i in 0..digest.len() {
+        if !std.text.is_ascii_hexdigit(digest.byte(i)) { return .None }
+    }
+    let args: Vec<str> = []
+    for root in roots {
+        if root == "/" || !std.path.is_abs(root) || !std.path.is_normalized(root) || root.contains("\x00") {
+            return .None
+        }
+        args.push("--root")
+        args.push(root.clone())
+    }
+    if category == "free" {
+        if target == 0 { return .None }
+        args.push("free")
+        args.push("${target}B")
+    } else if category == "purge" {
+        args.push("purge")
+    } else {
+        args.push("clean")
+        if category != "all" {
+            if category == "leftovers" || !inventory_categories().contains(category) { return .None }
+            args.push(category.clone())
+        }
+    }
+    args.push("--apply")
+    args.push("--expect-digest")
+    args.push(digest.clone())
+    args.push("--yes")
+    args.push("--json")
+    .Some(move args)
+}
+
+// Both executables share the wire type. Require the exact one-line encoding
+// so omitted fields cannot inherit successful defaults from CacheOutcome.
+priv fn desktop_applied(bytes: [u8], operation: str) -> bool {
+    let parser = std.json.Pull.with_surrogates(bytes, .Reject)
+    let outcome: CacheOutcome = parser.decode() catch { std.json.Bad { .. } => return false }
+    if !parser.at_end() || !outcome.applied || !outcome.errors.is_empty() ||
+        outcome.operation != operation || outcome.summary.op != operation || outcome.findings.is_empty() ||
+        outcome.summary.items_touched != outcome.findings.len() || outcome.results.len() != outcome.findings.len() {
+        return false
+    }
+    let paths: Set<str> = Set.new()
+    for i in 0..outcome.results.len() {
+        let item = outcome.results[i]
+        let .Some(path) = outcome.findings[i].path else { return false }
+        if item.finding != i || item.status != "ok" || item.error.is_some() || item.path != path ||
+            !std.path.is_abs(path) || !std.path.is_normalized(path) || !paths.insert(path.clone()) {
+            return false
+        }
+    }
+    let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => return false }
+    text == "${std.json.encode(outcome)}\n"
+}
+
+priv fn desktop_refused(bytes: [u8], operation: str) -> bool {
+    let parser = std.json.Pull.with_surrogates(bytes, .Reject)
+    let report: Report = parser.decode() catch { std.json.Bad { .. } => return false }
+    if !parser.at_end() || report.applied || report.operation != operation || report.errors.is_empty() { return false }
+    let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => return false }
+    text == "${std.json.encode(report)}\n"
+}
+
+priv fn desktop_failure(operation: str, message: str) -> Report {
+    Report { operation: operation.clone(), findings: [], errors: [message.clone()] }
+}
+
+pub enum DesktopApply { Succeeded(Report), Refused(Report), Unknown(Report) }
+
+pub fn desktop_apply(home: str, roots: Vec<str>, category: str, target: u64, digest: str) -> DesktopApply
+    needs { std.os.Libc, Volume, std.sys.Process } {
+    let operation = if category == "all" { "clean" } else { category.clone() }
+    if !std.os.macos() { return .Refused(desktop_failure(operation, "Applying a plan requires macOS.")) }
+    let .Some(args) = desktop_arguments(roots, category, target, digest) else {
+        return .Refused(desktop_failure(operation, "Invalid cleanup request. Review a fresh preview."))
+    }
+    let .Some(program) = desktop_cli_path(home) else {
+        return .Refused(desktop_failure(operation, "Cannot verify the Desktop installation and home directory."))
+    }
+    let before = desktop_cli_identity(program) catch { std.os.Errno { .. } => .None }
+    if before.is_none() { return .Refused(desktop_failure(operation, "Cannot verify the paired devtrim executable.")) }
+    // Inherit the same environment for cache redirects and the state journal.
+    // A failure after dispatch is never an instruction to issue another apply.
+    let command = std.sys.Command {
+        program: program.clone()
+        args: move args
+        cwd: "/"
+        env: .None
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 900_000_000_000
+    }
+    let unknown = "Cleanup outcome unknown. Check history and Trash before reviewing another plan."
+    let output = std.sys.run_bytes(command, 2097152) catch {
+        std.sys.IoError { .. } => return .Unknown(desktop_failure(operation, unknown))
+    }
+    let after = desktop_cli_identity(program) catch { std.os.Errno { .. } => .None }
+    if after != before || output.timed_out || output.truncated || output.stderr.len() != 0 {
+        return .Unknown(desktop_failure(operation, unknown))
+    }
+    if output.status is .Code(0) && desktop_applied(output.stdout.view_of(), operation) {
+        return .Succeeded(Report { operation, applied: true, findings: [], errors: [] })
+    }
+    if (output.status is .Code(1) || output.status is .Code(2)) && desktop_refused(output.stdout.view_of(), operation) {
+        return .Refused(desktop_failure(operation, "The paired CLI refused the plan. Review a fresh preview."))
+    }
+    .Unknown(desktop_failure(operation, unknown))
+}

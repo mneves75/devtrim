@@ -1,7 +1,7 @@
 namespace devtrim
 
 @derive(Copy)
-priv enum TuiView { Menu, Roots, Scanning, Results, Detail }
+priv enum TuiView { Menu, Roots, Scanning, Results, Detail, Confirm, Outcome }
 
 priv struct TuiTally {
     name: str
@@ -37,6 +37,10 @@ priv struct TuiState {
     searching: bool = false
     marked: Vec<bool> = []
     choices: u64 = 0
+    pending: Option<ReviewedPlan> = .None
+    answer: str = ""
+    outcome: Vec<str> = []
+    writes_blocked: bool = false
     report: Report = Report { operation: "", findings: [], errors: [] }
     full: Report = Report { operation: "", findings: [], errors: [] }
 }
@@ -95,7 +99,7 @@ priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, re
     }
 }
 
-// Marks belong to one report and only affect the displayed totals.
+// Marks are report-local review requests, never filesystem authority.
 priv fn tui_show(mut s: TuiState, move report: Report) {
     s.query = ""
     s.marked = []
@@ -227,8 +231,8 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
                 tui_find(mut s, key == "N", false)
             } else if key == " " || key == "A" {
                 tui_toggle(mut s, key == "A")
-            } else if key == "a" || key == "s" {
-                s.notice = if s.pt { "Somente leitura. Nenhum arquivo será removido." } else { "Read-only. No files will be removed." }
+            } else if key == "s" {
+                s.notice = if s.pt { "Exclusão permanente indisponível." } else { "Permanent deletion is unavailable." }
             } else if key == "r" {
                 if s.report.operation == "all" { s.selected = 0 }
                 return true
@@ -253,11 +257,17 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
             s.scroll = tui_move(key, s.scroll, s.limit, page)
             false
         }
+        .Confirm => false
+        .Outcome => {
+            if back || enter { s.view = .Menu }
+            s.scroll = tui_move(key, s.scroll, s.limit, page)
+            false
+        }
     }
 }
 
 priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Channel<str>, replies: std.sync.Channel<TuiReply>) -> u8
-    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, Volume, Journal } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Volume, Journal, JournalWriter, TrashWriter } fails { std.sys.IoError } {
     let s = TuiState { pt, items: tui_menu(pt), space: tui_space(home, pt) }
     let fd = std.os.from_raw(0)
     defer release_stdin(move fd)
@@ -267,6 +277,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
     enter_screen()?
     let input = std.bytes.Bytes.new()
     let pasting = false
+    let discard_queued = false
     let dirty = true
     let cols: u64 = 0
     let rows: u64 = 0
@@ -292,22 +303,36 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
         let w = if size.cols == 0 { 80u64 } else { size.cols.to_u64() }
         let h = if size.rows == 0 { 24u64 } else { size.rows.to_u64() }
         if dirty || w != cols || h != rows {
+            if s.view is .Confirm && (w != cols || h != rows) { tui_cancel(mut s) }
             cols = w
             rows = h
             std.sys.Stdio.write_out(tui_draw(mut s, cols, rows))?
             dirty = false
         }
+        if discard_queued && input.is_empty() && std.os.term_poll(0, std.os.POLLIN, 0) == 0 {
+            discard_queued = false
+        }
         let ready = std.os.term_poll(0, std.os.POLLIN, 80)
         if ready < 0 { fail std.sys.io_of(-ready, "<terminal>") }
         if ready > 0 && std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return 1 }
+        let batch = input.len()
         while !input.is_empty() {
             let n = if s.searching { tui_key_size(input) } else { explorer_key_size(input) }
             if n == 0 && ready > 0 { break }
             let count = if n == 0 { input.len() } else { n }
             let key = input.to_str_range(0, count) ?? ""
             input.consume(count)
-            if key == "\x1b[200~" { pasting = true; continue }
-            if key == "\x1b[201~" { pasting = false; continue }
+            if key == "\x1b[200~" {
+                if s.view is .Confirm { tui_cancel(mut s); dirty = true }
+                pasting = true
+                continue
+            }
+            if key == "\x1b[201~" {
+                if s.view is .Confirm { tui_cancel(mut s); dirty = true }
+                pasting = false
+                continue
+            }
+            if discard_queued { continue }
             if pasting && key != "\x03" { continue }
             dirty = true
             let small = cols < 64 || rows < 18
@@ -317,6 +342,24 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
             }
             if small { continue }
             if s.searching { tui_edit_query(mut s, key); continue }
+            if s.view is .Confirm || (key == "a" && s.view is .Results && !s.help) {
+                if batch != count || std.os.term_poll(0, std.os.POLLIN, 0) != 0 {
+                    tui_cancel(mut s)
+                    discard_queued = true
+                } else if s.view is .Confirm {
+                    if tui_confirm_key(mut s, key, std.num.min(rows - 5, 256)) {
+                        tui_apply(mut s, home)?
+                        discard_queued = true
+                    }
+                } else {
+                    tui_review(mut s, home, opts)
+                    if s.view is .Confirm && std.os.term_poll(0, std.os.POLLIN, 0) != 0 {
+                        tui_cancel(mut s)
+                        discard_queued = true
+                    }
+                }
+                continue
+            }
             if key == "R" && !s.help && !s.busy && s.view is .Menu {
                 s.roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
                 s.origin = opts.origin.clone()
@@ -355,7 +398,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
 }
 
 priv fn tui(home: str, opts: Options, pt: bool) -> u8
-    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal }
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal, JournalWriter, TrashWriter }
     fails { std.sys.IoError } {
     let requests = std.sync.Channel.new<str>(1)
     // At most one request is in flight, with one tally per category and a final result.

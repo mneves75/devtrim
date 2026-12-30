@@ -1,11 +1,11 @@
 Package {
     name: "devtrim"
-    version: "0.29.0-alpha.6"
+    version: "0.29.0-alpha.7"
     caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process]
     deps: [Dep { name: "toml", source: .Blood, caps: [] }]
     ffi: Ffi {
-        symbols: ["devtrim_metadata_only", "devtrim_space", "devtrim_check_ownership", "devtrim_config_acl", "devtrim_plan_generation", "devtrim_history_open", "devtrim_history_read", "devtrim_history_close", "devtrim_build_busy", "devtrim_xcode_busy", "devtrim_gradle_busy", "devtrim_codex_mapped", "devtrim_journal_open", "devtrim_journal_append", "devtrim_journal_close", "devtrim_trash_move"]
-        common: Link { c_sources: ["volume.c", "history.c", "build_process.c", "codex_release.c", "journal_write.c", "trash_move.c"] }
+        symbols: ["devtrim_metadata_only", "devtrim_space", "devtrim_check_ownership", "devtrim_config_acl", "devtrim_plan_generation", "devtrim_history_open", "devtrim_history_read", "devtrim_history_close", "devtrim_build_busy", "devtrim_xcode_busy", "devtrim_gradle_busy", "devtrim_codex_mapped", "devtrim_journal_open", "devtrim_journal_append", "devtrim_journal_close", "devtrim_trash_move", "devtrim_desktop_executable"]
+        common: Link { c_sources: ["volume.c", "history.c", "build_process.c", "codex_release.c", "journal_write.c", "trash_move.c", "desktop_apply.c"] }
         macos: Link { frameworks: ["Foundation"], libs: ["objc"] }
     }
 }

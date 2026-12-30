@@ -1,6 +1,9 @@
 namespace devtrim_desktop
 
-priv struct Request { path: str, largest: bool, category: str = "", target: u64 = 0, revision: u64 = 0 }
+priv struct Request {
+    path: str, largest: bool, category: str = "", target: u64 = 0, revision: u64 = 0
+    job: CleanupJob = .None
+}
 
 // std.sys.Env belongs to the main thread. Keep the worker's inputs immutable.
 priv struct Inputs {
@@ -23,6 +26,9 @@ priv fn inputs(home: str) -> Inputs needs { std.sys.Env } {
 
 priv struct Reply {
     revision: u64 = 0
+    plan: Option<devtrim.Report> = .None
+    roots: Vec<str> = []
+    outcome: Option<devtrim.DesktopApply> = .None
     settings: Vec<Setting> = []
     report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
     findings: Vec<devtrim.Finding> = []
@@ -70,8 +76,22 @@ priv fn settings_reply(env: Inputs, settings: devtrim.Settings, roots: Vec<str>)
 
 priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> Reply
     needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal } {
+    let invalid_home = !std.path.is_abs(env.home) || env.home == "/"
+    match request.job {
+        .Apply { digest, roots } => {
+            if invalid_home {
+                let operation = if request.category == "all" { "clean" } else { request.category.clone() }
+                return Reply { outcome: .Some(.Refused(devtrim.Report {
+                    operation, findings: [], errors: ["HOME must name an absolute home directory"]
+                })) }
+            }
+            let outcome = devtrim.desktop_apply(env.home, roots, request.category, request.target, digest)
+            return Reply { outcome: .Some(move outcome) }
+        }
+        _ => ()
+    }
     // A refresh must observe changed settings. Explorer paths are never config roots.
-    if !std.path.is_abs(env.home) || env.home == "/" {
+    if invalid_home {
         return Reply { report: devtrim.Inventory { rows: [], errors: ["HOME must name an absolute home directory"] } }
     }
     // Keep recovery and independent views available when a scan config fails.
@@ -100,6 +120,10 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         return Reply { vitals: .Some(text), complete }
     }
     settings.environment = env.environment.clone()
+    if request.job is .Review {
+        let plan = devtrim.desktop_review(env.home, roots, request.category, request.target, settings)
+        return Reply { plan: .Some(move plan), roots: move roots }
+    }
     if request.category == "explain" {
         return Reply { explanation: .Some(devtrim.explain_report(env.home, roots, request.path, settings)) }
     }
@@ -153,6 +177,7 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
 }
 
 priv enum Msg {
+    Cleanup(CleanupMsg)
     Language
     Path(str)
     Filter(str)
@@ -190,6 +215,8 @@ priv struct State {
     matches: Vec<u64> = []
     review: Review = Review {}
     goal: str = "10GiB"
+    cleanup: Cleanup = Cleanup {}
+    outcome_unknown: bool = false
     result: Reply = Reply {}
 }
 
@@ -228,6 +255,14 @@ priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) {
+    if !(s.cleanup.stage is .Idle) {
+        match move msg {
+            .Cleanup(event) => cleanup_event(mut s, event, mut cmds, requests)
+            .Poll => cleanup_poll(mut s, mut cmds, replies)
+            _ => ()
+        }
+        return
+    }
     if msg is .Language {
         s.pt = !s.pt
         if !s.filter.is_empty() && s.review.position.is_none() {
@@ -261,6 +296,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
     }
 
     match move msg {
+        .Cleanup(event) => { cleanup_event(mut s, event, mut cmds, requests); return }
         .Language | .Poll => return
         .Goal(text) => {
             if !s.explorer && s.category.is_empty() {
@@ -439,21 +475,27 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
     let stop = std.sync.Atomic.new<bool>(false)
+    let applying = std.sync.Atomic.new<bool>(false)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
     provide { std.os.Libc, devtrim.Volume, devtrim.Journal, std.tasks.PoolTasks, ui.WindowHost } {
         scope {
             let worker = fork { scan_loop(requests, replies, stop, env) }
             let code = ui.app.run("devtrim", 800.0, 600.0, move state, draw,
-                { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds, requests, replies) })
-            stop.store(true, .Release)
+                { mut s, move msg, mut cmds =>
+                    update(mut s, move msg, mut cmds, requests, replies)
+                    applying.store(s.cleanup.stage is .Applying, .Release)
+                })
+            // Closing the window must not interrupt an admitted CLI command.
+            let drain = applying.load(.Acquire)
+            if !drain { stop.store(true, .Release) }
             requests.close()
             // A blocked filesystem call cannot observe stop. Give the read-only
             // scan one grace period, then exit with its borrowed state still live.
-            if !worker.is_finished() {
+            if !drain && !worker.is_finished() {
                 std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled {} => std.os.exit(code) }
             }
-            if !worker.is_finished() { std.os.exit(code) }
+            if !drain && !worker.is_finished() { std.os.exit(code) }
             std.tasks.Task.join_ok(move worker)
             code
         }

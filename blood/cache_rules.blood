@@ -139,7 +139,12 @@ priv fn cache_rule(home: str, path: str, bytes: u64) -> Option<Finding> {
     if bytes == 0 || home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
         !path.starts_with(prefix) { return .None }
     let relative = path[prefix.len()..].clone()
-    let .Some(label) = static_cache_label(relative) else { return .None }
+    // Rust acquires an exclusive uv lock only during apply. Previewing
+    // a plain, verified tree must neither create .lock nor grant a binding.
+    let label = if relative == ".cache/uv" { "uv package cache" } else {
+        let .Some(value) = static_cache_label(relative) else { return .None }
+        move value
+    }
     let note = match relative {
         "Library/Caches/ms-playwright" => "not rebuilt by its next use; a large cache costs bandwidth; comes back with: npx playwright install"
         "Library/Caches/CocoaPods" => "not rebuilt by its next use; a large cache costs bandwidth; comes back with: pod install"

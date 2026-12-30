@@ -4,7 +4,13 @@ namespace devtrim
 // the exact cache rule to HOME and rechecks the reviewed identity at the sink.
 priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> bool
     needs { std.os.Libc, Volume } {
-    if !settings.cache_layout_verified || !std.path.is_abs(path) || !std.path.is_normalized(path) ||
+    if !settings.cache_layout_verified { return false }
+    safe_output_tree(dir, path, settings)
+}
+
+priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) ||
         protected_path(path, settings.protect).is_some() { return false }
     let parent = std.path.parent(path) catch { std.NotFound {} => return false }
     let name = std.path.file_name(path) catch { std.NotFound {} => return false }
@@ -39,7 +45,7 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
     let refs = false
     for name in names {
         let folded = project_fold(name)
-        if folded == ".git" || folded == "disk_space_keep" || folded.ends_with("-keypair.json") ||
+        if folded == ".git" || folded == "disk_space_keep" || folded == "sourcepackages" || folded.ends_with("-keypair.json") ||
             folded.ends_with(".tfstate") || folded.ends_with(".tfstate.backup") { return false }
         if folded == "head" { head = true }
         if folded == "objects" { objects = true }

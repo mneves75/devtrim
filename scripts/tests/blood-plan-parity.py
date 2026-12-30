@@ -330,6 +330,38 @@ def toolchain_cases(binaries, home):
     return previews
 
 
+def uv_cases(binaries, home):
+    uv = home / ".cache/uv"
+    uv.mkdir(parents=True)
+    (uv / "archive").write_bytes(os.urandom(8192))
+    results = [compare(binaries, home, cmd, None, [str(uv)]) for cmd in
+               ("clean caches --json", "free 1 --json")]
+    compare_growth(binaries, home, required=("caches",))
+    candidate = binaries[1]
+    _, raw, _ = COMMON["run"](candidate, "clean caches --json", home)
+    digest = json.loads(raw)["plan_digest"]
+    original = COMMON["snapshot"](home)
+    command = f"clean caches --apply -y --expect-digest {digest} --json"
+    code, raw, _ = COMMON["run"](candidate, command, home)
+    if not code or not json.loads(raw)["errors"] or COMMON["snapshot"](home) != original:
+        raise AssertionError("a preview must never authorize unlocked uv cleanup")
+    for name in (".git", "alias"):
+        path = uv / name
+        if name == ".git":
+            path.mkdir()
+        else:
+            path.symlink_to(uv / "archive")
+        before = COMMON["snapshot"](home)
+        code, raw, _ = COMMON["run"](candidate, "clean caches --json", home)
+        if not code or "plan_digest" in json.loads(raw) or COMMON["snapshot"](home) != before:
+            raise AssertionError("an unverified uv tree must withhold the plan")
+        if path.is_symlink():
+            path.unlink()
+        else:
+            path.rmdir()
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -385,6 +417,8 @@ def main():
         ):
             results.append(compare(binaries, home, command, request, [str(installer)]))
         totals = compare_growth(binaries, home)
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(uv_cases(binaries, Path(tmp)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         results.extend(xcode_cases(binaries, Path(tmp)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:

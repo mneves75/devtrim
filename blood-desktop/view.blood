@@ -37,6 +37,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let warning = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFFD280, 1.0)) })
     v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
         v.describe_locale(if pt { "pt-BR" } else { "en-US" })
+        if !(s.cleanup.stage is .Idle) {
+            cleanup_view(s, mut v, title, secondary, warning)
+            return
+        }
         if !busy {
             v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, .Section(false))
             v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, .Section(true))
@@ -55,7 +59,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.text("brand", "devtrim", title)
             v.describe_heading()
             v.space()
-            if !compact { v.text("scope", if pt { "Somente leitura" } else { "Read only" }, secondary) }
+            if !compact { v.text("scope", if pt { "Análise de disco" } else { "Disk inspection" }, secondary) }
             ui.kit.button(mut v, "locale", if pt { "English" } else { "Português" },
                 ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Language)
         }
@@ -178,6 +182,10 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
             }
         }
         if s.review.count > 0 { review_controls(s, mut v, secondary) }
+        if can_review(s) {
+            scan_button(mut v, "review-plan", if pt { "Revisar plano completo para a Lixeira" }
+                else { "Review full Trash plan" }, .Fill, .Cleanup(.Review(s.revision)))
+        }
     }
     if total == 0 {
         let message = if !s.filter.is_empty() {

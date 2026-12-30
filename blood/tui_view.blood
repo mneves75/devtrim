@@ -29,9 +29,9 @@ priv fn tui_menu(pt: bool) -> Vec<TuiItem> {
 
 priv fn tui_help(pt: bool) -> str {
     if pt {
-        return "Atalhos · Navegar\r\n\r\n  ↑/↓, k/j     navegar listas e rolar saída\r\n  PgUp/PgDn    mover uma página; g/G início ou fim\r\n  Enter, o, v  abrir; o categoria, v relatório\r\n  R            raízes dos projetos no menu\r\n  /, n, N      buscar, próxima ou anterior nos resultados\r\n  ←/→, h/l     voltar ou abrir\r\n  b, Esc, ?    voltar; Esc sai do menu; ? ajuda\r\n  q, Ctrl+C    sair\r\n  r            reescanear ou tentar de novo\r\n  Espaço, A    alternar item ou todos na categoria\r\n  [x] / [ ]    incluído ou não no total da seleção\r\n\r\nSomente leitura. Nenhum arquivo será removido."
+        return "Atalhos · Navegar\r\n\r\n  ↑/↓, k/j     navegar listas e rolar saída\r\n  PgUp/PgDn    mover uma página; g/G início ou fim\r\n  Enter, o, v  abrir; o categoria, v relatório\r\n  R            raízes dos projetos no menu\r\n  /, n, N      buscar, próxima ou anterior nos resultados\r\n  ←/→, h/l     voltar ou abrir\r\n  b, Esc, ?    voltar; Esc sai do menu; ? ajuda\r\n  q, Ctrl+C    sair\r\n  r            reescanear ou tentar de novo\r\n  Espaço, A    alternar item ou todos na categoria\r\n  [x] / [ ]    incluído ou não no total da seleção\r\n\r\na revisa a seleção. Só uma confirmação envia ao Lixo."
     }
-    "Keys · Navigate\r\n\r\n  ↑/↓, k/j     navigate lists and scroll output\r\n  PgUp/PgDn    move a page; g/G the first or last row\r\n  Enter, o, v  open; o a scan's category, v its report\r\n  R            project roots from the menu\r\n  /, n, N      find, next or previous in results\r\n  ←/→, h/l     back or open\r\n  b, Esc, ?    back; Esc quits the menu; ? this reference\r\n  q, Ctrl+C    quit\r\n  r            rescan, or retry after a failure\r\n  Space, A     toggle one or all in a category\r\n  [x] / [ ]    included in or excluded from the total\r\n\r\nRead-only. No files will be removed."
+    "Keys · Navigate\r\n\r\n  ↑/↓, k/j     navigate lists and scroll output\r\n  PgUp/PgDn    move a page; g/G the first or last row\r\n  Enter, o, v  open; o a scan's category, v its report\r\n  R            project roots from the menu\r\n  /, n, N      find, next or previous in results\r\n  ←/→, h/l     back or open\r\n  b, Esc, ?    back; Esc quits the menu; ? this reference\r\n  q, Ctrl+C    quit\r\n  r            rescan, or retry after a failure\r\n  Space, A     toggle one or all in a category\r\n  [x] / [ ]    included in or excluded from the total\r\n\r\na reviews the selection. Only confirmation moves it to Trash."
 }
 
 priv fn tui_space(home: str, pt: bool) -> str needs { Volume } {
@@ -126,7 +126,10 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
     for i in 0..s.items.len() {
         let item = s.items[i]
         let text = "${item.key}  ${item.title}"
-        let badge = if pt { "SÓ LEITURA" } else { "READ-ONLY" }
+        let badge = if item.category == "all" || item.category == "icloud" || item.category == "leftovers" ||
+                       item.category == "trash-empty" || item.category == "simulators" || item.category == "docker" {
+            if pt { "SÓ LEITURA" } else { "READ-ONLY" }
+        } else if pt { "PRÉVIA" } else { "PREVIEW" }
         let suffix = if s.scanned && item.count > 0 { "${gb(item.bytes)}  $badge" } else { badge.clone() }
         screen.push(if i == s.selected { "\x1b[1m▶ " } else { "  " })
         screen.push(text)
@@ -169,6 +172,11 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
     }
     let status = if s.pt { "Resultado somente leitura" } else { "Read-only result" }
     let title = if s.pt { " SOMENTE LEITURA · $count itens · ${gb(bytes)} · risco-$danger" } else { " READ-ONLY · $count finding(s) · ${gb(bytes)} · danger-$danger" }
+    if s.choices > 0 {
+        title = if s.pt { " PRÉVIA · $count itens · ${gb(bytes)} · risco-$danger" }
+                else { " PREVIEW · $count finding(s) · ${gb(bytes)} · danger-$danger" }
+        status = if s.pt { "Revise cada item" } else { "Review every finding" }
+    }
     if errors > 0 { title.push(if s.pt { " · $errors erros" } else { " · $errors failed" }) }
     title.push(" ")
     terminal_border(mut screen, title, width, false)
@@ -224,8 +232,8 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
         }
     }
     let keys = if s.choices > 0 {
-        if s.pt { "Espaço item · A todos · Enter detalhes · / buscar · r reler" }
-        else { "Space item · A all · Enter details · / find · r rescan · ?" }
+        if s.pt { "Espaço item · A todos · a revisar · Enter detalhes · / buscar" }
+        else { "Space item · A all · a review · Enter details · / find · ?" }
     } else if s.report.operation == "all" {
         if s.pt { "Enter detalhes · o categoria · / buscar · r reler · b voltar" }
         else { "Enter details · o category · / find · r rescan · b back · ?" }
@@ -386,6 +394,7 @@ priv fn tui_draw(mut s: TuiState, cols: u64, rows: u64) -> str {
             }
         }
         .Results => tui_results(mut screen, s, width, page)
+        .Confirm | .Outcome => tui_review_screen(mut screen, mut s, width, page)
         .Detail | .Roots => {
             let lines = if s.view is .Roots { tui_roots(s, width - 2) } else { tui_details(s, width - 2) }
             s.limit = std.u64.saturating_sub(lines.len(), page)

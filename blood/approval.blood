@@ -1,0 +1,144 @@
+namespace devtrim
+
+// Only an already reviewed filesystem item can carry a binding. The C
+// boundary independently checks this closed set again against the pinned fd.
+priv struct TrashBinding {
+    identity: PlanIdentity
+    category: str
+    inventory_label: str
+    kind: i32
+}
+
+priv fn trash_binding(home: str, item: ReviewItem, settings: Settings) -> Option<TrashBinding>
+    needs { std.os.Libc, Volume } {
+    let .Filesystem(identity) = item.source else { return .None }
+    let .Some(category) = item.finding.category else { return .None }
+    let .Some(path) = item.finding.path else { return .None }
+    if item.finding.action.kind != "trash" || !path.starts_with("$home/") { return .None }
+    let relative = path[home.len() + 1..].clone()
+    let kind: i32 = match category {
+        "caches" if static_cache_label(relative) == .Some(item.finding.label.clone()) => 0
+        "caches" if relative.starts_with("Library/Caches/pnpm/") => 1
+        "installers" => 2
+        "xcode" => 3
+        "artifacts" | "node-modules" => {
+            if relative.starts_with(".") || relative.starts_with("Library/") ||
+                item.inventory_label == "CACHEDIR.TAG cache" { return .None }
+            4
+        }
+        "agents" if relative == ".claude/cache" || relative == ".codex/cache" ||
+            relative == ".pi/web-search-cache" || relative == ".cache/opencode" => 5
+        _ => return .None
+    }
+    // A readable preview can include a linked file. It must not advertise
+    // a move that the same tree would fail at dispatch. Fixed caches have
+    // already passed this check and installers are single regular files.
+    if kind != 0 && kind != 2 && !verified_output(home, path, identity, settings) { return .None }
+    .Some(TrashBinding { identity, kind, category: category.clone(), inventory_label: item.inventory_label.clone() })
+}
+
+priv fn verified_output(home: str, path: str, expected: PlanIdentity, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } {
+    let dir = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(actual) = plan_identity(dir) else { return false }
+    actual == expected && safe_output_tree(dir, path, settings)
+}
+
+priv fn apply_layout_clear(home: str, operation: str) -> bool needs { std.os.Libc } {
+    if operation != "caches" && operation != "clean" && operation != "all" && operation != "free" { return true }
+    growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"])
+}
+
+priv fn from_free(plan: ReviewedFree) -> ReviewedPlan {
+    ReviewedPlan {
+        operation: "free", roots: plan.roots.clone(), bindings: plan.bindings.clone()
+        actionable_bytes: plan.selected_bytes, plan_danger: plan.plan_danger
+        plan_digest: plan.plan_digest.clone(), findings: plan.findings.clone(), errors: plan.errors.clone()
+    }
+}
+
+priv fn apply_supported(home: str, plan: ReviewedPlan) -> bool needs { std.os.Libc } {
+    if !std.path.is_abs(home) || home == "/" || !std.path.is_normalized(home) ||
+        !plan.errors.is_empty() || plan.plan_danger > 8 || plan.findings.is_empty() ||
+        plan.bindings.len() != plan.findings.len() || plan.plan_digest.len() != 64 { return false }
+    if !apply_layout_clear(home, plan.operation) { return false }
+    let paths: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    let total: u64 = 0
+    for i in 0..plan.findings.len() {
+        let .Some(binding) = plan.bindings[i] else { return false }
+        let row = plan.findings[i]
+        let .Some(path) = row.path else { return false }
+        if !path.starts_with("$home/") || !std.path.is_normalized(path) ||
+            row.action.kind != "trash" || row.size_bytes == 0 || row.danger > 8 ||
+            builtin_protection(path, home).is_some() || !paths.insert(path.clone()) ||
+            !seen.insert("${binding.identity.dev}:${binding.identity.ino}") ||
+            row.size_bytes > std.u64.MAX - total { return false }
+        total += row.size_bytes
+    }
+    total == plan.actionable_bytes
+}
+
+// This runs before prompting. Revisit only the requested category and
+// require a one-to-one match with the selected structured rows.
+priv fn reviewed_selection(home: str, roots: Vec<str>, report: Report, marked: Vec<bool>, settings: Settings)
+    -> Result<ReviewedPlan, str> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    let operation = report.operation
+    if !report.errors.is_empty() || marked.len() != report.findings.len() ||
+        (operation != "purge" && !inventory_categories().contains(operation)) {
+        return .Err("Choose a complete category preview.")
+    }
+    let config = worker_settings(home, operation, settings)
+    let current = collect_scan(home, roots, operation, operation, config)
+    if !current.errors.is_empty() { return .Err("The current inventory is incomplete.") }
+    let selected = Report { operation: operation.clone(), findings: [], errors: [] }
+    for i in 0..marked.len() {
+        if !marked[i] { continue }
+        let expected = report.findings[i]
+        if expected.action.kind != "trash" || expected.path.is_none() { return .Err("Unsupported selection.") }
+        let before = selected.findings.len()
+        for row in current.findings {
+            if row.path == expected.path && row.category == expected.category { selected.findings.push(row.clone()) }
+        }
+        if selected.findings.len() != before + 1 { return .Err("Selection changed. Scan again.") }
+    }
+    let plan = match review_scan(selected, home, roots, config, .None) {
+        .Ok(value) => value
+        .Err(message) => return .Err(message.clone())
+    }
+    if !apply_supported(home, plan) { return .Err("No supported Trash plan for this selection.") }
+    let index: u64 = 0
+    for i in 0..marked.len() {
+        if !marked[i] { continue }
+        let expected = report.findings[i].clone()
+        expected.category = .None
+        if index >= plan.findings.len() || std.json.encode(expected) != std.json.encode(plan.findings[index]) {
+            return .Err("Selection changed. Scan again.")
+        }
+        index += 1
+    }
+    .Ok(move plan)
+}
+
+pub fn desktop_review(home: str, roots: Vec<str>, category: str, target: u64, settings: Settings)
+    -> Report needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    let scope = if category == "free" { "all" } else { category.clone() }
+    let config = worker_settings(home, scope, settings)
+    let operation = if category == "all" { "clean" } else { category.clone() }
+    let result = Report { operation: operation.clone(), findings: [], errors: [] }
+    let preview = if category == "free" {
+        if target == 0 { result.errors.push("A positive free-space target is required."); return result }
+        let scan = collect_scan(home, roots, "all", "free", config)
+        review_scan(scan, home, roots, config, .Some(target))
+    } else { reviewed_plan(home, roots, operation, config) }
+    match preview {
+        .Ok(plan) => {
+            if apply_supported(home, plan) { result.plan_digest = .Some(plan.plan_digest.clone()) }
+            else { result.errors.push("No complete supported Trash plan. Review a single category.") }
+            result.findings = plan.findings.clone()
+        }
+        .Err(message) => result.errors.push(message.clone())
+    }
+    result
+}

@@ -2,21 +2,30 @@
 # Run on an ephemeral Apple Silicon runner without installing a global toolchain.
 set -euo pipefail
 [[ "$(uname -sm)" == "Darwin arm64" ]]
+case "${1:-build}" in
+  build|--package-only) ;;
+  *) echo "usage: bash scripts/ci/blood.sh [--package-only]" >&2; exit 2 ;;
+esac
 work="$(mktemp -d "${RUNNER_TEMP:?}/devtrim-blood.XXXXXXXX")"
-version=0.0.27
-archive="blood-$version-macos-arm64.tar.gz"
-digest=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a
-mkdir "$work/toolchain" "$work/home"
-(
-  cd "$work"
-  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-    --retry 3 --output "$archive" \
-    "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
-  printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
-  tar -xzf "$archive" -C toolchain
-)
-export HOME="$work/home" PATH="$work/toolchain:$PATH"
-./init.sh release
+mkdir "$work/home"
+export HOME="$work/home"
+
+if [[ "${1:-build}" == build ]]; then
+  version=0.0.27
+  archive="blood-$version-macos-arm64.tar.gz"
+  digest=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a
+  mkdir "$work/toolchain"
+  (
+    cd "$work"
+    curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+      --retry 3 --output "$archive" \
+      "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+    printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+    tar -xzf "$archive" -C toolchain
+  )
+  export PATH="$work/toolchain:$PATH"
+  ./init.sh release
+fi
 for binary in target/blood/release/{devtrim,devtrim-desktop}; do
   file "$binary"
   lipo "$binary" -verify_arch arm64
@@ -24,12 +33,13 @@ for binary in target/blood/release/{devtrim,devtrim-desktop}; do
 done
 
 # A separate name keeps the development build out of the stable CLI's path.
-preview=0.29.0-alpha.6
+preview=0.29.0-alpha.7
 name="devtrim-blood-$preview-macos-arm64"
 bundle="$work/$name"
 app="$bundle/devtrim Blood.app"
 mkdir -p "$app/Contents/MacOS" target/blood/preview
 install -m 755 target/blood/release/devtrim "$bundle/devtrim-blood"
+install -m 755 target/blood/release/devtrim "$app/Contents/MacOS/devtrim"
 install -m 755 target/blood/release/devtrim-desktop "$app/Contents/MacOS/devtrim-desktop"
 cp LICENSE docs/blood.md "$bundle/"
 plist="$app/Contents/Info.plist"
@@ -47,6 +57,7 @@ out="$PWD/target/blood/preview"
 ditto -c -k --keepParent "$bundle" "$out/$name.zip"
 ditto -x -k "$out/$name.zip" "$work/extracted"
 codesign --verify --strict "$work/extracted/$name/devtrim Blood.app"
+cmp "$work/extracted/$name/devtrim-blood" "$work/extracted/$name/devtrim Blood.app/Contents/MacOS/devtrim"
 [[ "$("$work/extracted/$name/devtrim-blood" --version)" == "devtrim $preview" ]]
 desktop="$work/extracted/$name/devtrim Blood.app/Contents/MacOS/devtrim-desktop"
 if xcrun swift -e 'import Metal; import Darwin; exit(MTLCreateSystemDefaultDevice() == nil ? 77 : 0)'; then

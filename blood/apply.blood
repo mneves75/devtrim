@@ -3,7 +3,7 @@ namespace devtrim
 // Only the CLI entry point provides the two write capabilities.
 pub extern service TrashWriter {
     fn dispatch(fd: i32, home: std.ffi.CStr, path: std.ffi.CStr, dev: u64, ino: u64, generation: u32,
-        mut seconds: i64, mut nanos: i64) -> i32 = "devtrim_trash_move"
+        mut seconds: i64, mut nanos: i64, kind: i32) -> i32 = "devtrim_trash_move"
 }
 
 @derive(std.Json)
@@ -39,7 +39,7 @@ priv struct CacheOutcome {
 
 // APFS can resolve two spellings to the same directory. Check each existing
 // component, including a state directory created between review and dispatch.
-priv fn outside_cache(home: str, state: str, expected: PlanIdentity) -> bool needs { std.os.Libc } {
+priv fn outside_target(home: str, state: str, expected: PlanIdentity) -> bool needs { std.os.Libc } {
     if !state.starts_with("$home/") || !std.path.is_normalized(state) { return false }
     let dir = open_inventory_root(home, false) catch { std.os.Errno { .. } => return false }
     defer std.os.DirFd.close_quiet(move dir)
@@ -54,61 +54,74 @@ priv fn outside_cache(home: str, state: str, expected: PlanIdentity) -> bool nee
     true
 }
 
-priv fn cache_authorized(home: str, row: Finding, state: str) -> bool {
-    let .Some(path) = row.path else { return false }
-    if !path.starts_with("$home/") || !std.path.is_normalized(path) || row.project.is_some() ||
-        row.action.kind != "trash" || row.size_bytes == 0 || row.danger > 8 ||
-        state == path || state.starts_with("$path/") || builtin_protection(path, home).is_some() { return false }
-    static_cache_label(path[home.len() + 1..]) == .Some(row.label.clone())
-}
+priv struct ReviewedTarget { finding: Finding, binding: TrashBinding }
 
-// This path consumes only the original ordered entries and their identities.
-// A fresh scan must never be used to substitute a different target after approval.
-priv fn check_cache(home: str, row: Finding, expected: PlanIdentity, dir: std.os.DirFd)
-    -> Option<TrashIdentity> needs { std.os.Libc, Volume, std.sys.Env } {
-    let .Some(path) = row.path else { return .None }
-    let .Ok(actual) = plan_identity(dir) else { return .None }
-    if actual != expected { return .None }
-    let .Ok(settings) = configured_settings(home) else { return .None }
-    settings.cache_layout_verified = cache_layout_clear(home) &&
-        growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"])
-    let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-    let .Some(birth) = std.sys.stat_birth(st) else { return .None }
-    if !safe_cache_tree(dir, path, settings) ||
-        cache_review_size(dir, path, expected.dev, home) != .Some(row.size_bytes) { return .None }
-    review_build_folder(path, snapshot_identity(st)) catch { DirectoryError { .. } => return .None }
-    .Some(TrashIdentity {
-        dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec
-    })
-}
-
-priv fn still_eligible(home: str, row: Finding, expected: PlanIdentity, identity: TrashIdentity, state: str)
-    -> bool needs { std.os.Libc, Volume, std.sys.Env } {
-    let .Some(path) = row.path else { return false }
-    if !outside_cache(home, state, expected) { return false }
-    let fresh = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
-    defer std.os.DirFd.close_quiet(move fresh)
-    check_cache(home, row, expected, fresh) == .Some(identity)
-}
-
-priv fn move_cache(home: str, state: str, row: Finding, expected: PlanIdentity, mut item: CacheResult)
-    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock }
-    fails { HistoryError } {
-    let path = item.path.clone()
-    let dir = inspect_home_dir(home, path[home.len() + 1..]) catch {
-        std.os.Errno { .. } => fail HistoryError { message: "cannot pin the reviewed cache: $path" }
+priv fn pin_reviewed(home: str, path: str, file: bool) -> std.os.Fd
+    needs { std.os.Libc } fails { HistoryError } {
+    let base = std.path.parent(path) catch { std.NotFound {} => fail HistoryError { message: "missing parent" } }
+    let leaf = std.path.file_name(path) catch { std.NotFound {} => fail HistoryError { message: "missing leaf" } }
+    let dir = inspect_home_dir(home, base[home.len() + 1..]) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot pin parent of $path" }
     }
     defer std.os.DirFd.close_quiet(move dir)
-    let .Some(identity) = check_cache(home, row, expected, dir) else {
-        fail HistoryError { message: "cache changed, protected or busy; re-preview before applying: $path" }
+    let kind: i32 = if file { 0 } else { std.os.o_directory() }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC | kind
+    dir.open_at_bytes(leaf, flags, 0) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed target: $path" }
     }
-    let ticket = journal_begin(state, "caches", path, row.size_bytes, .Some(identity))?
+}
+
+// Only revalidate the original item. Never substitute a new inventory or a
+// different candidate between confirmation, durable attempt and dispatch.
+priv fn recheck_target(home: str, roots: Vec<str>, target: ReviewedTarget, state: str, fd: std.os.Fd)
+    -> Option<TrashIdentity> needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let binding = target.binding
+    let expected = binding.identity
+    let row = target.finding.clone()
+    let .Some(path) = row.path else { return .None }
+    if !outside_target(home, state, expected) { return .None }
+    let st = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    if std.sys.stat_dev(st) != expected.dev || std.sys.stat_ino(st) != expected.ino ||
+        Volume.plan_generation(fd.borrow().raw_fd()) != expected.generation.to_i64() { return .None }
+    let .Some(birth) = std.sys.stat_birth(st) else { return .None }
+    let .Ok(settings) = configured_settings(home) else { return .None }
+    settings.environment = scan_environment(home)
+    if binding.category == "caches" {
+        settings.cache_layout_verified = cache_layout_clear(home) &&
+            growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"])
+    }
+    row.category = .Some(binding.category.clone())
+    row.label = binding.inventory_label.clone()
+    let .Some(item) = review_item(home, roots, row, settings) else { return .None }
+    let .Filesystem(current) = item.source else { return .None }
+    if current != expected { return .None }
+    item.finding.category = .None
+    if std.json.encode(item.finding) != std.json.encode(target.finding) { return .None }
+    if binding.kind != 2 {
+        if !verified_output(home, path, expected, settings) { return .None }
+        review_build_folder(path, snapshot_identity(st)) catch { DirectoryError { .. } => return .None }
+    }
+    let after = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    if snapshot_identity(st) != snapshot_identity(after) { return .None }
+    .Some(TrashIdentity { dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec })
+}
+
+priv fn move_reviewed(home: str, state: str, roots: Vec<str>, target: ReviewedTarget, mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    let path = item.path.clone()
+    let binding = target.binding
+    let expected = binding.identity
+    let fd = pin_reviewed(home, path, binding.kind == 2)?
+    defer std.os.close_quiet(move fd)
+    let .Some(identity) = recheck_target(home, roots, target, state, fd) else {
+        fail HistoryError { message: "target changed, protected or busy; re-preview before applying: $path" }
+    }
+    let ticket = journal_begin(state, binding.category, path, target.finding.size_bytes, .Some(identity))?
     defer journal_close(ticket)
-    // Reading the retained generations and syncing can take time. Recheck
-    // the tree, protection settings and activity under the journal lock.
-    if !still_eligible(home, row, expected, identity, ticket.dir) {
+    if recheck_target(home, roots, target, ticket.dir, fd) != .Some(identity) {
         item.status = "error"
-        item.error = .Some("cache changed, protected or busy after journaling: $path")
+        item.error = .Some("target changed, protected or busy after journaling: $path")
         let _ = journal_finish(ticket, item.error, .None)?
         return
     }
@@ -118,11 +131,11 @@ priv fn move_cache(home: str, state: str, row: Finding, expected: PlanIdentity, 
         let base = std.ffi.CStr.from_str(home) catch {
             std.Malformed { .. } => fail HistoryError { message: "invalid home" }
         }
-        let target = std.ffi.CStr.from_str(path) catch {
-            std.Malformed { .. } => fail HistoryError { message: "invalid cache path" }
+        let destination = std.ffi.CStr.from_str(path) catch {
+            std.Malformed { .. } => fail HistoryError { message: "invalid target path" }
         }
-        TrashWriter.dispatch(dir.borrow().raw_fd(), base, target, expected.dev, expected.ino,
-                             expected.generation, mut seconds, mut nanos)
+        TrashWriter.dispatch(fd.borrow().raw_fd(), base, destination, expected.dev, expected.ino,
+                             expected.generation, mut seconds, mut nanos, binding.kind)
     }
     if outcome == 0 {
         item.status = "ok"
@@ -139,18 +152,40 @@ priv fn move_cache(home: str, state: str, row: Finding, expected: PlanIdentity, 
     }
 }
 
-priv struct ReviewedCache { finding: Finding, identity: PlanIdentity }
-
-priv fn run_caches(home: str, state: str, move targets: Vec<ReviewedCache>) -> CacheOutcome
-    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock } {
-    let out = CacheOutcome { findings: [] }
+priv fn guarded_apply(home: str, plan: ReviewedPlan, digest: str) -> Result<CacheOutcome, str>
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    if digest != plan.plan_digest { return .Err("plan drifted since preview; re-preview before applying") }
+    if !apply_supported(home, plan) { return .Err("unsupported or incomplete Trash plan") }
+    if !std.os.macos() { return .Err("moving reviewed targets to Trash requires macOS") }
+    let state = journal_root(home) catch {
+        HistoryError { message } => return .Err(message.clone())
+    }
+    let targets: Vec<ReviewedTarget> = []
+    for i in 0..plan.findings.len() {
+        let .Some(binding) = plan.bindings[i] else { return .Err("missing filesystem identity") }
+        let .Some(path) = plan.findings[i].path else { return .Err("missing path") }
+        if state == path || state.starts_with("$path/") || path.starts_with("$state/") {
+            return .Err("state overlaps a reviewed target")
+        }
+        let target = ReviewedTarget { binding: binding.clone(), finding: plan.findings[i].clone() }
+        let fd = pin_reviewed(home, path, binding.kind == 2) catch {
+            HistoryError { message } => return .Err(message.clone())
+        }
+        defer std.os.close_quiet(move fd)
+        if recheck_target(home, plan.roots, target, state, fd).is_none() {
+            return .Err("target changed, protected or busy; re-preview before applying: $path")
+        }
+        targets.push(move target)
+    }
+    let out = CacheOutcome { operation: plan.operation.clone(), findings: [],
+        summary: CacheSummary { op: plan.operation.clone() } }
     let before = free_space(home)
     let stopped = false
-    for target in move targets {
-        let row = move target.finding
+    for target in targets {
+        let row = target.finding
         let item = CacheResult { finding: out.findings.len(), path: (row.path ?? "").clone() }
         if !stopped {
-            move_cache(home, state, row, target.identity, mut item) catch {
+            move_reviewed(home, state, plan.roots, target, mut item) catch {
                 HistoryError { message } => {
                     stopped = true
                     out.errors.push(message.clone())
@@ -161,9 +196,9 @@ priv fn run_caches(home: str, state: str, move targets: Vec<ReviewedCache>) -> C
                 out.summary.bytes_trashed_estimate += row.size_bytes
                 out.summary.bytes_freed_estimate += row.size_bytes
             }
-            if item.error is .Some(message) { out.errors.push(message.clone()) }
+            if item.error is .Some(message) { stopped = true; out.errors.push(message.clone()) }
         }
-        out.findings.push(move row)
+        out.findings.push(row.clone())
         out.results.push(move item)
     }
     if out.summary.items_touched > 0 && before is .Ok(a) && free_space(home) is .Ok(b) {
@@ -174,61 +209,60 @@ priv fn run_caches(home: str, state: str, move targets: Vec<ReviewedCache>) -> C
             })
         }
     }
-    move out
+    .Ok(move out)
 }
 
-priv fn refuse_cache(plan: ReviewedPlan, message: str, json: bool) -> u8
+priv fn refuse_plan(plan: ReviewedPlan, message: str, json: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if !json { return cli_failure("caches", message, 1, false)? }
-    print_report(Report { operation: "caches", findings: plan.findings.clone(), errors: [message.clone()] }, true)?
+    if !json { return cli_failure(plan.operation, message, 1, false)? }
+    print_report(Report { operation: plan.operation.clone(), findings: plan.findings.clone(), errors: [message.clone()] }, true)?
 }
 
-priv fn apply_caches(home: str, opts: Options) -> u8
+priv fn apply_cli(home: str, opts: Options) -> u8
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env }
     fails { std.sys.IoError } {
-    if opts.command != "clean" || opts.operand != .Some("caches") || opts.shred || !opts.apply {
-        return cli_failure("clean", "unsupported write operation", 2, opts.json)?
+    let command = opts.command
+    if !opts.apply || opts.shred || (command != "clean" && command != "purge" && command != "free") {
+        return cli_failure(command, "unsupported write operation", 2, opts.json)?
     }
-    let .Some(digest) = opts.digest else { return cli_failure("caches", "expected reviewed digest", 2, opts.json)? }
-    let plan = match reviewed_plan(home, opts.roots, "caches", opts.settings) {
-        .Ok(value) => value
-        .Err(message) => return cli_failure("caches", message, 1, opts.json)?
+    let operation = if command == "clean" { (opts.operand ?? "all").clone() } else { command.clone() }
+    let .Some(digest) = opts.digest else { return cli_failure(operation, "expected reviewed digest", 2, opts.json)? }
+    if !apply_layout_clear(home, operation) {
+        return cli_failure(operation, "Gradle is preview-only. Check the cache layout before applying.", 1, opts.json)?
     }
-    if digest != plan.plan_digest || plan.findings.is_empty() || plan.identities.len() != plan.findings.len() {
-        return refuse_cache(plan, "caches plan drifted since preview (expected digest $digest); re-preview before applying", opts.json)?
-    }
-    let state = journal_root(home) catch {
-        HistoryError { message } => return refuse_cache(plan, message, opts.json)?
-    }
-    if !std.path.is_normalized(state) || !state.starts_with("$home/") || plan.plan_danger > 8 {
-        return refuse_cache(plan, "unsafe state path or unsupported confirmation requirement", opts.json)?
-    }
-    let targets: Vec<ReviewedCache> = []
-    for i in 0..plan.findings.len() {
-        let .Some(identity) = plan.identities[i] else {
-            return refuse_cache(plan, "missing filesystem identity in the reviewed cache plan", opts.json)?
+    let scope = if command == "free" { "all" } else { operation.clone() }
+    let settings = worker_settings(home, scope, opts.settings)
+    let plan = if command == "free" {
+        match reviewed_free(home, opts.roots, opts.operand ?? "", settings) {
+            .Ok(value) => from_free(value)
+            .Err(message) => return cli_failure(operation, message, 1, opts.json)?
         }
-        if !cache_authorized(home, plan.findings[i], state) ||
-            !outside_cache(home, state, identity) {
-            return refuse_cache(plan, "only fixed cache directories can be moved to Trash", opts.json)?
+    } else {
+        match reviewed_plan(home, opts.roots, operation, settings) {
+            .Ok(value) => value
+            .Err(message) => return cli_failure(operation, message, 1, opts.json)?
         }
-        targets.push(ReviewedCache { finding: plan.findings[i].clone(), identity })
     }
-    if !std.os.macos() { return refuse_cache(plan, "moving caches to Trash requires macOS", opts.json)? }
+    if digest != plan.plan_digest { return refuse_plan(plan, "plan drifted since preview; re-preview before applying", opts.json)? }
+    if !apply_supported(home, plan) { return refuse_plan(plan, "unsupported or incomplete Trash plan", opts.json)? }
+    if !std.os.macos() { return refuse_plan(plan, "moving reviewed targets to Trash requires macOS", opts.json)? }
     if !opts.yes && !opts.yolo {
         if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) {
-            return refuse_cache(plan, "non-interactive run: re-run with -y to confirm danger-${plan.plan_danger} operations", opts.json)?
+            return refuse_plan(plan, "non-interactive run: re-run with -y to confirm danger-${plan.plan_danger} operations", opts.json)?
         }
         for row in plan.findings { std.sys.Stdio.eprintln(terminal_safe(row.path ?? "")) }
         std.sys.Stdio.eprintln("Move ${gb(plan.actionable_bytes)} to Trash? [y/N]")
         let answer = std.bytes.Bytes.new()
         let n = std.sys.Stdio.read_in_max(mut answer, 8)?
         let value = answer.to_str_range(0, n) catch {
-            std.Malformed { .. } => return refuse_cache(plan, "invalid confirmation", opts.json)?
+            std.Malformed { .. } => return refuse_plan(plan, "invalid confirmation", opts.json)?
         }
-        if value != "y\n" && value != "Y\n" { return refuse_cache(plan, "cancelled", opts.json)? }
+        if value != "y\n" && value != "Y\n" { return refuse_plan(plan, "cancelled", opts.json)? }
     }
-    let out = run_caches(home, state, move targets)
+    let out = match guarded_apply(home, plan, digest) {
+        .Err(message) => return refuse_plan(plan, message, opts.json)?
+        .Ok(value) => value
+    }
     if opts.json { let _ = output("${std.json.encode(out)}\n")? }
     else {
         std.sys.Stdio.eprintln("Moved ${out.summary.items_touched} item(s) to Trash (${gb(out.summary.bytes_trashed_estimate)}).")

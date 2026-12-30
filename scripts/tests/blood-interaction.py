@@ -5,13 +5,14 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
 import tempfile
 import termios
 
-from tui import Session
+from tui import Session, render_screen, screen_text
 
 
 def scan_board(cli, home, environment, pt):
@@ -63,13 +64,38 @@ def terminal(cli, home, language):
             (b"nN\r", "Fora da seleção" if pt else "Excluded from selection"),
             (b"b", selected + " 0/1"),
             (b"A", selected + " 1/1"),
-            (b"a", "Nenhum arquivo será removido" if pt else "No files will be removed"),
+            (b"a", "Mover para o Lixo?" if pt else "Move to Trash?"),
         ):
             if key:
                 s.send(key)
             if not s.shows_within(text, 5):
                 raise AssertionError((language, key, text, s.output[-800:]))
-        s.quit()
+        s.wait_for_screen(str(payload.parent), "SHA-256")
+        cancel = "Cancelado" if pt else "Canceled"
+        prompt = "Digite " if pt else "Type "
+        for keys in (b"\x1b", b"\x1b[200~12345678\r\x1b[201~", b"abcdefgh\r"):
+            s.send(keys)
+            s.wait_for_screen(cancel)
+            assert payload.read_bytes() == expected
+            assert not (home / "state/devtrim/journal.jsonl").exists()
+            s.send(b"a")
+            s.wait_for_screen(prompt, "SHA-256")
+        screen = screen_text(render_screen(s.output, s.rows, s.columns))
+        challenge = re.search(r"(?:Digite|Type) ([0-9a-f]{8}) ", screen)[1]
+        assert "SHA-256 " + challenge in screen
+        for i, key in enumerate(challenge):
+            s.send(key.encode())
+            s.wait_for_screen(("Entrada: " if pt else "Input: ") + challenge[:i + 1])
+        # A replacement with the same size cannot inherit this confirmation.
+        old = home / "before"
+        payload.parent.rename(old)
+        payload.parent.mkdir()
+        payload.write_bytes(expected)
+        s.send(b"\r")
+        s.wait_for_screen("Recusado" if pt else "Refused")
+        assert (old / "payload").read_bytes() == payload.read_bytes() == expected
+        assert not (home / "state/devtrim/journal.jsonl").exists()
+        s.quit(expected_status=1)
         try:
             assert s.original == termios.tcgetattr(s.slave)
         except termios.error as error:

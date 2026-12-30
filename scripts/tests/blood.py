@@ -160,6 +160,27 @@ def exercise(binary, home, external):
     assert [r["size_bytes"] for r in ranked["findings"]] == [size, size]
     assert not ranked["applied"]
 
+    # A subcommand's explicit roots replace inherited ones but still
+    # accumulate locally. The missing outer root would make this partial.
+    scoped = report("--root", home / "missing-root", "largest", "--root", project,
+                    f"--root={projects}", "--top=+2")
+    assert scoped == ranked
+    # The option parser must reject these before attempting any scan.
+    for arguments, operation, reason in (
+        (("--root", "scan", "--all", "scan"), "scan", "unexpected argument '--all'"),
+        (("largest", "--top=2", "--root", project, "--top", "1"), "largest",
+         "the argument '--top <TOP>' cannot be used multiple times"),
+        (("-y", "clean", "caches", "--yes"), "caches",
+         "the argument '--yes' cannot be used multiple times"),
+        (("clean", "--root", "installers", "caches", "--shred=false"), "caches",
+         "unexpected value 'false' for '--shred'"),
+        (("free", "--not-a-size", "--root", project), "free", "a size cannot be negative"),
+        (("growth", "--since=+4294967296"), "growth", "number too large to fit in target type"),
+    ):
+        error = report(*arguments, code=2)
+        assert error["operation"] == operation and not error["applied"] and not error["findings"]
+        assert len(error["errors"]) == 1 and reason in error["errors"][0], error
+
     mapped = home / "map"
     mapped.mkdir()
     name = '<img src=x onerror="bad"> & report'
@@ -319,7 +340,11 @@ def exercise(binary, home, external):
         "disk", "history", "snapshots", "scan", "list_findings",
         "growth", "suggest", "explain_path", "overview", "plan", "free_plan", "apply",
     }
-    assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    for tool in tools:
+        write = tool["name"] == "apply"
+        assert tool["annotations"] == {
+            "readOnlyHint": not write, "destructiveHint": write, "idempotentHint": not write,
+        }, tool
     # Earlier previews also exposed largest. Existing clients can still call it.
     result = replies[2]["result"]
     assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
@@ -477,6 +502,8 @@ def exercise(binary, home, external):
         doc = answer["structuredContent"]
         assert doc["plan_digest"] == preview["plan_digest"] and doc["findings"] == [metadata]
         assert doc["actionable_bytes"] == metadata["size_bytes"]
+        assert not doc["eligible_for_mcp_apply"]
+    assert dry["structuredContent"]["dry_run"] and not dry["structuredContent"]["allow_apply_enabled"]
     assert refused["isError"] and (pnpm / "metadata/data").exists()
     (pnpm / "metadata").rename(pnpm / "previous")
     (pnpm / "metadata").mkdir()
@@ -637,7 +664,8 @@ def exercise(binary, home, external):
     assert len(refused["errors"]) == 33 and "5 additional" in refused["errors"][-1]
 
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
-    for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
+    for args in (("clean", "all", "--apply"), ("clean", "installers", "--apply"),
+                 ("mcp", "--allow-apply", "--allow-apply"), ("disk", "--allow-apply"),
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
                  ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--apply"),
                  ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):

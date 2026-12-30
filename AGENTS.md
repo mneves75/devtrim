@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.6
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.7
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 The alpha previews maintenance commands without running them. Never derive deletion authority
@@ -10,12 +10,18 @@ from a path, a displayed row or an inventory result. Bump all three package
 versions together with `blood/main.blood`, `scripts/ci/blood.sh` and
 `scripts/install-blood.sh`. Only `dashboard` may create a new private HTML report.
 Only CLI `growth --record` can publish a complete snapshot under the state lock.
-Keep MCP, TUI and Desktop read-only. Only the CLI provides JournalWriter and
-TrashWriter. Only a reviewed fixed-cache plan with an exact digest, confirmation
-and fresh checks may enter the macOS Trash boundary. Never retry an unknown
-result. Exercise the receipt guard with the injected rename in the standalone
-APFS harness, never the account Trash. Run scripts/tests/blood-apply.py with
-the exact CLI being evaluated. Keep pnpm and project previews read-only.
+Only the CLI binary provides JournalWriter and TrashWriter. MCP requires
+`--allow-apply`, explicit approval, a fresh digest and `dry_run: false`.
+The TUI consumes a single marked plan after confirmation. Desktop launches
+only a verified sibling CLI with fixed arguments and the reviewed digest.
+Require the complete ordered Trash plan, danger at most 8, a closed target
+rule, fresh protection checks and the original filesystem identities.
+Never retry an unknown result. Use only disposable homes and the injected
+APFS rename harness. Never test with the account Trash. Run
+`scripts/tests/blood-apply.py` against the exact CLI being evaluated.
+Run `scripts/tests/blood-guarded.py` only on macOS. Its separate build
+pins a disposable home and replaces the system move at compile time.
+Keep this adapter out of the workspace packages and the test archive.
 Preserve declaration order for plans and rank only the free-space selection.
 The CLI can preview `--shred` but never execute it. Metadata-only history
 inspection must never read transcript contents. Include disclosures in
@@ -57,7 +63,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 17 bounded models, 96 configurations
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 18 bounded models, 106 configurations
 python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew

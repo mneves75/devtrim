@@ -1,0 +1,26 @@
+namespace devtrim_cli
+
+// Exercise the real Desktop review, executable selection and result parser
+// without giving the caller either of the CLI's write capabilities.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    provide { std.os.Libc, devtrim.Volume } {
+        if devtrim.Volume.metadata_only() != 0 { return 2 }
+        let .Ok(settings) = devtrim.configured_settings(home) else { return 2 }
+        settings.environment = devtrim.scan_environment(home)
+        let preview = devtrim.desktop_review(home, [], "caches", 0, settings)
+        let .Some(digest) = preview.plan_digest else { return 2 }
+        let roots: Vec<str> = ["$home/missing"]
+        let expected = if std.sys.Env.var("TEST_DRIFT").is_some() {
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        } else { digest.clone() }
+        match devtrim.desktop_apply(home, roots, "caches", 0, expected) {
+            .Succeeded(report) => if report.applied && report.errors.is_empty() { 0u8 } else { 2u8 }
+            .Refused(report) => {
+                for error in report.errors { std.sys.Stdio.eprintln(error) }
+                1u8
+            }
+            .Unknown(_) => 3u8
+        }
+    }
+}

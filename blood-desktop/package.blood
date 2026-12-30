@@ -1,7 +1,7 @@
 Package {
     name: "devtrim_desktop"
     entry: "devtrim_desktop.main"
-    version: "0.29.0-alpha.6"
+    version: "0.29.0-alpha.7"
     caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process, .Scheduler]
     ffi: Ffi {}
     deps: [

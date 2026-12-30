@@ -1,0 +1,176 @@
+namespace devtrim
+
+priv fn tui_cancel(mut s: TuiState) {
+    s.pending = .None
+    s.answer = ""
+    s.view = .Results
+    s.notice = if s.pt { "Cancelado. Seleção mantida." } else { "Canceled. Selection unchanged." }
+}
+
+// Only the review engine can bind marked findings to filesystem identities.
+// Reject partial, non-Trash and empty responses before drawing a challenge.
+priv fn tui_review(mut s: TuiState, home: str, opts: Options)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    if s.writes_blocked {
+        s.notice = if s.pt { "Confira o histórico e o Lixo antes de continuar." }
+                   else { "Check history and Trash before continuing." }
+        return
+    }
+    if s.report.operation == "all" {
+        s.notice = if s.pt { "Use o para revisar a categoria." } else { "Press o to review the category." }
+        return
+    }
+    if !s.report.errors.is_empty() || s.busy || opts.shred || opts.settings.preview_shred {
+        s.notice = if s.pt { "Resultado incompleto ou incompatível. Use r para reler." }
+                   else { "Incomplete or unsupported result. Press r to rescan." }
+        return
+    }
+    let count: u64 = 0
+    for marked in s.marked { if marked { count += 1 } }
+    if count == 0 {
+        s.notice = if s.pt { "Nenhum item selecionado para o Lixo." } else { "No items selected for Trash." }
+        return
+    }
+    let plan = match reviewed_selection(home, opts.roots, s.report, s.marked, opts.settings) {
+        .Err(message) => {
+            let label = if s.pt { "Recusado" } else { "Refused" }
+            s.notice = "$label · ${terminal_safe(message)}"
+            return
+        }
+        .Ok(value) => value
+    }
+    s.notice = if s.pt { "Plano incompleto. Use r para reler." } else { "Incomplete plan. Press r to rescan." }
+    if plan.findings.len() != count || !apply_supported(home, plan) { return }
+    s.pending = .Some(move plan)
+    s.view = .Confirm
+    s.notice = ""
+    s.scroll = 0
+    s.limit = std.u64.MAX
+    s.answer = ""
+}
+
+priv fn tui_confirm_key(mut s: TuiState, key: str, page: u64) -> bool {
+    let .Some(plan) = s.pending else { tui_cancel(mut s); return false }
+    if key == "\r" || key == "\n" {
+        if s.scroll == s.limit && s.answer == plan.plan_digest[0..8] { return true }
+        tui_cancel(mut s)
+        return false
+    }
+    if key == "\x7f" || key == "\x08" {
+        if !s.answer.is_empty() {
+            let shorter = s.answer[0..s.answer.len() - 1].clone()
+            s.answer = move shorter
+        }
+    } else if key.len() == 1 && std.text.is_ascii_hexdigit(key.byte(0)) &&
+              s.answer.len() < 8 && s.scroll == s.limit {
+        s.answer.push(key)
+    } else {
+        let next = tui_move(key, s.scroll, s.limit, page)
+        if next == s.scroll { tui_cancel(mut s); return false }
+        s.scroll = next
+        s.answer = ""
+    }
+    false
+}
+
+// Consume the plan before the only write-capable call. No polling or key
+// dispatch is possible during this synchronous operation on the CLI thread.
+priv fn tui_apply(mut s: TuiState, home: str)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let pending = std.mem.replace(mut s.pending, .None)
+    let .Some(plan) = pending else { tui_cancel(mut s); return }
+    let digest = plan.plan_digest.clone()
+    if s.answer != digest[0..8] { tui_cancel(mut s); return }
+    let applying = if s.pt { "Enviando ao Lixo. Aguarde o resultado." }
+                   else { "Moving to Trash. Please wait for the result." }
+    std.sys.Stdio.write_out("\x1b[H\x1b[2J$applying")?
+    s.answer = ""
+    s.view = .Outcome
+    s.scroll = 0
+    s.limit = 0
+    s.outcome = []
+    s.scanned = false
+    s.items = tui_menu(s.pt)
+    s.full = Report { operation: "", findings: [], errors: [] }
+    s.report = Report { operation: "", findings: [], errors: [] }
+    s.marked = []
+    s.choices = 0
+    match guarded_apply(home, plan, digest) {
+        .Err(message) => {
+            s.incomplete = true
+            s.outcome.push(if s.pt { "Recusado" } else { "Refused" })
+            s.outcome.push(message.clone())
+        }
+        .Ok(out) => {
+            let unknown = !out.applied || out.results.len() != plan.findings.len()
+            let failed = !out.errors.is_empty()
+            for i in 0..out.results.len() {
+                let item = out.results[i]
+                if !out.applied || i >= plan.findings.len() || item.finding != i ||
+                   plan.findings[i].path != .Some(item.path.clone()) {
+                    unknown = true
+                    continue
+                }
+                let status = match item.status {
+                    "ok" => if s.pt { "No Lixo" } else { "Moved to Trash" }
+                    "error" => if s.pt { "Falhou" } else { "Failed" }
+                    "not_attempted" => if s.pt { "Não tentado" } else { "Not attempted" }
+                    _ => {
+                        unknown = true
+                        if s.pt { "Resultado desconhecido" } else { "Outcome unknown" }
+                    }
+                }
+                if item.status != "ok" { failed = true }
+                s.outcome.push("$status · ${item.path}")
+            }
+            for error in out.errors { s.outcome.push(error.clone()) }
+            if unknown || failed {
+                s.incomplete = true
+                s.writes_blocked = true
+            }
+            if unknown {
+                s.outcome.push(if s.pt { "Resultado desconhecido. Confira o histórico e o Lixo." }
+                                 else { "Outcome unknown. Check history and Trash." })
+            }
+        }
+    }
+    s.space = tui_space(home, s.pt)
+}
+
+priv fn tui_review_screen(mut screen: str, mut s: TuiState, width: u64, page: u64) {
+    let lines: Vec<str> = []
+    let keys = if s.pt { "↑↓ rolar · Esc/b voltar · q sair" } else { "↑↓ scroll · Esc/b back · q quit" }
+    let status = ""
+    if s.pending is .Some(plan) {
+        let count = plan.findings.len()
+        let amount = plan.actionable_bytes
+        let question = if s.pt { "Mover para o Lixo?" } else { "Move to Trash?" }
+        let unit = if s.pt { "item(ns)" } else { "item(s)" }
+        tui_wrap(mut lines, "$count $unit · $amount bytes", width - 2)
+        screen.push(" $question\r\n")
+        tui_wrap(mut lines, "SHA-256 ${plan.plan_digest}", width - 2)
+        for i in 0..count {
+            let row = plan.findings[i]
+            let path = terminal_safe(row.path ?? "")
+            tui_wrap(mut lines, "${i + 1}. $path · ${row.size_bytes} bytes", width - 2)
+        }
+        let code = plan.plan_digest[0..8].clone()
+        keys = if s.pt { "Digite $code e pressione Enter · Esc cancelar" }
+               else { "Type $code then Enter · Esc cancel" }
+        status = if s.pt { "Entrada: ${s.answer}" } else { "Input: ${s.answer}" }
+    } else {
+        screen.push(if s.pt { " Resultado\r\n" } else { " Outcome\r\n" })
+        for row in s.outcome { tui_wrap(mut lines, terminal_safe(row), width - 2) }
+    }
+    s.limit = std.u64.saturating_sub(lines.len(), page)
+    s.scroll = std.num.min(s.scroll, s.limit)
+    let end = std.num.min(s.scroll + page, lines.len())
+    for i in s.scroll..end { screen.push(" ${lines[i]}\r\n") }
+    if s.scroll < s.limit {
+        keys = if s.pt { "↓ PgDn rolar · Esc voltar" } else { "↓ PgDn scroll · Esc back" }
+        status = if s.pt { "Linhas ${s.scroll + 1}-$end/${lines.len()}" }
+                 else { "Lines ${s.scroll + 1}-$end/${lines.len()}" }
+    }
+    terminal_footer(mut screen, keys, status, width, page + 5)
+}

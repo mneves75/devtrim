@@ -14,8 +14,8 @@ priv fn retained_file_age(st: std.sys.CStat, retain_days: u64) -> Option<u64> ne
     if days < retain_days { .None } else { .Some(days) }
 }
 
-// Evidence for a read-only plan only. A pathname or a regular file descriptor
-// cannot be passed to the cache mover.
+// A plan records the regular file identity. Dispatch separately verifies
+// that the pinned file still has one link and meets the retention policy.
 priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain_days: u64)
     -> Option<ReviewItem> needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
     let parts = relative.split("/")

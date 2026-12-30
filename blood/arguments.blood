@@ -25,6 +25,7 @@ priv struct Options {
     all: bool = false
     watch: bool = false
     structured_only: bool = false
+    allow_apply: bool = false
     json: bool = false
 }
 
@@ -35,7 +36,7 @@ priv fn local_flags(cmd: str) -> Vec<str> {
         "status" => ["--watch"]
         "growth" => ["--since", "--record"]
         "dashboard" => ["--output", "--no-open"]
-        "mcp" => ["--structured-only"]
+        "mcp" => ["--structured-only", "--allow-apply"]
         "trash-empty" => ["--only-devtrim"]
         "optimize" => ["--task"]
         "history" => ["--limit"]
@@ -67,27 +68,25 @@ priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
         "--output" if opts.output_file is .None => opts.output_file = .Some(value.clone())
         "--task" => opts.tasks.push(value.clone())
         "--warn-below" if opts.warn is .None => opts.warn = .Some(value.clone())
-        "--since" if opts.since is .None => {
-            let days = std.num.parse_u64(value) catch {
+        "--since" | "--limit" | "--top" => {
+            // Rust's unsigned FromStr accepts one leading plus.
+            let digits = if value.starts_with("+") { value[1..].clone() } else { value.clone() }
+            if digits.is_empty() { return false }
+            for i in 0..digits.len() {
+                if !std.text.is_ascii_digit(digits.byte(i)) { return false }
+            }
+            let count = std.num.parse_u64(digits) catch {
                 std.Malformed { .. } => return false
                 std.Overflow {} => return false
             }
-            if days > 4294967295 { return false }
-            opts.since = .Some(std.num.clamp(days, 1, 365))
-        }
-        "--limit" if opts.limit is .None => {
-            let count = std.num.parse_u64(value) catch {
-                std.Malformed { .. } => return false
-                std.Overflow {} => return false
+            if flag == "--since" {
+                if count > 4294967295 { return false }
+                opts.since = .Some(std.num.clamp(count, 1, 365))
+            } else if flag == "--limit" {
+                opts.limit = .Some(std.num.clamp(count, 1, 1000))
+            } else {
+                opts.top = .Some(std.num.clamp(count, 1, 100))
             }
-            opts.limit = .Some(std.num.clamp(count, 1, 1000))
-        }
-        "--top" if opts.top is .None => {
-            let count = std.num.parse_u64(value) catch {
-                std.Malformed { .. } => return false
-                std.Overflow {} => return false
-            }
-            opts.top = .Some(std.num.clamp(count, 1, 100))
         }
         _ => return false
     }
@@ -105,21 +104,45 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
             literal = true
             continue
         }
-        let negative_size = opts.command == "free" && opts.operand.is_none() &&
-            arg.starts_with("-") && arg.len() > 1 && std.text.is_ascii_digit(arg.byte(1))
-        if !literal && arg.starts_with("-") && arg != "-" && !negative_size {
+        if !literal && arg.starts_with("-") && arg != "-" {
             let end = arg.find("=") ?? arg.len()
             let flag = arg[0..end].clone()
             let label = option_label(flag)
-            if flag != "--task" && flag != "--root" {
-                if seen.contains(label) { return .Some("the argument '$label' cannot be used multiple times") }
-                seen.push(label.clone())
-            }
             match flag {
-                "-h" | "--help" | "-V" | "--version" | "--json" | "--root" => ()
-                "--apply" | "-y" | "--yes" | "--yolo" | "--shred" | "--expect-digest" | "--allow-apply" => ()
-                _ if !local_flags(opts.command).contains(flag) => return .Some("unexpected argument '$flag' found")
-                _ => ()
+                "-h" | "--help" | "--json" | "--root" => ()
+                "-V" | "--version" if opts.command.is_empty() => ()
+                "--apply" | "-y" | "--yes" | "--yolo" | "--shred" | "--expect-digest" => ()
+                _ if local_flags(opts.command).contains(flag) => ()
+                _ if opts.command == "free" && opts.operand.is_none() => {
+                    // Like --warn-below, SIZE accepts a hyphenated value so
+                    // the size parser can explain negative input.
+                    opts.operand = .Some(arg.clone())
+                    continue
+                }
+                _ => return .Some("unexpected argument '$flag' found")
+            }
+            if end < arg.len() && flag.starts_with("--") && label == flag {
+                let extra = arg[end + 1..].clone()
+                return .Some("unexpected value '$extra' for '$label' found; no more were expected")
+            }
+            // An authorization repeated across the command boundary must
+            // never replace a digest or silently upgrade a request.
+            let repeated = match flag {
+                "--apply" => opts.apply
+                "--yes" | "-y" => opts.yes
+                "--yolo" => opts.yolo
+                "--shred" => opts.shred
+                "--expect-digest" => opts.digest.is_some()
+                _ => false
+            }
+            if repeated || (seen.contains(label) && flag != "--task" && flag != "--root") {
+                return .Some("the argument '$label' cannot be used multiple times")
+            }
+            if !seen.contains(label) {
+                // clap propagates the innermost explicit global option.
+                // Repeated roots append only within the same command scope.
+                if flag == "--root" && !opts.command.is_empty() { opts.roots = [] }
+                seen.push(label.clone())
             }
             match arg {
                 "--help" | "-h" => { opts.display = "help"; return .None }
@@ -130,11 +153,12 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                 "--record" => { opts.record = true; continue }
                 "--no-open" => { opts.no_open = true; continue }
                 "--structured-only" => { opts.structured_only = true; continue }
+                "--allow-apply" if opts.command == "mcp" && !opts.allow_apply => { opts.allow_apply = true; continue }
                 "--only-devtrim" => { opts.only_devtrim = true; continue }
                 "--apply" if !opts.apply => { opts.apply = true; continue }
                 "-y" | "--yes" if !opts.yes => { opts.yes = true; continue }
                 "--yolo" if !opts.yolo => { opts.yolo = true; continue }
-                "--shred" if !opts.shred => { opts.shred = true; continue }
+                "--shred" => { opts.shred = true; continue }
                 _ => ()
             }
             match flag {
@@ -163,18 +187,17 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                         if value.is_empty() { return .Some("a value is required for '$label' but none was supplied") }
                         let reason = "number too large to fit in target type"
                         for j in 0..value.len() {
+                            if j == 0 && value.len() > 1 && value.byte(j) == '+' { continue }
                             if !std.text.is_ascii_digit(value.byte(j)) { reason = "invalid digit found in string"; break }
                         }
                         return .Some("invalid value '$value' for '$label': $reason")
                     }
                     continue
                 }
-                "--allow-apply" =>
-                    return .Some("The Blood MCP server is read-only. No cleanup was started.")
                 _ => return .Some("unexpected argument '$flag' found")
             }
         }
-        if arg.is_empty() { return .Some("empty argument") }
+        if arg.is_empty() && opts.command != "free" { return .Some("empty argument") }
         if opts.command.is_empty() {
             if literal { return .Some("unexpected argument '$arg' found") }
             if arg != "help" && !COMMANDS.split(" ").contains(arg) {
@@ -207,6 +230,17 @@ priv fn validate_args(opts: Options) -> Option<str> {
         return .Some("the following required arguments were not provided:")
     }
     match cmd {
+        "free" => {
+            let size = opts.operand ?? ""
+            if parse_size_result(size) is .Err(reason) {
+                return .Some("invalid value '$size' for '<SIZE>': $reason")
+            }
+        }
+        "disk" => {
+            if opts.warn is .Some(size) && parse_size_result(size) is .Err(reason) {
+                return .Some("invalid value '$size' for '--warn-below <SIZE>': $reason")
+            }
+        }
         "clean" => {
             let category = opts.operand ?? "all"
             if category != "all" && !inventory_categories().contains(category) {
@@ -275,12 +309,12 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
         return .Some("$name does not accept flag(s): $list")
     }
     // Never silently downgrade a write request to a successful inventory.
-    if cmd == "clean" && target == "caches" && opts.apply && !opts.shred {
-        if opts.digest.is_none() { return .Some("clean caches --apply requires --expect-digest from a fresh preview") }
+    if plan && opts.apply && !opts.shred {
+        if opts.digest.is_none() { return .Some("--apply requires --expect-digest from a fresh preview") }
         return .None
     }
     if opts.apply || opts.yes || opts.yolo || opts.digest.is_some() {
-        return .Some("Cleanup is disabled in the Blood preview. No cleanup was started.")
+        return .Some("Use --apply with a reviewed Trash plan. Permanent and maintenance operations are unavailable.")
     }
     .None
 }

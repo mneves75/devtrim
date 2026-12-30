@@ -11,7 +11,7 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.6 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.7 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save a sortable offline dashboard. The CLI and MCP preview supported
@@ -22,10 +22,11 @@ then `v` to open the report or `/` in results to search. Incomplete plans return
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.
-The experimental macOS CLI can request Trash moves for reviewed fixed
-caches. Keep using Rust for cleanup while the move and recovery checks
-remain incomplete. The commands and Homebrew
-instructions below describe that release.
+On macOS, the CLI, terminal menu, opt-in MCP server and Desktop can
+request [guarded Trash moves](docs/blood.md#guarded-trash-moves-and-recovery).
+The test build uses a disposable destination. An actual move through
+Foundation remains unverified. Keep using Rust for cleanup. The commands
+and Homebrew instructions below describe the Rust release.
 
 ## Install
 

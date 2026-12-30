@@ -90,6 +90,9 @@ test "Desktop compares marked findings across pages and preserves original paths
     let first = row_actions(state, 0).child("mark").child("action")
     interact(mut scene, mut shell, mut state, .Activate { id: first }, requests, replies)
     assert state.review.count == 1 && state.review.marked[0]
+    let marked_revision = state.revision
+    update(mut state, .Cleanup(.Review(marked_revision)), mut cmds, requests, replies)
+    assert state.cleanup.stage is .Idle && requests.try_recv() is .Err(.Empty)
     interact(mut scene, mut shell, mut state, .Key { key: .PageDown, mods: ui.Mods { cmd: true } }, requests, replies)
     assert state.offset == PAGE_SIZE
     let last = row_actions(state, PAGE_SIZE).child("mark").child("action")
@@ -201,5 +204,104 @@ test "Desktop worker preserves the configured Swiftly owner and current toolchai
         } else {
             assert path.ends_with("/swift-6.0-RELEASE.xctoolchain") && row.action.kind == "trash"
         }
+    }
+}
+
+// No worker runs in this scene. Requests terminate in the test's private channel.
+test "Desktop reviews a fresh complete Trash plan once and never retries a lost result" {
+    for scenario in ["no-plan", "closed", "refused", "unknown", "malformed", "disconnect", "completed"] {
+        let requests = std.sync.Channel.new<Request>(1)
+        let replies = std.sync.Channel.new<Reply>(1)
+        defer std.sync.Channel.release(move requests)
+        defer std.sync.Channel.release(move replies)
+        let cmds = ui.Cmds.new<Msg>()
+        let state = State { home: "/fixture", pt: false, category: "free", goal: "4KiB", phase: .Busy }
+        let row = devtrim.Finding {
+            label: "Cache", path: .Some("/fixture/cache"), size_bytes: 4096
+            action: devtrim.Info { kind: "trash" }, note: ""
+        }
+        assert replies.try_send(Reply { findings: [row.clone()] }) is .Ok(_)
+        update(mut state, .Poll, mut cmds, requests, replies)
+        let scene = ui.Scene.open<Msg>(1024, 800.0, 820.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        let root = ui.key("root")
+        interact(mut scene, mut shell, mut state, .Activate { id: root.child("review-plan") }, requests, replies)
+        let .Ok(review) = requests.try_recv() else { assert false; return }
+        assert review.job is .Review && review.category == "free" && review.target == 4096
+        let expected = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let plan = devtrim.Report {
+            operation: "free", plan_digest: .Some(expected.clone()), errors: []
+            findings: [devtrim.Finding { path: .Some("/fixture/fresh"), ..row }]
+        }
+        if scenario == "no-plan" { plan.errors.push("incomplete plan") }
+        assert replies.try_send(Reply {
+            revision: review.revision, plan: .Some(move plan), roots: ["/fixture/projects"]
+        }) is .Ok(_)
+        update(mut state, .Poll, mut cmds, requests, replies)
+        if scenario == "no-plan" {
+            assert state.cleanup.stage is .NoPlan && state.cleanup.digest.is_none()
+            assert requests.try_recv() is .Err(.Empty)
+            continue
+        }
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        let path = root.child("targets-${review.revision}").index(0).child("path")
+        assert scene.a11y.speak(path).contains("/fixture/fresh")
+        let confirm = root.child("decision").child("confirm")
+        interact(mut scene, mut shell, mut state, .Activate { id: confirm }, requests, replies)
+        assert requests.try_recv() is .Err(.Empty)
+        interact(mut scene, mut shell, mut state, .Activate { id: root.child("ack").child("action") }, requests, replies)
+        update(mut state, .Cleanup(.Confirm(0)), mut cmds, requests, replies)
+        assert requests.try_recv() is .Err(.Empty)
+        if scenario == "closed" { requests.close() }
+        interact(mut scene, mut shell, mut state, .Activate { id: confirm }, requests, replies)
+        if scenario == "closed" {
+            assert state.cleanup.stage is .NotSent && state.cleanup.digest.is_none()
+            continue
+        }
+        let .Ok(apply) = requests.try_recv() else { assert false; return }
+        match apply.job {
+            .Apply { digest, roots } => {
+                assert digest == expected && roots.len() == 1 && roots[0] == "/fixture/projects"
+            }
+            _ => { assert false; return }
+        }
+        assert apply.target == 4096 && apply.category == "free" && state.cleanup.digest.is_none()
+        update(mut state, .Cleanup(.Confirm(review.revision)), mut cmds, requests, replies)
+        assert state.cleanup.stage is .Applying && requests.try_recv() is .Err(.Empty)
+        let success = devtrim.Report { operation: "free", applied: true, findings: [], errors: [] }
+        assert replies.try_send(Reply {
+            revision: review.revision, outcome: .Some(.Succeeded(success.clone()))
+        }) is .Ok(_)
+        update(mut state, .Poll, mut cmds, requests, replies)
+        assert state.cleanup.stage is .Applying
+        if scenario != "disconnect" {
+            let failure = devtrim.Report { operation: "free", findings: [], errors: ["plan changed"] }
+            let outcome: devtrim.DesktopApply = match scenario {
+                "completed" => .Succeeded(success.clone())
+                "refused" => .Refused(failure.clone())
+                "malformed" => .Refused(success.clone())
+                _ => .Unknown(failure.clone())
+            }
+            assert replies.try_send(Reply { revision: apply.revision, outcome: .Some(move outcome) }) is .Ok(_)
+        }
+        if scenario != "refused" { replies.close() }
+        update(mut state, .Poll, mut cmds, requests, replies)
+        assert requests.try_recv() is .Err(.Empty)
+        if scenario == "completed" { assert state.cleanup.stage is .Succeeded }
+        else if scenario == "refused" {
+            assert state.cleanup.stage is .Refused && !state.outcome_unknown
+            scene.invalidate()
+            let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+            assert scene.a11y.speak(root.child("details").child("failure0")).contains("plan changed")
+            interact(mut scene, mut shell, mut state, .Activate { id: root.child("dismiss") }, requests, replies)
+            assert state.phase is .Ready && requests.try_recv() is .Err(.Empty)
+            let preview = root.child("category-list").child("goal-controls").child("preview")
+            interact(mut scene, mut shell, mut state, .Activate { id: preview }, requests, replies)
+            let .Ok(fresh) = requests.try_recv() else { assert false; return }
+            assert fresh.job is .None && fresh.category == "free" && fresh.revision > apply.revision
+        }
+        else { assert state.cleanup.stage is .Unknown && state.outcome_unknown }
     }
 }
