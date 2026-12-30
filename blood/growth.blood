@@ -76,7 +76,7 @@ priv fn forecast(mut report: GrowthReport, ts: u64, free: u64) {
 
 // Keep only the closest prior sample. On ties prefer the earlier timestamp,
 // matching the stable timestamp sort in the original reader.
-priv fn scan_snapshots(mut report: GrowthReport, data: [u8], path: str) -> Option<str> {
+priv fn scan_snapshots(mut report: GrowthReport, data: [u8], path: str, mut index: SnapshotIndex) -> Option<str> {
     std.bytes.validate_utf8(data) catch {
         std.Malformed { .. } => return .Some("snapshot file $path is not valid UTF-8")
     }
@@ -107,6 +107,7 @@ priv fn scan_snapshots(mut report: GrowthReport, data: [u8], path: str) -> Optio
         if !parser.at_end() || sample.total_bytes == 0 || sample.free_bytes > sample.total_bytes {
             return .Some("invalid snapshot record at $path line $line")
         }
+        if index.collect { index.lines.push(SnapshotLine { ts: sample.ts, start, end }) }
         count += 1
         if sample.ts >= now { continue }
         let diff = if sample.ts >= target { sample.ts - target } else { target - sample.ts }
@@ -138,7 +139,10 @@ priv fn growth_history(mut report: GrowthReport, root: str) needs { std.os.Libc 
         .Err(reason) => { report.errors.push(move reason); return }
         .Ok(value) => value
     }
-    if scan_snapshots(mut report, bytes.view_of(), "$root/devtrim/snapshots.jsonl") is .Some(reason) { report.errors.push(reason.clone()) }
+    let index = SnapshotIndex { collect: false }
+    if scan_snapshots(mut report, bytes.view_of(), "$root/devtrim/snapshots.jsonl", mut index) is .Some(reason) {
+        report.errors.push(reason.clone())
+    }
 }
 
 pub fn growth_report(home: str, since: u64, settings: Settings) -> Result<GrowthReport, str>
@@ -148,13 +152,14 @@ pub fn growth_report(home: str, since: u64, settings: Settings) -> Result<Growth
 
 priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64, settings: Settings) -> Result<GrowthReport, str>
     needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume } {
-    let state = std.sys.Env.var_strict("XDG_STATE_HOME") catch {
-        std.Malformed { .. } => return .Err("invalid XDG_STATE_HOME")
+    let root = journal_root(home) catch {
+        HistoryError { message } => return .Err(message.clone())
     }
-    let root = match state {
-        .Some(dir) if std.path.is_abs(dir) => dir.clone()
-        _ => "$home/.local/state"
-    }
+    growth_from_env(home, roots, since, root, settings)
+}
+
+priv fn growth_from_env(home: str, roots: Vec<str>, since: u64, root: str, settings: Settings) -> Result<GrowthReport, str>
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume } {
     let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
     let gradle = std.sys.Env.var_strict("GRADLE_USER_HOME") catch { std.Malformed { .. } => .Some("") }
     growth_report_at(home, since, root, path, gradle.is_none(), roots, settings)
@@ -194,7 +199,7 @@ priv fn growth_text(report: GrowthReport) -> str {
         let sign = if delta >= 0 { "+" } else { "-" }
         text.push("  free space change: $sign${gb(std.i64.unsigned_abs(delta))}\n")
     } else if report.errors.is_empty() {
-        text.push("  no prior snapshot yet\n")
+        text.push("  no prior snapshot yet; run `devtrim growth --record` periodically to build history\n")
     }
     if report.days_until_full is .Some(days) {
         let runway = std.text.fmt_f64_fixed_ties_even(days, 1)
@@ -204,12 +209,16 @@ priv fn growth_text(report: GrowthReport) -> str {
     text
 }
 
-priv fn growth(home: str, roots: Vec<str>, since: u64, json: bool, settings: Settings) -> u8
+priv fn growth(home: str, roots: Vec<str>, since: u64, record: bool, json: bool, settings: Settings) -> u8
     needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, Volume } fails { std.sys.IoError } {
-    let report = match growth_for_roots(home, roots, since, settings) {
+    let root = journal_root(home) catch {
+        HistoryError { message } => return error_report("growth", message, 1, json)?
+    }
+    let report = match growth_from_env(home, roots, since, root, settings) {
         .Ok(value) => value
         .Err(reason) => return error_report("growth", reason, 1, json)?
     }
+    if record { record_growth(mut report, root) }
     if json {
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
     } else {

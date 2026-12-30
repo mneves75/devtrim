@@ -14,7 +14,8 @@ This source tree and its packaged documentation describe devtrim v0.28.0.
 [0.29.0-alpha.3 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
-and save an offline dashboard. The [user installer](docs/blood.md#select-the-cli)
+and save an offline dashboard. `growth --record` refuses to save a sample
+when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.
 Cleanup still requires the Rust release. The commands and Homebrew
 instructions below describe that release.

@@ -37,6 +37,78 @@ def exercise(binary, home, external):
         assert bool(value["errors"]) == bool(code), value
         return value
 
+    # Start with a measurable, empty profile. Host package managers must not
+    # influence this fixture. Both the lock and the snapshot stay inside it.
+    empty = home / "empty"
+    empty.mkdir(mode=0o700)
+    state = home / "record/devtrim"
+    history = state / "snapshots.jsonl"
+    original = env
+    env = dict(original, PATH=str(empty), XDG_STATE_HOME=str(state.parent))
+    assert report("growth")["sample_count"] == 0 and not state.exists()
+    first = report("growth", "--record")
+    assert first["recorded"] and first["sample_count"] == 1
+    assert history.stat().st_mode & 0o777 == 0o600
+    assert json.loads(history.read_text()) == first["current"]
+    assert (state / "snapshots.lock").stat().st_mode & 0o777 == 0o600
+    writers = [subprocess.Popen([binary, "growth", "--record", "--json"], cwd=home,
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+               for _ in range(3)]
+    for process in writers:
+        out, err = process.communicate(timeout=20)
+        assert process.returncode == 0 and json.loads(out)["recorded"], (out, err)
+    assert report("growth")["sample_count"] == 4
+    history.write_text("".join(json.dumps(dict(first["current"], ts=i)) + "\n" for i in range(720)))
+    recorded = report("growth", "--record")
+    kept = [json.loads(line) for line in history.read_text().splitlines()]
+    assert len(kept) == 720 and kept[0]["ts"] == 1 and kept[-1] == recorded["current"]
+    assert not (state / ".snapshots.tmp").exists()
+    saved = history.read_bytes()
+    with (state / "snapshots.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert not report("growth", "--record", code=1)["recorded"]
+        assert history.read_bytes() == saved
+    staging = state / ".snapshots.tmp"
+    staging.write_bytes(b"unfinished")
+    staging.chmod(0o640)
+    assert not report("growth", "--record", code=1)["recorded"]
+    assert history.read_bytes() == saved and staging.read_bytes() == b"unfinished"
+    staging.chmod(0o600)
+    assert report("growth", "--record")["recorded"] and not staging.exists()
+    saved = history.read_bytes()
+    history.write_bytes(saved + b"{bad}\n")
+    assert not report("growth", "--record", code=1)["recorded"]
+    assert history.read_bytes() == saved + b"{bad}\n"
+    history.write_bytes(saved)
+    if sys.platform == "darwin":
+        acl = "group:everyone deny read,file_inherit,only_inherit"
+        subprocess.run(["/bin/chmod", "+a", acl, state], check=True)
+        try:
+            refused = report("growth", "--record", code=1)
+            assert not refused["recorded"] and ".snapshots.tmp back" in str(refused["errors"])
+            assert history.read_bytes() == saved
+        finally:
+            subprocess.run(["/bin/chmod", "-N", state], check=True)
+    # A link at any of the three leaves must never redirect a state write.
+    for leaf in ("snapshots.jsonl", "snapshots.lock", ".snapshots.tmp"):
+        for hard in (False, True):
+            fixture = home / f"unsafe-{leaf}-{hard}"
+            (fixture / "devtrim").mkdir(parents=True, mode=0o700)
+            alias = fixture / "devtrim" / leaf
+            if hard:
+                os.link(history, alias)
+            else:
+                alias.symlink_to(history)
+            env["XDG_STATE_HOME"] = str(fixture)
+            assert not report("growth", "--record", code=1)["recorded"]
+            assert history.read_bytes() == saved
+    alias_dir = home / "redirect"
+    alias_dir.symlink_to(state.parent)
+    env["XDG_STATE_HOME"] = str(alias_dir)
+    assert not report("growth", "--record", code=1)["recorded"]
+    assert history.read_bytes() == saved
+    env = original
+
     projects = home / "dev"
     project = projects / "workspace"
     build = project / "target"
@@ -94,7 +166,10 @@ def exercise(binary, home, external):
 
     tasks = report("optimize", "--task=fonts", "--task", "quicklook", "--task", "fonts")
     assert [row["label"] for row in tasks["findings"]] == ["user font caches", "QuickLook thumbnail cache"]
-    assert not tasks["applied"] and all(row["action"] == {"type": "info"} for row in tasks["findings"])
+    assert not tasks["applied"] and [row["action"] for row in tasks["findings"]] == [
+        {"type": "command", "program": "atsutil", "args": ["databases", "-removeUser"]},
+        {"type": "command", "program": "qlmanage", "args": ["-r", "cache"]},
+    ]
     assert not report("optimize", "--task=fonts", "--task=arbitrary", code=1)["findings"]
     assert not report("optimize", "--task=fonts", "--apply", code=2)["findings"]
 
@@ -120,6 +195,7 @@ def exercise(binary, home, external):
     assert any("Category forecast unavailable" in error for error in initial["errors"])
     assert initial["sample_count"] == 0 and initial["baseline_ts"] is None
     assert initial["daily_burn_bytes"] is None and not journal.parent.exists()
+    assert not report("growth", "--record", code=1)["recorded"] and not journal.parent.exists()
     journal.parent.mkdir(parents=True)
     snapshots = journal.with_name("snapshots.jsonl")
     now = int(time.time())
@@ -455,7 +531,7 @@ def exercise(binary, home, external):
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
-                 ("growth", "--record"), ("trash-empty", "--apply"),
+                 ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--apply"),
                  ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]

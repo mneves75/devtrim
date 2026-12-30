@@ -1,5 +1,21 @@
 # Progress
 
+## Blood growth recording and maintenance previews (2026-12-30)
+
+- The full 106-case comparison below covers the earlier executable from
+  `771ea1e`. Keep those counts tied to that digest.
+- The Linux executable now matches the Rust capture for `optimize --json`
+  on both streams and exit status. Programs and arguments come from three
+  fixed task descriptions. This preview has no execution capability.
+- Added opt-in `growth --record` in Blood. A complete sample requires ten
+  measured categories. Unknown eligibility still blocks recording. The
+  writer rereads history under lock, keeps up to 720 samples and publishes
+  by rename. A separate open checks for inherited read restrictions and
+  verifies the bytes before publication. Desktop and MCP remain read-only.
+- The first Linux write and read passed in an empty disposable profile.
+  The M5 verified the pinned toolchain, type check and lint. The first
+  build attempt timed out waiting for a test slot.
+
 ## Blood 0.29.0-alpha.3 compatibility (2026-12-30)
 
 - Pinned the Rust reference to release 0.28.0 at `a274a1f`. Verified the

@@ -1,0 +1,219 @@
+namespace devtrim
+
+// Index only validated records. Preserve the original bytes of each retained
+// sample, including category keys unknown to this version.
+@derive(Copy)
+priv struct SnapshotLine { ts: u64, start: u64, end: u64 }
+priv struct SnapshotIndex { collect: bool, lines: Vec<SnapshotLine> = [] }
+
+priv fn snapshot_records(data: [u8], path: str, current: GrowthSnapshot) -> Result<std.bytes.Bytes, str> {
+    let index = SnapshotIndex { collect: true }
+    let check = GrowthReport {
+        since_days: 1
+        current: GrowthSnapshot { ts: current.ts, free_bytes: 0, total_bytes: 0, categories: Map.new() }
+    }
+    if scan_snapshots(mut check, data, path, mut index) is .Some(reason) { return .Err(reason.clone()) }
+    index.lines.sort_by { a, b =>
+        if a.ts == b.ts { a.start.cmp(b.start) } else { a.ts.cmp(b.ts) }
+    }
+    let bytes = std.bytes.Bytes.new()
+    let first = std.u64.saturating_sub(index.lines.len(), 719)
+    for i in first..index.lines.len() {
+        let line = index.lines[i]
+        bytes.push_bytes(data[line.start..line.end])
+        bytes.push_byte('\n')
+    }
+    bytes.push_str(std.json.encode(current))
+    bytes.push_byte('\n')
+    if bytes.len() > 4194304 { return .Err("snapshot file $path exceeds 4194304 byte safety cap") }
+    .Ok(move bytes)
+}
+
+@derive(Copy, Eq)
+priv struct SnapshotIdentity { dev: u64, ino: u64, sec: i64, nsec: i64 }
+
+priv fn snapshot_identity(st: std.sys.CStat) -> SnapshotIdentity {
+    let changed = std.sys.stat_ctime(st)
+    SnapshotIdentity { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st), sec: changed.sec, nsec: changed.nsec }
+}
+
+// Refuse special files before opening them. Recheck the pinned descriptor
+// and named entry before publication, including the absence of a first log.
+priv fn snapshot_entry(dir: std.os.DirFd, leaf: str) -> Option<SnapshotIdentity>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let st = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_nlink(st) != 1 || std.sys.stat_uid(st) != uid {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    .Some(snapshot_identity(st))
+}
+
+priv fn checked_snapshot_file(fd: std.os.Fd, path: str, private_mode: bool) -> SnapshotIdentity
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let st = fd.fstat()?
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_uid(st) != uid || std.sys.stat_nlink(st) != 1 ||
+        (private_mode && (std.sys.stat_mode(st) & 0o7777u16) != 0o600u16) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    if config_permission_error(fd.borrow(), st, "state file", path, false)? is .Some {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    snapshot_identity(st)
+}
+
+priv fn snapshot_lock(fd: std.os.Fd) needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    for attempt in 0..201 {
+        std.os.flock(fd, .ExclusiveNonBlocking) catch {
+            e => {
+                if attempt == 200 || (e.code != std.os.EAGAIN && e.code != std.os.EINTR) {
+                    fail std.os.Errno { code: e.code }
+                }
+                std.sys.Clock.sleep(std.time.millis(10))
+                continue
+            }
+        }
+        return
+    }
+    fail std.os.Errno { code: std.os.EAGAIN }
+}
+
+// A descriptor in a forked child can outlive close() until exec on Darwin.
+// Release the lock on the open file description before closing our copy.
+priv fn close_snapshot_lock(move fd: std.os.Fd) needs { std.os.Libc } {
+    defer std.os.close_quiet(move fd)
+    loop {
+        std.os.flock(fd, .Unlock) catch {
+            e => {
+                if e.code == std.os.EINTR { continue }
+                return
+            }
+        }
+        return
+    }
+}
+
+priv fn snapshot_input(dir: std.os.DirFd, path: str, expected: Option<SnapshotIdentity>) -> std.bytes.Bytes
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if expected.is_none() { return std.bytes.Bytes.new() }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes("snapshots.jsonl", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let id = checked_snapshot_file(fd, path, false)?
+    if expected != .Some(id) { fail std.os.Errno { code: std.os.EACCES } }
+    read_stable_file(fd, fd.fstat()?, 4194304)?
+}
+
+priv fn stage_snapshot(dir: std.os.DirFd, path: str, data: [u8]) -> SnapshotIdentity
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let leaf = ".snapshots.tmp"
+    let prior = snapshot_entry(dir, leaf)?
+    // Never truncate until identity, ownership, permissions and ACLs pass.
+    let flags = std.os.O_RDWR | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let create = if prior.is_none() { std.os.O_CREAT | std.os.O_EXCL } else { 0 }
+    let fd = dir.open_at_bytes(leaf, flags | create, 0o600u32)?
+    defer std.os.close_quiet(move fd)
+    let id = checked_snapshot_file(fd, path, true)?
+    if (prior.is_some() && prior != .Some(id)) || snapshot_entry(dir, leaf)? != .Some(id) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    // A create can succeed even when an inherited macOS ACL denies future reads.
+    let read_flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let reader = dir.open_at_bytes(leaf, read_flags, 0)?
+    defer std.os.close_quiet(move reader)
+    if checked_snapshot_file(reader, path, true)? != id { fail std.os.Errno { code: std.os.EACCES } }
+    std.os.ftruncate(mut fd, 0)?
+    std.os.write_all(fd, data)?
+    std.os.sync(fd)?
+    let contents = read_stable_file(reader, reader.fstat()?, 4194304)?
+    if !std.bytes.eq(contents.view_of(), data) { fail std.os.Errno { code: std.os.EIO } }
+    checked_snapshot_file(fd, path, true)?
+}
+
+priv fn append_growth(dir: std.os.DirFd, path: str, current: GrowthSnapshot) -> Option<str>
+    needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
+    let lock_name = "snapshots.lock"
+    let file_name = "snapshots.jsonl"
+    let staging = ".snapshots.tmp"
+    let _ = snapshot_entry(dir, lock_name)?
+    let flags = std.os.O_RDWR | std.os.O_CREAT | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let lock = dir.open_at_bytes(lock_name, flags, 0o600u32)?
+    defer close_snapshot_lock(move lock)
+    let locked = checked_snapshot_file(lock, "$path/$lock_name", false)?
+    snapshot_lock(lock)?
+    if snapshot_entry(dir, lock_name)? != .Some(locked) { return .Some("snapshot lock changed: $path/$lock_name") }
+    let before = snapshot_entry(dir, file_name)?
+    let input = snapshot_input(dir, "$path/$file_name", before)?
+    let bytes = match snapshot_records(input.view_of(), "$path/$file_name", current) {
+        .Err(reason) => return .Some(reason.clone())
+        .Ok(value) => value
+    }
+    let ready = stage_snapshot(dir, "$path/$staging", bytes.view_of()) catch {
+        e => return .Some("cannot write or read $path/$staging back (errno ${e.code})")
+    }
+    let named = open_inventory_root(path, false)?
+    defer std.os.DirFd.close_quiet(move named)
+    let st = dir.borrow().fstat()?
+    let .Some(uid) = std.os.current_euid() else { return .Some("cannot determine effective UID") }
+    let issue = config_permission_error(dir.borrow(), st, "state dir", path, false)?
+    if issue.is_some() { return issue }
+    if std.sys.stat_uid(st) != uid || snapshot_identity(named.borrow().fstat()?) != snapshot_identity(st) ||
+        snapshot_entry(dir, lock_name)? != .Some(locked) || snapshot_entry(dir, staging)? != .Some(ready) ||
+        snapshot_entry(dir, file_name)? != before {
+        return .Some("state changed while recording snapshot: $path")
+    }
+    dir.rename_at_bytes(staging, dir, file_name)?
+    .None
+}
+
+priv fn store_growth(path: str, current: GrowthSnapshot) -> Option<str>
+    needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
+    if !std.path.is_abs(path) || path.split("/").contains("..") { return .Some("refusing non-normal state directory path $path") }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let walked = "/"
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        let st = dir.borrow().fstat()?
+        let issue = config_permission_error(dir.borrow(), st, "state ancestor", walked, true)?
+        if issue.is_some() { return issue }
+        let child = dir.open_dir_at_nofollow(part) catch {
+            e => {
+                if e.code != std.os.ENOENT { fail std.os.Errno { code: e.code } }
+                dir.mkdir_at_bytes(part, 0o700u32) catch {
+                    err => { if err.code != std.os.EEXIST { fail std.os.Errno { code: err.code } } }
+                }
+                dir.open_dir_at_nofollow(part)?
+            }
+        }
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+        walked = std.path.join(walked, part)
+    }
+    let st = dir.borrow().fstat()?
+    let .Some(uid) = std.os.current_euid() else { return .Some("cannot determine effective UID") }
+    if std.sys.stat_uid(st) != uid { return .Some("refusing foreign state dir $path") }
+    let issue = config_permission_error(dir.borrow(), st, "state dir", path, false)?
+    if issue.is_some() { return issue }
+    append_growth(dir, path, current)?
+}
+
+priv fn record_growth(mut report: GrowthReport, root: str) needs { std.os.Libc, std.sys.Clock, Volume } {
+    if !report.errors.is_empty() || report.current.total_bytes == 0 ||
+        report.current.categories.len() != inventory_categories().len() {
+        report.errors.push("refused to record incomplete growth snapshot because volume or category probes reported errors")
+        return
+    }
+    let issue = store_growth("$root/devtrim", report.current) catch {
+        e => { report.errors.push("cannot safely record $root/devtrim/snapshots.jsonl (errno ${e.code})"); return }
+    }
+    if issue is .Some(reason) { report.errors.push(reason.clone()); return }
+    report.recorded = true
+    report.sample_count += 1
+}

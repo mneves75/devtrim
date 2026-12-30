@@ -1,30 +1,77 @@
 namespace devtrim
 
-// Match MaintenanceTask's display metadata without carrying command authority.
-priv fn optimize_report(tasks: Vec<str>) -> Result<Report, str> {
+// Wire descriptions only. Maintenance previews have no process capability.
+@derive(std.Json)
+priv struct MaintenanceCommand {
+    @std.Json(rename: "type") kind: str = "command"
+    program: str
+    args: Vec<str>
+}
+
+@derive(std.Json)
+priv struct MaintenancePreview {
+    label: str
+    path: Option<str> = .None
+    size_bytes: u64 = 0
+    note: str
+    danger: u8
+    action: MaintenanceCommand
+}
+
+@derive(std.Json)
+priv struct MaintenanceReport {
+    operation: str = "optimize"
+    applied: bool = false
+    findings: Vec<MaintenancePreview> = []
+    errors: Vec<str> = []
+}
+
+priv fn optimize(tasks: Vec<str>, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
     let catalog: Vec<str> = ["quicklook", "fonts", "launch-services"]
+    let names = if tasks.is_empty() { catalog.clone() } else { tasks.clone() }
     let selected: Vec<str> = []
-    for task in tasks {
-        if !catalog.contains(task) {
-            let valid = std.text.join(catalog, ", ")
-            return .Err("unknown task `$task`. valid: $valid")
-        }
-        if !selected.contains(task) { selected.push(task.clone()) }
-    }
-    let names = if selected.is_empty() { catalog } else { selected }
-    let findings: Vec<Finding> = []
+    let report = MaintenanceReport {}
     for name in names {
-        let details: (str, str, u8) = match name {
-            "quicklook" => ("QuickLook thumbnail cache",
-                            "regenerates on demand; frees thumbnail storage of an unknown size", 2)
-            "fonts" => ("user font caches",
-                        "regenerates on demand; running apps may need a restart to pick up fonts", 3)
-            "launch-services" => ("Launch Services database",
-                                  "garbage-collects stale Launch Services records and re-registers apps; takes a while", 3)
-            _ => return .Err("unknown maintenance task")
+        if selected.contains(name) { continue }
+        let row = match name {
+            "quicklook" => MaintenancePreview {
+                label: "QuickLook thumbnail cache"
+                note: "regenerates on demand; frees thumbnail storage of an unknown size"
+                danger: 2
+                action: MaintenanceCommand { program: "qlmanage", args: ["-r", "cache"] }
+            }
+            "fonts" => MaintenancePreview {
+                label: "user font caches"
+                note: "regenerates on demand; running apps may need a restart to pick up fonts"
+                danger: 3
+                action: MaintenanceCommand { program: "atsutil", args: ["databases", "-removeUser"] }
+            }
+            "launch-services" => MaintenancePreview {
+                label: "Launch Services database"
+                note: "garbage-collects stale Launch Services records and re-registers apps; takes a while"
+                danger: 3
+                action: MaintenanceCommand {
+                    program: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+                    args: ["-gc", "-r", "-f", "-apps", "local,user"]
+                }
+            }
+            _ => {
+                let valid = std.text.join(catalog, ", ")
+                return cli_failure("optimize", "unknown task `$name`. valid: $valid", 1, json)?
+            }
         }
-        let (label, note, danger) = details
-        findings.push(Finding { label, path: .None, size_bytes: 0, note, danger })
+        selected.push(name.clone())
+        report.findings.push(move row)
     }
-    .Ok(Report { operation: "optimize", findings, errors: [] })
+    if json { return output("${std.json.encode(report)}\n")? }
+    std.sys.Stdio.eprintln("devtrim scanning 'optimize'…")
+    let text = ""
+    for row in report.findings {
+        let args = std.text.join(row.action.args, " ")
+        text.push("      0 B  danger:${row.danger}  ${row.label}  -\n")
+        text.push("           └─ ${row.note}; action: run `${row.action.program} $args`\n")
+    }
+    text.push("\n0 B actionable across ${report.findings.len()} finding(s)\n\ndry-run no changes made. Execution is disabled in this build.\n")
+    output(text)?
 }

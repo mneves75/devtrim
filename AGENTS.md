@@ -5,10 +5,12 @@
 Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.3
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
-The alpha accepts informational findings only. Never derive deletion authority
+The alpha previews maintenance commands without running them. Never derive deletion authority
 from a path, a displayed row or an inventory result. Bump all three package
 versions together with `blood/main.blood`, `scripts/ci/blood.sh` and
-`scripts/install-blood.sh`. Only `dashboard` may create a new private report.
+`scripts/install-blood.sh`. Only `dashboard` may create a new private HTML report.
+Only CLI `growth --record` can publish a complete snapshot under the state lock.
+Keep MCP and Desktop read-only. Test state writes only in disposable profiles.
 Test the installer and rollback in a throwaway HOME before selecting the CLI.
 Keep `inventory_categories()` in `blood/scan.blood` as the shared category
 list for the CLI and MCP. Preserve `/Volumes` protection when testing a

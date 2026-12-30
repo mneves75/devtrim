@@ -6,6 +6,26 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "record_and_maintenance": {
+      "base": "22275245c2a92b024e2810372441047aec63da30",
+      "writer_sha256": "278c0efd6a359a61796129f2795bcaf0455f464945277c750e661df6d1e1150c",
+      "checks": [
+        {
+          "command": "optimize --json and growth --record --json followed by growth --json",
+          "scope": "Linux development build before the final skill description edit. Compared the maintenance response with the stored Rust 0.28.0 capture. Exercised one empty profile for recording.",
+          "cli_sha256": "835b693ab7a63c37d43e5dd9615f2019c47e7974f96b0c80dee3608c8d27b1de",
+          "result": "pass",
+          "observed": "Maintenance exit, stdout and stderr matched. One sample saved and one sample read. The second command did not append."
+        },
+        {
+          "command": "blood check --frozen && blood lint --frozen",
+          "scope": "M5, macOS arm64, pinned 0.0.27, including inherited ACL read-back and the separate Desktop package, before the final skill description edit.",
+          "result": "pass",
+          "lint_findings": 0
+        }
+      ]
+    },
+    "comparison_source": "771ea1e93350def03e0bb713885f1a826367d5b5",
     "checks": [
       {
         "command": "bash scripts/ci/blood.sh",

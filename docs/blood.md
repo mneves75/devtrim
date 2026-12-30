@@ -108,7 +108,7 @@ to restore the previous selection. It retains versioned binaries.
 | Surface | Behavior in this build |
 | --- | --- |
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
-| `growth [--since DAYS]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. The preview never records a sample. |
+| `growth [--since DAYS] [--record]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. Only an explicit `--record` can save a complete sample. |
 | `trash-empty [--only-devtrim]` | Estimate allocated bytes in the current user's private `~/.Trash`. Optionally restrict the preview to items matching recorded moves. No item can be removed. |
 | `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, script-free HTML report. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
@@ -119,7 +119,7 @@ to restore the previous selection. It retains versioned binaries.
 | `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
 | `worktrees [--root DIR]...` | Measure possible linked checkouts. A regular `.git` file also occurs in submodules and separate Git directories. This command never reads its target or invokes Git. |
 | `uninstall APP` | Inspect an installed bundle and support paths keyed by its exact identifier. Accepts a name or an immediate bundle path in `/Applications` or `~/Applications`. |
-| `optimize [--task NAME]...` | Describe `quicklook`, `fonts` and `launch-services`. Repeated selections keep their first position. No maintenance runs. |
+| `optimize [--task NAME]...` | Preview the fixed program and arguments for `quicklook`, `fonts` and `launch-services`. Repeated selections keep their first position. No maintenance runs. |
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
@@ -187,7 +187,16 @@ Blood currently reports a category total only when it can establish zero
 eligible bytes under the default configuration. It compares those rows
 with matching baseline categories. Unknown totals appear in `errors` and
 the command exits with status 1. A storage inventory alone cannot establish
-eligibility. The CLI rejects `--record`.
+eligibility. This means a typical developer profile with existing caches can
+still be ineligible for recording.
+
+Only the CLI accepts `growth --record`. It requires a complete measurement
+of the volume and all ten categories. The writer checks the state directory
+and its ancestors, locks `snapshots.lock` and rereads the history before
+committing. It rejects links, foreign files and unsafe permissions. It keeps
+up to 720 samples, syncs a private `.snapshots.tmp` and publishes it by
+rename. Look for `recorded: true` in the JSON response. A failed measurement
+leaves the state directory untouched. Desktop and MCP only read samples.
 
 `trash-empty` reports estimates per top-level item. Hard links count once
 within each item, so adding rows can overstate usage. A link, Git metadata,

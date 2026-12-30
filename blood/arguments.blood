@@ -19,6 +19,7 @@ priv struct Options {
     top: Option<u64> = .None
     limit: Option<u64> = .None
     since: Option<u64> = .None
+    record: bool = false
     output_file: Option<str> = .None
     no_open: bool = false
     all: bool = false
@@ -80,6 +81,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                 "--json" if !json_seen => { json_seen = true; continue }
                 "--all" if !opts.all => { opts.all = true; continue }
                 "--watch" if !opts.watch => { opts.watch = true; continue }
+                "--record" if opts.command == "growth" && !opts.record => { opts.record = true; continue }
                 "--no-open" if !opts.no_open => { opts.no_open = true; continue }
                 "--structured-only" if !opts.structured_only => { opts.structured_only = true; continue }
                 "--only-devtrim" if !opts.only_devtrim => { opts.only_devtrim = true; continue }
@@ -105,9 +107,8 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                     } else if !assign_value(mut opts, flag, value) { return .Some("invalid or duplicate value for $flag") }
                     continue
                 }
-                "--record" => return .Some("Blood preview cannot record growth snapshots.")
                 "--allow-apply" =>
-                    return .Some("Blood preview is read-only. No cleanup was started.")
+                    return .Some("The Blood MCP server is read-only. No cleanup was started.")
                 _ => return .Some("unexpected argument '$flag' found")
             }
         }
@@ -226,7 +227,7 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
     }
     // Never silently downgrade a write request to a successful inventory.
     if opts.apply || opts.yes || opts.yolo || opts.shred || opts.digest {
-        return .Some("Blood preview is read-only. No cleanup was started.")
+        return .Some("Cleanup is disabled in the Blood preview. No cleanup was started.")
     }
     .None
 }

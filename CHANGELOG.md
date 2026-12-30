@@ -18,10 +18,11 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   and installations, local models and possible scratch directories. The CLI
   and MCP share the ten category names. These reports authorize no cleanup.
 - The Blood CLI can inspect potential worktrees, look up application data by
-  bundle identifier and explain selected macOS maintenance tasks.
+  bundle identifier and preview the exact macOS maintenance programs and arguments.
 - Blood `growth --since DAYS` compares home volume free space with existing
-  snapshots. `trash-empty` lists per-item allocation estimates. The preview
-  refuses to record samples or remove files.
+  snapshots. `growth --record` saves complete measurements under a file lock
+  and keeps up to 720 samples. `trash-empty` lists per-item allocation estimates.
+  Cleanup and maintenance execution remain disabled.
 - Blood 0.0.27 now builds the preview. It adds Linux system metrics, private
   offline HTML snapshots and a `free` inventory that reports the full
   shortfall until cleanup eligibility can be verified. The per-user installer

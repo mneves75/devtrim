@@ -53,7 +53,7 @@ priv fn run(opts: Options, home: str) -> u8
     fails { std.sys.IoError } {
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
-        "growth" => growth(home, opts.roots, opts.since ?? 7, opts.json, opts.settings)?
+        "growth" => growth(home, opts.roots, opts.since ?? 7, opts.record, opts.json, opts.settings)?
         "dashboard" => dashboard(home, opts.operand ?? home.clone(), opts.output_file, opts.no_open, opts.json)?
         "trash-empty" => trash_empty(home, opts.only_devtrim, opts.json, opts.settings.protect)?
         "status" if opts.watch => watch_status()?
@@ -61,10 +61,7 @@ priv fn run(opts: Options, home: str) -> u8
         "scan" | "clean" | "purge" => scan(home, opts)?
         "app-storage" => print_report(app_storage(home, opts.roots), opts.json)?
         "uninstall" => print_report(uninstall_report(home, expand_home(opts.operand ?? "", home)), opts.json)?
-        "optimize" => match optimize_report(opts.tasks) {
-            .Ok(report) => print_report(report, opts.json)?
-            .Err(message) => cli_failure(opts.command, message, 1, opts.json)?
-        }
+        "optimize" => optimize(opts.tasks, opts.json)?
         "snapshots" => print_report(snapshots(), opts.json)?
         "icloud" => print_report(icloud(home), opts.json)?
         "largest" | "suggest" | "explain" | "worktrees" | "free" => {
@@ -83,7 +80,7 @@ priv fn run(opts: Options, home: str) -> u8
                 explore(root, portuguese())?
             }
         }
-        _ => error_report(opts.command, "Unsupported command in the read-only Blood preview. Use --help.", 2, opts.json)?
+        _ => error_report(opts.command, "Unsupported command in the Blood preview. Use --help.", 2, opts.json)?
     }
 }
 
