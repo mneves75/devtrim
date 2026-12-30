@@ -40,7 +40,7 @@ priv fn tui_review(mut s: TuiState, home: str, opts: Options)
         .Ok(value) => value
     }
     s.notice = if s.pt { "Plano incompleto. Use r para reler." } else { "Incomplete plan. Press r to rescan." }
-    if plan.findings.len() != count || !apply_supported(home, plan) { return }
+    if plan.findings.len() != count { return }
     s.pending = .Some(move plan)
     s.view = .Confirm
     s.notice = ""

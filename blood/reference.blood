@@ -110,11 +110,26 @@ priv fn option_help(cmd: str) -> str {
     text
 }
 
+// Only fill prose. Macro arguments and example commands keep their lines.
+priv fn man_text(text: str) -> str {
+    let out = ""
+    let column: u64 = 0
+    for word in text.replace("-", "\\-").split(" ") {
+        if column != 0 {
+            if column + 1 + word.len() > 78 { out.push("\n"); column = 0 }
+            else { out.push(" "); column += 1 }
+        }
+        out.push(word)
+        column += word.len()
+    }
+    out
+}
+
 priv fn option_line(flag: str, detail: str, roff: bool) -> str {
     let label = option_label(flag)
     if roff {
         let name = label.replace("-", "\\-")
-        let description = detail.replace("-", "\\-")
+        let description = man_text(detail)
         return ".TP\n.B $name\n$description\n"
     }
     let prefix = if flag.starts_with("--") { "      " } else { "  " }
@@ -190,12 +205,12 @@ priv fn command_help(cmd: str) -> str {
 }
 
 priv fn manpage() -> str {
-    let text = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n.TH devtrim 1  \"devtrim $VERSION\"\n.SH NAME\n"
-    text.push("devtrim \\- Developer\\-machine disk hygiene: measure, classify, trim — safely.\n")
+    let text = ".TH DEVTRIM 1 \"December 30, 2026\" \"devtrim $VERSION\"\n.SH NAME\n"
+    text.push("devtrim \\- review disk use and clean developer files\n")
     text.push(".SH SYNOPSIS\n.B devtrim\n[OPTIONS] [COMMAND]\n.SH DESCRIPTION\n")
-    text.push("With no command, open the terminal interface. Cleanup commands preview by default.\n")
-    text.push("Use the JSON preview of clean, purge or free to review every item. After approval, repeat the same command with \\-\\-apply and \\-\\-expect\\-digest followed by its plan_digest.\n")
-    text.push("Only verified Trash plans of danger 8 or less are eligible on macOS. A changed plan requires a new review. Check history before taking further action after an unknown result.\n")
+    text.push("With no command, open the terminal interface.\nCleanup commands preview by default.\n")
+    text.push("Use the JSON preview of clean, purge or free to review every item.\nAfter approval, repeat the command with \\-\\-apply and\n\\-\\-expect\\-digest followed by its plan_digest.\n")
+    text.push("Only verified Trash plans of danger 8 or less are eligible on macOS.\nA changed plan requires a new review.\nCheck history before taking further action after an unknown result.\n")
     text.push(".SH OPTIONS\n")
     text.push(global_options("", true))
     text.push(".SH SUBCOMMANDS\n")
@@ -207,19 +222,19 @@ priv fn manpage() -> str {
             if flag != "--shred" { synopsis.push(" [${option_label(flag)}]") }
         }
         let name = synopsis.replace("-", "\\-")
-        let description = command_description(cmd).replace("-", "\\-")
+        let description = man_text(command_description(cmd))
         text.push(".TP\n.B $name\n$description\n")
     }
     text.push(".SH CLEAN TARGETS\n")
-    text.push(completion_words("clean").replace("-", "\\-"))
+    text.push(man_text(completion_words("clean")))
     text.push("\n.SH MCP\n")
-    text.push("The server starts read-only. For a reviewed Trash request, start with \\-\\-allow\\-apply. Each live call requires dry_run=false, approved_by_user=true and the exact plan_digest from plan or free_plan.\n")
-    text.push("Use \\-\\-structured\\-only with clients that read structuredContent. Errors still include text.\n")
-    text.push(".SH SHELLS\n")
+    text.push("The server starts read-only.\nFor a reviewed Trash request, start with \\-\\-allow\\-apply.\nEach live call requires dry_run=false, approved_by_user=true and the\nexact plan_digest from plan or free_plan.\n")
+    text.push("Use \\-\\-structured\\-only with clients that read structuredContent.\nErrors still include text.\n")
+    text.push(".SH SHELLS\n.nf\n")
     for shell in SHELLS.split(" ") {
-        text.push(".B devtrim completions $shell\n.br\n")
+        text.push(".B devtrim completions $shell\n")
     }
-    text.push(".SH EXTRA\n.nf\n")
+    text.push(".fi\n.SH EXTRA\n.nf\n")
     text.push(examples().replace("-", "\\-"))
     text.push(".fi\n.SH VERSION\nv$VERSION\n.SH AUTHORS\nMarcus Neves\n")
     text

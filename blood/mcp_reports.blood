@@ -164,7 +164,7 @@ priv fn mcp_free_payload(plan: ReviewedFree, eligible: bool) -> str {
     "{$fields,\"findings\":${std.json.encode(plan.findings)},\"errors\":${std.json.encode(plan.errors)},\"eligible_for_mcp_apply\":$eligible}"
 }
 
-priv fn mcp_eligible(home: str, plan: ReviewedPlan, allow_apply: bool) -> bool needs { std.os.Libc } {
+priv fn mcp_eligible(home: str, plan: ReviewedPlan, allow_apply: bool) -> bool needs { std.os.Libc, Volume } {
     allow_apply && plan.errors.is_empty() && apply_supported(home, plan)
 }
 

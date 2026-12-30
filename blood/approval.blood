@@ -9,8 +9,7 @@ priv struct TrashBinding {
     kind: i32
 }
 
-priv fn trash_binding(home: str, item: ReviewItem, settings: Settings) -> Option<TrashBinding>
-    needs { std.os.Libc, Volume } {
+priv fn trash_binding(home: str, item: ReviewItem) -> Option<TrashBinding> {
     let .Filesystem(identity) = item.source else { return .None }
     let .Some(category) = item.finding.category else { return .None }
     let .Some(path) = item.finding.path else { return .None }
@@ -30,10 +29,6 @@ priv fn trash_binding(home: str, item: ReviewItem, settings: Settings) -> Option
             relative == ".pi/web-search-cache" || relative == ".cache/opencode" => 5
         _ => return .None
     }
-    // A readable preview can include a linked file. It must not advertise
-    // a move that the same tree would fail at dispatch. Fixed caches have
-    // already passed this check and installers are single regular files.
-    if kind != 0 && kind != 2 && !verified_output(home, path, identity, settings) { return .None }
     .Some(TrashBinding { identity, kind, category: category.clone(), inventory_label: item.inventory_label.clone() })
 }
 
@@ -58,11 +53,14 @@ priv fn from_free(plan: ReviewedFree) -> ReviewedPlan {
     }
 }
 
-priv fn apply_supported(home: str, plan: ReviewedPlan) -> bool needs { std.os.Libc } {
+// A digest describes a preview. Check write eligibility only for a caller
+// offering a move. The writer still rechecks every target at dispatch.
+priv fn apply_supported(home: str, plan: ReviewedPlan) -> bool needs { std.os.Libc, Volume } {
     if !std.path.is_abs(home) || home == "/" || !std.path.is_normalized(home) ||
         !plan.errors.is_empty() || plan.plan_danger > 8 || plan.findings.is_empty() ||
         plan.bindings.len() != plan.findings.len() || plan.plan_digest.len() != 64 { return false }
     if !apply_layout_clear(home, plan.operation) { return false }
+    let .Ok(settings) = configured_settings(home) else { return false }
     let paths: Set<str> = Set.new()
     let seen: Set<str> = Set.new()
     let total: u64 = 0
@@ -75,6 +73,11 @@ priv fn apply_supported(home: str, plan: ReviewedPlan) -> bool needs { std.os.Li
             builtin_protection(path, home).is_some() || !paths.insert(path.clone()) ||
             !seen.insert("${binding.identity.dev}:${binding.identity.ino}") ||
             row.size_bytes > std.u64.MAX - total { return false }
+        if protected_path(path, settings.protect).is_some() { return false }
+        // Fixed caches passed the strict walk in review_item. Installers
+        // are regular files. Other previews may contain linked files.
+        if binding.kind != 0 && binding.kind != 2 &&
+            !verified_output(home, path, binding.identity, settings) { return false }
         total += row.size_bytes
     }
     total == plan.actionable_bytes

@@ -237,7 +237,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
             continue
         }
         let entry = review_entry(item)
-        bindings.push(trash_binding(home, item, settings))
+        bindings.push(trash_binding(home, item))
         entries.push(move entry)
         let row = move item.finding
         if row.size_bytes > std.u64.MAX - total { return .Err("preview size overflow") }
