@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.3"
+pub const VERSION: str = "0.29.0-alpha.4"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -72,7 +72,8 @@ priv fn run(opts: Options, home: str) -> u8
             if opts.command == "explain" { return explain(home, roots, expand_home(opts.operand ?? "", home), opts.origin, opts.json, opts.settings)? }
             print_largest(home, roots, opts.origin, opts.top ?? 20, opts.json)?
         }
-        "analyze" | "tui" => {
+        "tui" => tui(home, opts, portuguese())?
+        "analyze" => {
             let root = opts.operand ?? home.clone()
             if opts.json {
                 print_inventory("analyze", analyze_inventory(root), std.u64.MAX, true)?
@@ -152,6 +153,13 @@ pub fn run_cli() -> u8
         if opts.command != "tui" && opts.command != "dashboard" {
             warn_named_root(opts.roots[i], home)
         }
+    }
+    if opts.command == "clean" || opts.command == "free" {
+        opts.settings.cache_layout_verified = cache_layout_clear(home)
+    }
+    let queries: Vec<str> = ["growth", "suggest", "explain"]
+    if !std.os.linux() && queries.contains(opts.command) {
+        opts.settings.simulators = .Some(simulator_cli(home, opts.settings.protect))
     }
     run(opts, home)?
 }

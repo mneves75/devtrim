@@ -1,0 +1,173 @@
+namespace devtrim
+
+priv struct TuiItem {
+    key: str
+    category: str
+    title: str
+    bytes: u64 = 0
+    count: u64 = 0
+}
+
+priv fn tui_menu(pt: bool) -> Vec<TuiItem> {
+    [
+        TuiItem { key: "1", category: "all", title: if pt { "Escanear tudo" } else { "Scan everything" } },
+        TuiItem { key: "2", category: "caches", title: "Caches" },
+        TuiItem { key: "3", category: "node-modules", title: "node_modules" },
+        TuiItem { key: "4", category: "artifacts", title: if pt { "Artefatos de build" } else { "Build artifacts" } },
+        TuiItem { key: "p", category: "purge", title: if pt { "Limpeza de projetos" } else { "Project purge" } },
+        TuiItem { key: "5", category: "simulators", title: if pt { "Simuladores" } else { "Simulators" } },
+        TuiItem { key: "6", category: "xcode", title: "Xcode" },
+        TuiItem { key: "7", category: "docker", title: "Docker" },
+        TuiItem { key: "8", category: "toolchains", title: if pt { "Toolchains Swift" } else { "Swift toolchains" } },
+        TuiItem { key: "d", category: "installers", title: if pt { "Instaladores" } else { "Installers" } },
+        TuiItem { key: "a", category: "agents", title: if pt { "Caches e histórico IA" } else { "Agent caches & history" } },
+        TuiItem { key: "9", category: "leftovers", title: if pt { "Sobras de agentes" } else { "Agent leftovers" } },
+        TuiItem { key: "i", category: "icloud", title: if pt { "Status do iCloud" } else { "iCloud status" } },
+        TuiItem { key: "0", category: "trash-empty", title: if pt { "Ver Lixo" } else { "Inspect Trash" } }
+    ]
+}
+
+priv fn tui_help(pt: bool) -> str {
+    if pt {
+        return "Atalhos · Navegar\r\n\r\n  ↑/↓, k/j     navegar listas e rolar saída\r\n  PgUp/PgDn    mover uma página; g/G início ou fim\r\n  Enter, o, v  abrir; o categoria, v relatório\r\n  b, Esc, ?    voltar; Esc sai do menu; ? ajuda\r\n  q, Ctrl+C    sair\r\n  r            reescanear ou tentar de novo\r\n\r\nSomente leitura. Nenhum arquivo será removido."
+    }
+    "Keys · Navigate\r\n\r\n  ↑/↓, k/j     navigate lists and scroll output\r\n  PgUp/PgDn    move a page; g/G the first or last row\r\n  Enter, o, v  open; o a scan's category, v its report\r\n  b, Esc, ?    back; Esc quits the menu; ? this reference\r\n  q, Ctrl+C    quit\r\n  r            rescan, or retry after a failure\r\n\r\nRead-only. No files will be removed."
+}
+
+priv fn tui_space(home: str, pt: bool) -> str needs { Volume } {
+    match free_space(home) {
+        .Err(_) => if pt { "Espaço indisponível" } else { "Disk space unavailable" }
+        .Ok(space) => {
+            let free = gb(space.available)
+            let total = gb(space.total)
+            let used = std.f64.round_ties_even((space.total - space.available).to_f64() * 100.0 / space.total.to_f64()).to_u64()
+            if pt { "$free livres de $total · $used% usados" } else { "$free free of $total · $used% used" }
+        }
+    }
+}
+
+priv fn tui_row(mut screen: str, text: str, width: u64, selected: bool) {
+    if selected { screen.push("\x1b[7m▶ ") } else { screen.push("  ") }
+    screen.push(explorer_clip(text, width - 2))
+    if selected { screen.push("\x1b[0m") }
+    screen.push("\r\n")
+}
+
+priv fn tui_home(mut screen: str, s: TuiState, width: u64) {
+    for i in 0..s.items.len() {
+        let item = s.items[i]
+        let text = "${item.key}  ${item.title}"
+        if item.count > 0 { text.push("  ·  ${gb(item.bytes)}  (${item.count})") }
+        tui_row(mut screen, text, width, i == s.selected)
+    }
+    if s.busy {
+        screen.push(if s.pt { "Concluindo varredura anterior…" } else { "Finishing previous scan…" })
+    } else if s.scanned {
+        let count = s.full.findings.len()
+        let errors = s.full.errors.len()
+        let line = if s.pt { "$count itens · $errors erros · v relatório" } else { "$count findings · $errors errors · v report" }
+        screen.push(explorer_clip(line, width))
+    } else {
+        screen.push(if s.pt { "Somente leitura. Nenhum arquivo será removido." } else { "Read-only. No files will be removed." })
+    }
+    screen.push(if s.pt { "\r\n↑↓ mover · Enter abrir · q sair · ? ajuda" } else { "\r\n↑↓ move · Enter open · q quit · ? keys" })
+}
+
+priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
+    let total = s.report.errors.len() + s.report.findings.len()
+    let start = std.u64.saturating_sub(s.cursor + 1, page)
+    for i in start..std.num.min(start + page, total) {
+        let text = if i < s.report.errors.len() {
+            "! ${terminal_safe(s.report.errors[i])}"
+        } else {
+            let row = s.report.findings[i - s.report.errors.len()]
+            let path = row.path ?? ""
+            "${gb(row.size_bytes)}  ${terminal_safe(row.label)}  ${terminal_safe(path)}"
+        }
+        tui_row(mut screen, text, width, s.cursor == i)
+    }
+    if total == 0 {
+        screen.push(if s.pt { "Nenhum item encontrado" } else { "No findings" })
+    } else {
+        let pos = s.cursor + 1
+        let hint = if s.pt { "Enter detalhes · r reler" } else { "Enter details · r rescan" }
+        screen.push("$pos/$total · $hint")
+    }
+    screen.push(if s.pt { "\r\n↑↓ mover · Esc/b voltar · ? ajuda · q sair" } else { "\r\n↑↓ move · Esc/b back · ? keys · q quit" })
+}
+
+// Keep a whole grapheme in one row and make every byte of a long path reachable.
+priv fn tui_wrap(mut lines: Vec<str>, text: str, width: u64) {
+    let start: u64 = 0
+    let at: u64 = 0
+    let used: u64 = 0
+    while at < text.len() {
+        let cluster = std.text.cluster_at(text, at)
+        if used + cluster.width > width {
+            lines.push(text[start..at].clone())
+            start = at
+            used = 0
+        }
+        used += cluster.width
+        at = cluster.end
+    }
+    lines.push(text[start..at].clone())
+}
+
+priv fn tui_details(s: TuiState, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if s.cursor < s.report.errors.len() {
+        tui_wrap(mut lines, "! ${terminal_safe(s.report.errors[s.cursor])}", width)
+    } else {
+        let row = s.report.findings[s.cursor - s.report.errors.len()]
+        tui_wrap(mut lines, terminal_safe(row.label), width)
+        if row.path is .Some(path) { tui_wrap(mut lines, terminal_safe(path), width) }
+        let label = if s.pt { "risco" } else { "danger" }
+        lines.push("${gb(row.size_bytes)} · $label ${row.danger}")
+        tui_wrap(mut lines, terminal_safe(row.note), width)
+        if row.rebuild_hint is .Some(hint) { tui_wrap(mut lines, terminal_safe(hint), width) }
+    }
+    lines
+}
+
+priv fn tui_draw(mut s: TuiState, cols: u64, rows: u64) -> str {
+    let screen = "\x1b[H\x1b[2J"
+    if cols < 64 || rows < 18 {
+        screen.push(if s.pt { "Amplie para 64×18. q sair" } else { "devtrim — terminal too small\r\nNeed at least 64×18; current $cols×$rows.\r\nResize the terminal, or press q to quit." })
+        return screen
+    }
+    if s.help { screen.push(tui_help(s.pt)); return screen }
+    let width = cols - 1
+    let page = rows - 4
+    let mode = if s.pt { "SOMENTE LEITURA" } else { "READ-ONLY" }
+    let title = if s.view is .Menu { s.space.clone() } else { s.title.clone() }
+    screen.push("\x1b[1m")
+    screen.push(explorer_clip("devtrim  ·  $mode  ·  $title", width))
+    screen.push("\x1b[0m\r\n")
+    match s.view {
+        .Menu => tui_home(mut screen, s, width)
+        .Scanning => {
+            let name = if s.selected == 0 {
+                if s.pt { "tudo" } else { "everything" }
+            } else { s.title.clone() }
+            let seconds = s.elapsed
+            if s.pt {
+                screen.push("Escaneando $name\r\n$seconds s decorridos · Esc voltar · q sair")
+            } else {
+                screen.push("Scanning $name\r\n$seconds s elapsed · Esc back · q quit")
+            }
+        }
+        .Results => tui_results(mut screen, s, width, page)
+        .Detail => {
+            let lines = tui_details(s, width - 2)
+            s.limit = std.u64.saturating_sub(lines.len(), page)
+            s.scroll = std.num.min(s.scroll, s.limit)
+            let end = std.num.min(s.scroll + page, lines.len())
+            let label = if s.pt { "Detalhes · linhas" } else { "Details · lines" }
+            screen.push("$label ${s.scroll + 1}-$end/${lines.len()}\r\n")
+            for i in s.scroll..end { screen.push(" ${lines[i]}\r\n") }
+            screen.push(if s.pt { "↑↓ rolar · Esc/b voltar · q sair" } else { "↑↓ scroll · Esc/b back · q quit" })
+        }
+    }
+    screen
+}

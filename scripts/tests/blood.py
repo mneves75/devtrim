@@ -234,7 +234,8 @@ def exercise(binary, home, external):
     assert not report("trash-empty", "--only-devtrim")["findings"]
     assert not preview["applied"] and len(preview["findings"]) == 1
     row = preview["findings"][0]
-    assert row["path"] == str(item) and row["action"] == {"type": "info"}
+    assert row["path"] == str(item) and row["action"] == {"type": "shred"}
+    assert row["danger"] == 9 and row["frees_at_least_bytes"] == 0
     assert row["size_bytes"] == (item / "value").stat().st_blocks * 512
     (trash / "alias").symlink_to(outside)
     (trash / ".git").mkdir()
@@ -282,7 +283,7 @@ def exercise(binary, home, external):
     tools = replies[1]["result"]["tools"]
     assert {t["name"] for t in tools} == {
         "disk", "history", "snapshots", "scan", "list_findings",
-        "growth", "suggest", "explain_path", "overview",
+        "growth", "suggest", "explain_path", "overview", "plan", "free_plan", "apply",
     }
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     # Earlier previews also exposed largest. Existing clients can still call it.
@@ -304,7 +305,7 @@ def exercise(binary, home, external):
     (package / "package.json").write_text("{}")
     (deps / "data").write_bytes(os.urandom(4096))
     (project / "Cargo.toml").touch()
-    result = report("purge", "--root", package)
+    result = report("purge", "--root", package, code=1)
     assert [f["path"] for f in result["findings"]] == [str(deps)]
     assert result["findings"][0]["size_bytes"] == (deps / "data").stat().st_blocks * 512
     candidates = report("worktrees", "--root", projects, "--root", project)
@@ -316,7 +317,7 @@ def exercise(binary, home, external):
         location.mkdir()
         (location / "CACHEDIR.TAG").write_bytes(b"Signature: 8a477f597d28d172789f06886806bc55\ncomment")
         (location / "file").write_bytes(os.urandom(4096))
-    marked = report("clean", "artifacts", "--root", project)
+    marked = report("clean", "artifacts", "--root", project, code=1)
     assert str(tagged) in {r["path"] for r in marked["findings"]}
     assert str(project / "Build") not in {r["path"] for r in marked["findings"]}
     bad_marker = outside / "untrusted"
@@ -324,7 +325,7 @@ def exercise(binary, home, external):
     (bad_marker / ".git").symlink_to(project / ".git")
     assert report("worktrees", "--root", bad_marker, code=1)["findings"] == candidates["findings"][-1:]
     (project / "DISK_SPACE_KEEP").touch()
-    withheld = report("clean", "node-modules", "--root", package)["findings"]
+    withheld = report("clean", "node-modules", "--root", package, code=1)["findings"]
     assert len(withheld) == 1 and "DISK_SPACE_KEEP" in withheld[0]["note"]
     assert withheld[0]["size_bytes"] == 0 and withheld[0]["action"] == {"type": "info"}
 
@@ -386,7 +387,7 @@ def exercise(binary, home, external):
     os.utime(installer, (modified, modified))
     for days, expected in ((45, []), (14, [str(installer)])):
         config.write_text(f"retain_days = {days}\n")
-        assert [r["path"] for r in report("clean", "installers")["findings"]] == expected
+        assert [r["path"] for r in report("clean", "installers", code=int(bool(expected)))["findings"]] == expected
         query = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                  "params": {"name": "scan", "arguments": {"category": "installers"}}}
         response = run("mcp", "--structured-only", data=json.dumps(query).encode() + b"\n")
@@ -397,6 +398,46 @@ def exercise(binary, home, external):
     for name in ("metadata", "store"):
         (pnpm / name).mkdir(parents=True)
         (pnpm / name / "data").write_bytes(os.urandom(4096))
+    # A closed cache preview binds identity even if name and size stay equal.
+    env = dict(original, PATH=str(empty))
+    preview = report("clean", "caches")
+    assert not preview["applied"] and len(preview["findings"]) == 1
+    metadata, = preview["findings"]
+    assert metadata["path"] == str(pnpm / "metadata") and metadata["action"] == {"type": "trash"}
+    assert len(bytes.fromhex(preview["plan_digest"])) == 32
+    payload = b""
+    for i, (name, args) in enumerate((
+        ("plan", {"operation": "caches"}),
+        ("apply", {"operation": "caches", "dry_run": True}),
+        ("apply", {"operation": "caches", "approved_by_user": True, "dry_run": False,
+                   "plan_digest": preview["plan_digest"]}),
+    )):
+        payload += json.dumps(dict(jsonrpc="2.0", method="tools/call", id=i,
+                                   params=dict(name=name, arguments=args))).encode() + b"\n"
+    planned, dry, refused = [json.loads(line)["result"] for line in
+                             run("mcp", "--structured-only", data=payload).splitlines()]
+    for answer in (planned, dry):
+        doc = answer["structuredContent"]
+        assert doc["plan_digest"] == preview["plan_digest"] and doc["findings"] == [metadata]
+        assert doc["actionable_bytes"] == metadata["size_bytes"]
+    assert refused["isError"] and (pnpm / "metadata/data").exists()
+    (pnpm / "metadata").rename(pnpm / "previous")
+    (pnpm / "metadata").mkdir()
+    (pnpm / "previous/data").rename(pnpm / "metadata/data")
+    replacement = report("clean", "caches")
+    assert replacement["findings"] == [metadata] and replacement["plan_digest"] != preview["plan_digest"]
+    github = home / ".cache/gh"
+    github.mkdir(parents=True)
+    (github / "small").write_bytes(os.urandom(4096))
+    (pnpm / "metadata/large").write_bytes(os.urandom(65536))
+    both = report("clean", "caches")
+    assert [r["path"] for r in both["findings"]] == [str(github), str(pnpm / "metadata")]
+    assert both["findings"][0]["size_bytes"] < both["findings"][1]["size_bytes"]
+    github.rename(home / "saved-gh")
+    config.write_text('protect = ["~/Library/Caches/pnpm/v10/metadata"]\n')
+    assert "plan_digest" not in report("clean", "caches", code=1)
+    config.write_text("")
+    env = original
     cache = home / ".codex/cache"
     models = home / ".ollama/models"
     scratch = project / "codex-worktree.a1B2c3"
@@ -416,7 +457,7 @@ def exercise(binary, home, external):
     assert str(pnpm / "metadata") in paths and str(pnpm / "store") not in paths
     assert all(row["action"] == {"type": "info"} for row in scan["findings"])
     assert not scan["applied"] and "plan_digest" not in scan
-    goal = report("free", "1.5GiB", "--root", project)
+    goal = report("free", "1.5GiB", "--root", project, code=1)
     assert goal["target_bytes"] == goal["shortfall_bytes"] == 3 * 1024**3 // 2
     assert not goal["applied"] and not goal["findings"] and goal["selected_bytes"] == 0
     totals = {}
@@ -428,7 +469,7 @@ def exercise(binary, home, external):
     report("free", "18446744073709551616", code=2)
     expected = {"agents": [cache], "docker": [vm], "leftovers": [models, scratch, supergoal]}
     for category, targets in expected.items():
-        scoped = report("clean", category, "--root", projects, "--root", project)
+        scoped = report("clean", category, "--root", projects, "--root", project, code=int(category != "leftovers"))
         assert scoped["findings"] == [row for row in scan["findings"] if row.get("category") == category]
         assert sorted(row["path"] for row in scoped["findings"]) == sorted(map(str, targets))
         for row in scoped["findings"]:
@@ -440,7 +481,7 @@ def exercise(binary, home, external):
     alternate.mkdir(parents=True)
     (alternate / "data").write_bytes(os.urandom(8192))
     config.write_text('codex_homes = ["~/.codex-work"]\n')
-    profiles = report("clean", "agents")["findings"]
+    profiles = report("clean", "agents", code=1)["findings"]
     assert {row["path"] for row in profiles} == {str(cache), str(alternate)}
     assert len({row["label"] for row in profiles}) == 2
     config.write_text('codex_homes = ["~/.codex", "~/.codex-work"]\n')

@@ -1,12 +1,21 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.3",
-    "base": "4f2e310f80be3820d6fb22f9ecd59caf15a8b4e2",
+    "version": "0.29.0-alpha.4",
+    "base": "22edf1e67f2db9aac6a1a7c3c2d47990d5ea2147",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "reviewed_plans": {
+      "command": "python3 -B scripts/tests/blood.py <candidate>",
+      "expected": "CLI and MCP select the same cache, replacement changes digest, protection prevents a plan, real apply is refused",
+      "result": "pending",
+      "macos_blood_check": "pass",
+      "linux_c_syntax": "pass",
+      "release_gate": "Rust comparison, interactive parity, native execution, recovery and Desktop verification remain required"
+    },
     "record_and_maintenance": {
+      "version": "0.29.0-alpha.3",
       "base": "22275245c2a92b024e2810372441047aec63da30",
       "source": "a285521a271430c0c17919551014749d50296ca0",
       "writer_sha256": "278c0efd6a359a61796129f2795bcaf0455f464945277c750e661df6d1e1150c",

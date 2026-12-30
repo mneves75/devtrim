@@ -183,6 +183,8 @@ priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.by
 pub struct Protection { literal: str, resolved: str }
 
 pub struct Settings {
+    cache_layout_verified: bool = false
+    simulators: Option<Report> = .None
     roots: Vec<str> = []
     protect: Vec<Protection> = []
     codex_homes: Vec<str> = []

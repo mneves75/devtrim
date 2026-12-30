@@ -57,7 +57,7 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         return Reply { report: devtrim.inventory_until([request.path.clone()], request.largest, stop) }
     }
     if request.category == "status" {
-        let (text, complete) = devtrim.status_snapshot()
+        let (text, complete) = devtrim.status_snapshot(env.path)
         return Reply { vitals: .Some(text), complete }
     }
     if request.category == "history" || request.category == "growth" {

@@ -110,13 +110,13 @@ priv fn mcp_tools() -> str {
     let history_schema = r#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#
     let empty_schema = r#"{"type":"object","properties":{},"additionalProperties":false}"#
     let space = "{\"name\":\"disk\",\"description\":\"Read home volume available and total bytes, with optional warn_below threshold (read-only).\",\"inputSchema\":$disk_schema,\"annotations\":$annotations}"
-    let overview = "{\"name\":\"overview\",\"description\":\"Home volume free space and per-category inventory counts. This read-only preview authorizes no actions.\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
+    let overview = "{\"name\":\"overview\",\"description\":\"Home volume free space, per-category reclaimable totals, rebuild-cost breakdown, and top findings (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
     let growth_schema = r#"{"type":"object","properties":{"since_days":{"type":"integer","minimum":1,"maximum":365}},"additionalProperties":false}"#
-    let growth_tool = "{\"name\":\"growth\",\"description\":\"Show disk growth deltas and days-until-full runway (read-only).\",\"inputSchema\":$growth_schema,\"annotations\":$annotations}"
+    let growth_tool = "{\"name\":\"growth\",\"description\":\"Show disk growth deltas, category spikes, and days-until-full runway (read-only).\",\"inputSchema\":$growth_schema,\"annotations\":$annotations}"
     let suggest_schema = r#"{"type":"object","properties":{"top":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}"#
     let suggested = "{\"name\":\"suggest\",\"description\":\"Find large directories under scan roots not covered by any cleanup category (read-only).\",\"inputSchema\":$suggest_schema,\"annotations\":$annotations}"
     let explain_schema = r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute or home-relative path to inspect"}},"required":["path"],"additionalProperties":false}"#
-    let explained = "{\"name\":\"explain_path\",\"description\":\"Explain built-in protection, configured protect rules, and matching inventory rows (read-only).\",\"inputSchema\":$explain_schema,\"annotations\":$annotations}"
+    let explained = "{\"name\":\"explain_path\",\"description\":\"Explain why a path is or is not offered: built-in protection, configured protect rules, and matching category offers (read-only).\",\"inputSchema\":$explain_schema,\"annotations\":$annotations}"
     let journal = "{\"name\":\"history\",\"description\":\"Read recent apply entries from devtrim's write-ahead journal (read-only).\",\"inputSchema\":$history_schema,\"annotations\":$annotations}"
     let local_snapshots = "{\"name\":\"snapshots\",\"description\":\"List local APFS / Time Machine snapshots with owner attribution (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
     let categories = std.text.join(inventory_categories(), ", ")
@@ -124,7 +124,15 @@ priv fn mcp_tools() -> str {
     let filters = r#""rebuild_cost":{"type":"string","enum":["none","redownload","rebuild","irreplaceable"]},"min_bytes":{"type":"integer","minimum":0},"max_danger":{"type":"integer","minimum":1,"maximum":10},"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200}"#
     let scan = "{\"name\":\"scan\",\"description\":\"Run a fresh read-only scan across all categories or one named category.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category},\"additionalProperties\":false},\"annotations\":$annotations}"
     let listed = "{\"name\":\"list_findings\",\"description\":\"Filter findings from a fresh scan by category, rebuild_cost, min_bytes, max_danger, or query substring (read-only).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},$filters},\"additionalProperties\":false},\"annotations\":$annotations}"
-    "{\"tools\":[$overview,$scan,$listed,$explained,$growth_tool,$local_snapshots,$suggested,$journal,$space]}"
+    let operations = "clean | caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | purge"
+    let plan_schema = "{\"type\":\"object\",\"properties\":{\"operation\":{\"type\":\"string\",\"description\":\"$operations\"}},\"required\":[\"operation\"],\"additionalProperties\":false}"
+    let free_schema = r#"{"type":"object","properties":{"size":{"type":"string","description":"Target space to reclaim, e.g. 20GiB, 5GB, 500MB"}},"required":["size"],"additionalProperties":false}"#
+    let apply_fields = r#""size":{"type":"string","description":"Required when operation is `free`"},"plan_digest":{"type":"string","description":"Exact SHA-256 digest returned by `plan` or `free_plan`"},"dry_run":{"type":"boolean","default":true},"approved_by_user":{"type":"boolean","default":false}"#
+    let apply_schema = "{\"type\":\"object\",\"properties\":{\"operation\":{\"type\":\"string\",\"description\":\"$operations | free\"},$apply_fields},\"required\":[\"operation\"],\"additionalProperties\":false}"
+    let planned = "{\"name\":\"plan\",\"description\":\"Preview an exact cleanup plan for one category, `clean` (all actionable categories), or `purge`, returning `plan_digest` and danger score (read-only).\",\"inputSchema\":$plan_schema,\"annotations\":$annotations}"
+    let free = "{\"name\":\"free_plan\",\"description\":\"Preview a goal-based least-regret plan to reclaim SIZE (e.g. 20GiB), returning `plan_digest` (read-only).\",\"inputSchema\":$free_schema,\"annotations\":$annotations}"
+    let apply = "{\"name\":\"apply\",\"description\":\"Preview a reviewed plan. This server only permits dry_run=true and never changes files.\",\"inputSchema\":$apply_schema,\"annotations\":$annotations}"
+    "{\"tools\":[$overview,$scan,$listed,$explained,$planned,$free,$growth_tool,$local_snapshots,$suggested,$journal,$space,$apply]}"
 }
 
 priv fn mcp_failure(id: str, message: str) -> str {
@@ -186,7 +194,7 @@ priv fn mcp_output(id: str, raw: str, structured_only: bool, failed: bool) -> st
 }
 
 priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, structured_only: bool, tool: str, args: std.json.DocNode) -> str
-    needs { std.os.Libc, std.sys.Clock } {
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     let supplied: u64 = 0
     let category = "all"
     if args.get("category") is .Some(value) {
@@ -197,7 +205,13 @@ priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, s
     if tool == "scan" {
         if args.len() != supplied { return rpc_error(id, -32602, "unexpected scan arguments") }
         let operation = if category == "all" { "scan" } else { category.clone() }
+        if category != "all" && category != "leftovers" {
+            if reviewed_plan(home, roots, category, settings) is .Ok(plan) {
+                return mcp_output(id, mcp_plan_payload(plan, tool), structured_only, false)
+            }
+        }
         let scan = scan_with_settings(home, roots, category, operation, settings)
+        qualify_inventory(mut scan, home, roots, settings)
         return mcp_output(id, std.json.encode(scan), structured_only, false)
     }
     let limit: u64 = 100
@@ -236,6 +250,7 @@ priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, s
     if args.len() != supplied { return rpc_error(id, -32602, "unexpected list_findings arguments") }
     // Scope discovery itself. An unreadable unrelated tree must not affect this response.
     let scan = scan_with_settings(home, roots, category, tool, settings)
+    qualify_inventory(mut scan, home, roots, settings)
     let matches: Vec<McpFinding> = []
     let count: u64 = 0
     for row in move scan.findings {
@@ -245,22 +260,12 @@ priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, s
             let searchable = std.text.ascii_lower_str("${row.label} $path ${row.note}")
             if !searchable.contains(query) { continue }
         }
-        let .Some(group) = row.category else { continue }
+        if row.category is .None { continue }
         let effective = mcp_cost(row)
         if !cost.is_empty() && cost != effective { continue }
         count += 1
         if matches.len() >= limit { continue }
-        matches.push(McpFinding {
-            action: Info {}
-            category: group.clone()
-            danger: row.danger
-            label: row.label
-            note: row.note
-            path: row.path
-            rebuild_cost: effective
-            rebuild_hint: row.rebuild_hint
-            size_bytes: row.size_bytes
-        })
+        matches.push(mcp_finding(move row, effective, true))
     }
     let payload = "{\"errors\":${std.json.encode(scan.errors)},\"findings\":${std.json.encode(matches)},\"operation\":\"list_findings\",\"total_matched\":$count}"
     mcp_output(id, payload, structured_only, false)
@@ -277,11 +282,27 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         .Ok(value) => value
         .Err(message) => return mcp_failure(id, "configuration error: $message")
     }
+    let previews: Vec<str> = ["plan", "free_plan", "apply", "overview", "scan", "list_findings"]
+    if previews.contains(tool) {
+        config.cache_layout_verified = cache_layout_clear(home)
+    }
     let roots = if flags.is_empty() { config.roots.clone() } else { flags.clone() }
     for i in 0..roots.len() {
         roots[i] = match resolve_root(roots[i], home) {
             .Ok(path) => path
             .Err(message) => return mcp_failure(id, "configuration error: $message")
+        }
+    }
+    if tool == "plan" || tool == "free_plan" || tool == "apply" {
+        return mcp_preview(id, home, roots, move config, structured_only, tool, args, empty)
+    }
+    if !std.os.linux() {
+        let category = args.get("category") ?? empty
+        let inventory = (tool == "scan" || tool == "list_findings") &&
+            (args.get("category") is .None || (category.as_str() ?? "") == "simulators")
+        let with_devices: Vec<str> = ["overview", "growth", "suggest", "explain_path"]
+        if inventory || with_devices.contains(tool) {
+            config.simulators = .Some(simulator_inventory(home, config.protect).report)
         }
     }
     if tool == "scan" || tool == "list_findings" {
@@ -404,7 +425,7 @@ priv fn mcp_reply(text: str, home: str, roots: Vec<str>, structured_only: bool) 
             let requested = params.get("protocolVersion") ?? empty.root()
             let version = if (requested.as_str() ?? "") == "2025-03-26" { "2025-03-26" } else { "2024-11-05" }
             let info = "{\"name\":\"devtrim\",\"version\":${std.json.encode(VERSION)}}"
-            rpc_result(id, "{\"capabilities\":{\"tools\":{}},\"instructions\":\"Read-only. Start with `overview` or `disk`. Use `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, and `suggest` to inspect disk state. Rows grant no cleanup authority.\",\"protocolVersion\":\"$version\",\"serverInfo\":$info}")
+            rpc_result(id, "{\"capabilities\":{\"tools\":{}},\"instructions\":\"devtrim inspects closed categories of developer disk output. Start with `overview` or `disk`. Use `list_findings`, `explain_path`, `growth`, `snapshots`, and `suggest` to inspect disk state. Preview cleanups with `plan` or `free_plan`, which return a cryptographic `plan_digest`. This MCP server is read-only. `apply` only accepts dry runs. A digest identifies a preview and grants no cleanup authority.\",\"protocolVersion\":\"$version\",\"serverInfo\":$info}")
         }
         "ping" => rpc_result(id, "{}")
         "tools/list" => {

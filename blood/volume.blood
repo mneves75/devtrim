@@ -3,6 +3,8 @@ namespace devtrim
 // Queries keep all storage local to the caller. Both entry points set
 // the process materialization policy before starting any worker.
 pub shareable extern service Volume {
+    fn build_busy(fd: i32, root: std.ffi.CStr) -> i32 = "devtrim_build_busy"
+    fn plan_generation(fd: i32) -> i64 = "devtrim_plan_generation"
     fn metadata_only() -> i32 = "devtrim_metadata_only"
     fn check_ownership(fd: i32) -> i32 = "devtrim_check_ownership"
     fn config_acl(fd: i32) -> i32 = "devtrim_config_acl"

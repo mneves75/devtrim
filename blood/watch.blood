@@ -4,11 +4,11 @@ priv struct StatusFrame { text: str, incomplete: bool, sampled: u64 }
 
 // Keep the input thread independent of slow system utilities. Never accumulate
 // stale frames when the terminal cannot keep up.
-priv fn sample_status(frames: std.sync.Channel<StatusFrame>, stop: std.sync.Atomic<bool>)
+priv fn sample_status(frames: std.sync.Channel<StatusFrame>, stop: std.sync.Atomic<bool>, path: Option<str>)
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     defer frames.close()
     while !stop.load(.Acquire) {
-        let report = collect_status()
+        let report = collect_status(path)
         let frame = StatusFrame {
             text: status_text(report)
             incomplete: !report.unavailable.is_empty()
@@ -75,7 +75,7 @@ priv fn watch_terminal(frames: std.sync.Channel<StatusFrame>) -> u8
 }
 
 priv fn watch_status() -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Tty, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Tty, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
         return error_report("status", "--watch requires an interactive terminal", 2, false)?
@@ -83,8 +83,9 @@ priv fn watch_status() -> u8
     let frames = std.sync.Channel.new<StatusFrame>(1)
     defer std.sync.Channel.release(move frames)
     let stop = std.sync.Atomic.new<bool>(false)
+    let path = status_path()
     scope {
-        let worker = fork { sample_status(frames, stop) }
+        let worker = fork { sample_status(frames, stop, path) }
         let outcome = try watch_terminal(frames)
         stop.store(true, .Release)
         std.tasks.Task.cancel(move worker)

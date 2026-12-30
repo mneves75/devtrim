@@ -1,0 +1,249 @@
+namespace devtrim
+
+@derive(Copy)
+priv enum TuiView { Menu, Scanning, Results, Detail }
+
+priv struct TuiState {
+    pt: bool
+    items: Vec<TuiItem>
+    space: str
+    view: TuiView = .Menu
+    title: str = ""
+    selected: u64 = 0
+    cursor: u64 = 0
+    scroll: u64 = 0
+    limit: u64 = 0
+    scanned: bool = false
+    busy: bool = false
+    started: u64 = 0
+    elapsed: u64 = 0
+    help: bool = false
+    incomplete: bool = false
+    report: Report = Report { operation: "", findings: [], errors: [] }
+    full: Report = Report { operation: "", findings: [], errors: [] }
+}
+
+priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, replies: std.sync.Channel<Report>)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process } {
+    defer replies.close()
+    loop {
+        let category = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let report = if category == "icloud" {
+            icloud(home)
+        } else {
+            let settings = opts.settings.clone()
+            if !std.os.linux() && (category == "all" || category == "simulators") {
+                let inventory = simulator_inventory(home, settings.protect)
+                settings.simulators = .Some(move inventory.report)
+            }
+            scan_with_settings(home, opts.roots, category, category, settings)
+        }
+        if replies.try_send(move report) is .Err(_) { break }
+    }
+}
+
+priv fn tui_receive(mut s: TuiState, move report: Report) {
+    s.busy = false
+    if !(s.view is .Scanning) { return }
+    if !report.errors.is_empty() { s.incomplete = true }
+    s.cursor = 0
+    if s.selected != 0 {
+        s.report = move report
+        s.view = .Results
+        return
+    }
+    s.scanned = true
+    s.full = move report
+    s.items = tui_menu(s.pt)
+    for row in s.full.findings {
+        for i in 0..s.items.len() {
+            if i == 0 || s.items[i].category == (row.category ?? "") {
+                let total = std.u64.saturating_add(s.items[i].bytes, row.size_bytes)
+                s.items[i].bytes = total
+                s.items[i].count += 1
+            }
+        }
+    }
+    let largest: u64 = 0
+    for i in 1..s.items.len() {
+        if s.items[i].bytes > largest {
+            largest = s.items[i].bytes
+            s.selected = i
+        }
+    }
+    s.view = .Menu
+}
+
+priv fn tui_move(key: str, current: u64, last: u64, page: u64) -> u64 {
+    match key {
+        "k" | "\x1b[A" | "\x1bOA" => std.u64.saturating_sub(current, 1)
+        "j" | "\x1b[B" | "\x1bOB" => std.num.min(current + 1, last)
+        "g" | "\x1b[H" | "\x1bOH" | "\x1b[1~" | "\x1b[7~" => 0
+        "G" | "\x1b[F" | "\x1bOF" | "\x1b[4~" | "\x1b[8~" => last
+        "\x1b[5~" => std.u64.saturating_sub(current, page)
+        "\x1b[6~" => std.num.min(current + page, last)
+        _ => current
+    }
+}
+
+// Only a menu selection or a rescan can request work. Paths and display
+// strings never become commands, even when an input burst spans several keys.
+priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
+    let enter = key == "\r" || key == "\n"
+    let back = key == "b" || key == "\x1b"
+    match s.view {
+        .Menu => {
+            if s.busy { return false }
+            if key == "v" && s.scanned {
+                s.report = s.full.clone()
+                s.cursor = 0
+                s.title = s.items[0].title.clone()
+                s.view = .Results
+                return false
+            }
+            for i in 0..s.items.len() {
+                if s.items[i].key == key { s.selected = i; return true }
+            }
+            s.selected = tui_move(key, s.selected, s.items.len() - 1, page)
+            enter
+        }
+        .Scanning => {
+            if back { s.view = .Menu }
+            false
+        }
+        .Results => {
+            let total = s.report.errors.len() + s.report.findings.len()
+            if back {
+                s.view = .Menu
+            } else if key == "r" {
+                if s.report.operation == "all" { s.selected = 0 }
+                return true
+            } else if key == "o" && s.report.operation == "all" && s.cursor >= s.report.errors.len() && s.cursor < total {
+                let category = s.report.findings[s.cursor - s.report.errors.len()].category ?? ""
+                for i in 1..s.items.len() {
+                    if s.items[i].category == category { s.selected = i; return true }
+                }
+            } else if enter && total > 0 {
+                s.view = .Detail
+                s.scroll = 0
+            } else if total > 0 {
+                s.cursor = tui_move(key, s.cursor, total - 1, page)
+            }
+            false
+        }
+        .Detail => {
+            if back || enter { s.view = .Results }
+            s.scroll = tui_move(key, s.scroll, s.limit, page)
+            false
+        }
+    }
+}
+
+priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Channel<str>, replies: std.sync.Channel<Report>) -> u8
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, Volume, Journal } fails { std.sys.IoError } {
+    let s = TuiState { pt, items: tui_menu(pt), space: tui_space(home, pt) }
+    let fd = std.os.from_raw(0)
+    defer release_stdin(move fd)
+    let code = std.os.term_exit_enter_raw(0, 1)
+    if code != 0 { fail std.sys.io_of(code, "<terminal>") }
+    defer restore_terminal()?
+    let step = std.os.term_exit_step_for(1, 1, b"\x1b[?1049h\x1b[?25l\x1b[?2004h", b"\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l")
+    if step != 0 { fail std.sys.io_of(step, "<terminal>") }
+    let input = std.bytes.Bytes.new()
+    let pasting = false
+    let dirty = true
+    let cols: u64 = 0
+    let rows: u64 = 0
+    loop {
+        match replies.try_recv() {
+            .Ok(report) => {
+                tui_receive(mut s, report.clone())
+                dirty = true
+            }
+            .Err(.Closed) => return 1
+            .Err(.Empty) => ()
+        }
+        let size = std.sys.Tty.winsize(fd)?
+        if s.view is .Scanning {
+            let seconds = std.u64.saturating_sub(std.sys.Clock.now(), s.started) / 1_000_000_000
+            if seconds != s.elapsed { s.elapsed = seconds; dirty = true }
+        }
+        let w = if size.cols == 0 { 80u64 } else { size.cols.to_u64() }
+        let h = if size.rows == 0 { 24u64 } else { size.rows.to_u64() }
+        if dirty || w != cols || h != rows {
+            cols = w
+            rows = h
+            std.sys.Stdio.write_out(tui_draw(mut s, cols, rows))?
+            dirty = false
+        }
+        let ready = std.os.term_poll(0, std.os.POLLIN, 80)
+        if ready < 0 { fail std.sys.io_of(-ready, "<terminal>") }
+        if ready > 0 && std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return 1 }
+        while !input.is_empty() {
+            let n = explorer_key_size(input)
+            if n == 0 && ready > 0 { break }
+            let count = if n == 0 { input.len() } else { n }
+            let key = input.to_str_range(0, count) ?? ""
+            input.consume(count)
+            if key == "\x1b[200~" { pasting = true; continue }
+            if key == "\x1b[201~" { pasting = false; continue }
+            if pasting && key != "\x03" { continue }
+            dirty = true
+            let small = cols < 64 || rows < 18
+            if key == "\x03" || key == "\x04" || (key == "q" && (small || !s.help)) {
+                if s.busy { return 130 }
+                return if s.incomplete { 1 } else { 0 }
+            }
+            if small { continue }
+            if s.help {
+                if key == "?" || key == "\x1b" || key == "q" { s.help = false }
+                continue
+            }
+            if key == "\x1b" && s.view is .Menu { return if s.incomplete { 1 } else { 0 } }
+            if key == "?" { s.help = true; continue }
+            if tui_request(mut s, key, rows - 4) {
+                let category = s.items[s.selected].category.clone()
+                s.title = s.items[s.selected].title.clone()
+                s.view = .Scanning
+                s.busy = true
+                s.started = std.sys.Clock.now()
+                s.elapsed = 0
+                if category == "trash-empty" {
+                    let report = trash_report(home, false, opts.settings.protect)
+                    tui_receive(mut s, move report)
+                } else if requests.try_send(move category) is .Err(_) {
+                    return 1
+                }
+            }
+        }
+    }
+}
+
+priv fn tui(home: str, opts: Options, pt: bool) -> u8
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal }
+    fails { std.sys.IoError } {
+    let requests = std.sync.Channel.new<str>(1)
+    let replies = std.sync.Channel.new<Report>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    scope {
+        let worker = fork { tui_worker(home, opts, requests, replies) }
+        let outcome = try tui_terminal(home, opts, pt, requests, replies)
+        requests.close()
+        // Raw mode has already been restored. A blocked filesystem call
+        // cannot observe cancellation until it returns.
+        let exit_code = match outcome {
+            .Ok(code) => code
+            .Err(_) => 1u8
+        }
+        if !worker.is_finished() {
+            std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled {} => std.os.exit(exit_code) }
+        }
+        if !worker.is_finished() { std.os.exit(exit_code) }
+        std.tasks.Task.join_ok(move worker)
+        match move outcome {
+            .Ok(code) => code
+            .Err(err) => fail err
+        }
+    }
+}

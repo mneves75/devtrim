@@ -6,7 +6,11 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
-- [0.29.0-alpha.3 Blood workspace](docs/blood.md) with an inspection CLI, terminal explorer,
+- Blood now previews selected caches with directory identities, ranks
+  eligible items for a space goal and reports incomplete plans. MCP exposes
+  12 tools including read-only previews. The terminal menu supports English
+  and Brazilian Portuguese. Cleanup remains disabled.
+- [0.29.0-alpha.4 Blood workspace](docs/blood.md) with an inspection CLI, terminal explorer,
   MCP tools and a native Desktop inspector. The 0.28.0 Rust line remains the
   cleanup and release reference.
 - The Blood CLI supports live and single-sample macOS status, compact or expanded scan

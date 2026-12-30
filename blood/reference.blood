@@ -10,9 +10,9 @@ priv fn output(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError 
 priv fn command_description(cmd: str) -> str {
     match cmd {
         "scan" => "Read-only inventory of storage by category"
-        "clean" => "Inspect all categories (default) or one named category"
-        "purge" => "Inspect node_modules and build artifacts across projects"
-        "free" => "Compare measured storage with SIZE without selecting anything for cleanup"
+        "clean" => "Preview all categories (default) or one named category"
+        "purge" => "Preview node_modules and build artifacts across projects"
+        "free" => "Preview the lowest-cost selection that meets a disk space goal"
         "trash-empty" => "Inspect macOS Trash without removing any items"
         "explain" => "Say why a path is or is not offered: its protection and every finding that covers it (report-only)"
         "history" => "Show recent apply results from the local write-ahead journal"

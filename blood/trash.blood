@@ -116,12 +116,18 @@ priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<Protection>) 
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
         if before != walk.issue_count { continue }
+        // The link set is scoped to this item. Even when two links are here,
+        // another may survive elsewhere. Without a private-block measurement
+        // for the other files, zero is the safe lower bound for a mixed tree.
+        let floor: Option<u64> = if bytes > 0 && !walk.links.is_empty() { .Some(0) } else { .None }
         walk.findings.push(Finding {
             label: "Trash item: $name"
             path: .Some(path)
             size_bytes: bytes
-            note: "Estimated allocation per item. Items can share blocks. No removal is authorized."
+            frees_at_least_bytes: floor
+            note: "permanent purge; Finder recovery is no longer available afterward"
             danger: 9
+            action: Info { kind: "shred" }
         })
     }
     if others > 0 {
@@ -133,13 +139,25 @@ priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<Protection>) 
 priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<Protection>) -> u8
     needs { std.os.Libc, Volume, Journal, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let report = trash_report(home, only_devtrim, protected)
-    if !json && report.findings.is_empty() && report.errors.is_empty() {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe("✓ nothing to purge in the Trash\n")?
-        return 0
+    if json { return print_report(report, true)? }
+    for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
+    if report.findings.is_empty() {
+        if report.errors.is_empty() { return output("✓ nothing to purge in the Trash\n")? }
+        let _ = output("✗ nothing offered: the Trash items above could not be measured\n")?
+        return 1
     }
-    let code = print_report(report, json)?
-    if !json && only_devtrim && !report.findings.is_empty() {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe("\npreview-only no changes made. This list is what devtrim moved to the Trash; it is never purged from here.\n")?
+    let text = ""
+    let total: u64 = 0
+    for row in report.findings {
+        show_finding(mut text, row)
+        total = std.u64.saturating_add(total, row.size_bytes)
     }
-    code
+    text.push("\n${gb(total)} actionable across ${report.findings.len()} finding(s)\n")
+    if only_devtrim {
+        text.push("\npreview-only no changes made. This list is what devtrim moved to the Trash; it is never purged from here.\n")
+    } else {
+        text.push("\npreview-only no changes made. This build cannot purge the Trash.\n")
+    }
+    let _ = output(text)?
+    if report.errors.is_empty() { 0 } else { 1 }
 }

@@ -81,9 +81,9 @@ priv fn pnpm_entries(mut report: Report, dir: std.os.DirFd, path: str, device: u
     }
 }
 
-pub fn cache_report(home: str) -> Report needs { std.os.Libc } {
-    let report = Report { operation: "caches", findings: [], errors: [] }
-    let roots: Vec<(str, str)> = [
+// Declaration order is part of the Rust digest. pnpm follows all static roots.
+priv fn cache_catalog() -> Vec<(str, str)> {
+    [
         // Exact tool-owned paths and evidence in src/ops/caches.rs::CACHES.
         (".cache/huggingface/hub", "huggingface model cache"),
         (".cache/uv", "uv package cache"),
@@ -100,14 +100,18 @@ pub fn cache_report(home: str) -> Report needs { std.os.Libc } {
         ("Library/Caches/com.microsoft.VSCode", "VS Code cache"),
         ("Library/Caches/org.swift.swiftpm", "SwiftPM cache"),
         ("Library/Caches/pip", "pip package cache"),
-        ("Library/Caches/pnpm", "pnpm metadata cache"),
         ("Library/Caches/go-build", "Go build cache"),
         ("Library/Caches/CocoaPods", "CocoaPods download cache"),
         ("Library/Caches/typescript", "TypeScript server cache"),
         ("Library/Caches/mise", "mise download cache"),
-        ("Library/Caches/Yarn", "Yarn Classic cache")
+        ("Library/Caches/Yarn", "Yarn Classic cache"),
+        ("Library/Caches/pnpm", "pnpm metadata cache")
     ]
-    for (relative, label) in roots {
+}
+
+pub fn cache_report(home: str) -> Report needs { std.os.Libc } {
+    let report = Report { operation: "caches", findings: [], errors: [] }
+    for (relative, label) in cache_catalog() {
         let path = std.path.join(home, relative)
         let dir = open_inventory_root(path, false) catch {
             e => {

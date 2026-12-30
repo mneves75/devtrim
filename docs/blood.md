@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.3 is an inspection build.** The current release
+**0.29.0-alpha.4 is an inspection build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -112,10 +112,10 @@ to restore the previous selection. It retains versioned binaries.
 | `trash-empty [--only-devtrim]` | Estimate allocated bytes in the current user's private `~/.Trash`. Optionally restrict the preview to items matching recorded moves. No item can be removed. |
 | `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, script-free HTML report. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
-| `free SIZE` | Rank category inventories alongside a storage goal. No items are selected. The shortfall always equals the requested size because this build cannot determine what is safe to remove. |
-| `analyze`, `largest`, `tui` | Directory inspection, allocated sizes, ranked project directories and interactive traversal. Use `--json` for noninteractive analysis. |
+| `free SIZE` | Rank eligible items by recovery cost, danger and decreasing size. Select only the prefix needed for the goal. On incomplete review, exit 1 with zero selected bytes and the inventory. |
+| `analyze`, `largest`, `tui` | Explore directories, rank project folders or browse the interactive category menu in English or Brazilian Portuguese. Use `--json` for noninteractive analysis. |
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
-| `scan`, `clean [category]`, `purge` | Size inventory only. The text scan shows the largest five items in categories with more than eight findings. Use `scan --all` or `scan --json` for all rows. No action plan or reclaim estimate is produced. |
+| `scan`, `clean [category]`, `purge` | Use `scan --all` for the full inventory. A complete, nonempty cleanup preview includes a digest in JSON. An incomplete review keeps measured rows for inspection, omits the digest and exits 1. |
 | `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
 | `worktrees [--root DIR]...` | Measure possible linked checkouts. A regular `.git` file also occurs in submodules and separate Git directories. This command never reads its target or invokes Git. |
 | `uninstall APP` | Inspect an installed bundle and support paths keyed by its exact identifier. Accepts a name or an immediate bundle path in `/Applications` or `~/Applications`. |
@@ -123,7 +123,7 @@ to restore the previous selection. It retains versioned binaries.
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
-| `mcp` | Discovery lists nine read-only tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history` and `disk`. History accepts limits of 1 through 200. |
+| `mcp` | Discovery lists 12 read-only tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. Only dry runs are available. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
 | Desktop | Blood UI in English or Brazilian Portuguese. Inspect a directory, rank large folders and review categories, growth and history. Results arrive from a worker. |
 
@@ -220,7 +220,22 @@ one is supplied. For `list_findings`, use `min_bytes`, `max_danger`, `query`,
 `redownload`, `rebuild` or `irreplaceable`. `total_matched` counts matches
 before the limit. Check `structuredContent.errors` even when `isError` is
 false. A successful tool call can include partial measurements and scan
-errors together. The preview cannot issue plan digests or apply changes.
+errors together. The server rejects `dry_run: false` even with a matching digest.
+
+## Preview boundaries
+
+The supported subset covers 18 fixed cache locations, pnpm metadata and
+tagged cache directories directly under eligible standalone Git checkouts.
+The planner checks protection, ownership, directory identity and allocation.
+For tagged caches it also checks Git activity, tracked files, pause markers
+and build processes. It withholds a plan when it cannot establish eligibility,
+including configurations that need package-manager discovery or Gradle inspection.
+The digest binds the operation, raw paths, project, identities, actions, danger
+and size using the Rust v1 format. The CLI and MCP never execute that plan.
+
+The Trash preview describes a permanent purge. A hard-linked item carries a
+conservative lower bound of zero. Private allocations of APFS clones still
+require separate verification.
 
 ## Configuration and diagnostics
 

@@ -51,23 +51,53 @@ priv fn status_command(command: std.sys.Command) -> Option<std.sys.Output>
     }
 }
 
+priv const STATUS_SYSTEM_PATH: str = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+priv fn status_path() -> Option<str> needs { std.sys.Env } {
+    if std.os.linux() { return .None }
+    std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .Some("") }
+}
+
+// Linux uses the fixed probes independently of a login shell's PATH.
 priv fn status_probe<T>(mut unavailable: Vec<str>, tool: StatusTool, parse: str -> Option<T> from {})
+    -> Option<T> needs { std.sys.Process } {
+    status_probe_in(mut unavailable, STATUS_SYSTEM_PATH.split(":"), tool, parse)
+}
+
+priv fn status_probe_in<T>(mut unavailable: Vec<str>, dirs: Vec<str>, tool: StatusTool, parse: str -> Option<T> from {})
     -> Option<T> needs { std.sys.Process } {
     let (metric, program, args) = tool.parts()
     let argv = std.text.join(args, " ")
-    let label = "$metric: $program $argv"
+    // PATH controls availability only. Never build an executable path from it.
+    let parent = std.path.parent(program) catch {
+        std.NotFound {} => {
+            unavailable.push("$metric: missing system tool directory for $program")
+            return .None
+        }
+    }
+    let name = std.path.file_name(program) ?? program.clone()
+    let command_name = "`$name $argv`"
+    if parent.is_empty() || !dirs.contains(parent) {
+        unavailable.push("$metric: cannot run $command_name: No such file or directory (os error 2)")
+        return .None
+    }
+    let label = if std.os.linux() { "$metric: $program $argv" } else { "$metric: $command_name" }
     let command = std.sys.Command {
         program
         args
         cwd: "/"
-        env: .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+        env: .Some(["PATH=$STATUS_SYSTEM_PATH", "LC_ALL=C"])
         stdout: .Capture
         stderr: .Capture
         timeout_ns: 5_000_000_000
     }
     let result = status_command(command) catch {
         e => {
-            unavailable.push("$label failed: $e")
+            if !std.os.linux() && e.kind is .NotFound {
+                unavailable.push("$metric: cannot run $command_name: No such file or directory (os error 2)")
+            } else {
+                unavailable.push("$label failed: $e")
+            }
             return .None
         }
     }
@@ -77,7 +107,13 @@ priv fn status_probe<T>(mut unavailable: Vec<str>, tool: StatusTool, parse: str 
         return .None
     }
     if !(output.status is .Code(0)) {
-        unavailable.push("$label failed with ${output.status}: ${output.stderr.trim()}")
+        if !std.os.linux() && output.status is .Code(code) {
+            let detail = output.stderr.trim()
+            let suffix = if detail.is_empty() { "" } else { ": $detail" }
+            unavailable.push("$label failed with exit status: $code$suffix")
+        } else {
+            unavailable.push("$label failed with ${output.status}: ${output.stderr.trim()}")
+        }
         return .None
     }
     if output.stdout.contains("\u{fffd}") {
@@ -257,11 +293,11 @@ priv fn status_df(text: str) -> Option<StatusDisk> {
 }
 
 // A failed Data probe must never fall back to the sealed system snapshot.
-priv fn status_disk(mut unavailable: Vec<str>) -> Option<StatusDisk> needs { std.sys.Fs, std.sys.Process } {
+priv fn status_disk(mut unavailable: Vec<str>, dirs: Vec<str>) -> Option<StatusDisk> needs { std.sys.Fs, std.sys.Process } {
     let metadata = std.sys.Fs.stat("/System/Volumes/Data") catch {
         e => {
             if e.kind is .NotFound {
-                return status_probe(mut unavailable, .RootFilesystem, status_df)
+                return status_probe_in(mut unavailable, dirs, .RootFilesystem, status_df)
             }
             unavailable.push("disk: cannot inspect /System/Volumes/Data: $e")
             return .None
@@ -271,7 +307,7 @@ priv fn status_disk(mut unavailable: Vec<str>) -> Option<StatusDisk> needs { std
         unavailable.push("disk: /System/Volumes/Data is not a directory")
         return .None
     }
-    status_probe(mut unavailable, .DataVolume, status_df)
+    status_probe_in(mut unavailable, dirs, .DataVolume, status_df)
 }
 
 priv fn status_percent(text: str) -> Option<u8> {
@@ -391,22 +427,24 @@ priv fn status_health(report: StatusReport) -> StatusHealth {
     result
 }
 
-priv fn collect_status() -> StatusReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn collect_status(path: Option<str>) -> StatusReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if std.os.linux() { return linux_status() }
+    let search = path ?? STATUS_SYSTEM_PATH
+    let dirs = search.split(":")
     let unavailable: Vec<str> = []
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    let uptime_seconds = status_probe(mut unavailable, .BootTime) { text => status_uptime(text, now) }
-    let load_average = status_probe(mut unavailable, .LoadAverage, status_load)
-    let cpu_count = status_probe(mut unavailable, .LogicalCpuCount, status_cpus)
+    let uptime_seconds = status_probe_in(mut unavailable, dirs, .BootTime) { text => status_uptime(text, now) }
+    let load_average = status_probe_in(mut unavailable, dirs, .LoadAverage, status_load)
+    let cpu_count = status_probe_in(mut unavailable, dirs, .LogicalCpuCount, status_cpus)
     let memory: Option<StatusMemory> = .None
-    if status_probe(mut unavailable, .PhysicalMemory, status_positive) is .Some(total) {
-        memory = status_probe(mut unavailable, .VmStat) { text => status_memory(text, total) }
+    if status_probe_in(mut unavailable, dirs, .PhysicalMemory, status_positive) is .Some(total) {
+        memory = status_probe_in(mut unavailable, dirs, .VmStat) { text => status_memory(text, total) }
     }
-    let disk = status_disk(mut unavailable)
-    let battery = status_probe(mut unavailable, .Battery, status_battery).unwrap_or(.None)
-    let thermal = status_probe(mut unavailable, .Thermal, status_thermal)
-    let network = status_probe(mut unavailable, .NetworkInterfaces, status_network)
-    let top_processes = status_probe(mut unavailable, .Processes, status_processes).unwrap_or([])
+    let disk = status_disk(mut unavailable, dirs)
+    let battery = status_probe_in(mut unavailable, dirs, .Battery, status_battery).unwrap_or(.None)
+    let thermal = status_probe_in(mut unavailable, dirs, .Thermal, status_thermal)
+    let network = status_probe_in(mut unavailable, dirs, .NetworkInterfaces, status_network)
+    let top_processes = status_probe_in(mut unavailable, dirs, .Processes, status_processes).unwrap_or([])
     let report = StatusReport {
         uptime_seconds
         load_average
@@ -508,14 +546,14 @@ priv fn status_text(report: StatusReport) -> str {
     text
 }
 
-pub fn status_snapshot() -> (str, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    let report = collect_status()
+pub fn status_snapshot(path: Option<str>) -> (str, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let report = collect_status(path)
     (status_text(report), report.unavailable.is_empty())
 }
 
 pub fn status(json: bool) -> u8
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let report = collect_status()
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let report = collect_status(status_path())
     let text = if json { "${std.json.encode(report)}\n" } else { status_text(report) }
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
     if report.unavailable.is_empty() { 0 } else { 1 }

@@ -61,17 +61,20 @@ pub struct Finding {
     label: str
     path: Option<str>
     size_bytes: u64
+    @std.Json(omit_empty) frees_at_least_bytes: Option<u64> = .None
     note: str
     danger: u8 = 1
     action: Info = Info {}
     @std.Json(omit_empty) rebuild_cost: Option<str> = .None
     @std.Json(omit_empty) rebuild_hint: Option<str> = .None
+    @std.Json(omit_empty) project: Option<str> = .None
 }
 
 @derive(std.Json)
 pub struct Report {
     operation: str
     applied: bool = false
+    @std.Json(omit_empty) plan_digest: Option<str> = .None
     findings: Vec<Finding>
     errors: Vec<str>
 }
@@ -149,7 +152,16 @@ priv fn show_finding(mut text: str, row: Finding) {
     let path = row.path ?? "-"
     text.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
     text.push("  danger:${row.danger}  ${terminal_safe(row.label)}  ${terminal_safe(path)}\n")
-    text.push("           └─ ${terminal_safe(row.note)}; action: information only\n")
+    let action = match row.action.kind {
+        "trash" => "move to Trash (preview only)"
+        "shred" => "permanently delete"
+        _ => "information only"
+    }
+    text.push("           └─ ${terminal_safe(row.note)}")
+    if row.frees_at_least_bytes is .Some(floor) {
+        text.push("; frees at least ${gb(floor)}: hard links or clones can share blocks")
+    }
+    text.push("; action: $action\n")
 }
 
 priv fn print_report(report: Report, json: bool) -> u8

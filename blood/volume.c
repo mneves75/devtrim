@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #ifdef __APPLE__
 #include <sys/acl.h>
@@ -9,6 +10,17 @@
 #elif defined(__linux__)
 #include <sys/xattr.h>
 #endif
+
+// Darwin's inode generation is part of the v1 preview digest. Never reopen a path here.
+int64_t devtrim_plan_generation(int32_t fd) {
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+#ifdef __APPLE__
+    return st.st_gen;
+#else
+    return 0;
+#endif
+}
 
 // Query the pinned descriptor. Only deny-only ACLs are safe on macOS.
 int32_t devtrim_config_acl(int32_t fd) {

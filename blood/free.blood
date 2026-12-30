@@ -49,7 +49,7 @@ priv fn free_inventory(mut doc: FreeReport, rows: Vec<Finding>) {
 }
 
 priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, settings: Settings, json: bool) -> u8
-    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Process, Volume } fails { std.sys.IoError } {
     let target = match parse_size_result(size) {
         .Ok(bytes) => bytes
         .Err(reason) => {
@@ -65,11 +65,23 @@ priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, settings
         std.sys.Stdio.eprintln("devtrim planning least-regret cleanup for ${gb(target)}…")
         std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}")
     }
-    let scan = scan_with_settings(home, roots, "all", "free", settings)
-    if scan.findings.is_empty() && scan.errors.is_empty() {
+    let config = settings.clone()
+    if !std.os.linux() { config.simulators = .Some(simulator_cli(home, config.protect)) }
+    let scan = scan_with_settings(home, roots, "all", "free", config)
+    if scan.findings.is_empty() && scan.errors.is_empty() && config.cache_layout_verified {
         if json { return print_report(scan, true)? }
         return output("✓ nothing actionable to reclaim\n")?
     }
+    let reviewed = review_scan(scan, home, roots, config, .Some(target))
+    if reviewed is .Ok(plan) {
+        if !plan.findings.is_empty() { scan.plan_digest = .Some(plan.plan_digest.clone()) }
+        scan.findings = plan.findings.clone()
+        if !json && plan.actionable_bytes < target {
+            std.sys.Stdio.eprintln("note: selected ${gb(plan.actionable_bytes)} of ${gb(target)} requested (${gb(target - plan.actionable_bytes)} shortfall)")
+        }
+        return print_report(scan, json)?
+    }
+    if reviewed is .Err(reason) && scan.errors.is_empty() { scan.errors.push(reason.clone()) }
     let doc = FreeReport { target_bytes: target, shortfall_bytes: target, errors: scan.errors }
     free_inventory(mut doc, scan.findings)
     if json {

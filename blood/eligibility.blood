@@ -1,0 +1,250 @@
+namespace devtrim
+
+// Only metadata for a review. No result here grants filesystem authority.
+priv fn tagged_git(root: str, move query: Vec<str>) -> str
+    needs { std.sys.Process } fails { DirectoryError } {
+    let ceiling = std.path.parent(root) catch {
+        std.NotFound {} => fail DirectoryError { message: "missing Git ceiling" }
+    }
+    if ceiling.contains(":") { fail DirectoryError { message: "ambiguous Git ceiling" } }
+    let args: Vec<str> = [
+        "-C", root.clone(), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "-c", "log.showSignature=false", "-c", "core.useReplaceRefs=false",
+        "--no-replace-objects", "--no-optional-locks", "--no-lazy-fetch", "--no-pager",
+        "--git-dir", "$root/.git", "--work-tree", root.clone()
+    ]
+    for arg in move query { args.push(move arg) }
+    let command = std.sys.Command {
+        program: "/usr/bin/git"
+        args: move args
+        cwd: "/"
+        env: .Some([
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "TZ=UTC0",
+            "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+            "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=", "GIT_CEILING_DIRECTORIES=$ceiling"
+        ])
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 5000000000
+    }
+    let output = std.sys.run_bytes(command, 1048576) catch {
+        e => fail DirectoryError { message: "cannot inspect Git activity: $e" }
+    }
+    if output.timed_out || output.truncated || !(output.status is .Code(0)) || output.stderr.len() != 0 {
+        fail DirectoryError { message: "incomplete or unsuccessful Git inspection" }
+    }
+    std.bytes.to_str(output.stdout.view_of()) catch {
+        std.Malformed { .. } => fail DirectoryError { message: "invalid UTF-8 from Git" }
+    }
+}
+
+priv fn tagged_day(text: str) -> std.time.Date fails { DirectoryError } {
+    let date = std.time.parse_date(text) catch {
+        std.Malformed { .. } => fail DirectoryError { message: "invalid Git activity date" }
+    }
+    if std.time.format_date(date) != text { fail DirectoryError { message: "noncanonical Git date" } }
+    date
+}
+
+// A fresh checkout of an old commit is still active. Render both sources
+// in the same UTC calendar used by the inclusive active_days cutoff.
+priv fn tagged_activity(root: str, days: u64, has_reflog: bool) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { DirectoryError } {
+    let commit = tagged_git(root, ["log", "--no-show-signature", "-1", "--date=format-local:%Y-%m-%d", "--format=%cd", "HEAD", "--"])?
+    let last = tagged_day(std.text.strip_suffix(commit, "\n") ?? "")?
+    let entry = tagged_git(root, ["log", "--no-show-signature", "-1", "-g", "--date=format-local:%Y-%m-%d", "--format=%gd", "HEAD", "--"])?
+    if has_reflog == entry.is_empty() {
+        fail DirectoryError { message: "inconsistent Git reflog" }
+    }
+    if !entry.is_empty() {
+        let selector = std.text.strip_prefix(entry, "HEAD@{") ?? ""
+        let reflog = tagged_day(std.text.strip_suffix(selector, "}\n") ?? "")?
+        if std.time.days_from_civil(reflog) > std.time.days_from_civil(last) { last = reflog }
+    }
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let day = std.time.days_from_civil(last)
+    if now <= 0 || day < 0 || day.to_u64() > std.u64.saturating_sub(now.to_u64() / 86400, days) {
+        fail DirectoryError { message: "repository is active or its activity is uncertain" }
+    }
+    std.time.format_date(last)
+}
+
+// Match the first component, including gitlinks and case aliases. A literal
+// top-level tree listing also catches files staged for removal from the index.
+priv fn tagged_untracked(listing: str, leaf: str) fails { DirectoryError } {
+    if !listing.is_empty() && !listing.ends_with("\x00") {
+        fail DirectoryError { message: "incomplete Git listing" }
+    }
+    for path in listing.split("\x00") {
+        if path == "" { continue }
+        let parts = path.split("/")
+        if parts.is_empty() || parts[0] == "" || !parts[0].is_ascii() ||
+            parts[0].eq_ignore_ascii_case(leaf) {
+            fail DirectoryError { message: "cannot rule out tracked files in tagged cache" }
+        }
+    }
+}
+
+@derive(Eq)
+priv struct TaggedState {
+    checkout: SnapshotIdentity
+    git: SnapshotIdentity
+    head: SnapshotIdentity
+    reflog: Option<SnapshotIdentity>
+    index: SnapshotIdentity
+    config: SnapshotIdentity
+    cache: SnapshotIdentity
+    tag: SnapshotIdentity
+}
+
+priv fn tagged_directory(dir: std.os.DirFd, path: str) -> SnapshotIdentity
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let st = dir.borrow().fstat()?
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EINVAL } }
+    if std.sys.stat_uid(st) != uid || config_permission_error(dir.borrow(), st, "project directory", path, false)? is .Some {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    snapshot_identity(st)
+}
+
+priv fn tagged_file(dir: std.os.DirFd, name: str, dev: u64) -> SnapshotIdentity
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EINVAL } }
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_nlink(st) != 1 || std.sys.stat_dev(st) != dev ||
+        std.sys.stat_uid(st) != uid || (std.sys.stat_mode(st) & 0o022u16) != 0 {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    snapshot_identity(st)
+}
+
+// Do not accept gitfiles, shared worktrees, alternates or include directives
+// which would delegate metadata reads to an unverified location.
+priv fn tagged_metadata(git: std.os.DirFd, config: SnapshotIdentity)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let fd = git.open_at_bytes("config", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if snapshot_identity(st) != config { fail std.os.Errno { code: std.os.EINVAL } }
+    let data = read_stable_file(fd, st, 65536)?
+    let text = std.bytes.to_str(data.view_of()) catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    if std.text.ascii_lower_str(text).contains("include") || text.contains("\\") || text.contains("\x00") {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    for name in ["commondir", "config.worktree", "worktrees", "shallow"] {
+        let _ = git.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                if e.code == std.os.ENOENT { continue }
+                fail std.os.Errno { code: e.code }
+            }
+        }
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let objects = git.open_dir_at_nofollow("objects")?
+    defer std.os.DirFd.close_quiet(move objects)
+    let info = objects.open_dir_at_nofollow("info")?
+    defer std.os.DirFd.close_quiet(move info)
+    let _ = info.fstatat("alternates", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    fail std.os.Errno { code: std.os.EINVAL }
+}
+
+priv fn tagged_reflog(git: std.os.DirFd, dev: u64) -> Option<SnapshotIdentity>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let logs = git.open_dir_at_nofollow("logs") catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move logs)
+    let head = tagged_file(logs, "HEAD", dev) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    .Some(head)
+}
+
+priv fn tagged_state(home: str, root: str, leaf: str) -> TaggedState
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let relative = std.text.strip_prefix(root, "$home/") ?? ""
+    let dir = inspect_home_dir(home, relative)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let checkout = tagged_directory(dir, root)?
+    let git = dir.open_dir_at_nofollow(".git")?
+    defer std.os.DirFd.close_quiet(move git)
+    let cache = dir.open_dir_at_nofollow(leaf)?
+    defer std.os.DirFd.close_quiet(move cache)
+    let state = TaggedState {
+        checkout: checkout
+        git: tagged_directory(git, "$root/.git")?
+        head: tagged_file(git, "HEAD", checkout.dev)?
+        reflog: tagged_reflog(git, checkout.dev)?
+        index: tagged_file(git, "index", checkout.dev)?
+        config: tagged_file(git, "config", checkout.dev)?
+        cache: tagged_directory(cache, "$root/$leaf")?
+        tag: tagged_file(cache, "CACHEDIR.TAG", checkout.dev)?
+    }
+    if state.git.dev != checkout.dev || state.cache.dev != checkout.dev || !project_cache_tag(cache, checkout.dev)? {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    tagged_metadata(git, state.config)?
+    state
+}
+
+priv fn tagged_check(home: str, root: str, leaf: str, days: u64) -> str
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } fails { DirectoryError } {
+    let path = std.path.join(root, leaf)
+    if explain_markers(path)? is .Some { fail DirectoryError { message: "project is paused" } }
+    let before = tagged_state(home, root, leaf) catch {
+        e => fail DirectoryError { message: "unverified checkout or cache metadata (errno ${e.code})" }
+    }
+    let head = tagged_git(root, ["rev-parse", "--verify", "HEAD"])?
+    let date = tagged_activity(root, days, before.reflog is .Some)?
+    tagged_untracked(tagged_git(root, ["ls-files", "--cached", "-z"])?, leaf)?
+    tagged_untracked(tagged_git(root, ["ls-tree", "-z", "--name-only", "HEAD"])?, leaf)?
+    review_build_folder(root, before.checkout)?
+    if head.is_empty() || head != tagged_git(root, ["rev-parse", "--verify", "HEAD"])? || explain_markers(path)? is .Some {
+        fail DirectoryError { message: "checkout changed during review" }
+    }
+    let after = tagged_state(home, root, leaf) catch {
+        e => fail DirectoryError { message: "checkout changed during review (errno ${e.code})" }
+    }
+    if before != after { fail DirectoryError { message: "cache or checkout changed during review" } }
+    date
+}
+
+priv fn tagged_review(home: str, path: str, roots: Vec<str>, settings: Settings) -> Result<str, str>
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    let root = std.path.parent(path) catch { std.NotFound {} => return .Err("missing project directory") }
+    let leaf = std.path.file_name(path) ?? ""
+    if !std.path.is_abs(home) || !std.path.is_normalized(home) || home == "/" || !root.starts_with("$home/") ||
+        !std.path.is_normalized(path) || builtin_protection(path, home) is .Some ||
+        protected_path(path, settings.protect) is .Some || !project_cache_name(leaf) ||
+        leaf.is_empty() || !leaf.is_ascii() {
+        return .Err("protected or unsupported tagged output")
+    }
+    for part in path.split("/") {
+        if project_fold(part) == ".git" || project_fold(part) == "node_modules" {
+            return .Err("refusing output inside Git metadata or dependencies")
+        }
+    }
+    for base in roots {
+        if std.path.is_abs(base) && std.path.is_normalized(base) && explain_under(root, base) {
+            let date = tagged_check(home, root, leaf, settings.active_days) catch {
+                DirectoryError { message } => return .Err(move message)
+            }
+            return .Ok(move date)
+        }
+    }
+    .Err("project is outside the scan roots")
+}

@@ -1,0 +1,229 @@
+// Read-only companion to src/liveness.rs::build_folders. No process names,
+// argument strings or working directories cross the ABI.
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
+static int build_name(const char *path) {
+    static const char *const tools[] = {
+        "Python", "bun", "cargo", "claude", "cmake", "codex", "deno", "go",
+        "gradle", "java", "make", "ninja", "node", "npm", "pnpm", "rust-analyzer",
+        "rustc", "swift", "swift-build", "swift-frontend", "swift-package", "swiftc",
+        "xcodebuild", "yarn"
+    };
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    if (!*name || !strncmp(name, "python", 6)) return 1;
+    for (size_t i = 0; i < sizeof tools / sizeof *tools; i++)
+        if (!strcmp(name, tools[i])) return 1;
+    for (int i = 0; i < 3; i++) {
+        size_t digits = strspn(name, "0123456789");
+        if (!digits) return 0;
+        name += digits;
+        if (i < 2 && *name++ != '.') return 0;
+    }
+    return !*name || (*name == '-' && name[1]);
+}
+
+static int same_folder(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+// The named path must agree with the kernel's directory identity. Walk
+// component boundaries to catch aliases including Unicode spelling differences.
+static int occupied(const struct stat *target, const char *root, char *path,
+                    dev_t device, ino_t inode) {
+    if (device == target->st_dev && inode == target->st_ino) return 1;
+    if (*path != '/' || !inode) return -1;
+    size_t len = strlen(root);
+    if (!strncasecmp(path, root, len) && (!path[len] || path[len] == '/')) return 1;
+    struct stat here;
+    if (lstat(path, &here) || !S_ISDIR(here.st_mode) ||
+        here.st_dev != device || here.st_ino != inode) return -1;
+    for (;;) {
+        char *slash = strrchr(path, '/');
+        if (!slash || slash == path) return 0;
+        *slash = 0;
+        if (lstat(path, &here) || !S_ISDIR(here.st_mode)) return -1;
+        if (same_folder(target, &here)) return 1;
+    }
+}
+#endif
+
+#ifdef __APPLE__
+// A failed argument query makes this a possible build process. Ask for
+// its CWD as well. Only the executable and argv[0] are used for matching.
+static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args) {
+    const char *name = info->pbi_name[0] ? (const char *)info->pbi_name : (const char *)info->pbi_comm;
+    if (build_name(name)) return 1;
+    int mib[] = { CTL_KERN, KERN_PROCARGS2, pid };
+    size_t size = 1024 * 1024;
+    if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int)) return 1;
+    int count;
+    memcpy(&count, args, sizeof count);
+    if (count < 1) return 1;
+    char *exec = args + sizeof count, *end = args + size;
+    char *next = memchr(exec, 0, (size_t)(end - exec));
+    if (!next || build_name(exec)) return 1;
+    while (next < end && !*next) next++;
+    return next == end || !memchr(next, 0, (size_t)(end - next)) || build_name(next);
+}
+
+static int apple_process(pid_t pid, char *args, const struct stat *target, const char *root) {
+    struct proc_bsdinfo info = {0}, after = {0};
+    errno = 0;
+    int n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info);
+    if (n != (int)sizeof info) return n <= 0 && errno == ESRCH ? 0 : -1;
+    if (info.pbi_uid != geteuid() || info.pbi_pid != (uint32_t)pid) return -1;
+    if (info.pbi_status == SZOMB) return 0;
+    info.pbi_name[sizeof info.pbi_name - 1] = 0;
+    info.pbi_comm[sizeof info.pbi_comm - 1] = 0;
+    int result = 0;
+    if (apple_tool(pid, &info, args)) {
+        struct proc_vnodepathinfo dirs = {0};
+        n = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &dirs, sizeof dirs);
+        if (n != (int)sizeof dirs) return -1;
+        char *path = (char *)dirs.pvi_cdir.vip_path;
+        if (!memchr(path, 0, sizeof dirs.pvi_cdir.vip_path)) return -1;
+        result = occupied(target, root, path, (dev_t)dirs.pvi_cdir.vip_vi.vi_stat.vst_dev,
+                          (ino_t)dirs.pvi_cdir.vip_vi.vi_stat.vst_ino);
+    }
+    n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &after, sizeof after);
+    if (n != (int)sizeof after || after.pbi_uid != info.pbi_uid ||
+        after.pbi_start_tvsec != info.pbi_start_tvsec ||
+        after.pbi_start_tvusec != info.pbi_start_tvusec ||
+        memcmp(after.pbi_name, info.pbi_name, sizeof info.pbi_name)) return -1;
+    return result;
+}
+
+static int build_scan(const struct stat *target, const char *root) {
+    const int cap = 65536 * (int)sizeof(pid_t);
+    pid_t *pids = malloc((size_t)cap);
+    char *args = malloc(1024 * 1024);
+    int result = -1, saw_self = 0;
+    if (!pids || !args) goto done;
+    int n = proc_listpids(PROC_UID_ONLY, geteuid(), pids, cap);
+    if (n <= 0 || n >= cap || n % (int)sizeof(pid_t)) goto done;
+    for (int i = 0; i < n / (int)sizeof(pid_t); i++) {
+        if (pids[i] == getpid()) { saw_self = 1; continue; }
+        if (pids[i] <= 0) { result = -1; goto done; }
+        result = apple_process(pids[i], args, target, root);
+        if (result) goto done;
+    }
+    result = saw_self ? 0 : -1;
+done:
+    if (args) {
+        volatile unsigned char *bytes = (volatile unsigned char *)args;
+        for (size_t i = 0; i < 1024 * 1024; i++) bytes[i] = 0;
+    }
+    free(args);
+    free(pids);
+    return result;
+}
+#elif defined(__linux__)
+static ssize_t proc_text(int fd, const char *name, char *out, size_t cap) {
+    int f = openat(fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (f < 0) return -1;
+    ssize_t size = read(f, out, cap - 1);
+    close(f);
+    if (size > 0) out[size] = 0;
+    return size;
+}
+
+static int linux_process(int fd, const struct stat *target, const char *root) {
+    char data[8192], exe[PATH_MAX + 1], cwd[PATH_MAX + 1];
+    if (proc_text(fd, "status", data, sizeof data) <= 0) return -1;
+    const char *uid = strstr(data, "\nUid:");
+    const char *state = strstr(data, "\nState:");
+    unsigned real, effective;
+    if (!uid || !state || sscanf(uid, "\nUid: %u %u", &real, &effective) != 2) return -1;
+    if (effective != geteuid() || state[7 + strspn(state + 7, " \t")] == 'Z') return 0;
+    ssize_t size = readlinkat(fd, "exe", exe, PATH_MAX);
+    int possible = size <= 0 || size == PATH_MAX;
+    if (!possible) {
+        exe[size] = 0;
+        possible = build_name(exe);
+    }
+    if (!possible) {
+        size = proc_text(fd, "comm", data, sizeof data);
+        if (size <= 1 || data[size - 1] != '\n') possible = 1;
+        else { data[size - 1] = 0; possible = build_name(data); }
+    }
+    if (!possible) {
+        size = proc_text(fd, "cmdline", data, sizeof data);
+        possible = size <= 0 || !memchr(data, 0, (size_t)size) || build_name(data);
+    }
+    if (!possible) return 0;
+    struct stat st;
+    if (fstatat(fd, "cwd", &st, 0) || !S_ISDIR(st.st_mode)) return -1;
+    size = readlinkat(fd, "cwd", cwd, PATH_MAX);
+    if (size <= 0 || size >= PATH_MAX) return -1;
+    cwd[size] = 0;
+    return occupied(target, root, cwd, st.st_dev, st.st_ino);
+}
+
+static int build_scan(const struct stat *target, const char *root) {
+    DIR *dir = opendir("/proc");
+    if (!dir) return -1;
+    int base = dirfd(dir), result = -1, saw_self = 0;
+    struct statfs fs;
+    if (fstatfs(base, &fs) || fs.f_type != PROC_SUPER_MAGIC) goto done;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { result = !errno && saw_self ? 0 : -1; break; }
+        if (entry->d_name[strspn(entry->d_name, "0123456789")]) continue;
+        if (strtol(entry->d_name, NULL, 10) == getpid()) { saw_self = 1; continue; }
+        // Pin the process directory so a recycled PID cannot redirect later reads.
+        int fd = openat(base, entry->d_name, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+        if (fd < 0) {
+            if (errno == ENOENT) continue;
+            result = -1;
+            break;
+        }
+        result = linux_process(fd, target, root);
+        close(fd);
+        if (result) break;
+    }
+done:
+    closedir(dir);
+    return result;
+}
+#endif
+
+int32_t devtrim_build_busy(int32_t fd, const char *root) {
+#if defined(__APPLE__) || defined(__linux__)
+    struct stat target, named;
+    if (!root || *root != '/' || fstat(fd, &target) || !S_ISDIR(target.st_mode) ||
+        lstat(root, &named) || !same_folder(&target, &named)) return -1;
+    int result = build_scan(&target, root);
+    if (lstat(root, &named) || !same_folder(&target, &named)) return -1;
+    return result;
+#else
+    (void)fd;
+    (void)root;
+    return -1;
+#endif
+}

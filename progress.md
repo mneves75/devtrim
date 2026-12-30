@@ -1,5 +1,18 @@
 # Progress
 
+## Blood plan previews and terminal navigation (2026-12-30)
+
+- Based on `22edf1e`, with `origin/main` at `d60f725` included. The candidate
+  is `0.29.0-alpha.4`. Rust 0.28.0 remains the cleanup reference.
+- Added a category menu, simulator discovery, system PATH checks, a private
+  Trash preview and MCP dry runs. The plan uses directory identities and
+  preserves declaration order. An incomplete review exits nonzero.
+- Independent review identified missing process checks, package-manager
+  coverage, report-only rows and digest ordering. Updated the planner,
+  added a same-user build probe and extended the CLI/MCP fixture.
+- The macOS package check and Linux C syntax check passed. Verify the new
+  binary on temporary profiles before drawing conclusions about parity.
+
 ## Blood growth recording and maintenance previews (2026-12-30)
 
 - The Apple Silicon [build and tests](https://github.com/mneves75/devtrim/actions/runs/52700915524/job/163099836427)
