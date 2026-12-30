@@ -132,7 +132,7 @@ priv fn stage_snapshot(dir: std.os.DirFd, path: str, data: [u8]) -> SnapshotIden
     checked_snapshot_file(fd, path, true)?
 }
 
-priv fn append_growth(dir: std.os.DirFd, path: str, mut report: GrowthReport) -> Option<str>
+priv fn append_growth(dir: std.os.DirFd, path: str, mut report: GrowthReport, mut inspected: bool) -> Option<str>
     needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
     let lock_name = "snapshots.lock"
     let file_name = "snapshots.jsonl"
@@ -146,6 +146,7 @@ priv fn append_growth(dir: std.os.DirFd, path: str, mut report: GrowthReport) ->
     if snapshot_entry(dir, lock_name)? != .Some(locked) { return .Some("snapshot lock changed: $path/$lock_name") }
     let before = snapshot_entry(dir, file_name)?
     let input = snapshot_input(dir, "$path/$file_name", before)?
+    inspected = true
     let bytes = match snapshot_records(input.view_of(), "$path/$file_name", mut report) {
         .Err(reason) => return .Some(reason.clone())
         .Ok(value) => value
@@ -186,7 +187,7 @@ priv fn snapshot_preflight(dir: std.os.DirFd, path: str, ancestor: bool) -> Opti
     .Some("unstable state directory: $path")
 }
 
-priv fn store_growth(path: str, mut report: GrowthReport) -> Option<str>
+priv fn store_growth(path: str, mut report: GrowthReport, mut inspected: bool) -> Option<str>
     needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
     if !std.path.is_abs(path) || path.split("/").contains("..") { return .Some("refusing non-normal state directory path $path") }
     let dir = std.os.DirFd.open_dir_nofollow("/")?
@@ -211,7 +212,7 @@ priv fn store_growth(path: str, mut report: GrowthReport) -> Option<str>
     }
     let issue = snapshot_preflight(dir, path, false)?
     if issue.is_some() { return issue }
-    append_growth(dir, path, mut report)?
+    append_growth(dir, path, mut report, mut inspected)?
 }
 
 priv fn record_growth(mut report: GrowthReport, root: str) needs { std.os.Libc, std.sys.Clock, Volume } {
@@ -220,9 +221,13 @@ priv fn record_growth(mut report: GrowthReport, root: str) needs { std.os.Libc, 
         report.errors.push("refused to record incomplete growth snapshot because volume or category probes reported errors")
         return
     }
-    let issue = store_growth("$root/devtrim", mut report) catch {
-        e => { report.errors.push("cannot safely record $root/devtrim/snapshots.jsonl (errno ${e.code})"); return }
+    let inspected = false
+    let issue = store_growth("$root/devtrim", mut report, mut inspected) catch {
+        e => .Some("cannot safely record $root/devtrim/snapshots.jsonl (errno ${e.code})")
     }
+    // A refused lock still permits an independent read of validated history.
+    // Never rescan malformed records or retry publication.
+    if !inspected { growth_history(mut report, root) }
     if issue is .Some(reason) { report.errors.push(reason.clone()); return }
     report.recorded = true
     report.sample_count += 1

@@ -14,7 +14,7 @@ import time
 COMMON = runpy.run_path(str(Path(__file__).with_name("blood-parity.py")))
 
 
-def compare(binaries, home, command, request, expected):
+def compare(binaries, home, command, request, expected, *, excluded=(), digests_seen=None):
     original = COMMON["snapshot"](home)
     data = b""
     if request:
@@ -36,15 +36,23 @@ def compare(binaries, home, command, request, expected):
             if doc.get("eligible_for_mcp_apply") or doc.get("applied"):
                 raise AssertionError("MCP default must be read-only")
         paths = [row["path"] for row in doc["findings"]]
+        if [row["path"] for row in doc["findings"] if row["action"]["type"] == "none"] != list(excluded):
+            raise AssertionError(f"incorrect exclusions for {command} {request}")
         if proc.returncode or paths != expected or doc["errors"] or doc.get("applied"):
-            raise AssertionError(f"missing or unexpected preview items for {command} {request}")
-        if len(bytes.fromhex(doc["plan_digest"])) != 32:
+            raise AssertionError(f"unexpected {binary.name} preview for {command} {request}: {paths}, {doc['errors']}")
+        digest = doc.get("plan_digest")
+        if len(excluded) == len(expected):
+            if "plan_digest" in doc:
+                raise AssertionError("a disclosure alone cannot authorize a plan")
+        elif len(bytes.fromhex(digest)) != 32:
             raise AssertionError("missing or invalid plan digest")
-        digests.append(doc["plan_digest"])
+        digests.append(digest)
         responses.append((proc.returncode, proc.stdout, proc.stderr))
     diff = [key for key, a, b in zip(("exit", "stdout", "stderr"), *responses) if a != b]
     if digests[0] != digests[1]:
         diff.append("plan_digest")
+    if digests_seen is not None:
+        digests_seen.append(digests)
     return dict(command=command, tool=request[0] if request else None, items=len(expected), different=diff)
 
 
@@ -73,12 +81,12 @@ def check_liveness(binary, home):
     return states
 
 
-def compare_growth(binaries, home):
+def compare_growth(binaries, home, required=("caches", "installers"), flags=()):
     """Compare both representations without masking errors or zero coverage."""
     original = COMMON["snapshot"](home)
     forecasts = []
     for binary in binaries:
-        result = subprocess.run([binary, "growth", "--json"], cwd=home,
+        result = subprocess.run([binary, "growth", "--json", *flags], cwd=home,
                                 env=COMMON["environment"](home), capture_output=True, timeout=45)
         if result.returncode or COMMON["snapshot"](home) != original:
             raise AssertionError("growth failed or changed its inputs")
@@ -87,9 +95,65 @@ def compare_growth(binaries, home):
             raise AssertionError("expected a complete read-only forecast")
         forecasts.append((value["current"]["categories"], value["categories"]))
     totals, _ = forecasts[0]
-    if forecasts[0] != forecasts[1] or not totals["caches"] or not totals["installers"]:
+    if forecasts[0] != forecasts[1] or not all(totals[k] for k in required):
         raise AssertionError(f"growth category mismatch: {forecasts}")
     return totals
+
+
+def xcode_cases(binaries, home):
+    base = home / "Library/Developer/Xcode"
+    archive = base / "Archives"
+    device = base / "iOS DeviceSupport/Phone 19"
+    build = base / "DerivedData/App/Build"
+    checkout = build.parent / "SourcePackages/checkouts/Foo"
+    previews = []
+    digests = []
+    for folder in (device, archive / "Important.xcarchive"):
+        folder.mkdir(parents=True)
+        (folder / "data").write_bytes(os.urandom(8192))
+        excluded = [str(archive)] if archive.exists() else []
+        previews.append(compare(binaries, home, "clean xcode --json", None, [str(device), *excluded],
+                                excluded=excluded, digests_seen=digests))
+    if digests[0] != digests[1]:
+        raise AssertionError("adding an excluded archive changed the device plan")
+    previews.append(compare(binaries, home, "free 1GiB --json", None, [str(device)]))
+    previews.append(compare(binaries, home, "mcp --structured-only", ("plan", {"operation": "xcode"}),
+                            [str(device), str(archive)], excluded=[str(archive)]))
+    for folder in (build, checkout):
+        folder.mkdir(parents=True)
+        (folder / "data").write_bytes(os.urandom(8192))
+    previews.append(compare(binaries, home, "clean xcode --json", None,
+                            list(map(str, [device, build, archive])), excluded=[str(archive)]))
+    previews.append(compare(binaries, home, "clean --json", None, list(map(str, [device, build]))))
+    compare_growth(binaries, home, ("xcode",))
+    return previews
+
+
+def toolchain_cases(binaries, home):
+    root = home / "Library/Developer/Toolchains"
+    active = root / "swift-6.4-RELEASE.xctoolchain"
+    old = root / "swift-6.0-RELEASE.xctoolchain"
+    managed = root / "swift-6.1-RELEASE.xctoolchain"
+    for directory in (active, old, managed):
+        directory.mkdir(parents=True)
+        (directory / "compiler").write_bytes(os.urandom(8192))
+    (root / "swift-latest.xctoolchain").symlink_to(active.name)
+    config = home / ".swiftly/config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps(dict(inUse="6.1.0", installedToolchains=["6.1.0"])))
+    previews = [
+        compare(binaries, home, "clean toolchains --json", None,
+                [str(old), str(managed)], excluded=[str(managed)]),
+        compare(binaries, home, "free 1GiB --json", None, [str(old)]),
+    ]
+    compare_growth(binaries, home, ("toolchains",))
+    (root / "dangling.xctoolchain").symlink_to("missing")
+    before = COMMON["snapshot"](home)
+    code, data, _ = COMMON["run"](binaries[1], "clean toolchains --json", home)
+    doc = json.loads(data)
+    if code != 1 or "plan_digest" in doc or not doc["errors"] or COMMON["snapshot"](home) != before:
+        raise AssertionError("invalid toolchain links must invalidate the preview")
+    return previews
 
 
 def main():
@@ -143,6 +207,20 @@ def main():
         ):
             results.append(compare(binaries, home, command, request, [str(installer)]))
         totals = compare_growth(binaries, home)
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(xcode_cases(binaries, Path(tmp)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(toolchain_cases(binaries, Path(tmp)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        home = Path(tmp)
+        archive = home / "Library/Developer/Xcode/Archives"
+        archive.mkdir(parents=True)
+        (archive / "release").write_bytes(os.urandom(8192))
+        results.append(compare(binaries, home, "clean xcode --json", None, [str(archive)], excluded=[str(archive)]))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        home = Path(tmp)
+        COMMON["seed"](home, "tagged")
+        compare_growth(binaries, home, ("artifacts",), ("--root", "./example"))
     passed = sum(not result["different"] for result in results)
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         states = check_liveness(binaries[1], Path(tmp))

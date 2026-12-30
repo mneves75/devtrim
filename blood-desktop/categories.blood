@@ -135,7 +135,7 @@ priv fn rebuild_label(cost: str, pt: bool) -> str {
 }
 
 priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
-                secondary: ui.StyleId, warning: ui.StyleId) {
+                secondary: ui.StyleId, warning: ui.StyleId, detailed: bool) {
     v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
         if row.category is .Some(name) {
             v.text_box("category", category_label(name, pt), .Fill, .Hug, secondary)
@@ -149,7 +149,7 @@ priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
         if row.path is .Some(path) {
             v.text_box("path", devtrim.terminal_safe(path), .Fill, .Hug, secondary)
         }
-        if row.project is .Some(path) {
+        if detailed && row.project is .Some(path) {
             let label = if pt { "Projeto" } else { "Project" }
             v.text_box("project", "$label · ${devtrim.terminal_safe(path)}", .Fill, .Hug, secondary)
         }
@@ -160,10 +160,10 @@ priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
             v.text_box("review", "$preview · $risk ${row.danger}/10 · $cost", .Fill, .Hug,
                 if row.danger >= 4 { warning } else { ui.StyleId.none() })
         }
-        if row.rebuild_hint is .Some(hint) {
+        if detailed && row.rebuild_hint is .Some(hint) {
             v.text_box("rebuild", devtrim.terminal_safe(hint), .Fill, .Hug, secondary)
         }
-        if !row.note.is_empty() {
+        if (detailed || row.category.is_none()) && !row.note.is_empty() {
             v.text_box("note", devtrim.terminal_safe(row.note), .Fill, .Hug, secondary)
         }
     }

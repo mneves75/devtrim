@@ -37,6 +37,7 @@ priv struct Reply {
     vitals: Option<str> = .None
     complete: bool = false
     selected: u64 = 0
+    explanation: Option<devtrim.Explanation> = .None
 }
 
 priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> Reply
@@ -72,6 +73,9 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
     settings.probe_simulators = env.probe_simulators
     settings.cache_layout_verified = env.cache_layout_verified
     settings.cache_search_path = env.path.clone()
+    if request.category == "explain" {
+        return Reply { explanation: .Some(devtrim.explain_report(env.home, roots, request.path, settings)) }
+    }
     if request.category == "history" || request.category == "growth" {
         let root = match env.state_root {
             .Ok(path) => path.clone()
@@ -125,6 +129,12 @@ priv enum Msg {
     Language
     Path(str)
     Filter(str)
+    Mark { source: u64, revision: u64 }
+    ShowMarked(bool)
+    ClearMarks
+    Inspect { position: u64, revision: u64 }
+    CloseInspector
+    Explain { revision: u64 }
     Goal(str)
     Scan(bool)
     Open { index: u64, revision: u64 }
@@ -151,21 +161,23 @@ priv struct State {
     offset: u64 = 0
     filter: str = ""
     matches: Vec<u64> = []
+    review: Review = Review {}
     goal: str = "10GiB"
     result: Reply = Reply {}
 }
 
-priv fn filter_findings(mut s: State, move text: str) {
-    s.filter = move text
+priv fn filter_findings(mut s: State) {
     s.matches.clear()
     s.offset = 0
     s.revision += 1
-    if s.filter.is_empty() { return }
+    if s.filter.is_empty() && !s.review.only_marked { return }
     let query = std.text.ascii_lower_str(s.filter)
     for i in 0..s.result.findings.len() {
+        if s.review.only_marked && !s.review.marked[i] { continue }
         let row = s.result.findings[i]
-        if std.text.ascii_lower_str(row.label).contains(query) ||
+        if query.is_empty() || std.text.ascii_lower_str(row.label).contains(query) ||
             std.text.ascii_lower_str(row.path ?? "").contains(query) ||
+            std.text.ascii_lower_str(row.note).contains(query) ||
             std.text.ascii_lower_str(row.rebuild_hint ?? "").contains(query) ||
             std.text.ascii_lower_str(category_label(row.category ?? "", s.pt)).contains(query) {
             s.matches.push(i)
@@ -190,13 +202,25 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) {
     if msg is .Language {
         s.pt = !s.pt
-        if !s.filter.is_empty() { filter_findings(mut s, "") }
+        if !s.filter.is_empty() && s.review.position.is_none() {
+            s.filter = ""
+            filter_findings(mut s)
+        }
         return
     }
     if s.phase is .Busy {
         if msg is .Poll {
             match replies.try_recv() {
-                .Ok(report) => { s.result = report.clone(); s.phase = .Results }
+                .Ok(report) => {
+                    if s.review.position.is_some() {
+                        s.review.explanation = report.explanation.clone()
+                        s.review.errors = report.report.errors.clone()
+                    } else {
+                        s.result = report.clone()
+                        for _ in report.findings { s.review.marked.push(false) }
+                    }
+                    s.phase = .Results
+                }
                 .Err(.Empty) => cmds.after(std.time.millis(80), .Poll)
                 .Err(.Closed) => s.phase = .Unavailable
             }
@@ -214,9 +238,67 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             return
         }
         .Filter(text) => {
+            if s.review.position.is_some() { return }
             if s.phase is .Results && !s.result.findings.is_empty() && std.text.escape_term_hazards(text) == text {
-                filter_findings(mut s, move text)
+                s.filter = move text
+                filter_findings(mut s)
             }
+            return
+        }
+        .Mark { source, revision } => {
+            if revision != s.revision || source >= s.review.marked.len() { return }
+            if s.review.marked[source] { s.review.count -= 1 } else { s.review.count += 1 }
+            s.review.marked[source] = !s.review.marked[source]
+            if s.review.only_marked {
+                if s.review.count == 0 { s.review.only_marked = false }
+                filter_findings(mut s)
+            }
+            return
+        }
+        .ShowMarked(only) => {
+            if s.review.position.is_some() { return }
+            if only && s.review.count == 0 { return }
+            s.review.only_marked = only
+            filter_findings(mut s)
+            return
+        }
+        .ClearMarks => {
+            if s.review.position.is_some() { return }
+            for i in 0..s.review.marked.len() { s.review.marked[i] = false }
+            s.review.count = 0
+            s.review.only_marked = false
+            filter_findings(mut s)
+            return
+        }
+        .Inspect { position, revision } => {
+            if revision != s.revision || s.result.findings.is_empty() || position >= result_count(s) { return }
+            s.review.position = .Some(position)
+            s.review.explanation = .None
+            s.review.errors.clear()
+            s.offset = (position + s.result.report.errors.len()) / PAGE_SIZE * PAGE_SIZE
+            s.revision += 1
+            return
+        }
+        .CloseInspector => {
+            s.review.position = .None
+            s.review.explanation = .None
+            s.review.errors.clear()
+            s.revision += 1
+            return
+        }
+        .Explain { revision } => {
+            let .Some(position) = s.review.position else { return }
+            if revision != s.revision || position >= result_count(s) { return }
+            let row = s.result.findings[source_index(s, position)]
+            let .Some(path) = row.path else { return }
+            if !std.path.is_abs(path) { return }
+            let request = Request { path: path.clone(), largest: false, category: "explain" }
+            if requests.try_send(move request) is .Err(_) {
+                s.phase = .Unavailable
+                return
+            }
+            s.phase = .Busy
+            cmds.after(std.time.millis(80), .Poll)
             return
         }
         .Page { offset, revision } => {
@@ -232,6 +314,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             s.category = ""
             s.filter = ""
             s.matches.clear()
+            s.review = Review {}
             s.result = Reply {}
             s.phase = .Ready
             return
@@ -280,6 +363,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
     s.offset = 0
     s.filter = ""
     s.matches.clear()
+    s.review = Review {}
     s.result = Reply {}
     let path = if s.explorer { s.path.clone() } else { s.home.clone() }
     if !std.path.is_abs(path) || (!s.explorer && path == "/") || std.text.escape_term_hazards(path) != path {
@@ -299,7 +383,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
 priv fn result_count(s: State) -> u64 {
     if s.explorer { return s.result.report.rows.len() }
     if s.category == "history" { return s.result.entries.len() }
-    if !s.filter.is_empty() { return s.matches.len() }
+    if !s.filter.is_empty() || s.review.only_marked { return s.matches.len() }
     s.result.findings.len()
 }
 

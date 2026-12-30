@@ -160,6 +160,7 @@ pub fn run_cli() -> u8
     if opts.apply { return apply_caches(home, opts)? }
     let queries: Vec<str> = ["growth", "suggest", "explain"]
     opts.settings.probe_simulators = can_probe_simulators()
+    opts.settings.swiftly_home = swiftly_environment()
     if opts.settings.probe_simulators && queries.contains(opts.command) {
         opts.settings.simulators = .Some(simulator_cli(home, opts.settings.protect))
     }

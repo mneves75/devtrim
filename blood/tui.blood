@@ -1,7 +1,7 @@
 namespace devtrim
 
 @derive(Copy)
-priv enum TuiView { Menu, Scanning, Results, Detail }
+priv enum TuiView { Menu, Roots, Scanning, Results, Detail }
 
 priv struct TuiState {
     pt: bool
@@ -20,6 +20,11 @@ priv struct TuiState {
     help: bool = false
     incomplete: bool = false
     notice: str = ""
+    roots: Vec<str> = []
+    origin: str = ""
+    query: str = ""
+    draft: str = ""
+    searching: bool = false
     marked: Vec<bool> = []
     choices: u64 = 0
     report: Report = Report { operation: "", findings: [], errors: [] }
@@ -31,8 +36,8 @@ priv fn tui_scan(home: str, opts: Options, category: str) -> Report
     if category == "icloud" { return icloud(home) }
     let settings = worker_settings(home, category, opts.settings)
     let scan = scan_with_settings(home, opts.roots, category, category, settings)
-    if category == "caches" || category == "installers" || category == "purge" ||
-       category == "artifacts" || category == "node-modules" {
+    if category == "caches" || category == "installers" || category == "xcode" || category == "purge" ||
+       category == "artifacts" || category == "node-modules" || category == "toolchains" || category == "agents" {
         qualify_inventory(mut scan, home, opts.roots, settings)
     }
     scan
@@ -50,6 +55,7 @@ priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, re
 
 // Marks belong to one report and only affect the displayed totals.
 priv fn tui_show(mut s: TuiState, move report: Report) {
+    s.query = ""
     s.marked = []
     s.choices = 0
     for row in report.findings {
@@ -114,6 +120,10 @@ priv fn tui_receive(mut s: TuiState, move report: Report) {
             s.selected = i
         }
     }
+    if !s.full.errors.is_empty() {
+        s.notice = if s.pt { "Varredura parcial. v mostra os erros · 1 repete" }
+                   else { "Partial scan. v shows errors · 1 scans again" }
+    }
     s.view = .Menu
 }
 
@@ -134,7 +144,8 @@ priv fn tui_move(key: str, current: u64, last: u64, page: u64) -> u64 {
 priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
     s.notice = ""
     let enter = key == "\r" || key == "\n"
-    let back = key == "b" || key == "\x1b"
+    let back = key == "b" || key == "\x1b" || key == "h" || key == "\x1b[D" || key == "\x1bOD"
+    let open_row = enter || key == "l" || key == "\x1b[C" || key == "\x1bOC"
     match s.view {
         .Menu => {
             if s.busy { return false }
@@ -152,7 +163,12 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
                 if s.items[i].key == key { s.selected = i; return true }
             }
             s.selected = tui_move(key, s.selected, s.items.len() - 1, page)
-            enter
+            open_row
+        }
+        .Roots => {
+            if back || enter { s.view = .Menu }
+            s.scroll = tui_move(key, s.scroll, s.limit, page)
+            false
         }
         .Scanning => {
             if back { s.view = .Menu }
@@ -162,6 +178,11 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
             let total = s.report.errors.len() + s.report.findings.len()
             if back {
                 s.view = .Menu
+            } else if key == "/" {
+                s.searching = true
+                s.draft = ""
+            } else if key == "n" || key == "N" {
+                tui_find(mut s, key == "N", false)
             } else if key == " " || key == "A" {
                 tui_toggle(mut s, key == "A")
             } else if key == "a" || key == "s" {
@@ -177,7 +198,7 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
                     }
                 }
                 s.notice = if s.pt { "Esta linha não tem categoria." } else { "This row has no category." }
-            } else if enter && total > 0 {
+            } else if open_row && total > 0 {
                 s.view = .Detail
                 s.scroll = 0
             } else if total > 0 {
@@ -233,7 +254,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
         if ready < 0 { fail std.sys.io_of(-ready, "<terminal>") }
         if ready > 0 && std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return 1 }
         while !input.is_empty() {
-            let n = explorer_key_size(input)
+            let n = if s.searching { tui_key_size(input) } else { explorer_key_size(input) }
             if n == 0 && ready > 0 { break }
             let count = if n == 0 { input.len() } else { n }
             let key = input.to_str_range(0, count) ?? ""
@@ -243,18 +264,31 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
             if pasting && key != "\x03" { continue }
             dirty = true
             let small = cols < 64 || rows < 18
-            if key == "\x03" || key == "\x04" || (key == "q" && (small || !s.help)) {
+            if key == "\x03" || key == "\x04" || (key == "q" && (small || (!s.help && !s.searching))) {
                 if s.busy { return 130 }
                 return if s.incomplete { 1 } else { 0 }
             }
             if small { continue }
+            if s.searching { tui_edit_query(mut s, key); continue }
+            if key == "R" && !s.help && !s.busy && s.view is .Menu {
+                s.roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+                s.origin = opts.origin.clone()
+                s.title = if pt { "Raízes dos projetos" } else { "Project roots" }
+                s.view = .Roots
+                s.scroll = 0
+                s.limit = 0
+                s.notice = ""
+                continue
+            }
             if s.help {
                 if key == "?" || key == "\x1b" || key == "q" { s.help = false }
                 continue
             }
             if key == "\x1b" && s.view is .Menu { return if s.incomplete { 1 } else { 0 } }
             if key == "?" { s.help = true; continue }
-            if tui_request(mut s, key, rows - 5) {
+            let page = std.num.min(rows - 5, 256)
+            let step = if s.view is .Results { page - 4 } else { page }
+            if tui_request(mut s, key, step) {
                 let category = s.items[s.selected].category.clone()
                 s.title = s.items[s.selected].title.clone()
                 s.view = .Scanning

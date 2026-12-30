@@ -1,14 +1,14 @@
 namespace devtrim
 
 @derive(std.Json)
-priv struct ExplainProtection {
+pub struct ExplainProtection {
     builtin: bool
     config: Option<str> = .None
     project_keep: Option<str> = .None
 }
 
 @derive(std.Json)
-priv struct Explanation {
+pub struct Explanation {
     operation: str = "explain"
     path: str
     protected: ExplainProtection
@@ -99,7 +99,7 @@ priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str, origin: str) 
     text
 }
 
-priv fn explain_report(home: str, roots: Vec<str>, path: str, settings: Settings) -> Explanation
+pub fn explain_report(home: str, roots: Vec<str>, path: str, settings: Settings) -> Explanation
     needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let doc = Explanation {
         path: path.clone()

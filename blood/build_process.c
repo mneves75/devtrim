@@ -73,11 +73,19 @@ static int occupied(const struct stat *target, const char *root, char *path,
 #endif
 
 #ifdef __APPLE__
+static int xcode_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    return !*name || !strcmp(name, "SWBBuildService") || !strcmp(name, "XCBBuildService") ||
+           !strcmp(name, "Xcode") || !strcmp(name, "xcodebuild");
+}
+
 // A failed argument query makes this a possible build process. Ask for
 // its CWD as well. Only the executable and argv[0] are used for matching.
-static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args) {
+static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args,
+                      int (*matches)(const char *)) {
     const char *name = info->pbi_name[0] ? (const char *)info->pbi_name : (const char *)info->pbi_comm;
-    if (build_name(name)) return 1;
+    if (matches(name)) return 1;
     int mib[] = { CTL_KERN, KERN_PROCARGS2, pid };
     size_t size = 1024 * 1024;
     if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int)) return 1;
@@ -86,9 +94,9 @@ static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args) {
     if (count < 1) return 1;
     char *exec = args + sizeof count, *end = args + size;
     char *next = memchr(exec, 0, (size_t)(end - exec));
-    if (!next || build_name(exec)) return 1;
+    if (!next || matches(exec)) return 1;
     while (next < end && !*next) next++;
-    return next == end || !memchr(next, 0, (size_t)(end - next)) || build_name(next);
+    return next == end || !memchr(next, 0, (size_t)(end - next)) || matches(next);
 }
 
 static int apple_process(pid_t pid, char *args, const struct stat *target, const char *root) {
@@ -101,7 +109,11 @@ static int apple_process(pid_t pid, char *args, const struct stat *target, const
     info.pbi_name[sizeof info.pbi_name - 1] = 0;
     info.pbi_comm[sizeof info.pbi_comm - 1] = 0;
     int result = 0;
-    if (apple_tool(pid, &info, args)) {
+    // Without a target we need proof that no Xcode process runs. A CWD
+    // outside DerivedData cannot rule out a writer or an open index.
+    if (!target) {
+        if (apple_tool(pid, &info, args, xcode_name)) return 1;
+    } else if (apple_tool(pid, &info, args, build_name)) {
         struct proc_vnodepathinfo dirs = {0};
         n = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &dirs, sizeof dirs);
         if (n != (int)sizeof dirs) return -1;
@@ -212,6 +224,14 @@ done:
     return result;
 }
 #endif
+
+int32_t devtrim_xcode_busy(void) {
+#ifdef __APPLE__
+    return build_scan(NULL, NULL);
+#else
+    return -1;
+#endif
+}
 
 int32_t devtrim_build_busy(int32_t fd, const char *root) {
 #if defined(__APPLE__) || defined(__linux__)

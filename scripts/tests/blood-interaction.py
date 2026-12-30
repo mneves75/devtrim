@@ -1,0 +1,94 @@
+"""Exercise public terminal flows and a real linked checkout, only in disposable homes."""
+
+import errno
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import termios
+
+from tui import Session
+
+
+def terminal(cli, home, language):
+    payload = home / "Library/Caches/pip/payload"
+    payload.parent.mkdir(parents=True)
+    expected = os.urandom(8192)
+    payload.write_bytes(expected)
+    pt = language == "pt-BR"
+    session = Session(cli, home, arguments=["tui"])
+    session.environment.pop("XDG_CACHE_HOME")
+    session.environment.update(DEVTRIM_LANG=language, LANG=language.replace("-", "_") + ".UTF-8")
+    selected = "Seleção" if pt else "Selected"
+    with session as s:
+        for key, text in (
+            (b"", "Caches"),
+            (b"R", "Raízes dos projetos" if pt else "Project roots"),
+            (b"b", "Caches"),
+            (b"2", selected + " 1/1"),
+            (b" ", selected + " 0/1"),
+            (b"/qqq\r", "Nenhum resultado" if pt else "No matches"),
+            (b"/pip\r", "n/N próxima/anterior" if pt else "n/N next/previous"),
+            (b"nN\r", "Fora da seleção" if pt else "Excluded from selection"),
+            (b"b", selected + " 0/1"),
+            (b"A", selected + " 1/1"),
+            (b"a", "Nenhum arquivo será removido" if pt else "No files will be removed"),
+        ):
+            if key:
+                s.send(key)
+            if not s.shows_within(text, 5):
+                raise AssertionError((language, key, text, s.output[-800:]))
+        s.quit()
+        try:
+            assert s.original == termios.tcgetattr(s.slave)
+        except termios.error as error:
+            if error.args[0] != errno.ENOTTY:
+                raise
+    assert payload.read_bytes() == expected
+
+
+def worktrees(cli, home):
+    env = dict(HOME=str(home), LANG="C", PATH="/usr/bin:/bin",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+    main, linked = home / "source", home / "other branch"
+    for args in (
+        ("init", "--template=", "-b", "main", main),
+        ("-C", main, "commit", "--allow-empty", "-m", "empty"),
+        ("-C", main, "worktree", "add", "-b", "feature", linked),
+        ("-C", main, "worktree", "lock", linked),
+    ):
+        subprocess.run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Test",
+                        "-c", "user.email=fixture@example.invalid", *args],
+                       check=True, cwd=home, env=env, capture_output=True, timeout=20)
+    outside = subprocess.run([cli, "worktrees", "--root", main, "--json"], check=True,
+                             cwd=home, env=env, capture_output=True, timeout=20)
+    rows = json.loads(outside.stdout)["findings"]
+    assert [r["label"] for r in rows] == ["main worktree", "linked worktree", "not assessed"]
+    assert rows[1]["path"] == str(linked) and rows[1]["size_bytes"] == 0 and "not measured" in rows[1]["note"]
+    for redirected in (False, True):
+        if redirected:
+            pointer = next((main / ".git/worktrees").iterdir()) / "gitdir"
+            pointer.rename(pointer.with_name("saved"))
+            pointer.symlink_to("saved")
+        result = subprocess.run([cli, "worktrees", "--root", home, "--json"],
+                                cwd=home, env=env, capture_output=True, timeout=20)
+        doc = json.loads(result.stdout)
+        assert result.returncode == int(redirected) and bool(doc["errors"]) == redirected
+        found = [r for r in doc["findings"] if r["label"] == "linked worktree"]
+        if redirected:
+            assert not found
+        else:
+            assert len(found) == 1 and "branch feature; locked" in found[0]["note"]
+
+
+if __name__ == "__main__":
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    location = "/private/tmp" if sys.platform == "darwin" else None
+    for locale in ("en-US", "pt-BR"):
+        with tempfile.TemporaryDirectory(dir=location) as tmp:
+            terminal(binary, Path(tmp), locale)
+    with tempfile.TemporaryDirectory(dir=location) as tmp:
+        worktrees(binary, Path(tmp))
+    print("Blood bilingual terminal and reciprocal worktree contracts passed")

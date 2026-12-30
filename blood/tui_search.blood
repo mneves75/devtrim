@@ -1,0 +1,72 @@
+namespace devtrim
+
+// Decode one scalar while editing a query. Never consume an adjacent key as
+// part of a malformed sequence. CSI and paste keep the shared input framing.
+priv fn tui_key_size(input: std.bytes.Bytes) -> u64 {
+    let first = input.byte(0)
+    if first < 0xc2 || first > 0xf4 { return explorer_key_size(input) }
+    let n: u64 = if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
+    for i in 1..n {
+        if i >= input.len() { return 0 }
+        if input.byte(i) < 0x80 || input.byte(i) > 0xbf { return i }
+    }
+    n
+}
+
+priv fn tui_matches(report: Report, index: u64, query: str) -> bool {
+    if index < report.errors.len() { return std.text.ascii_lower_str(report.errors[index]).contains(query) }
+    let row = report.findings[index - report.errors.len()]
+    std.text.ascii_lower_str(row.label).contains(query) ||
+    std.text.ascii_lower_str(row.path ?? "").contains(query) ||
+    std.text.ascii_lower_str(row.project ?? "").contains(query) ||
+    std.text.ascii_lower_str(row.category ?? "").contains(query)
+}
+
+// Jump in place so diagnostics, selections and their totals always stay visible.
+priv fn tui_find(mut s: TuiState, backwards: bool, include_current: bool) {
+    if s.query.is_empty() {
+        s.notice = if s.pt { "Use / para buscar." } else { "Press / to search." }
+        return
+    }
+    let query = std.text.ascii_lower_str(s.query)
+    let total = s.report.errors.len() + s.report.findings.len()
+    let index = s.cursor
+    for i in 0..total {
+        if !include_current || i > 0 {
+            if backwards {
+                index = if index == 0 { total - 1 } else { index - 1 }
+            } else {
+                index = if index + 1 == total { 0 } else { index + 1 }
+            }
+        }
+        if tui_matches(s.report, index, query) {
+            s.cursor = index
+            let hint = if s.pt { "n/N próxima/anterior" } else { "n/N next/previous" }
+            s.notice = "$hint · /${terminal_safe(s.query)}"
+            return
+        }
+    }
+    let label = if s.pt { "Nenhum resultado" } else { "No matches" }
+    s.notice = "$label · /${terminal_safe(s.query)}"
+}
+
+priv fn tui_edit_query(mut s: TuiState, key: str) {
+    if key == "\x1b" {
+        s.searching = false
+    } else if key == "\r" || key == "\n" {
+        s.searching = false
+        s.query = s.draft.clone()
+        tui_find(mut s, false, true)
+    } else if key == "\x7f" || key == "\x08" {
+        let at: u64 = 0
+        let previous: u64 = 0
+        while at < s.draft.len() {
+            previous = at
+            at = std.text.cluster_at(s.draft, at).end
+        }
+        let shorter = s.draft[0..previous].clone()
+        s.draft = move shorter
+    } else if !key.is_empty() && key.byte(0) >= 32 && s.draft.len() + key.len() <= 128 {
+        s.draft.push(key)
+    }
+}

@@ -23,6 +23,7 @@ blood check --frozen
 blood lint --frozen
 blood build devtrim_cli.main "$mode" --frozen -o "$output/devtrim"
 python3 -B scripts/tests/blood.py "$output/devtrim"
+python3 -B scripts/tests/blood-interaction.py "$output/devtrim"
 python3 -B scripts/tests/blood-apply.py "$output/devtrim"
 python3 -B scripts/tests/blood-status.py "$output/devtrim"
 python3 -B scripts/tests/blood-install.py "$output/devtrim"

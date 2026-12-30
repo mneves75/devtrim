@@ -2,6 +2,18 @@ namespace devtrim
 
 priv const WORKTREES_NOT_ASSESSED: str = "not assessed: ignored files, submodule changes, open files by other users, or whether work is still wanted. `git worktree remove <path>` runs the repository's configured programs: use it only in a repository you trust, after your own review"
 
+priv fn worktree_main(mut walk: Walk, mut index: WorktreeIndex, slot: u64) {
+    let main = index.entries[slot].main.clone()
+    if index.reported.insert(main.clone()) {
+        walk.findings.push(Finding {
+            label: "main worktree"
+            path: .Some(move main)
+            size_bytes: 0
+            note: "the repository itself; not measured"
+        })
+    }
+}
+
 priv fn worktree_candidate(mut walk: Walk, mut index: WorktreeIndex, candidate: WorktreeCandidate)
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
     let path = candidate.path.clone()
@@ -16,7 +28,9 @@ priv fn worktree_candidate(mut walk: Walk, mut index: WorktreeIndex, candidate: 
     let label = "Possible linked worktree"
     let note = "A regular .git file can also indicate a submodule or separate Git directory. Linkage, branch, ownership, activity and removal eligibility are unknown."
     if slot is .Some(i) {
-        note = worktree_description(index.entries[i], "$path/.git")?
+        let registered = registered_checkout(index.entries[i])?
+        if registered.path != path { fail std.os.Errno { code: std.os.EINVAL } }
+        note = move registered.note
         note.push("; activity, uncommitted changes and removal eligibility are unknown")
         label = "linked worktree"
     } else if target.contains("/.git/modules/") || target.starts_with(".git/modules/") {
@@ -31,15 +45,8 @@ priv fn worktree_candidate(mut walk: Walk, mut index: WorktreeIndex, candidate: 
         fail std.os.Errno { code: std.os.EINVAL }
     }
     if slot is .Some(i) {
-        let main = index.entries[i].main.clone()
-        if index.reported.insert(main.clone()) {
-            walk.findings.push(Finding {
-                label: "main worktree"
-                path: .Some(move main)
-                size_bytes: 0
-                note: "the repository itself; not measured"
-            })
-        }
+        let _ = index.matched.insert(i)
+        worktree_main(mut walk, mut index, i)
     }
     walk.findings.push(Finding {
         label: move label
@@ -138,6 +145,21 @@ priv fn worktree_report(roots: Vec<str>) -> Report needs { std.os.Libc, Volume }
             e => walk_error(mut walk, "cannot verify worktree metadata at ${candidate.path} (errno ${e.code})")
         }
     }
+    for i in 0..index.entries.len() {
+        if index.matched.contains(i) { continue }
+        // A registration may point beyond the requested roots. Describe it
+        // from the common directory alone. Never open its untrusted path.
+        let registered = registered_checkout(index.entries[i]) catch {
+            e => { walk_error(mut walk, "cannot verify worktree registration under ${index.entries[i].main} (errno ${e.code})"); continue }
+        }
+        worktree_main(mut walk, mut index, i)
+        walk.findings.push(Finding {
+            label: "linked worktree"
+            path: .Some(move registered.path)
+            size_bytes: 0
+            note: "${registered.note}; registered only; not measured: checkout not verified under the scan roots"
+        })
+    }
     Report { operation: "worktrees", findings: walk.findings, errors: walk.report.errors }
 }
 
@@ -155,7 +177,7 @@ priv fn print_worktrees(home: str, roots: Vec<str>, origin: str, json: bool) -> 
         return print_report(report, true)?
     }
     let text = ""
-    if report.findings.is_empty() && report.errors.is_empty() { text.push("no linked checkout discovered under the scan roots\n") }
+    if report.findings.is_empty() && report.errors.is_empty() { text.push("no linked worktrees under the scan roots\n") }
     for row in report.findings { show_finding(mut text, row) }
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
     std.sys.Stdio.eprintln("info $WORKTREES_NOT_ASSESSED")

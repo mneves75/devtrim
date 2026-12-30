@@ -6,11 +6,10 @@ pub fn inventory_categories() -> Vec<str> {
 
 // Kept separate from action plans. An inventory does not check process liveness.
 @derive(Copy)
-priv enum Source { DeviceSupport, DerivedData, Simulator, Toolchain, Installer }
+priv enum Source { Simulator, Installer }
 
 priv fn matches_source(source: Source, name: str) -> bool {
     match source {
-        .DeviceSupport | .DerivedData => !name.starts_with(".")
         .Simulator => {
             if name.len() != 36 { return false }
             for i in 0..name.len() {
@@ -21,7 +20,6 @@ priv fn matches_source(source: Source, name: str) -> bool {
             }
             true
         }
-        .Toolchain => name.starts_with("swift-") && name.ends_with(".xctoolchain")
         .Installer => {
             let folded = std.text.ascii_lower_str(name)
             for suffix in [".dmg", ".pkg", ".mpkg", ".iso", ".xip"] {
@@ -80,9 +78,7 @@ priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, retai
         if before != walk.issue_count { continue }
         walk.findings.push(Finding {
             category: .Some(match source {
-                .DeviceSupport | .DerivedData => "xcode"
                 .Simulator => "simulators"
-                .Toolchain => "toolchains"
                 .Installer => "installers"
             })
             label: label.clone()
@@ -97,18 +93,15 @@ priv fn developer_storage(home: str, category: str, settings: Settings) -> Repor
     let walk = Walk { mode: .Totals }
     let dev = "$home/Library/Developer"
     if category == "xcode" || category == "all" {
-        // src/ops/xcode.rs TARGETS deliberately excludes Archives.
-        for platform in ["iOS", "watchOS", "tvOS", "visionOS"] {
-            let label = "$platform DeviceSupport"
-            list_source(mut walk, "$dev/Xcode/$label", .DeviceSupport, label, 0)
-        }
-        list_source(mut walk, "$dev/Xcode/DerivedData", .DerivedData, "DerivedData", 0)
+        xcode_inventory(mut walk, home)
     }
     if (category == "simulators" || category == "all") && settings.simulators.is_none() {
         list_source(mut walk, "$dev/CoreSimulator/Devices", .Simulator, "Simulator data", 0)
     }
     if category == "toolchains" || category == "all" {
-        list_source(mut walk, "$dev/Toolchains", .Toolchain, "Swift toolchain", 0)
+        toolchain_inventory(mut walk, home, settings) catch {
+            DirectoryError { message } => walk_error(mut walk, message)
+        }
     }
     if category == "installers" || category == "all" {
         let retain_days = settings.retain_days
@@ -181,7 +174,12 @@ priv fn scan(home: str, opts: Options) -> u8
     if opts.command != "scan" && category != "leftovers" && report.errors.is_empty() {
         match review_scan(report, home, opts.roots, settings, .None) {
             .Ok(plan) => {
-                if !plan.findings.is_empty() { report.plan_digest = .Some(plan.plan_digest.clone()) }
+                for row in plan.findings {
+                    if row.action.kind != "none" {
+                        report.plan_digest = .Some(plan.plan_digest.clone())
+                        break
+                    }
+                }
                 report.findings = plan.findings.clone()
             }
             .Err(message) => report.errors.push(move message)
@@ -220,7 +218,26 @@ priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str, 
         if settings.simulators is .Some(devices) { append_report(mut report, devices.clone()) }
     }
     append_report(mut report, developer_storage(home, category, settings))
+    if category == "all" { group_inventory(mut report) }
     report
+}
+
+// Preserve each operation's native order. Unknown categories must still be
+// visible, so keep a final section for unclassified inventory.
+priv fn group_inventory(mut scan: Report) {
+    let names = inventory_categories()
+    let sections: Vec<Report> = []
+    for name in names { sections.push(Report { operation: name.clone(), findings: [], errors: [] }) }
+    sections.push(Report { operation: "", findings: [], errors: [] })
+    let empty: Vec<Finding> = []
+    let rows = std.mem.replace(mut scan.findings, move empty)
+    for row in move rows {
+        let group = row.category ?? ""
+        let index: u64 = 0
+        while index < names.len() && names[index] != group { index += 1 }
+        sections[index].findings.push(move row)
+    }
+    for section in move sections { append_report(mut scan, move section) }
 }
 
 priv fn sort_inventory(mut report: Report) {

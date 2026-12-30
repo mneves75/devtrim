@@ -30,78 +30,192 @@ priv fn dashboard_text(text: str) -> str {
     terminal_safe(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
 
-// The CSP authorizes only these exact CSS bytes.
-priv const DASHBOARD_CSS: str = ":root{color-scheme:light dark;--ink:#182327;--muted:#455862;--rule:#c7d2d8;--accent:#006855;--paper:white}body{font:1rem/1.5 system-ui,sans-serif;background:var(--paper);color:var(--ink);margin:auto;max-width:52rem;padding:clamp(1rem,5vw,4rem);overflow-wrap:anywhere}header{border-bottom:2px solid var(--ink);padding-bottom:1.5rem}h1{font-size:clamp(2rem,6vw,3rem);line-height:1.1;letter-spacing:-.035em;margin:.6rem 0}h2{font-size:1.2rem;margin:1.8rem 0 .4rem}p{margin:.35rem 0;color:var(--muted)}strong{font-size:1.1rem;color:var(--accent)}fieldset{border:0;padding:0;margin:.8rem 1rem 0 0;min-width:0}legend{padding:0;font-weight:600}label{display:inline-block;padding:.55rem .8rem .55rem 0}input,meter{accent-color:var(--accent)}label,summary{cursor:pointer}a,summary:hover,label:hover{color:var(--accent)}.controls{display:none}@supports selector(:has(*)){.controls{display:flex;flex-wrap:wrap}}.by-name{display:none}main:has(#name:checked) .by-name{display:block}main:has(#name:checked) .by-size,main:has(#folders:checked) .other,main:has(#others:checked) .folder{display:none}ul{padding:0;list-style:none;margin:.5rem 0 1.5rem}li{border-bottom:1px solid var(--rule);padding:.7rem 0}summary{padding:.4rem 0}summary::marker{color:var(--accent)}bdi{white-space:pre-wrap}span{float:right;margin-left:1rem;font-variant-numeric:tabular-nums;font-weight:600}meter{display:block;width:100%;height:.65rem}aside{border-inline-start:4px solid var(--accent);padding-inline-start:1rem}@media(max-width:30rem){span{float:none;display:block;margin:0}}@media(prefers-color-scheme:dark){:root{--paper:#11191c;--ink:#ecf2f4;--muted:#b4c4cb;--rule:#38484f;--accent:#6de2c4}}"
+// Only these static bytes are authorized by the CSP. Keep inventory data in
+// escaped text nodes, including when filtering and reordering the list.
+priv const DASHBOARD_CSS: str = r#":root{color-scheme:light dark;--ink:#182327;--muted:#455862;--rule:#c7d2d8;--accent:#006855;--paper:white}
+body{font:1rem/1.5 system-ui,sans-serif;background:var(--paper);color:var(--ink);margin:auto;max-width:52rem;padding:clamp(1rem,5vw,4rem);overflow-wrap:anywhere}
+header{border-bottom:2px solid var(--ink);padding-bottom:1.5rem}
+h1{font-size:clamp(2rem,6vw,3rem);line-height:1.1;letter-spacing:-.035em;margin:.6rem 0}
+h2{font-size:1.2rem;margin:1.8rem 0 .4rem}
+p{margin:.35rem 0;color:var(--muted)}
+strong{font-size:1.1rem;color:var(--accent)}
+.controls{display:flex;flex-wrap:wrap;gap:.6rem 1rem}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+legend{padding:0;font-weight:600}
+label{display:inline-block;padding:.55rem .8rem .55rem 0}
+input,meter{accent-color:var(--accent)}
+input[type=search]{display:block;box-sizing:border-box;width:100%;padding:.6rem;font:inherit;border:1px solid var(--muted);background:var(--paper);color:inherit}
+button{font:inherit;padding:.4rem .65rem;color:inherit;background:var(--paper);border:1px solid var(--rule)}
+button[aria-pressed=true]{color:var(--paper);background:var(--accent)}
+#languages{float:right}
+button,label,summary{cursor:pointer}
+a,summary:hover,label:hover{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ul{padding:0;list-style:none;margin:.5rem 0 1.5rem}
+li{border-bottom:1px solid var(--rule);padding:.7rem 0}
+summary{padding:.4rem 0}
+summary::marker{color:var(--accent)}
+bdi{white-space:pre-wrap}
+.size{float:right;margin-left:1rem;font-variant-numeric:tabular-nums;font-weight:600}
+meter{display:block;width:100%;height:.65rem}
+aside{border-inline-start:4px solid var(--accent);padding-inline-start:1rem}
+@media(max-width:30rem){.size{float:none;display:block;margin:0}#languages{float:none;margin-bottom:.7rem}}
+@media(prefers-color-scheme:dark){:root{--paper:#11191c;--ink:#ecf2f4;--muted:#b4c4cb;--rule:#38484f;--accent:#6de2c4}}"#
 
-priv fn dashboard_rows(rows: Vec<Row>, total: u64) -> str {
-    let html = ""
-    for row in rows {
-        let name = std.path.file_name(row.path) ?? row.path.clone()
-        let kind = if row.directory { "folder" } else { "other" }
-        let suffix = if row.directory { "/" } else { "" }
-        let qualifier = if row.partial { "At least " } else { "" }
-        html.push("<li class=\"$kind\"><details><summary><span>$qualifier${gb(row.size_bytes)}</span><bdi>${dashboard_text(name)}$suffix</bdi></summary>")
-        html.push("<p><bdi>${dashboard_text(row.path)}</bdi></p><p>$qualifier${row.size_bytes} bytes allocated</p></details>")
-        if total > 0 {
-            html.push("<meter aria-hidden=\"true\" max=\"$total\" value=\"${row.size_bytes}\"></meter>")
-        }
-        html.push("</li>")
+priv const DASHBOARD_JS: str = r#"(() => {
+'use strict';
+const byId = id => document.getElementById(id);
+const list = byId('entries');
+const search = byId('search');
+const rows = Array.from(document.querySelectorAll('#entries li'));
+const labels = Array.from(document.querySelectorAll('[data-pt]'), node => [node, node.textContent]);
+const buttons = document.querySelectorAll('#languages button');
+const filename = row => row.querySelector('summary bdi').textContent;
+const fold = name => name.normalize('NFC').toLowerCase();
+let visible = [];
+
+function filter() {
+    const query = fold(search.value);
+    const kind = document.querySelector('input[name=kind]:checked')?.value || 'all';
+    visible = [];
+    for (const row of list.children) {
+        row.hidden = (kind !== 'all' && row.className !== kind) || !fold(filename(row)).includes(query);
+        if (!row.hidden) visible.push(row.querySelector('summary'));
     }
-    html
+    const pt = document.documentElement.lang === 'pt-BR';
+    byId('matches').textContent = visible.length
+        ? (pt ? 'Resultados: ' : 'Results: ') + visible.length
+        : (pt ? 'Nenhum resultado.' : 'No matches.');
 }
 
-// Keep the keyboard and reading order in sync with each visual order.
-// Both views cover the same bounded selection, even when sorted by name.
+function sort() {
+    if (!list) return;
+    const ordered = rows.slice();
+    if (byId('name')?.checked) {
+        const collator = new Intl.Collator(document.documentElement.lang, {numeric:true});
+        ordered.sort((a,b) => collator.compare(filename(a), filename(b)));
+    }
+    list.append(...ordered);
+    filter();
+}
+
+function language(lang) {
+    document.documentElement.lang = lang;
+    for (const [node,en] of labels) node.textContent = lang === 'pt-BR' ? node.dataset.pt : en;
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.lang === lang));
+    sort();
+}
+for (const button of buttons) button.addEventListener('click', () => language(button.lang));
+const preferred = navigator.languages?.length ? navigator.languages : [navigator.language];
+language(preferred.some(tag => /^pt(-|_|$)/i.test(tag)) ? 'pt-BR' : 'en-US');
+byId('languages').hidden = false;
+if (!list) return;
+byId('tools').hidden = false;
+search.addEventListener('input', filter);
+byId('tools').addEventListener('change', event => {
+    if (event.target.name === 'order') sort();
+    if (event.target.name === 'kind') filter();
+});
+document.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const index = visible.indexOf(event.target);
+    if (event.key === '/' && event.target !== search) {
+        event.preventDefault();
+        search.focus();
+        search.select();
+    } else if (event.key === 'Escape' && (index >= 0 || event.target === search)) {
+        event.preventDefault();
+        if (index >= 0 && event.target.parentElement.open) event.target.parentElement.open = false;
+        else {
+            search.value = '';
+            filter();
+            search.focus();
+        }
+    } else if (visible.length && (index >= 0 || event.target === search)) {
+        let next;
+        if (event.key === 'ArrowDown' || (event.target === search && event.key === 'Enter')) next = index + 1;
+        else if (event.key === 'ArrowUp') next = index < 0 ? visible.length - 1 : index - 1;
+        else if (index >= 0 && event.key === 'Home') next = 0;
+        else if (index >= 0 && event.key === 'End') next = visible.length - 1;
+        else return;
+        event.preventDefault();
+        (visible[next] || search).focus();
+    }
+});
+})();"#
+
 priv fn dashboard_entries(tree: DashboardInventory) -> str {
     let count = tree.children.len()
     let shown = std.num.min(count, 250)
-    let rows: Vec<Row> = []
     let folders: u64 = 0
     for i in 0..shown {
         if tree.children[i].directory { folders += 1 }
-        rows.push(tree.children[i].clone())
     }
-    let html = "<p>Largest entries: $shown of $count. Bars show each share of measured space. Expand an entry for its path and byte count.</p>"
+    let html = "<p data-pt=\"Maiores entradas: $shown de $count. As barras mostram a parcela do espaço medido. Expanda uma entrada para ver o caminho e o tamanho em bytes.\">Largest entries: $shown of $count. Bars show each share of measured space. Expand an entry for its path and byte count.</p>"
+    html.push(r#"<div id="tools" hidden>
+<label for="search" data-pt="Buscar por nome">Search by name</label>
+<input id="search" type="search" autocomplete="off" spellcheck="false" aria-describedby="keys">
+<p id="keys" data-pt="/ para buscar · ↑ ↓ para navegar · Enter para abrir ou fechar · Esc para fechar ou limpar">/ to search · ↑ ↓ to navigate · Enter to expand or collapse · Esc to close or clear</p>"#)
     if shown > 1 {
-        html.push("<div class=\"controls\"><fieldset><legend>Sort by</legend><label><input type=\"radio\" name=\"order\" checked> Size</label><label><input type=\"radio\" name=\"order\" id=\"name\"> Name</label></fieldset>")
+        html.push(r#"<div class="controls">
+<fieldset><legend data-pt="Ordenar por">Sort by</legend>
+<label><input type="radio" name="order" checked> <span data-pt="Tamanho">Size</span></label>
+<label><input type="radio" name="order" id="name"> <span data-pt="Nome">Name</span></label></fieldset>"#)
         if folders > 0 && folders < shown {
-            html.push("<fieldset><legend>Show</legend><label><input type=\"radio\" name=\"kind\" checked> All ($shown)</label>")
-            html.push("<label><input type=\"radio\" name=\"kind\" id=\"folders\"> Folders ($folders)</label>")
-            html.push("<label><input type=\"radio\" name=\"kind\" id=\"others\"> Other entries (${shown - folders})</label></fieldset>")
+            html.push("<fieldset><legend data-pt=\"Mostrar\">Show</legend><label><input type=\"radio\" name=\"kind\" value=\"all\" checked> <span data-pt=\"Todas\">All</span> ($shown)</label>")
+            html.push("<label><input type=\"radio\" name=\"kind\" value=\"folder\" id=\"folders\"> <span data-pt=\"Pastas\">Folders</span> ($folders)</label>")
+            html.push("<label><input type=\"radio\" name=\"kind\" value=\"other\" id=\"others\"> <span data-pt=\"Outras entradas\">Other entries</span> (${shown - folders})</label></fieldset>")
         }
         html.push("</div>")
     }
-    html.push("<ul class=\"by-size\" role=\"list\">${dashboard_rows(rows, tree.size_bytes)}</ul>")
-    if shown > 1 {
-        rows.sort_by { a, b => compare_paths(a.path, b.path) }
-        html.push("<ul class=\"by-name\" role=\"list\">${dashboard_rows(rows, tree.size_bytes)}</ul>")
+    html.push("<p id=\"matches\" role=\"status\"></p></div><ul id=\"entries\" role=\"list\">")
+    for i in 0..shown {
+        let row = tree.children[i]
+        let name = std.path.file_name(row.path) ?? row.path.clone()
+        let kind = if row.directory { "folder" } else { "other" }
+        let suffix = if row.directory { "/" } else { "" }
+        let qualifier = if row.partial { "<span data-pt=\"Pelo menos \">At least </span>" } else { "" }
+        html.push("<li class=\"$kind\"><details><summary><span class=\"size\">$qualifier${gb(row.size_bytes)}</span><bdi>${dashboard_text(name)}$suffix</bdi></summary>")
+        html.push("<p><bdi>${dashboard_text(row.path)}</bdi></p><p>$qualifier${row.size_bytes} <span data-pt=\"bytes alocados\">bytes allocated</span></p></details>")
+        if tree.size_bytes > 0 {
+            html.push("<meter aria-hidden=\"true\" max=\"${tree.size_bytes}\" value=\"${row.size_bytes}\"></meter>")
+        }
+        html.push("</li>")
     }
-    html.push("<p><a href=\"#overview\">Back to overview</a></p>")
+    html.push("</ul><p><a href=\"#overview\" data-pt=\"Voltar à visão geral\">Back to overview</a></p>")
     html
 }
 
 priv fn dashboard_html(doc: Dashboard) -> str {
-    let html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-    html.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-zlwUJEpQAHxJenG3Q8/c7uPfR9InQ3MKtEeZrwpHnKw='\">")
-    html.push("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Disk inventory · devtrim</title><style>$DASHBOARD_CSS</style></head><body>")
-    html.push("<header><strong>devtrim · Offline snapshot</strong><h1>Disk inventory</h1><bdi>${dashboard_text(doc.root)}</bdi></header><main id=\"overview\">")
+    let html = "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">"
+    html.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-oILSLSax1d8hVkP5lC250PLj3rj99x26kyme1js9Rx4='; script-src 'sha256-kioeuDpu6uSBVul1G3JHGAQzNxKv9qDnquNDszDek7M='\">")
+    html.push("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title data-pt=\"Inventário do disco · devtrim\">Disk inventory · devtrim</title><style>$DASHBOARD_CSS</style></head><body>")
+    html.push(r#"<header><div id="languages" hidden>
+<button lang="en-US" aria-label="English">EN</button>
+<button lang="pt-BR" aria-label="Português do Brasil">PT</button></div>
+<strong data-pt="devtrim · Relatório offline">devtrim · Offline snapshot</strong>
+<h1 data-pt="Inventário do disco">Disk inventory</h1>"#)
+    html.push("<bdi>${dashboard_text(doc.root)}</bdi></header><main id=\"overview\">")
     if !doc.errors.is_empty() {
-        html.push("<aside><h2>Incomplete snapshot</h2>")
-        for message in doc.errors { html.push("<p>${dashboard_text(message)}</p>") }
+        html.push("<aside><h2 data-pt=\"Relatório incompleto\">Incomplete snapshot</h2>")
+        for message in doc.errors { html.push("<p lang=\"en\">${dashboard_text(message)}</p>") }
         html.push("</aside>")
     }
     let tree = doc.inventory
-    let prefix = if tree.partial { "At least " } else { "" }
-    html.push("<h2>$prefix${gb(tree.size_bytes)} allocated</h2>")
+    let prefix = if tree.partial { "<span data-pt=\"Pelo menos \">At least </span>" } else { "" }
+    html.push("<h2>$prefix${gb(tree.size_bytes)} <span data-pt=\"alocados\">allocated</span></h2>")
     if doc.volume is .Some(volume) {
-        html.push("<p>${gb(volume.available_bytes)} free of ${gb(volume.total_bytes)} on this volume</p>")
+        html.push("<p>${gb(volume.available_bytes)} <span data-pt=\"livres de\">free of</span> ${gb(volume.total_bytes)} <span data-pt=\"neste volume\">on this volume</span></p>")
     }
     if tree.children.is_empty() {
-        if !tree.partial { html.push("<p>This directory is empty.</p>") }
+        if !tree.partial { html.push("<p data-pt=\"Esta pasta está vazia.\">This directory is empty.</p>") }
     } else {
         html.push(dashboard_entries(tree))
     }
-    html.push("</main><footer><p>Shared blocks may overlap. Estimated usage does not predict space recovered by cleanup.</p><p>Keep this file private. It contains local paths.</p></footer></body></html>\n")
+    html.push(r#"</main><footer>
+<p data-pt="Blocos compartilhados podem ser contados mais de uma vez. O uso estimado não prevê o espaço recuperado pela limpeza.">Shared blocks may overlap. Estimated usage does not predict space recovered by cleanup.</p>
+<p data-pt="Mantenha este arquivo privado. Ele contém caminhos locais.">Keep this file private. It contains local paths.</p></footer>"#)
+    html.push("<script>$DASHBOARD_JS</script></body></html>\n")
     html
 }
 

@@ -10,11 +10,15 @@
       "base": "fe01515520c24fa314db4a5d4cbe2299f386b669",
       "status": "in_progress",
       "platform": "mac-mini, macOS arm64, Blood 0.0.27",
-      "development_cli_sha256": "dd29938438d2c1ce0eb921f09960c2553c3ebbe8afb9efcc80197a80d6e2cabe",
+      "development_cli_sha256": "399dc361448f5d0b5b05254c26d6b9bf9dcd2dcc8d673b20b763dce8614e543b",
+      "development_desktop_sha256": "cb124093c2a041dab2ea3204e55cdc6eec3869131c0edc4f2bb0d9ec778be727",
+      "concurrency_cli_sha256": "dd29938438d2c1ce0eb921f09960c2553c3ebbe8afb9efcc80197a80d6e2cabe",
       "checks": [
         {"command":"blood check --frozen && blood lint --frozen","expected":"No diagnostics","actual":"Passed with zero lint findings"},
         {"command":"python3 -B scripts/tests/blood.py ./cli","expected":"Isolated CLI contracts, concurrent snapshots and negative controls","actual":"Passed after fixing the directory timestamp race"},
-        {"command":"python3 -B scripts/tests/blood-plan-parity.py ../rust-028 ./cli --candidate-sha256 <development_cli_sha256>","expected":"Identical exit, stdout, stderr, digest and growth categories","actual":"10/10 plans, 86016 cache and 8192 installer bytes, idle/busy/idle passed"},
+        {"command":"python3 -B scripts/tests/blood-plan-parity.py ../rust-028 ./cli --candidate-sha256 <development_cli_sha256>","expected":"Identical exit, stdout, stderr, digest and growth categories","actual":"19/19 plans, including Xcode exclusions, Swiftly, tagged project growth and idle/busy/idle"},
+        {"command":"python3 -B scripts/tests/blood-interaction.py ./cli","expected":"Bilingual roots, search, marks, safe exit and reciprocal checks","actual":"Passed, including unmeasured outside-root registration and rejected symlink"},
+        {"command":"Chromium CDP on the Mac-generated dashboard, en-US and pt-BR, width 390 and 1280","expected":"No load shift, CSP violation, overflow or network request","actual":"Passed all four flows including literal search, keyboard navigation and locale switch. Interaction layout changes 9, 10, 6, 7."},
         {"command":"growth --record --json, six concurrent batches of eight in one private profile","expected":"48 successful writers and exactly 48 distinct counts","actual":"Passed"},
         {"command":"tui in en-US and pt-BR PTYs","expected":"Space excludes, Enter shows excluded, A selects, a cannot apply","actual":"Passed, payload unchanged"},
         {"command":"worktrees --root <fixture> --json","expected":"Reciprocal branch and lock, reject redirected gitdir","actual":"Passed with real Git worktree pair"}

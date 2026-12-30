@@ -186,7 +186,19 @@ priv fn simulator_measure(mut report: Report, home: str, udid: str) needs { std.
         size_bytes: size
         note: "references a missing runtime; its device data uses ~${gb(size)}"
         danger
+        action: Info { kind: "command", program: .Some("xcrun"), args: .Some(["simctl", "delete", udid.clone()]) }
     })
+}
+
+// Only the native device probe creates these wire arguments. Bind a validated
+// device identifier to the preview digest, never to an executable capability.
+priv fn review_simulator(row: Finding, settings: Settings) -> Option<ReviewItem> {
+    if settings.simulators.is_none() || row.path.is_some() || row.action.kind != "command" ||
+        row.action.program != .Some("xcrun") { return .None }
+    let .Some(args) = row.action.args else { return .None }
+    if args.len() != 3 || args[0] != "simctl" || args[1] != "delete" ||
+        !matches_source(.Simulator, args[2]) { return .None }
+    .Some(ReviewItem { finding: row.clone(), source: .Simulator(args[2].clone()) })
 }
 
 priv fn collect_simulators(mut result: SimulatorInventory, home: str, protected: Vec<Protection>, text: str)

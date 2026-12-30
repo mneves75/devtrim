@@ -1,10 +1,30 @@
 namespace devtrim
 
-// Preview data never carries a writable handle. Only the closed rules below
-// may associate a digest entry with an inspected directory.
+// Preview data never carries a writable handle. A command preview cannot
+// supply a filesystem identity to the Trash mover.
+priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(str) }
+
 priv struct ReviewItem {
     finding: Finding
-    identity: PlanIdentity
+    source: ReviewSource
+}
+
+priv fn review_entry(item: ReviewItem) -> PlanEntry {
+    let entry = PlanEntry {
+        label: item.finding.label.clone()
+        target: item.finding.path.clone()
+        project: item.finding.project.clone()
+        action: .Trash
+        danger: item.finding.danger
+        size_bytes: item.finding.size_bytes
+    }
+    match item.source {
+        .Filesystem(id) => entry.identity = .Some(id)
+        .Simulator(udid) => entry.action = .Command(PlanCommand {
+            program: "xcrun", args: ["simctl", "delete", udid.clone()], binding: .DeleteSimulator(udid.clone())
+        })
+    }
+    entry
 }
 
 priv struct ReviewedPlan {
@@ -54,6 +74,8 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
         if path.starts_with("$home/Library/Caches/pnpm/") { return review_pnpm(home, path, row.size_bytes) }
         return cache_rule(home, path, row.size_bytes)
     }
+    if row.category is .Some("xcode") { return review_xcode(home, path, row, settings) }
+    if row.category is .Some("toolchains") { return review_toolchain(home, path, row, settings) }
     review_project(home, path, row, roots, settings)
 }
 
@@ -61,6 +83,7 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
 // replacement has the same allocation as the directory we first saw.
 priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings)
     -> Option<ReviewItem> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    if row.category is .Some("simulators") { return review_simulator(row, settings) }
     let .Some(path) = row.path else { return .None }
     if row.size_bytes == 0 || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
         !std.path.is_normalized(path) || !path.starts_with("$home/") || home == "/" ||
@@ -95,7 +118,7 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     let .Ok(current) = plan_identity(again) else { return .None }
     let after = again.borrow().fstat() catch { std.os.Errno { .. } => return .None }
     if identity != current || snapshot_identity(st) != snapshot_identity(after) { return .None }
-    .Some(ReviewItem { finding: move finding, identity })
+    .Some(ReviewItem { finding: move finding, source: .Filesystem(identity) })
 }
 
 priv fn qualify_inventory(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
@@ -161,22 +184,25 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     let danger: u8 = 1
     for item in move items {
         if goal is .Some(target) && total >= target { break }
+        let entry = review_entry(item)
+        if entry.identity is .Some(id) { identities.push(id) }
+        entries.push(move entry)
         let row = move item.finding
         if row.size_bytes > std.u64.MAX - total { return .Err("preview size overflow") }
         total += row.size_bytes
         danger = std.num.max(danger, row.danger)
         row.category = .None
-        identities.push(item.identity)
-        entries.push(PlanEntry {
-            label: row.label.clone()
-            target: row.path.clone()
-            project: row.project.clone()
-            identity: .Some(item.identity)
-            action: .Trash
-            danger: row.danger
-            size_bytes: row.size_bytes
-        })
         findings.push(move row)
+    }
+    // Per-category reports retain the excluded archives or working devices.
+    // Aggregate and goal plans contain actionable findings only.
+    if scan.operation == "xcode" || scan.operation == "simulators" || scan.operation == "toolchains" {
+        for original in scan.findings {
+            if original.action.kind != "none" { continue }
+            let disclosure = original.clone()
+            disclosure.category = .None
+            findings.push(move disclosure)
+        }
     }
     .Ok(ReviewedPlan {
         operation: scan.operation.clone()

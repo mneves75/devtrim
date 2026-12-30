@@ -67,9 +67,12 @@ def exercise(binary, home, external):
     assert len(kept) == 720 and kept[0]["ts"] == 1 and kept[-1] == recorded["current"]
     assert not (state / ".snapshots.tmp").exists()
     saved = history.read_bytes()
+    baseline_read = report("growth")
     with (state / "snapshots.lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        assert not report("growth", "--record", code=1)["recorded"]
+        refused = report("growth", "--record", code=1)
+        assert not refused["recorded"] and refused["sample_count"] == baseline_read["sample_count"] == 720
+        assert refused["baseline_ts"] == baseline_read["baseline_ts"]
         assert history.read_bytes() == saved
     staging = state / ".snapshots.tmp"
     staging.write_bytes(b"unfinished")
@@ -174,9 +177,12 @@ def exercise(binary, home, external):
     assert snapshot.stat().st_mode & 0o777 == 0o600
     page = snapshot.read_text()
     assert "<img" not in page and "&lt;img" in page and "&amp; report" in page
-    css = page.split("<style>")[1].split("</style>")[0]
-    digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode()
-    assert "default-src 'none'" in page and f"style-src 'sha256-{digest}'" in page
+    assert "default-src 'none'" in page and "unsafe-inline" not in page
+    for tag in ("style", "script"):
+        assert page.count(f"<{tag}") == page.count(f"</{tag}>") == 1
+        body = page.split(f"<{tag}>")[1].split(f"</{tag}>")[0]
+        digest = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
+        assert f"{tag}-src 'sha256-{digest}'" in page
     report("dashboard", project, "--output", snapshot, code=1)
     assert snapshot.read_text() == page
     report("dashboard", mapped, "--output", project / "link" / "redirect.html", code=1)
@@ -210,6 +216,10 @@ def exercise(binary, home, external):
 
     journal = home / ".state/devtrim/journal.jsonl"
     assert not report("history")["entries"] and not journal.parent.exists()
+    # An unverified daemon keeps the forecast partial even when a project
+    # root was fully measured. Nothing on the temporary PATH may run.
+    (empty / "docker").touch()
+    env = dict(original, PATH=str(empty))
     initial = report("growth", code=1)
     assert any("Category forecast unavailable" in error for error in initial["errors"])
     assert initial["sample_count"] == 0 and initial["baseline_ts"] is None
@@ -242,6 +252,7 @@ def exercise(binary, home, external):
     snapshots.symlink_to(linked)
     assert report("growth", code=1)["baseline_ts"] is None
     report("growth", "--since=4294967296", code=2)
+    env = original
 
     trash = home / ".Trash"
     trash.mkdir(mode=0o700)

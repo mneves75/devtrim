@@ -186,6 +186,7 @@ pub struct Settings {
     probe_simulators: bool = false
     cache_layout_verified: bool = false
     cache_search_path: Option<str> = .None
+    swiftly_home: Option<str> = .Some("")
     simulators: Option<Report> = .None
     roots: Vec<str> = []
     protect: Vec<Protection> = []

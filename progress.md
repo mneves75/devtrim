@@ -2,6 +2,20 @@
 
 ## Blood parity with Rust 0.28.0 (2026-12-30)
 
+- A second Mac mini development build matched 19 of 19 populated CLI and
+  MCP comparisons. Adding an archive left the Xcode digest unchanged.
+  Adding a SwiftPM checkout narrowed DerivedData to the build directory.
+  Swiftly ownership excluded the managed version. An unresolved link
+  blocked the preview. Measured growth agreed for a tagged Git checkout.
+- The independent review found two missing reports. An undiscovered linked
+  checkout now appears as unmeasured and a refused snapshot lock retains the
+  previous 720 samples in the response. Both regressions failed before the
+  changes and passed afterwards. Empty worktree output matches the release.
+- The bilingual PTY suite passed roots, search, selection, details and
+  refusal. Chromium verified a 9,524-byte offline report at 390 and 1280 px
+  in both languages. All four loads had zero layout shifts, no subresource
+  requests and no CSP violations. Sorting, filtering, expansion and language
+  changes produced between six and ten layout changes per run.
 - Started from `815a636`, then fast-forwarded the evidence files to
   `fe01515`. The owner confirmed the released Rust CLI, TUI, MCP and
   Desktop as the reference. The TypeScript files generate video.

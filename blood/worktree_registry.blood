@@ -8,6 +8,7 @@ priv struct WorktreeIndex {
     entries: Vec<WorktreeRegistration> = []
     registrations: Map<str, u64> = Map.new()
     reported: Set<str> = Set.new()
+    matched: Set<u64> = Set.new()
 }
 
 priv struct WorktreeRegistration { main: str, name: str, identity: SnapshotIdentity }
@@ -104,7 +105,9 @@ priv fn worktree_head(line: str) -> str fails { std.os.Errno } {
     "branch $branch"
 }
 
-priv fn worktree_description(entry: WorktreeRegistration, marker: str) -> str
+priv struct RegisteredCheckout { path: str, note: str }
+
+priv fn registered_checkout(entry: WorktreeRegistration) -> RegisteredCheckout
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
     let expected = entry.identity
     let main = open_inventory_root(entry.main, true)?
@@ -126,17 +129,25 @@ priv fn worktree_description(entry: WorktreeRegistration, marker: str) -> str
     defer std.os.DirFd.close_quiet(move registry)
     let dir = worktree_directory(registry, entry.name, expected.dev)?
     defer std.os.DirFd.close_quiet(move dir)
-    if tagged_directory(dir, entry.name)? != expected ||
-        worktree_line(dir, "commondir", expected.dev)? != "../.." ||
-        worktree_line(dir, "gitdir", expected.dev)? != marker {
+    if tagged_directory(dir, entry.name)? != expected || worktree_line(dir, "commondir", expected.dev)? != "../.." {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let marker = worktree_line(dir, "gitdir", expected.dev)?
+    let path = std.text.strip_suffix(marker, "/.git") ?? ""
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) || path == "/" || path == entry.main {
         fail std.os.Errno { code: std.os.EINVAL }
     }
     let note = worktree_head(worktree_line(dir, "HEAD", expected.dev)?)?
-    let _ = tagged_file(dir, "locked", expected.dev) catch {
-        e => {
-            if e.code == std.os.ENOENT { return note }
-            fail std.os.Errno { code: e.code }
-        }
+    let locked = project_marker(dir, "locked") catch {
+        DirectoryError { .. } => fail std.os.Errno { code: std.os.EINVAL }
     }
-    "$note; locked"
+    if locked.is_some() {
+        let _ = tagged_file(dir, "locked", expected.dev)?
+        note.push("; locked")
+    }
+    if tagged_directory(dir, entry.name)? != expected ||
+        worktree_line(dir, "gitdir", expected.dev)? != marker {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    RegisteredCheckout { path: move path, note: move note }
 }

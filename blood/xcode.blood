@@ -1,0 +1,150 @@
+namespace devtrim
+
+priv fn xcode_devices() -> Vec<str> {
+    ["iOS DeviceSupport", "watchOS DeviceSupport", "tvOS DeviceSupport", "visionOS DeviceSupport"]
+}
+
+priv fn xcode_names(dir: std.os.DirFd, path: str) -> Vec<str>
+    needs { std.os.Libc } fails { DirectoryError } {
+    let buffer = std.bytes.Bytes.new()
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut buffer, mut errors)
+    if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
+    names
+}
+
+// Split only a real SwiftPM build folder. Never offer a repository's
+// children separately, which would bypass the Git marker on their parent.
+priv fn xcode_split(dir: std.os.DirFd, path: str, device: u64) -> bool
+    needs { std.os.Libc } fails { DirectoryError } {
+    if !(project_marker(dir, "SourcePackages")? is .Some(.Dir)) { return false }
+    let source = "$path/SourcePackages"
+    let st = project_stat(dir, "SourcePackages", source, device)?
+    let packages = inventory_child(dir, "SourcePackages", source, st, 1)?
+    defer std.os.DirFd.close_quiet(move packages)
+    if !(project_marker(packages, "checkouts")? is .Some(.Dir)) { return false }
+    let root = "$source/checkouts"
+    let info = project_stat(packages, "checkouts", root, device)?
+    let checkouts = inventory_child(packages, "checkouts", root, info, 2)?
+    defer std.os.DirFd.close_quiet(move checkouts)
+    let names = xcode_names(checkouts, root)?
+    if names.is_empty() { return false }
+    if project_marker(dir, ".git")? is .Some || project_marker(dir, "DISK_SPACE_KEEP")? is .Some {
+        fail DirectoryError { message: "refusing to split protected DerivedData folder $path" }
+    }
+    true
+}
+
+priv fn xcode_measure(mut walk: Walk, dir: std.os.DirFd, path: str, label: str, device: u64) needs { std.os.Libc } {
+    let before = walk.issue_count
+    let other_links = std.mem.replace(mut walk.links, Set.new())
+    let bytes = inventory_total(mut walk, dir, path, device)
+    walk.links = move other_links
+    if before != walk.issue_count { return }
+    let archives = label == "Xcode Archives"
+    if archives && bytes == 0 { return }
+    walk.findings.push(Finding {
+        category: .Some("xcode")
+        label: label.clone()
+        path: .Some(path.clone())
+        size_bytes: bytes
+        note: if archives { "EXCLUDED: release artifacts; listed for visibility only" }
+              else { "Allocated space estimate only. Activity and removal eligibility have not been checked." }
+        danger: if archives { 0 } else { 1 }
+        action: Info { kind: if archives { "none" } else { "info" } }
+    })
+}
+
+priv fn xcode_children(mut walk: Walk, dir: std.os.DirFd, path: str, label: str, device: u64, split: bool)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let names = xcode_names(dir, path)?
+    for name in move names {
+        if split && project_fold(name) == "sourcepackages" { continue }
+        let target = "$path/$name"
+        let st = project_stat(dir, name, target, device)?
+        if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+        let child = inventory_child(dir, name, target, st, 1)?
+        defer std.os.DirFd.close_quiet(move child)
+        let title = if split { "$label/$name" } else { "$label: $name" }
+        if !split && label == "DerivedData" && xcode_split(child, target, device)? {
+            xcode_children(mut walk, child, target, title, device, true)?
+        } else {
+            xcode_measure(mut walk, child, target, title, device)
+        }
+    }
+}
+
+priv fn xcode_inventory(mut walk: Walk, home: str) needs { std.os.Libc } {
+    let labels = xcode_devices()
+    labels.push("DerivedData")
+    labels.push("Archives")
+    for label in move labels {
+        let relative = "Library/Developer/Xcode/$label"
+        let path = "$home/$relative"
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code != std.os.ENOENT { walk_error(mut walk, "cannot open $path (errno ${e.code})") }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = dir.borrow().fstat() catch {
+            e => { walk_error(mut walk, "cannot inspect $path (errno ${e.code})"); continue }
+        }
+        let device = std.sys.stat_dev(st)
+        if label == "Archives" {
+            xcode_measure(mut walk, dir, path, "Xcode Archives", device)
+        } else {
+            xcode_children(mut walk, dir, path, label, device, false) catch {
+                DirectoryError { message } => walk_error(mut walk, message)
+            }
+        }
+    }
+}
+
+priv fn review_xcode(home: str, path: str, row: Finding, settings: Settings)
+    -> Option<Finding> needs { std.os.Libc, Volume } {
+    let prefix = "$home/Library/Developer/Xcode/"
+    if !path.starts_with(prefix) || !std.path.is_normalized(path) || protected_path(path, settings.protect).is_some() {
+        return .None
+    }
+    let relative_path = path[prefix.len()..].clone()
+    let parts = relative_path.split("/")
+    if parts.len() != 2 && parts.len() != 3 { return .None }
+    for part in parts {
+        let folded = project_fold(part)
+        if folded == ".git" || folded == "disk_space_keep" { return .None }
+    }
+    let group = parts[0].clone()
+    let folder = parts[1].clone()
+    let split = parts.len() == 3
+    let label = "$group: $folder"
+    let note = if group == "DerivedData" {
+        let relative = "Library/Developer/Xcode/DerivedData/$folder"
+        let dir = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+        let packages = xcode_split(dir, "$home/$relative", std.sys.stat_dev(st)) catch {
+            DirectoryError { .. } => return .None
+        }
+        if split != packages || Volume.xcode_busy() != 0 { return .None }
+        if split {
+            if project_fold(parts[2]) == "sourcepackages" { return .None }
+            label.push("/${parts[2]}")
+            "build output; rebuilt on next build. SwiftPM package checkouts here are Git clones and stay"
+        } else { "build output; rebuilt on next build" }
+    } else {
+        if split || !xcode_devices().contains(group) { return .None }
+        "debug symbols copied from a device; Xcode copies them again only from a connected device running this exact OS build, so a build no device still runs is needed only to symbolicate its crash logs"
+    }
+    if label != row.label { return .None }
+    .Some(Finding {
+        category: .Some("xcode")
+        label: move label
+        path: .Some(path.clone())
+        size_bytes: row.size_bytes
+        note: move note
+        danger: review_danger(4, row.size_bytes)
+        action: Info { kind: "trash" }
+    })
+}

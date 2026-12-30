@@ -19,8 +19,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             if s.explorer && !s.history.is_empty() { v.key(.Escape, ui.Mods {}, .Back) }
             if s.explorer { v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Scan(s.largest)) }
             if !s.category.is_empty() {
-                if s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Section(false)) }
-                else { v.key(.Escape, ui.Mods {}, .Filter("")) }
+                if s.review.position.is_some() { v.key(.Escape, ui.Mods {}, .CloseInspector) }
+                else if !s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Filter("")) }
+                else if s.review.only_marked { v.key(.Escape, ui.Mods {}, .ShowMarked(false)) }
+                else { v.key(.Escape, ui.Mods {}, .Section(false)) }
                 v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Category(s.category.clone()))
             }
         }
@@ -41,6 +43,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 ui.kit.ButtonStyle { kind: if s.explorer { .Secondary } else { .Ghost }, ..tab }, .Dark, .Section(true))
             if !busy { v.describe_radio(s.explorer) }
         }
+        if s.review.position is .Some(position) && s.phase is .Results {
+            inspector(s, mut v, position, secondary, warning)
+            return
+        }
         if s.explorer {
             explorer_controls(s, mut v, compact, busy, secondary)
         } else {
@@ -56,7 +62,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
             .Busy => {
-                let message = if s.category == "history" {
+                let message = if s.review.position.is_some() {
+                    if pt { "Verificando proteções do caminho…" } else { "Checking path protections…" }
+                } else if s.category == "history" {
                     if pt { "Lendo o histórico…" } else { "Reading history…" }
                 } else if s.category == "status" {
                     if pt { "Consultando o sistema…" } else { "Checking system vitals…" }
@@ -139,6 +147,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
                     ui.kit.ButtonStyle { size: .Sm }, .Dark, .Filter(""))
             }
         }
+        if s.review.count > 0 { review_controls(s, mut v, secondary) }
     }
     if total == 0 {
         let message = if !s.filter.is_empty() {
@@ -158,7 +167,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
         if pt { "Maiores pastas" } else { "Largest folders" }
     } else if pt { "Conteúdo da pasta" } else { "Folder contents" }
     v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        let amount = if s.filter.is_empty() { "$count" } else { "$count / ${s.result.findings.len()}" }
+        let amount = if s.filter.is_empty() && !s.review.only_marked { "$count" } else { "$count / ${s.result.findings.len()}" }
         v.text("count", "$heading · $amount", ui.StyleId.none())
         v.describe_live_polite()
         v.space()
@@ -192,8 +201,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
                 continue
             }
             if !s.explorer {
-                let source = if s.filter.is_empty() { index } else { s.matches[index] }
-                finding(s.result.findings[source], mut v, i, pt, secondary, warning)
+                finding_row(s, mut v, index, secondary, warning)
                 continue
             }
             let row = s.result.report.rows[index]
@@ -225,12 +233,14 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
     if total > PAGE_SIZE {
         v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             if s.offset > 0 {
+                v.key(.PageUp, ui.Mods { cmd: true }, .Page { offset: s.offset - PAGE_SIZE, revision: s.revision })
                 ui.kit.button(mut v, "prev", if pt { "Anterior" } else { "Previous" },
                     ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page { offset: s.offset - PAGE_SIZE, revision: s.revision })
             }
             v.space()
             v.text("range", "${s.offset + 1}–$end / $total", secondary)
             if end < total {
+                v.key(.PageDown, ui.Mods { cmd: true }, .Page { offset: end, revision: s.revision })
                 ui.kit.button(mut v, "next", if pt { "Próxima" } else { "Next" },
                     ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page { offset: end, revision: s.revision })
             }

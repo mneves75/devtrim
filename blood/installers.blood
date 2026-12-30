@@ -48,5 +48,5 @@ priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain
         danger: review_danger(3, bytes)
         action: Info { kind: "trash" }
     }
-    .Some(ReviewItem { identity, finding: move finding })
+    .Some(ReviewItem { source: .Filesystem(identity), finding: move finding })
 }

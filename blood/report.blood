@@ -53,6 +53,8 @@ pub fn gb(bytes: u64) -> str {
 @derive(std.Json)
 pub struct Info {
     @std.Json(rename: "type") kind: str = "info"
+    @std.Json(omit_empty) program: Option<str> = .None
+    @std.Json(omit_empty) args: Option<Vec<str>> = .None
 }
 
 @derive(std.Json)
@@ -154,6 +156,7 @@ priv fn show_finding(mut text: str, row: Finding) {
     text.push("  danger:${row.danger}  ${terminal_safe(row.label)}  ${terminal_safe(path)}\n")
     let action = match row.action.kind {
         "trash" => "move to Trash (preview only)"
+        "command" => "preview only: ${terminal_safe(row.action.program ?? "")} ${terminal_safe(std.text.join(row.action.args ?? [], " "))}"
         "shred" => "permanently delete"
         _ => "information only"
     }

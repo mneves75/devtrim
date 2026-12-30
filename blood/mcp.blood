@@ -285,6 +285,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         .Err(message) => return mcp_failure(id, "configuration error: $message")
     }
     config.probe_simulators = can_probe_simulators()
+    config.swiftly_home = swiftly_environment()
     let previews: Vec<str> = ["plan", "free_plan", "apply", "overview", "scan", "list_findings", "explain_path"]
     if previews.contains(tool) {
         config.cache_layout_verified = cache_layout_clear(home)

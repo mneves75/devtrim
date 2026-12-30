@@ -60,6 +60,7 @@ priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
             v.text_box("estimate", if pt { "Neste ritmo, o disco ficará cheio em cerca de $estimate dias." }
                 else { "At this rate, the disk will fill in about $estimate days." }, .Fill, .Hug, warning)
         }
+        let supported = devtrim.inventory_categories()
         for i in 0..trend.categories.len() {
             let item = trend.categories[i]
             let label = category_label(item.category, pt)
@@ -69,7 +70,13 @@ priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
                 if pt { " · Pico" } else { " · Spike" }
             } else { "" }
             ui.kit.divider_h(mut v, "divider$i", .Dark)
-            v.text_box("category$i", "$label · $size$change$alert", .Fill, .Hug, if item.anomaly { warning } else { ui.StyleId.none() })
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("category", "$label · $size$change$alert", .Fill, .Hug, if item.anomaly { warning } else { ui.StyleId.none() })
+                if supported.contains(item.category) {
+                    ui.kit.button(mut v, "inspect", if pt { "Analisar agora" } else { "Scan now" },
+                        ui.kit.ButtonStyle { size: .Sm }, .Dark, .Category(item.category.clone()))
+                }
+            }
         }
     }
 }

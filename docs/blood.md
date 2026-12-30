@@ -68,9 +68,9 @@ output and checks the files before and after each command. The seeded
 cases also check for the expected findings on both sides. A mismatch
 fails the run, including changes in live measurements such as free bytes.
 The first harness covers selected CLI cases, MCP discovery and calls. The
-second uses two caches with different sizes and a stale installer. It
-checks ten previews, including single and multiple item goals and MCP
-dry runs. It compares growth totals and checks that starting a process in a tagged cache withholds
+second exercises caches, installers, Xcode output and Swift toolchains. It
+compares individual and aggregate previews, free-space selections, exclusions and
+MCP dry runs. It compares growth totals and checks that starting a process in a tagged cache withholds
 the Blood plan until the process exits.
 
 On an M5, alpha.4 at `f5b3e54` matched 68 of 106 general cases and all
@@ -126,7 +126,7 @@ to restore the previous selection. It retains versioned binaries.
 | `growth [--since DAYS] [--record]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. Only an explicit `--record` can save a complete sample. |
 | `trash-empty [--only-devtrim]` | Estimate allocated bytes in the current user's private `~/.Trash`. Optionally restrict the preview to items matching recorded moves. No item can be removed. |
 | `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
-| `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, script-free HTML report. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
+| `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, offline HTML report. The CSP permits only the embedded script and style with matching hashes. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
 | `free SIZE` | Rank eligible items by recovery cost, danger and decreasing size. Select only the prefix needed for the goal. On incomplete review, exit 1 with zero selected bytes and the inventory. |
 | `analyze`, `largest`, `tui` | Explore directories, rank project folders or browse the interactive category menu in English or Brazilian Portuguese. Use `--json` for noninteractive analysis. |
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
@@ -140,15 +140,18 @@ to restore the previous selection. It retains versioned binaries.
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
 | `mcp` | Discovery lists 12 read-only tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. Only dry runs are available. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
-| Desktop | Inspect folders and categories, filter results, review risk and rebuild cost, and preview a free-space goal. The worker also reads growth, history and system metrics. |
+| Desktop | Inspect folders and categories, mark items for comparison, review costs and preview a free-space goal. Use ⌘E on a finding to check its protections. The worker also reads growth, history and system metrics. |
 
 The project inventory recognizes local Git directories and regular gitfiles,
 project manifests and pause markers. It never reads a gitfile pointer to infer
 permission to clean. A withheld path shows the reason and zero measured bytes.
 Cache coverage includes fixed tool locations and selected pnpm
 metadata. Dynamic package-manager locations remain outside this build.
-Xcode, simulator and Swift toolchain rows describe storage used, including
-potentially active installations. Installer inventory covers direct, regular
+Xcode previews separate build output from SwiftPM checkouts and never offer
+Archives. Uncertain Xcode process activity withholds DerivedData. An unavailable
+simulator can show a command preview, which cannot be executed. Toolchain
+previews exclude Swiftly-managed versions and targets of local installation
+links. An unresolved reference blocks the preview. Installer inventory covers direct, regular
 installer files under Downloads and Desktop aged at least the configured
 retention period, normally 30 days. Eligible installers produce a reviewed
 file identity for previews and free-space goals. They cannot be moved.
@@ -173,12 +176,16 @@ The aggregate rows can overlap. Do not sum the results to predict free space.
 when a linked checkout lies outside the main checkout's parent. Confirmation
 requires reciprocal absolute gitfiles, a conventional common directory
 and safe metadata. The report identifies a branch or detached HEAD and any
-lock. Activity, uncommitted work and removal eligibility remain unknown.
+lock. A registered checkout outside the discovery set appears with zero
+measured bytes. Its recorded path is never opened. Activity, uncommitted work
+and removal eligibility remain unknown.
 
 In a TUI category, Space toggles a reviewed row and A toggles all eligible
 rows. Enter shows details. The selection changes the size and risk summary
-only. A new scan resets it. The dashboard lets you sort its largest 250
-entries by size or name, filter folders and expand paths offline.
+only. A new scan resets it. Press R at the menu for project roots. In results,
+use / to search and n or N to move between matches without changing marks.
+The dashboard supports literal search, English and Brazilian Portuguese,
+sorting by size or name, folder filters and keyboard navigation.
 
 `uninstall` accepts a regular, single-link `Contents/Info.plist` of at most
 4 MiB. The reader supplies the bytes to the system `plutil` through stdin.

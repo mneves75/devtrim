@@ -43,12 +43,9 @@ priv fn growth_helpers_absent(names: Vec<str>, path: Option<str>) -> bool needs 
     true
 }
 
-priv fn growth_empty(home: str, name: str, no_projects: bool, path: Option<str>) -> bool needs { std.os.Libc } {
+priv fn growth_empty(home: str, name: str, path: Option<str>) -> bool needs { std.os.Libc } {
     match name {
-        "artifacts" | "node-modules" => no_projects
         "simulators" => growth_sources_absent(home, ["Library/Developer/CoreSimulator/Devices"])
-        "xcode" => growth_sources_absent(home, ["Library/Developer/Xcode"])
-        "toolchains" => growth_sources_absent(home, ["Library/Developer/Toolchains"])
         "docker" => growth_helpers_absent(["docker"], path)
         // A configuration may name extra Codex homes outside the default paths.
         "agents" => growth_sources_absent(home, [
@@ -64,13 +61,15 @@ priv fn growth_total(name: str, rows: Vec<Finding>, home: str, roots: Vec<str>, 
     -> Option<u64> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     if name == "leftovers" { return .Some(0) }
     if name == "caches" && !settings.cache_layout_verified { return .None }
-    if name != "installers" && name != "caches" {
+    if name != "installers" && name != "caches" && name != "xcode" &&
+        name != "artifacts" && name != "node-modules" && name != "toolchains" &&
+        !(name == "simulators" && settings.simulators.is_some()) {
         for row in rows { if row.category is .Some(category) && category == name { return .None } }
-        return if growth_empty(home, name, roots.is_empty(), settings.cache_search_path) { .Some(0) } else { .None }
+        return if growth_empty(home, name, settings.cache_search_path) { .Some(0) } else { .None }
     }
     let total: u64 = 0
     for row in rows {
-        if (row.category ?? "") != name { continue }
+        if (row.category ?? "") != name || row.action.kind == "none" { continue }
         let .Some(item) = review_item(home, roots, row, settings) else { return .None }
         let bytes = item.finding.size_bytes
         if bytes > std.u64.MAX - total { return .None }

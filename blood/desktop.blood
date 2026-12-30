@@ -7,6 +7,7 @@ pub fn desktop_settings(home: str, settings: Settings) -> Settings needs { std.s
     result.cache_search_path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
     result.cache_layout_verified = cache_environment_clear(home)
     result.probe_simulators = can_probe_simulators()
+    result.swiftly_home = swiftly_environment()
     result
 }
 
