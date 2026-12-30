@@ -7,6 +7,53 @@
     "production_ready": false,
     "installed": false,
     "alpha11": {
+      "final_recheck": {
+        "source": "bb66f342d18f333a8e5f4ae07102433f446cf34d",
+        "cli_sha256": "85b68e52079a56c4fffa75e41f77f11ee52df628f7b9e6fa4ea6f6da4d3ffc66",
+        "desktop_sha256": "b8aeeab55c841972c4ce715707992694a48b817c11c651c99a2c13be447614fa",
+        "zip_sha256": "d4a226dd703c56ffa6cb68d55d5eede854958ab5681da1ef6cd0d2957cfc9059",
+        "build_log_sha256": "a684b69d0b5937161474c6069519b414337d8b98f3f78256f45e573c83001bf8",
+        "package_log_sha256": "5e714276db03499a5fd80f400e40624a6ee5fe136d80b1a732d3f3d9b1d44040",
+        "build": "Mac mini optimized release, CLI, bilingual PTY, installer, rollback, native guards, eight Desktop scenes, sibling worker, extracted package and both Metal renders passed.",
+        "uv_guard": "A nameless shared wheel lock failed the refusal assertion on 2ea6101. The fixed build refused it and a nameless symlink. An untagged lock with contents prevented preview. uv 0.14.0 offline wheel still matched Rust at 28,672 bytes. Shared holder refused, exclusive move verified by inode and two journal results.",
+        "uv_log_sha256": "d08b385644812ffc387eab97f5d58ed82a0202c1f806a6f668f8dbe88a976e9f",
+        "uv_apply_log_sha256": "e3dd857cb740bc409fc2654aa146d104e7e993b86129804c1e222b5983d5cffe",
+        "populated": {
+          "matched": 48,
+          "total": 48,
+          "report_sha256": "3de339a81368c3dc9acd37788091889bebcbe49c412952a3457700defba44b04"
+        },
+        "general": {
+          "matched": 102,
+          "total": 106,
+          "exit_mismatches": 0,
+          "stderr_mismatches": 0,
+          "missing_witnesses": 0,
+          "stdout_differences": [
+            "manpage",
+            "status",
+            "status --json",
+            "mcp --structured-only"
+          ],
+          "raw_exit": 1,
+          "report_sha256": "82650a92f7c7469ce76ee10effb641ca28293086e2a2f5acf58afb81eeb916e7"
+        },
+        "diagnostics": "Status JSON differed in live process resident bytes on repeat. MCP version differed. All 14 parser probes matched. mandoc, ShellCheck, Bash, Zsh and native Clang checks passed.",
+        "linux": {
+          "mode": "Clang 23.1.5 -O0 x86-64, generic LLVM from same Blood sources",
+          "cli_sha256": "9c3e6d350922d85c04e7509f9129b4ab6b5541868314a53023d611a3a1452c9b",
+          "verified": "104 LLVM shards, all six C inputs and archive checksum",
+          "archive_sha256": "baac1cff65edec3a74fd76679baee9b47fdcdeefee8486360c930de3280e292e",
+          "passed": [
+            "blood.py",
+            "blood-interaction.py",
+            "blood-apply.py",
+            "blood-status.py",
+            "blood-install.py"
+          ]
+        },
+        "production_ready": false
+      },
       "source": "2ea6101996ad96c5894589aab96cd0e2badff896",
       "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",
       "platform": "Apple Silicon Mac mini, Blood 0.0.27, macOS 15 minimum",

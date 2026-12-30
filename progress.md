@@ -2,6 +2,13 @@
 
 ## Blood 0.29.0-alpha.11 (2026-12-30)
 
+- Reproduced a native preflight that accepted a nameless shared wheel
+  lock. The APFS control failed on `2ea6101`, then passed on `bb66f34`.
+  The corrected Mac build passed all eight Desktop scenes, installer,
+  guarded writers, offline uv test and packaging. It matched 48/48 seeded
+  and 102/106 general comparisons. The strict run exited 1 for the manual,
+  text and JSON status, and MCP version. Growth matched on this run.
+  All five Linux suites also passed with the corrected source.
 - Verified `2ea6101` on Apple Silicon and Linux x86-64. All 48 populated
   previews matched Rust 0.28.0. The strict comparison exited 1 with
   102/106 matches. The manual and MCP version differ. The status sample
@@ -21,7 +28,7 @@
   bounded models produced their expected outcomes.
 - Measured a 62.9% reduction in median peak RSS for a 32,768-file
   preflight at `44dbc86` versus `c1ccef9`. Both medians were 450 ms. The
-  final cache preview took 13.83 ms versus Rust's 26.20 ms. Full scan
+  cache preview at `2ea6101` took 13.83 ms versus Rust's 26.20 ms. Full scan
   and free-space planning were within 1 ms. See `tests.json` for samples.
 - Keep the candidate separate from the Rust release. The Mac used an
   exclusive rename in disposable fixtures. The hosted Foundation probe

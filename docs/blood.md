@@ -84,12 +84,12 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-On the Mac mini, alpha.11 at `2ea6101` matched all 48 populated cases and
+On the Mac mini, alpha.11 at `bb66f34` matched all 48 populated cases and
 102 of 106 general cases. All exits, stderr and required findings matched.
 The strict comparison exited 1. The generated manual has a valid date and
-wrapped source lines, and MCP reports the candidate version. A diagnostic
-repeat isolated the live process list in status JSON. The
-`growth --json` difference disappeared on repeat. The manual
+wrapped source lines, and MCP reports the candidate version. Both the text
+and JSON status reports differed. On a diagnostic repeat only resident
+bytes of live processes differed in status JSON. The manual
 passed `mandoc -Tlint`. Past the title line, only the version token differed
 after collapsing whitespace. These checks do not establish feature parity.
 
@@ -153,7 +153,8 @@ requires matching populated previews. It adds 2,048 files of 4 KiB each
 across 64 directories to a disposable pnpm cache. It alternates which
 binary goes first, discards two warmups, times twelve runs of each binary
 per command and checks the fixture afterward. The output includes the raw
-samples. Elapsed time includes the `/usr/bin/time -l` wrapper.
+samples. Elapsed time includes the `/usr/bin/time -l` wrapper. The paired
+measurements below use `2ea6101`, before the final wheel lock fix.
 
 | Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
 | --- | ---: | ---: | ---: |
@@ -467,11 +468,15 @@ created lock stays in place even after refusal. Removing the lock could
 leave another process waiting on the wrong inode.
 
 For a tagged uv cache, a Trash move also accepts empty, owned, single-link
-mode `0666` lock files at the root and in versioned wheel buckets. Wheel
-links must point back by exactly the directory depth to a single leaf in
+mode `0666` lock files at the root and in versioned wheel buckets. Only
+the root lock can be named just `.lock`. Wheel locks require a name before
+the suffix. Wheel links must point back by exactly the directory depth
+to a single leaf in
 `archive-v<digits>`. The walker checks the link text without following it.
-Neither exception applies to permanent removal. An offline install of a
-local wheel with uv 0.14.0 produced both layouts on the Mac mini. Rust and
+Neither exception applies to permanent removal. This includes
+`trash-empty`, which refuses to purge a moved cache with these links
+or shared locks. An offline install of a local wheel with uv 0.14.0
+produced both layouts on the Mac mini. Rust and
 Blood returned the same 28,672-byte plan and digest. The fixture writer
 refused while a shared lock was held, then moved the same directory after
 release. Both attempts had matching journal outcomes.
@@ -482,7 +487,9 @@ including `swift-latest.xctoolchain`, and refuses a mapped or ambiguous
 target. A custom Swiftly home must be inside HOME and outside the target.
 Finder may omit `SWIFTLY_HOME_DIR`. Desktop withholds approval when it
 cannot see the owner configuration. Review the plan from a terminal with
-the correct `SWIFTLY_HOME_DIR` in that case.
+the correct `SWIFTLY_HOME_DIR` in that case. This blocks the complete
+selection, including a free-space plan with such a toolchain. An existing
+configuration can be stale. Confirm the active Swiftly home before cleanup.
 Activity and Swiftly configuration can still change after the last check.
 
 The planner checks protection, ownership, directory identity and allocation.
