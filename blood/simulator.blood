@@ -1,5 +1,13 @@
 namespace devtrim
 
+// The caller's PATH controls availability only. Never execute an xcrun
+// supplied by a project, or silently replace a custom Xcode selection.
+priv fn can_probe_simulators() -> bool needs { std.sys.Env } {
+    if !std.os.macos() || std.sys.Env.var("DEVELOPER_DIR").is_some() { return false }
+    let .Some(path) = status_path() else { return false }
+    path.split(":").contains("/usr/bin")
+}
+
 priv struct SimulatorInventory {
     report: Report = Report { operation: "simulators", findings: [], errors: [] }
     diagnostics: Vec<str> = []
@@ -259,9 +267,9 @@ priv fn simulator_inventory(home: str, protected: Vec<Protection>) -> SimulatorI
             env: .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "HOME=$home"])
             stdout: .Capture
             stderr: .Capture
-            timeout_ns: 120_000_000_000
+            timeout_ns: if version { 3000000000 } else { 9000000000 }
         }
-        let output = std.sys.run_bytes(command, 268435456) catch {
+        let output = std.sys.run_bytes(command, if version { 65536 } else { 16777216 }) catch {
             e => {
                 if version && e.kind is .NotFound { return result }
                 result.report.errors.push("cannot run `xcrun $label`: $e")

@@ -32,7 +32,7 @@ priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, re
             icloud(home)
         } else {
             let settings = opts.settings.clone()
-            if !std.os.linux() && (category == "all" || category == "simulators") {
+            if settings.probe_simulators && (category == "all" || category == "simulators") {
                 let inventory = simulator_inventory(home, settings.protect)
                 settings.simulators = .Some(move inventory.report)
             }

@@ -176,7 +176,7 @@ priv fn scan(home: str, opts: Options) -> u8
         }
     }
     let settings = opts.settings.clone()
-    if !std.os.linux() && (category == "all" || category == "simulators") {
+    if settings.probe_simulators && (category == "all" || category == "simulators") {
         settings.simulators = .Some(simulator_cli(home, settings.protect))
     }
     let report = collect_scan(home, opts.roots, category, operation, settings)

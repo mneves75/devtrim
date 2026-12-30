@@ -158,7 +158,8 @@ pub fn run_cli() -> u8
         opts.settings.cache_layout_verified = cache_layout_clear(home)
     }
     let queries: Vec<str> = ["growth", "suggest", "explain"]
-    if !std.os.linux() && queries.contains(opts.command) {
+    opts.settings.probe_simulators = can_probe_simulators()
+    if opts.settings.probe_simulators && queries.contains(opts.command) {
         opts.settings.simulators = .Some(simulator_cli(home, opts.settings.protect))
     }
     run(opts, home)?
