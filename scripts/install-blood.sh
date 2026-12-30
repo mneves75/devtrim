@@ -32,8 +32,17 @@ def require(condition, reason):
 def trusted(path, directory=False):
     info = path.lstat()
     kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
-    require(kind and info.st_uid == os.geteuid() and not info.st_mode & 0o022,
+    require(kind and info.st_uid == os.geteuid() and not info.st_mode & 0o002,
             f"unsafe type, ownership or permissions at {path}")
+    if info.st_mode & 0o020:
+        # Linux reports the POSIX ACL mask in the group bits. An explicit
+        # root entry can set that mask even when the group has no access.
+        require(path == HOME and sys.platform == "linux", f"unsafe permissions at {path}")
+        acl = subprocess.check_output(["/usr/bin/getfacl", "-cEnp", "--", path],
+                                      env={"LC_ALL": "C"}, text=True, timeout=5)
+        require(acl.strip().splitlines() == [
+            "user::rwx", "user:0:rwx", "group::---", "mask::rwx", "other::---",
+        ], f"untrusted access to {path}")
 
 
 def open_input(path):
