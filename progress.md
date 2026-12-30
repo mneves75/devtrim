@@ -8,10 +8,21 @@
 - Connected the CLI to a restricted macOS cache mover and a durable journal.
   Reject changed digests, mixed plans and unresolved previous attempts.
   Added an isolated APFS move harness and an interrupted-journal exercise.
+- After independent review, sync the drive cache, recheck protection under
+  the lock, reject state aliases and distinguish an intact source after a
+  failed move from an unknown outcome. Rechecked the resulting `815a636`
+  build. Two populated project comparisons passed. An instrumented copy
+  verified the receipt, a late Git marker and exit after rename. It used
+  a local rename with the same APFS identity checks as the shipping code.
 - The raw Mac mini comparison matched 71/106 general cases and 7/7 additional
   reviewed plans. Keep this run separate from the M5 measurements below.
   General output equality, live Foundation moves, full category coverage,
   execution from the other interfaces and distribution remain unverified.
+- Verified the extracted Apple Silicon test archive, its ad hoc signature
+  and two localized renders. The Linux generic development build ran the
+  CLI, apply refusal, status and installer checks. Both hosts passed
+  interactive navigation, paste protection and terminal restoration.
+  No user defaults, production tags or deployment targets changed.
 
 ## Blood plan previews and terminal navigation (2026-12-30)
 

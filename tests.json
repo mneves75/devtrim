@@ -9,8 +9,11 @@
     "cache_operations": {
       "base": "aa32232b2032f1aef0e0b2199e3a4f098589b31e",
       "platform": "Apple Silicon Mac mini",
-      "cli_sha256": "cd76ff54e823150ad8faab0f83161e919c90525f6ba3fb8651c5e7e0aa37e476",
-      "desktop_sha256": "0fb86ce31abea2de2c4b765196a1c1a682e2379fe1f2a364a68ea9c78256e9b2",
+      "source": "815a636fb878774c092691c0f2623a6c092be277",
+      "cli_sha256": "d9bd6b1864f6a598b29ae494b579c30163b3d1ed344cc0db2143e23be035d9c7",
+      "desktop_sha256": "69ee2e1855b96fd766c34601ea58c6996c348923acebeed3ed70ababd8b3ae5b",
+      "macos_zip_sha256": "23828fee26ec4575be6bc4e69afc41a142a855fb7e5c377e4180e32e95073aff",
+      "linux_dev_sha256": "98da29063d9f656dc2c5167689db5b8b55726536aa123308194c96df88aef00b",
       "result": "blocked",
       "checks": [
         {
@@ -26,14 +29,49 @@
         {
           "command": "scripts/tests/blood.py, blood-apply.py, blood-status.py, blood-install.py",
           "expected": "Contracts, journal interlocks, status and rollback in temporary homes",
-          "modes": ["dev", "release"],
+          "modes": ["release"],
           "result": "pass"
+        },
+        {
+          "command": "Linux x86_64 CLI, Blood 0.0.27 generic dev, scripts/tests/blood-apply.py, blood.py, blood-status.py, blood-install.py",
+          "expected": "Withhold a linked cache, reject a stale digest and all actual Trash moves, verify rollback",
+          "result": "pass",
+          "regression": "The original build issued a digest for the symlink fixture. The reviewed build withheld it."
+        },
+        {
+          "command": "navigation.py in English and Portuguese on macOS and Linux",
+          "expected": "Menu, bracketed paste, scan, details, return, exit and terminal restoration",
+          "result": "pass"
+        },
+        {
+          "command": "Desktop --headless-render in en_US and pt_BR, codesign --verify --strict after extraction",
+          "expected": "Distinct 1600x1200 renders and a valid ad hoc signature",
+          "result": "pass",
+          "scope": "Local test package only. No Developer ID signing, notarization or interactive Desktop verification."
         },
         {
           "command": "clang scripts/tests/blood-trash.c blood/volume.c -framework Foundation -lobjc -o harness && ./harness",
           "expected": "Check APFS receipts and reject stale or swapped targets",
           "result": "pass",
           "scope": "Injected local rename. The production account guard refuses a temporary HOME. No actual Foundation move."
+        },
+        {
+          "command": "Temporary CLI integration build on APFS with a rename-only callback restricted to one fresh private directory",
+          "expected": "Pair a successful move with its receipt, block late Git metadata and prevent replay after an interruption",
+          "result": "pass",
+          "cases": [
+            "Receipt matched history and trash-empty --only-devtrim",
+            "Injected .git after durable attempt stopped dispatch and recorded an error",
+            "Forced exit 86 after rename left a pending attempt. A new plan for the replacement was refused"
+          ],
+          "scope": "Separate instrumented fixture, excluded from distributable binaries"
+        },
+        {
+          "command": "clean artifacts and clean node-modules --root ./example --json on an inactive checkout with Cargo.toml, target or package.json, pnpm-lock.yaml, node_modules",
+          "expected": "Exact streams, status, digests and unchanged fixture",
+          "result": "pass",
+          "exact": 2,
+          "total": 2
         },
         {
           "command": "scripts/tests/blood-plan-parity.py",

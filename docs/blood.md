@@ -78,6 +78,12 @@ seven additional previews. The version, advertised commands, terminal
 rendering and live measurements still differ. These tests cannot establish
 cleanup safety or Desktop parity. See [the verification record](../tests.json).
 
+On a Mac mini, the optimized alpha.5 CLI at `815a636` matched 71 of
+106 general cases. All exit codes and standard error streams matched.
+The seven additional plans and two populated project previews matched.
+Neither interactive command produced an identical raw terminal stream in
+either language. The two machines sampled different live system values.
+
 ## Apple Silicon test archive
 
 Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
@@ -273,6 +279,9 @@ The planner checks protection, ownership, directory identity and allocation.
 For tagged caches it also checks Git activity, tracked files, pause markers
 and build processes. It withholds a plan when it cannot establish eligibility,
 including configurations that need package-manager discovery or Gradle inspection.
+Any symlink or multiply linked file in a fixed cache withholds the complete
+plan. This can affect model stores and browser caches. Use `scan --all` to
+inspect the remaining rows without receiving an incomplete digest.
 The digest binds the operation, raw paths, project, identities, actions, danger
 and size using the Rust v1 format. Project and pnpm plans remain previews.
 
