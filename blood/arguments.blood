@@ -8,6 +8,7 @@ priv struct Options {
     settings: Settings = Settings {}
     implicit: bool = false
     display: str = ""
+    usage_flags: Vec<str> = []
     only_devtrim: bool = false
     apply: bool = false
     yes: bool = false
@@ -119,10 +120,15 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                     opts.operand = .Some(arg.clone())
                     continue
                 }
-                _ => return .Some("unexpected argument '$flag' found")
+                _ => {
+                    opts.usage_flags = move seen
+                    return .Some("unexpected argument '$flag' found")
+                }
             }
             if end < arg.len() && flag.starts_with("--") && label == flag {
                 let extra = arg[end + 1..].clone()
+                seen.push(label.clone())
+                opts.usage_flags = move seen
                 return .Some("unexpected value '$extra' for '$label' found; no more were expected")
             }
             // An authorization repeated across the command boundary must
@@ -178,10 +184,6 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                         args[i - 1].clone()
                     }
                     if flag == "--expect-digest" {
-                        if opts.digest.is_some() || value.len() != 64 { return .Some("invalid or duplicate value for --expect-digest") }
-                        for j in 0..value.len() {
-                            if !std.text.is_ascii_hexdigit(value.byte(j)) { return .Some("invalid value for --expect-digest") }
-                        }
                         opts.digest = .Some(value.clone())
                     } else if !assign_value(mut opts, flag, value) {
                         if value.is_empty() { return .Some("a value is required for '$label' but none was supplied") }
@@ -310,7 +312,11 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
     }
     // Never silently downgrade a write request to a successful inventory.
     if plan && opts.apply && !opts.shred {
-        if opts.digest.is_none() { return .Some("--apply requires --expect-digest from a fresh preview") }
+        let .Some(digest) = opts.digest else { return .Some("--apply requires --expect-digest from a fresh preview") }
+        if digest.len() != 64 { return .Some("invalid value for --expect-digest") }
+        for j in 0..digest.len() {
+            if !std.text.is_ascii_hexdigit(digest.byte(j)) { return .Some("invalid value for --expect-digest") }
+        }
         return .None
     }
     if opts.apply || opts.yes || opts.yolo || opts.digest.is_some() {
@@ -340,8 +346,10 @@ priv fn argument_tip(message: str) -> str {
     ""
 }
 
-priv fn usage_failure(operation: str, cmd: str, message: str, json: bool) -> u8
+priv fn usage_failure(operation: str, opts: Options, message: str) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = opts.command
+    let json = opts.json
     let reason = if json { message.clone() } else { terminal_safe(message) }
     let text = "error: $reason"
     if message.starts_with("invalid value ") {
@@ -354,7 +362,13 @@ priv fn usage_failure(operation: str, cmd: str, message: str, json: bool) -> u8
         text.push("\n  $label\n\nUsage: devtrim $cmd $label")
     } else if !message.starts_with("a value is required for ") {
         if cmd.is_empty() { text.push(argument_tip(message)) }
-        text.push("\n\nUsage: ${usage(cmd)}")
+        if opts.usage_flags.is_empty() {
+            text.push("\n\nUsage: ${usage(cmd)}")
+        } else {
+            text.push("\n\nUsage: devtrim")
+            if !cmd.is_empty() { text.push(" $cmd") }
+            for flag in opts.usage_flags { text.push(" $flag") }
+        }
     }
     text.push("\n\nFor more information, try '--help'.")
     if json { return error_report(operation, "$text\n", 2, true)? }

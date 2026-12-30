@@ -8,13 +8,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
         if devtrim.Volume.metadata_only() != 0 { return 2 }
         let .Ok(settings) = devtrim.configured_settings(home) else { return 2 }
         settings.environment = devtrim.scan_environment(home)
-        let preview = devtrim.desktop_review(home, [], "caches", 0, settings)
-        let .Some(digest) = preview.plan_digest else { return 2 }
+        let earlier = std.sys.Env.var("TEST_ALL_DIGEST")
+        let category = if earlier.is_some() { "all" } else { "caches" }
+        let digest = if earlier is .Some(value) { value.clone() } else {
+            let preview = devtrim.desktop_review(home, [], category, 0, settings)
+            let .Some(current) = preview.plan_digest else { return 2 }
+            current.clone()
+        }
         let roots: Vec<str> = ["$home/missing"]
         let expected = if std.sys.Env.var("TEST_DRIFT").is_some() {
             "0000000000000000000000000000000000000000000000000000000000000000"
         } else { digest.clone() }
-        match devtrim.desktop_apply(home, roots, "caches", 0, expected) {
+        match devtrim.desktop_apply(home, roots, category, 0, expected) {
             .Succeeded(report) => if report.applied && report.errors.is_empty() { 0u8 } else { 2u8 }
             .Refused(report) => {
                 for error in report.errors { std.sys.Stdio.eprintln(error) }

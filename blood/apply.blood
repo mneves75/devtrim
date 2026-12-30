@@ -225,12 +225,15 @@ priv fn apply_cli(home: str, opts: Options) -> u8
     if !opts.apply || opts.shred || (command != "clean" && command != "purge" && command != "free") {
         return cli_failure(command, "unsupported write operation", 2, opts.json)?
     }
-    let operation = if command == "clean" { (opts.operand ?? "all").clone() } else { command.clone() }
+    // "all" is a scan scope. Desktop matches the wire operation even on
+    // a refusal that happens before a ReviewedPlan exists.
+    let category = if command == "clean" { opts.operand ?? "all" } else { command }
+    let operation = if category == "all" { "clean" } else { category.clone() }
     let .Some(digest) = opts.digest else { return cli_failure(operation, "expected reviewed digest", 2, opts.json)? }
     if !apply_layout_clear(home, operation) {
         return cli_failure(operation, "Gradle is preview-only. Check the cache layout before applying.", 1, opts.json)?
     }
-    let scope = if command == "free" { "all" } else { operation.clone() }
+    let scope = if command == "free" { "all" } else { category.clone() }
     let settings = worker_settings(home, scope, opts.settings)
     let plan = if command == "free" {
         match reviewed_free(home, opts.roots, opts.operand ?? "", settings) {

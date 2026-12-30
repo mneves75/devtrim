@@ -102,9 +102,15 @@ def exercise(home):
     assert not plan["eligible_for_mcp_apply"], plan
     link.unlink()
     assert mcp("plan", operation="agents")["eligible_for_mcp_apply"]
+    earlier = run("clean", "--json")["plan_digest"]
+    log = journal.read_bytes()
     gradle = home / ".gradle/wrapper/dists"
     gradle.mkdir(parents=True)
     assert not mcp("free_plan", size="1B")["eligible_for_mcp_apply"]
+    refused = subprocess.run([desktop], cwd=home, env=dict(env, TEST_ALL_DIGEST=earlier),
+                             capture_output=True, timeout=30)
+    assert refused.returncode == 1 and b"paired CLI refused" in refused.stderr, refused
+    assert journal.read_bytes() == log and (builder / "payload").read_bytes() == data
     gradle.rename(home / "inactive-dists")
     assert mcp("free_plan", size="1B")["eligible_for_mcp_apply"]
     builder.rename(home / "retired")

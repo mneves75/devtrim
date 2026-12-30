@@ -99,7 +99,7 @@ pub fn run_cli() -> u8
     let operation = operation_name(args)
     if malformed { return cli_failure(operation, "argument is not UTF-8", 2, opts.json)? }
     if parse_args(args, mut opts) is .Some(message) {
-        return usage_failure(operation, opts.command, message, opts.json)?
+        return usage_failure(operation, opts, message)?
     }
     if !opts.display.is_empty() {
         if opts.json { return cli_failure(operation, "${opts.display} has no JSON form", 1, true)? }
@@ -149,10 +149,10 @@ pub fn run_cli() -> u8
             .Ok(path) => path
             .Err(message) => return cli_failure(operation, message, 2, opts.json)?
         }
-        opts.roots[i] = move absolute
         if opts.command != "tui" && opts.command != "dashboard" && !(opts.apply && opts.json) {
-            warn_named_root(opts.roots[i], home)
+            warn_named_root(absolute, opts.roots[i], home)
         }
+        opts.roots[i] = move absolute
     }
     opts.settings.environment = scan_environment(home)
     if opts.command == "clean" || opts.command == "free" || opts.command == "scan" {
