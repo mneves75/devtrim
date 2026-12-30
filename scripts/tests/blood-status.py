@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -27,8 +28,11 @@ def exercise(binary, home, expect):
         "disk": report["disk"],
         "memory": report["memory"],
         "load": report["load_average"] if report["cpu_count"] else None,
-        "thermal": report["thermal"],
     }
+    if sys.platform == "linux":
+        assert report["thermal"] is None and report["battery"] is None
+    else:
+        inputs["thermal"] = report["thermal"]
     missing = [key for key, value in inputs.items() if value is None]
     health = report["health"]
     assert health["missing_inputs"] == missing

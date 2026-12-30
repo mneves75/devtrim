@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.1"
+pub const VERSION: str = "0.29.0-alpha.2"
 
 priv struct Options {
     command: str = ""
@@ -11,6 +11,8 @@ priv struct Options {
     top: Option<u64> = .None
     limit: Option<u64> = .None
     since: Option<u64> = .None
+    output_file: Option<str> = .None
+    no_open: bool = false
     all: bool = false
     watch: bool = false
     structured_only: bool = false
@@ -21,6 +23,7 @@ priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
     if value.is_empty() && flag != "--warn-below" { return false }
     match flag {
         "--root" => opts.roots.push(value.clone())
+        "--output" if opts.output_file is .None => opts.output_file = .Some(value.clone())
         "--task" => opts.tasks.push(value.clone())
         "--warn-below" if opts.warn is .None => opts.warn = .Some(value.clone())
         "--since" if opts.since is .None => {
@@ -58,6 +61,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
         if arg == "--json" { continue }
         if arg == "--all" && !opts.all { opts.all = true; continue }
         if arg == "--watch" && !opts.watch { opts.watch = true; continue }
+        if arg == "--no-open" && !opts.no_open { opts.no_open = true; continue }
         if arg == "--structured-only" && !opts.structured_only {
             opts.structured_only = true
             continue
@@ -66,7 +70,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
             let end = arg.find("=") ?? arg.len()
             let flag = arg[0..end]
             match flag {
-                "--root" | "--task" | "--top" | "--limit" | "--since" | "--warn-below" => {
+                "--root" | "--task" | "--top" | "--limit" | "--since" | "--warn-below" | "--output" => {
                     let value = if end < arg.len() {
                         arg[end + 1..arg.len()].clone()
                     } else {
@@ -101,18 +105,22 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     if opts.top is .Some && cmd != "largest" && cmd != "suggest" { return .Some("--top requires largest or suggest") }
     if opts.limit is .Some && cmd != "history" { return .Some("--limit requires history") }
     if opts.since is .Some && cmd != "growth" { return .Some("--since requires growth") }
+    if cmd != "dashboard" && (opts.no_open || opts.output_file is .Some) {
+        return .Some("--output and --no-open require dashboard")
+    }
     if !opts.tasks.is_empty() && cmd != "optimize" { return .Some("--task requires optimize") }
     if opts.structured_only && cmd != "mcp" { return .Some("--structured-only requires mcp") }
     if !opts.roots.is_empty() {
         match cmd {
-            "scan" | "clean" | "purge" | "app-storage" | "largest" | "suggest" | "explain" | "worktrees" => ()
+            "scan" | "clean" | "purge" | "free" | "app-storage" | "largest" | "suggest" | "explain" | "worktrees" => ()
             _ => return .Some("unexpected --root for $cmd")
         }
     }
     match cmd {
         "explain" if opts.operand is .None => return .Some("explain requires a path")
         "uninstall" if opts.operand is .None => return .Some("uninstall requires an application")
-        "analyze" | "clean" | "completions" | "explain" | "uninstall" => ()
+        "free" if opts.operand is .None => return .Some("free requires a size such as 20GiB")
+        "analyze" | "clean" | "completions" | "explain" | "uninstall" | "dashboard" | "free" => ()
         _ if opts.operand is .Some => return .Some("unexpected argument for $cmd")
         _ => ()
     }
@@ -120,7 +128,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
         match cmd {
             "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "suggest" | "explain"
             | "disk" | "history" | "icloud" | "snapshots" | "status" | "uninstall" | "worktrees" | "optimize"
-            | "trash-empty" | "growth" => ()
+            | "trash-empty" | "growth" | "dashboard" | "free" => ()
             _ => return .Some("$cmd does not accept --json")
         }
     }
@@ -167,6 +175,7 @@ priv fn run(opts: Options, home: str) -> u8
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
         "growth" => growth(home, opts.since ?? 7, opts.json)?
+        "dashboard" => dashboard(home, opts.operand ?? home.clone(), opts.output_file, opts.no_open, opts.json)?
         "trash-empty" => print_report(trash_report(home), opts.json)?
         "status" if opts.watch => watch_status()?
         "status" => status(opts.json)?
@@ -180,8 +189,9 @@ priv fn run(opts: Options, home: str) -> u8
         "snapshots" => print_report(snapshots(), opts.json)?
         "icloud" => print_report(icloud(home), opts.json)?
         "history" => history(home, opts.limit ?? 20, opts.json)?
-        "largest" | "suggest" | "explain" | "worktrees" => {
+        "largest" | "suggest" | "explain" | "worktrees" | "free" => {
             let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            if opts.command == "free" { return free_report(home, opts.operand ?? "", roots, opts.json)? }
             if opts.command == "worktrees" { return print_report(worktree_report(roots), opts.json)? }
             if opts.command == "suggest" { return suggest(home, roots, opts.top ?? 15, opts.json)? }
             if opts.command == "explain" { return explain(home, roots, expand_home(opts.operand ?? "", home), opts.json)? }

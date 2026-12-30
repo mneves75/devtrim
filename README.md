@@ -11,13 +11,13 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.1 source and build instructions](docs/blood.md) cover a separate
-read-only CLI and Desktop for Apple Silicon. The CLI inventories ten categories,
-including Docker VM images and local agent storage. It can also compare free
-space with existing snapshots and inspect Trash without emptying it.
-[Test archives](docs/blood.md#apple-silicon-test-archive)
-use a separate executable name. Cleanup still requires the Rust
-release. The Homebrew instructions below remain for that release.
+[0.29.0-alpha.2 build and installation guide](docs/blood.md) covers the
+CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
+can inspect ten categories, show live system metrics, compare free space
+and save an offline dashboard. The [user installer](docs/blood.md#select-the-cli)
+can select Blood as `devtrim` and restore the previous command.
+Cleanup still requires the Rust release. The commands and Homebrew
+instructions below describe that release.
 
 ## Install
 

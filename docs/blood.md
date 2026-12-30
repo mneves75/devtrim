@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.1 is a read-only development build.** The current release
+**0.29.0-alpha.2 is an inspection build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -10,9 +10,9 @@ points. See [ADR-0002](adr/0002-blood-workspace.md).
 ## Build and verify
 
 Use an Apple Silicon Mac with macOS 15 or newer, Xcode command-line tools,
-Git, Python 3.10+ and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+Git, Python 3.10+ and [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27)
 on PATH. Verify the macOS arm64 archive against SHA-256
-`d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`.
+`cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a`.
 The workspace pin and the committed package lock select the toolchain and
 the exact sources of the 11 UI dependencies and the TOML parser.
 
@@ -26,11 +26,21 @@ target/blood/dev/devtrim-desktop
 
 The script fetches locked packages, switches to offline mode, checks and
 lints the workspace, builds the CLI, runs black-box checks in a temporary
-home and builds Desktop. The status check reads the host's system metrics
+home, exercises installation and rollback, and builds Desktop on macOS.
+The status check reads the host's system metrics
 and process names without storing them. `./init.sh release` selects optimized output under
 `target/blood/release`. Neither mode installs anything. Verify the Mach-O
 architecture and minimum OS of both executables on a Mac before distributing
-a build. Treat Linux results as portability checks only.
+a build.
+
+Linux builds the CLI only. Set `BLOOD_CPU=generic` for older x86-64 hosts.
+The upstream x86-64 compiler itself needs AVX2. Use a capable build host or
+an emulator if necessary. Verify the resulting executable natively on each
+target. Linux reads procfs, `df` and `ps`. It omits macOS thermal and battery
+probes from its health inputs. Mac-specific operations such as listing APFS
+snapshots still need macOS. Use a Clang release outside the
+[known optimizer issue](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/compiler/drive_core/toolchain/link_toolchain.blood#L677-L688)
+for optimized Linux builds.
 
 For a checkout on a mounted Mac disk, keep the compiler cache, temporary
 files and build output on that disk. The CLI test creates its disposable home
@@ -44,12 +54,33 @@ Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
 for five days. Unpack that download and run `shasum -a 256 -c SHA256SUMS.txt`
 next to the inner zip before extracting it. The archive contains the
 `devtrim-blood` CLI, `devtrim Blood.app`, these instructions and the license.
-After extraction, run `./devtrim-blood --version` from its folder. Keep the
-existing `devtrim` command in place.
+After extraction, run `./devtrim-blood --version` from its folder.
 
 The app has an ad hoc signature for testing. It has no Developer ID signature
 or [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 If macOS blocks the download, use the source build above. Leave Gatekeeper enabled.
+
+## Select the CLI
+
+Obtain the executable's SHA-256 from a trusted build receipt. The ZIP
+checksum verifies the archive separately. With `BINARY` and `SHA256` set to
+the executable path and its digest, run these commands from this checkout.
+
+```sh
+scripts/install-blood.sh "$BINARY" "$SHA256"
+scripts/install-blood.sh --default "$BINARY" "$SHA256"
+command -v devtrim
+devtrim --version
+```
+
+The first command installs `~/.local/bin/devtrim-blood`. The second also
+selects it as `~/.local/bin/devtrim`. The installer never edits shell startup
+files. Check that this directory precedes Homebrew in your shell. If an
+existing user-owned symlink already occupies that name, review its exact
+absolute target and supply it as `--preserve-link TARGET` with `--default`.
+This keeps the previous executable accessible as `devtrim-rust`. Existing
+regular files are never replaced. Run `scripts/install-blood.sh --rollback`
+to restore the previous selection. It retains versioned binaries.
 
 ## Scope
 
@@ -58,7 +89,9 @@ If macOS blocks the download, use the source build above. Leave Gatekeeper enabl
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
 | `growth [--since DAYS]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. The preview never records a sample. |
 | `trash-empty` | Estimate the allocated bytes of each item in the current user's private `~/.Trash`. No item can be removed. |
-| `status` | Sample macOS metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
+| `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
+| `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, script-free HTML report. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
+| `free SIZE` | Rank category inventories alongside a storage goal. No items are selected. The shortfall always equals the requested size because this build cannot determine what is safe to remove. |
 | `analyze`, `largest`, `tui` | Directory inspection, allocated sizes, ranked project directories and interactive traversal. Use `--json` for noninteractive analysis. |
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
 | `scan`, `clean [category]`, `purge` | Size inventory only. The text scan shows the largest five items in categories with more than eight findings. Use `scan --all` or `scan --json` for all rows. No action plan or reclaim estimate is produced. |

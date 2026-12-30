@@ -1,6 +1,6 @@
 namespace devtrim
 
-priv const COMMANDS: str = "scan clean purge trash-empty app-storage worktrees uninstall optimize analyze largest suggest explain status disk growth icloud snapshots history tui mcp skill manpage completions"
+priv const COMMANDS: str = "scan clean purge free trash-empty app-storage worktrees uninstall optimize analyze dashboard largest suggest explain status disk growth icloud snapshots history tui mcp skill manpage completions"
 
 priv fn output(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
@@ -9,11 +9,12 @@ priv fn output(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError 
 
 priv fn help() -> str {
     let text = "devtrim $VERSION · Blood preview\n\n"
-    text.push("Inspect disk usage. This build is read-only and cannot perform a cleanup.\n")
+    text.push("Inspect disk usage. Only dashboard creates a report file. Cleanup is disabled.\n")
     text.push("\nUsage: devtrim [COMMAND] [OPTIONS]\n\n")
     text.push("  scan [--all]                 Show highlights or every measured item\n")
     text.push("  clean [CATEGORY]             Inspect one category or all supported categories\n")
     text.push("  purge                        Inspect project artifacts and node_modules\n")
+    text.push("  free SIZE                    Compare a storage inventory with a goal. No selections.\n")
     text.push("  trash-empty                  Inspect Trash items without emptying Trash\n")
     text.push("  app-storage [--root DIR]...  Measure WhatsApp and Screen Studio storage\n")
     text.push("  worktrees [--root DIR]...    Measure possible worktrees by Git markers\n")
@@ -21,6 +22,8 @@ priv fn help() -> str {
     text.push("  optimize [--task NAME]...    Describe maintenance tasks without running them\n")
     text.push("                               quicklook, fonts, launch-services\n")
     text.push("  analyze [PATH] [--json]      Inspect a folder, starting at HOME by default\n")
+    text.push("  dashboard [PATH]             Save a private offline report for manual opening\n")
+    text.push("          [--output FILE.html] [--no-open]  Never replace a file\n")
     text.push("  largest [--root DIR]...      Rank project directories by allocated bytes\n")
     text.push("          [--top N] [--json]   Show 1–100 results (default 20)\n")
     text.push("  suggest [--top N]            List uncovered directories (default 15)\n")

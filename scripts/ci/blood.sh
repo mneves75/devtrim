@@ -3,9 +3,9 @@
 set -euo pipefail
 [[ "$(uname -sm)" == "Darwin arm64" ]]
 work="$(mktemp -d "${RUNNER_TEMP:?}/devtrim-blood.XXXXXXXX")"
-version=0.0.26
+version=0.0.27
 archive="blood-$version-macos-arm64.tar.gz"
-digest=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+digest=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a
 mkdir "$work/toolchain" "$work/home"
 (
   cd "$work"
@@ -24,7 +24,7 @@ for binary in target/blood/release/{devtrim,devtrim-desktop}; do
 done
 
 # A separate name keeps the development build out of the stable CLI's path.
-preview=0.29.0-alpha.1
+preview=0.29.0-alpha.2
 name="devtrim-blood-$preview-macos-arm64"
 bundle="$work/$name"
 app="$bundle/devtrim Blood.app"

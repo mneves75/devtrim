@@ -6,7 +6,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
-- [0.29.0-alpha.1 Blood workspace](docs/blood.md) with a read-only CLI, terminal explorer,
+- [0.29.0-alpha.2 Blood workspace](docs/blood.md) with an inspection CLI, terminal explorer,
   MCP tools and a native Desktop inspector. The 0.28.0 Rust line remains the
   cleanup and release reference.
 - The Blood CLI supports live and single-sample macOS status, compact or expanded scan
@@ -22,6 +22,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - Blood `growth --since DAYS` compares home volume free space with existing
   snapshots. `trash-empty` lists per-item allocation estimates. The preview
   refuses to record samples or remove files.
+- Blood 0.0.27 now builds the preview. It adds Linux system metrics, private
+  offline HTML snapshots and a `free` inventory that reports the full
+  shortfall until cleanup eligibility can be verified. The per-user installer
+  verifies the executable and supports reversing the default selection.
 
 ### Fixed
 

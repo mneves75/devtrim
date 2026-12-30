@@ -1,0 +1,168 @@
+namespace devtrim
+
+@derive(std.Json)
+priv struct DashboardInventory {
+    children: Vec<Row>
+    size_bytes: u64
+    partial: bool
+}
+
+@derive(Copy, std.Json)
+priv struct DashboardVolume {
+    available_bytes: u64
+    total_bytes: u64
+}
+
+@derive(std.Json)
+priv struct Dashboard {
+    operation: str = "dashboard"
+    root: str
+    output_file: str
+    generated_unix_seconds: u64
+    inventory: DashboardInventory
+    volume: Option<DashboardVolume> = .None
+    opened: bool = false
+    errors: Vec<str>
+}
+
+// Only use escaped values in HTML text nodes. No paths become URLs or markup.
+priv fn dashboard_text(text: str) -> str {
+    terminal_safe(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+// The CSP authorizes only these exact CSS bytes.
+priv const DASHBOARD_CSS: str = ":root{color-scheme:light dark;--ink:#182327;--muted:#455862;--rule:#c7d2d8;--accent:#006855;--paper:white}body{font:1rem/1.5 system-ui,sans-serif;background:var(--paper);color:var(--ink);margin:auto;max-width:52rem;padding:clamp(1rem,5vw,4rem);overflow-wrap:anywhere}header{border-bottom:2px solid var(--ink);padding-bottom:1.5rem}h1{font-size:clamp(2rem,6vw,3rem);line-height:1.1;letter-spacing:-.035em;margin:.6rem 0}h2{font-size:1.2rem;margin:1.8rem 0 .4rem}p{margin:.35rem 0;color:var(--muted)}strong{font-size:1.1rem;color:var(--accent)}ol{padding:0;list-style:none;margin:.5rem 0 1.5rem}li{border-bottom:1px solid var(--rule);padding:.85rem 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem 1rem}bdi{white-space:pre-wrap}span{font-variant-numeric:tabular-nums;font-weight:600}meter{grid-column:1/-1;width:100%;height:.65rem}aside{border-inline-start:4px solid var(--accent);padding-inline-start:1rem}@media(max-width:30rem){li{grid-template-columns:1fr}}@media(prefers-color-scheme:dark){:root{--paper:#11191c;--ink:#ecf2f4;--muted:#b4c4cb;--rule:#38484f;--accent:#6de2c4}}"
+
+priv fn dashboard_html(doc: Dashboard) -> str {
+    let html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    html.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-a1ZGE1qEHBbxj0Zr4KHSkxNu7+4cz0cxWhyQzRu4y3Y='\">")
+    html.push("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Disk inventory · devtrim</title><style>$DASHBOARD_CSS</style></head><body>")
+    html.push("<header><strong>devtrim · Offline snapshot</strong><h1>Disk inventory</h1><bdi>${dashboard_text(doc.root)}</bdi></header><main>")
+    if !doc.errors.is_empty() {
+        html.push("<aside><h2>Incomplete snapshot</h2>")
+        for message in doc.errors { html.push("<p>${dashboard_text(message)}</p>") }
+        html.push("</aside>")
+    }
+    let tree = doc.inventory
+    let prefix = if tree.partial { "At least " } else { "" }
+    html.push("<h2>$prefix${gb(tree.size_bytes)} allocated</h2>")
+    if doc.volume is .Some(volume) {
+        html.push("<p>${gb(volume.available_bytes)} free of ${gb(volume.total_bytes)} on this volume</p>")
+    }
+    let count = tree.children.len()
+    let shown = std.num.min(count, 250)
+    if count == 0 {
+        if !tree.partial { html.push("<p>This directory is empty.</p>") }
+    } else {
+        html.push("<p>Showing $shown of $count entries, largest first. Bars show each share of measured space.</p><ol role=\"list\">")
+        for i in 0..shown {
+            let row = tree.children[i]
+            let name = std.path.file_name(row.path) ?? row.path.clone()
+            let suffix = if row.directory { "/" } else { "" }
+            let qualifier = if row.partial { "At least " } else { "" }
+            html.push("<li><bdi>${dashboard_text(name)}$suffix</bdi><span>$qualifier${gb(row.size_bytes)}</span>")
+            if tree.size_bytes > 0 {
+                html.push("<meter aria-hidden=\"true\" max=\"${tree.size_bytes}\" value=\"${row.size_bytes}\"></meter>")
+            }
+            html.push("</li>")
+        }
+        html.push("</ol>")
+    }
+    html.push("</main><footer><p>Shared blocks may overlap. Estimated usage does not predict space recovered by cleanup.</p><p>Keep this file private. It contains local paths.</p></footer></body></html>\n")
+    html
+}
+
+priv fn dashboard_path(path: str, home: str) -> Option<str> needs { std.sys.Fs } {
+    let expanded = expand_home(path, home)
+    if expanded.is_empty() || expanded.split("/").contains("..") { return .None }
+    if std.path.is_abs(expanded) { return .Some(std.path.normalize(expanded)) }
+    let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return .None }
+    .Some(std.path.normalize(std.path.join(cwd, expanded)))
+}
+
+// Create a private report in the same pinned directory that was checked
+// before inspection. Never overwrite, follow a link, or unlink by name on error.
+priv fn save_dashboard(dir: std.os.DirFd, leaf: str, html: str)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(leaf, flags, 0o600u32)?
+    write_dashboard(fd, html) catch {
+        e => {
+            std.os.close_quiet(move fd)
+            fail e
+        }
+    }
+    std.os.close(move fd)?
+}
+
+priv fn write_dashboard(fd: std.os.Fd, html: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let st = fd.fstat()?
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_uid(st) != uid ||
+        (std.sys.stat_mode(st) & 0o077u16) != 0 || std.sys.stat_nlink(st) != 1 {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    std.os.write_all(fd, html)?
+    std.os.sync(fd)?
+}
+
+priv fn dashboard(home: str, path: str, output: Option<str>, no_open: bool, json: bool) -> u8
+    needs { std.os.Libc, Volume, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns
+    if now <= 0 { return error_report("dashboard", "invalid system time", 1, json)? }
+    let target = output ?? "$home/devtrim-dashboard-$now.html"
+    if !target.ends_with(".html") { return error_report("dashboard", "expected a new .html file", 2, json)? }
+    let .Some(file) = dashboard_path(target, home) else {
+        return error_report("dashboard", "cannot resolve output path", 1, json)?
+    }
+    let .Some(root) = dashboard_path(path, home) else {
+        return error_report("dashboard", "cannot resolve inventory root", 1, json)?
+    }
+    // The writer must still open exclusively after scanning.
+    let parent = std.path.parent(file) catch {
+        std.NotFound {} => return error_report("dashboard", "missing output parent", 1, json)?
+    }
+    let dir = open_inventory_root(parent, false) catch {
+        e => return error_report("dashboard", "cannot open output parent (errno ${e.code})", 1, json)?
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let leaf = std.path.file_name(file) ?? ""
+    let existing = project_marker(dir, leaf) catch {
+        DirectoryError { message } => return error_report("dashboard", message, 1, json)?
+    }
+    if existing is .Some { return error_report("dashboard", "output already exists: $file", 1, json)? }
+    let data = inventory([root.clone()], false)
+    if data.rows.is_empty() && !data.errors.is_empty() { return error_report("dashboard", data.errors[0], 1, json)? }
+    let total: u64 = 0
+    for row in data.rows {
+        if row.size_bytes > std.u64.MAX - total { return error_report("dashboard", "inventory size overflow", 1, json)? }
+        total += row.size_bytes
+    }
+    let partial = !data.errors.is_empty()
+    let volume: Option<DashboardVolume> = match free_space(root) {
+        .Ok(info) => .Some(DashboardVolume { available_bytes: info.available, total_bytes: info.total })
+        .Err(reason) => {
+            data.errors.push("cannot read volume: $reason")
+            .None
+        }
+    }
+    let doc = Dashboard {
+        root: root.clone()
+        output_file: file.clone()
+        generated_unix_seconds: now.to_u64() / 1000000000
+        inventory: DashboardInventory { children: data.rows, size_bytes: total, partial }
+        volume
+        errors: data.errors
+    }
+    save_dashboard(dir, leaf, dashboard_html(doc)) catch {
+        e => return error_report("dashboard", "cannot save a private report at $file (errno ${e.code})", 1, json)?
+    }
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
+    } else {
+        let note = if no_open { "Dashboard saved" } else { "Dashboard saved. Open it manually" }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("$note: ${terminal_safe(file)}\n")?
+        for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if doc.errors.is_empty() { 0 } else { 1 }
+}

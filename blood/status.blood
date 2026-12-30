@@ -3,7 +3,7 @@ namespace devtrim
 @derive(Copy)
 priv enum StatusTool {
     BootTime, LoadAverage, LogicalCpuCount, PhysicalMemory, VmStat,
-    DataVolume, RootFilesystem, Battery, Thermal, NetworkInterfaces, Processes
+    DataVolume, RootFilesystem, Battery, Thermal, NetworkInterfaces, Processes, LinuxProcesses
 }
 
 // The metric name, absolute executable and complete argument vector travel together.
@@ -20,6 +20,7 @@ priv fn StatusTool.parts(tool: StatusTool) -> (str, str, Vec<str>) {
         .Thermal => ("thermal", "/usr/bin/pmset", ["-g", "therm"])
         .NetworkInterfaces => ("network", "/usr/sbin/netstat", ["-ib"])
         .Processes => ("processes", "/bin/ps", ["-Aco", "pid,pcpu,rss,comm", "-r"])
+        .LinuxProcesses => ("processes", "/usr/bin/ps", ["-eo", "pid,pcpu,rss,comm", "--sort=-pcpu"])
     }
 }
 
@@ -88,14 +89,14 @@ priv fn status_probe<T>(mut unavailable: Vec<str>, tool: StatusTool, parse: str 
     value
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 priv struct StatusMemory {
     total_bytes: u64
     free_bytes: u64
     active_bytes: u64
     inactive_bytes: u64
-    wired_bytes: u64
-    compressed_bytes: u64
+    wired_bytes: Option<u64>
+    compressed_bytes: Option<u64>
     used_bytes: u64
 }
 
@@ -232,8 +233,8 @@ priv fn status_memory(text: str, total: u64) -> Option<StatusMemory> {
         free_bytes: available
         active_bytes: active
         inactive_bytes: inactive
-        wired_bytes: wired
-        compressed_bytes: compressed
+        wired_bytes: .Some(wired)
+        compressed_bytes: .Some(compressed)
         used_bytes: std.num.min(used, total)
     })
 }
@@ -384,12 +385,14 @@ priv fn status_health(report: StatusReport) -> StatusHealth {
     } else { result.missing_inputs.push("load") }
     if report.thermal is .Some(thermal) {
         if (thermal.cpu_speed_limit_percent ?? 100) < 100 { score -= 20 }
-    } else { result.missing_inputs.push("thermal") }
-    if result.missing_inputs.len() < 4 { result.score = .Some(score) }
+    } else if !std.os.linux() { result.missing_inputs.push("thermal") }
+    let expected: u64 = if std.os.linux() { 3 } else { 4 }
+    if result.missing_inputs.len() < expected { result.score = .Some(score) }
     result
 }
 
 priv fn collect_status() -> StatusReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if std.os.linux() { return linux_status() }
     let unavailable: Vec<str> = []
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let uptime_seconds = status_probe(mut unavailable, .BootTime) { text => status_uptime(text, now) }
@@ -450,8 +453,13 @@ priv fn status_metric(mut text: str, key: str, value: str) {
 priv fn status_capacity(mut text: str, report: StatusReport) {
     if report.memory is .Some(m) {
         let percent = std.text.fmt_f64_fixed_ties_even(status_used(m.used_bytes, m.total_bytes), 0)
-        status_metric(mut text, "memory", "${gb(m.used_bytes)} of ${gb(m.total_bytes)} used ($percent%) = active + wired + compressed")
-        status_metric(mut text, "", "${gb(m.wired_bytes)} wired, ${gb(m.compressed_bytes)} compressed, ${gb(m.inactive_bytes)} inactive (reclaimable), ${gb(m.free_bytes)} free")
+        if m.wired_bytes is .Some(wired) && m.compressed_bytes is .Some(compressed) {
+            status_metric(mut text, "memory", "${gb(m.used_bytes)} of ${gb(m.total_bytes)} used ($percent%) = active + wired + compressed")
+            status_metric(mut text, "", "${gb(wired)} wired, ${gb(compressed)} compressed, ${gb(m.inactive_bytes)} inactive (reclaimable), ${gb(m.free_bytes)} free")
+        } else {
+            status_metric(mut text, "memory", "${gb(m.used_bytes)} of ${gb(m.total_bytes)} used ($percent%) = total - available")
+            status_metric(mut text, "", "${gb(m.total_bytes - m.used_bytes)} available, ${gb(m.free_bytes)} free")
+        }
     }
     if report.disk is .Some(d) {
         let percent = std.text.fmt_f64_fixed_ties_even(status_used(d.used_bytes, d.total_bytes), 0)

@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export BLOOD_TOOLCHAIN=local
 case "$(blood --version)" in
-  "blood 0.0.26 "*) ;;
-  *) echo "Install Blood 0.0.26 before running this build." >&2; exit 1 ;;
+  "blood 0.0.27 "*) ;;
+  *) echo "Install Blood 0.0.27 before running this build." >&2; exit 1 ;;
 esac
 
 mode=--dev
@@ -24,5 +24,8 @@ blood lint --frozen
 blood build devtrim_cli.main "$mode" --frozen -o "$output/devtrim"
 python3 -B scripts/tests/blood.py "$output/devtrim"
 python3 -B scripts/tests/blood-status.py "$output/devtrim"
-blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
-printf 'Built CLI and Desktop in %s\n' "$output"
+python3 -B scripts/tests/blood-install.py "$output/devtrim"
+if [[ "$(uname -s)" == Darwin ]]; then
+  blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
+fi
+printf 'Built and checked %s\n' "$output"

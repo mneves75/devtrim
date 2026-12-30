@@ -1,0 +1,75 @@
+namespace devtrim
+
+@derive(std.Json)
+priv struct FreeCategory {
+    category: str
+    inventory_bytes: u64
+    items: u64
+}
+
+// Keep inventory out of findings. Only an authorized plan could reduce the shortfall.
+@derive(std.Json)
+priv struct FreeReport {
+    operation: str = "free"
+    applied: bool = false
+    target_bytes: u64
+    selected_bytes: u64 = 0
+    shortfall_bytes: u64
+    findings: Vec<Finding> = []
+    categories: Vec<FreeCategory> = []
+    unmeasured_items: u64 = 0
+    note: str = "Removal eligibility is unknown. Sizes can overlap and do not predict space reclaimed."
+    errors: Vec<str>
+}
+
+priv fn free_inventory(mut doc: FreeReport, rows: Vec<Finding>) {
+    for row in rows {
+        if row.category is .None { doc.unmeasured_items += 1 }
+    }
+    for name in inventory_categories() {
+        let bytes: u64 = 0
+        let items: u64 = 0
+        for row in rows {
+            if (row.category ?? "") != name { continue }
+            if row.size_bytes > std.u64.MAX - bytes {
+                doc.errors.push("Cannot total $name inventory without overflow.")
+                items = 0
+                break
+            }
+            bytes += row.size_bytes
+            items += 1
+        }
+        if items > 0 {
+            doc.categories.push(FreeCategory { category: name.clone(), inventory_bytes: bytes, items })
+        }
+    }
+    doc.categories.sort_by { a, b =>
+        if a.inventory_bytes == b.inventory_bytes { a.category.cmp(b.category) } else { b.inventory_bytes.cmp(a.inventory_bytes) }
+    }
+}
+
+priv fn free_report(home: str, size: str, roots: Vec<str>, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(target) = parse_size(size) else {
+        return error_report("free", "Expected a byte count such as 20GiB, 5GB or 500MB.", 2, json)?
+    }
+    let scan = collect_scan(home, roots, "all", "free")
+    let doc = FreeReport { target_bytes: target, shortfall_bytes: target, errors: scan.errors }
+    free_inventory(mut doc, scan.findings)
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
+    } else {
+        let text = "Free space goal · report only\n  Requested $target bytes · selected 0 bytes · shortfall $target bytes\n"
+        text.push("${doc.note}\n")
+        if !doc.categories.is_empty() {
+            text.push("\nStorage inventory · use scan --all to inspect individual items\n")
+            for row in doc.categories {
+                text.push("  ${gb(row.inventory_bytes)}  ${row.category} (${row.items})\n")
+            }
+        }
+        if doc.unmeasured_items > 0 { text.push("Not measured: ${doc.unmeasured_items} items\n") }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if doc.errors.is_empty() { 0 } else { 1 }
+}

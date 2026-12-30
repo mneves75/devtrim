@@ -1,6 +1,8 @@
 """Black-box checks of the Blood CLI with a throwaway home and no user configuration."""
 
+import base64
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -58,6 +60,27 @@ def exercise(binary, home):
     assert [r["path"] for r in ranked["findings"]] == [str(project), str(build)]
     assert [r["size_bytes"] for r in ranked["findings"]] == [size, size]
     assert not ranked["applied"]
+
+    mapped = home / "map"
+    mapped.mkdir()
+    name = '<img src=x onerror="bad"> & report'
+    (mapped / name).write_bytes(os.urandom(8192))
+    snapshot = home / "report.html"
+    view = report("dashboard", mapped, "--output", snapshot, "--no-open")
+    assert not view["opened"] and view["output_file"] == str(snapshot)
+    assert view["inventory"]["children"][0]["path"] == str(mapped / name)
+    assert view["inventory"]["size_bytes"] == (mapped / name).stat().st_blocks * 512
+    assert snapshot.stat().st_mode & 0o777 == 0o600
+    page = snapshot.read_text()
+    assert "<img" not in page and "&lt;img" in page and "&amp; report" in page
+    css = page.split("<style>")[1].split("</style>")[0]
+    digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode()
+    assert "default-src 'none'" in page and f"style-src 'sha256-{digest}'" in page
+    report("dashboard", project, "--output", snapshot, code=1)
+    assert snapshot.read_text() == page
+    report("dashboard", mapped, "--output", project / "link" / "redirect.html", code=1)
+    assert not (outside / "redirect.html").exists()
+    report("dashboard", mapped, "--output", home / "unexpected.sh", code=2)
 
     tasks = report("optimize", "--task=fonts", "--task", "quicklook", "--task", "fonts")
     assert [row["label"] for row in tasks["findings"]] == ["user font caches", "QuickLook thumbnail cache"]
@@ -258,6 +281,16 @@ def exercise(binary, home):
     assert str(pnpm / "metadata") in paths and str(pnpm / "store") not in paths
     assert all(row["action"] == {"type": "info"} for row in scan["findings"])
     assert not scan["applied"] and "plan_digest" not in scan
+    goal = report("free", "1.5GiB", "--root", project)
+    assert goal["target_bytes"] == goal["shortfall_bytes"] == 3 * 1024**3 // 2
+    assert not goal["applied"] and not goal["findings"] and goal["selected_bytes"] == 0
+    totals = {}
+    for row in scan["findings"]:
+        if category := row.get("category"):
+            totals[category] = totals.get(category, 0) + row["size_bytes"]
+    assert [(r["category"], r["inventory_bytes"]) for r in goal["categories"]] == sorted(
+        totals.items(), key=lambda entry: (-entry[1], entry[0]))
+    report("free", "18446744073709551616", code=2)
     expected = {"agents": [cache], "docker": [vm], "leftovers": [models, scratch, supergoal]}
     for category, targets in expected.items():
         scoped = report("clean", category, "--root", projects, "--root", project)
@@ -348,6 +381,7 @@ def exercise(binary, home):
 
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
+                 ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
                  ("growth", "--record"), ("trash-empty", "--only-devtrim"), ("trash-empty", "--apply"),
                  ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
         refusal = report(*args, code=2)
