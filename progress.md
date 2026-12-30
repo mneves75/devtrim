@@ -1,6 +1,12 @@
 # Progress
 
-## 0.28.0 candidate (2026-12-29)
+## 0.28.0 (released 2026-12-29, São Paulo)
+
+[Production](https://github.com/mneves75/devtrim/releases/tag/v0.28.0) promoted the verified beta archive from `a274a1f` after [PR #190](https://github.com/mneves75/devtrim/pull/190) recorded D-51. The downloaded executables matched each other and the Homebrew installation. The website walkthrough was captured again on the Mac mini using that published executable. The manual in the immutable archive still points to the previous release in its footer. The online manual links to 0.28.0.
+
+The four toolchain previews and the suggestion and scan probes on the published program preserved their fixtures. A missing root triggered a warning, contrary to the first probe’s expectation of a failed scan. Denying access to process information produced the intended failure. Both failed categories showed retry commands, with no first review suggestion.
+
+### Candidate evidence (2026-12-29)
 
 [PR #189](https://github.com/mneves75/devtrim/pull/189) starts at `4f87d47`.
 See the [source comparisons and acceptance plan](plans/030-review-and-responsiveness.md),
@@ -45,7 +51,7 @@ The application uses Rust and Rune. TypeScript drives two films. Both schedules 
 
 The test review found no byte-identical bodies among 702 ordinary Rust tests and retained the distinct safety controls. It replaced a vacuous assertion with a specific outcome. There is no evidence that deleting half the code or replacing deterministic cleanup decisions with a language model would preserve these guarantees. Adding a model for explanations would require a measured comprehension gain, a local privacy boundary and an offline path. No model calls were introduced.
 
-The Rust locks track compatible versions. The Desktop framework remains at its reviewed Rune revision. The source version is 0.28.0. Independent product review passed at `73cf6e2`. Publishing still requires the documented release gates. The separate production check verified the 0.27.2 archive, checksum, attestation, provenance and the three served files against `4f87d47`.
+The Rust locks track compatible versions. The Desktop framework remains at its reviewed Rune revision. The source version is 0.28.0. Independent product review passed at `73cf6e2`. Before promotion, a separate production check verified the 0.27.2 archive, checksum, attestation, provenance and the three served files against `4f87d47`.
 
 ## 0.27.2 (released 2026-12-29)
 

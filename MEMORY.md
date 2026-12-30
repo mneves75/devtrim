@@ -1,6 +1,14 @@
 # Project Memory
 
-## Current production state (0.27.2)
+## Current production state (0.28.0)
+
+[Version 0.28.0](https://github.com/mneves75/devtrim/releases/tag/v0.28.0) shipped at `a274a1f5b469aa0f3a1315215b68b66f49ed7c48` (tree `50fda546e57ef0ea7d7800882ec636f5750b4988`). [#189](https://github.com/mneves75/devtrim/pull/189) added the first review shortcut and fixed hidden suggestions. [#190](https://github.com/mneves75/devtrim/pull/190) recorded the merge in D-51.
+
+[Main CI](https://github.com/mneves75/devtrim/actions/runs/52658243717), [beta1](https://github.com/mneves75/devtrim/actions/runs/52661107429) and [production](https://github.com/mneves75/devtrim/actions/runs/52662870923) passed. The immutable downloads matched byte for byte. The [Homebrew formula](https://github.com/mneves75/homebrew-devtrim/commit/167f3c33e1e1e83a578e346b8c92c16136477c59) installed the same executable. See [tests.json](tests.json) for the hashes and release checks.
+
+The published CLI returned the one eligible suggestion behind 101 larger protected folders. Denying access to process information suppressed the first review and kept failed categories visible. A missing project root instead warns and leaves independent categories available.
+
+## Previous production state (0.27.2)
 
 [Version 0.27.2](https://github.com/mneves75/devtrim/releases/tag/v0.27.2) shipped on 2026-12-29 at `38333b5a8590b9b91d22d3e06cf0ac63a16dd10a` (tree `85d23793941e2bb743c820745fdae6f8f67fcb08`). [#186](https://github.com/mneves75/devtrim/pull/186) fixed the empty Swiftly directory case. [#187](https://github.com/mneves75/devtrim/pull/187) recorded its merge in D-50.
 
