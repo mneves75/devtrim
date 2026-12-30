@@ -10,11 +10,16 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   rechecks their workers before a CLI prune. Aliases for the same workers
   count once. A failed journal append leaves the result unknown. A separate
   temporary file cleanup error preserves an already confirmed result.
+- Explicit npm cache profiles under `~/.npm` and `~/.cache/npm` can now
+  supply a reviewed `_cacache`. The native writer checks every parent.
+  Changing the profile invalidates approval even at the same size.
 - Desktop can open a fresh category preview from the inspector. Growth
   shows local snapshots and folders outside measured categories. The
   completion view shows how much moved to Trash and how to restore it.
-  In the TUI, refreshing a category keeps the other measurements. After
-  a voluntary stop with confirmed receipts, press `r` for a new scan.
+  **Largest 6** ranks the visible items without changing the plan.
+  In the TUI, refreshing a category keeps the other measurements and
+  avoids duplicating skipped projects. After a voluntary stop with
+  confirmed receipts, press `r` for a new scan.
 
 - Blood 0.29.0-alpha.13 can move eligible old Claude Code shell snapshots,
   Codex history and older standalone packages to Trash. A resumed session

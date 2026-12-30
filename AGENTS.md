@@ -29,6 +29,9 @@ validator. Only the hosted Apple Silicon workflow runs the isolated Foundation
 probe. Keep it off personal Macs. Regenerate the embedded reference after
 changing src/skill.md with `python3 -B scripts/blood-skill.py`.
 Preserve declaration order for plans and rank only the free-space selection.
+Desktop's Largest 6 ranks display indices only and blocks approval.
+For npm, bind the exact configured profile and recheck every parent.
+Keep hidden and underscore-prefixed profile components out of scope.
 Only the CLI accepts permanent actions. Bind `--shred` to the digest before
 confirmation. Never let `-y` skip typed consent or `--yolo` waive a required
 Trash size acknowledgment. Metadata-only history

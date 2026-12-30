@@ -257,17 +257,34 @@ One directory, one possible competing user and one Trash attempt.
 | BU4 | Exclusive ownership continues through receipt inspection. | BloodUvLock HeldThroughReceipt, EarlyUnlock |
 | BU5 | A missing or mismatched receipt leaves the result unknown. | BloodUvLock VerifiedOutcome, TrustReply |
 
+## Blood Buildx approval
+
+The model holds the socket and byte estimate fixed while the worker
+and the preferred alias can change. The recorder exercises the real
+command selection, journal and isolated configuration with synthetic
+Docker responses. Neither check can guarantee that the daemon stays
+unchanged after the last observation.
+
+| ID | Invariant | Model and negative control |
+| --- | --- | --- |
+| BX1 | The post-journal listing must still select the reviewed builder and workers. | BloodBuildx ReviewBound, SizeOnly |
+| BX2 | A worker change during measurement prevents dispatch. | BloodBuildx WorkersConfirmed, TrustDU |
+| BX3 | Dispatch requires a verified store and successful configuration creation. | BloodBuildx PinnedInputs, Unpinned |
+| BX4 | Dispatch never reuses a query configuration. | BloodBuildx FreshOnly, Reuse |
+| BX5 | The dispatch configuration contains only the approved builder. | BloodBuildx SingleBuilder, All |
+| BX6 | The command cannot substitute a different alias for the approved name. | BloodBuildx ReviewedBuilder, Alias |
+
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 65 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 DW1 DW2 DW3 DW4 G1 G2 TI1 TI2 TI3 DL1 DL2 DL3 PL1 PL2 SK1 MF1 MF2 MF3 BT1 BT2 BT3 BT4 BT5 BT6 BG1 BG2 BG3 BG4 BG5 BG6 BG7 BG8 BG9 BU1 BU2 BU3 BU4 BU5 |
+| model-checked | 71 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 DW1 DW2 DW3 DW4 G1 G2 TI1 TI2 TI3 DL1 DL2 DL3 PL1 PL2 SK1 MF1 MF2 MF3 BT1 BT2 BT3 BT4 BT5 BT6 BG1 BG2 BG3 BG4 BG5 BG6 BG7 BG8 BG9 BU1 BU2 BU3 BU4 BU5 BX1 BX2 BX3 BX4 BX5 BX6 |
 | mutation-proven | 24 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J6 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 9 | T3 T7 T8 F4 F6 J4 J5 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 6 | P4 F3 Q6 O10 B4 SK2 |
-| **total** | **106** | |
+| **total** | **112** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

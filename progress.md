@@ -1,5 +1,42 @@
 # Progress
 
+## Blood 0.29.0-alpha.14 (2026-12-30)
+
+- The optimized Mac mini build at `798e2b6` passed the CLI, bilingual PTY,
+  14 Desktop scenes, real sibling worker, installer and rollback tests.
+  The extracted preview passed its ad hoc signature and CLI checks.
+  Metal rendered distinct English and Portuguese overviews. All five
+  Linux suites passed on the generic development build.
+- Against Rust 0.28.0, 48/48 populated cases, 48/48 package comparisons,
+  10/10 command recorder cases and 14 additional parser pairs matched.
+  The strict run exited 1 at 102/106. Only stdout differed, in the
+  manual, MCP version, process and disk samples, and growth free bytes.
+  [The verification record](tests.json) preserves the differing fields.
+- On the same 2,048-file fixture, median cache preview time fell from
+  25.23 to 14.04 ms. Both binaries ran without simulator tools on PATH.
+  These measurements describe previews and exclude actual cleanup.
+- Two populated npm stores with identical sizes produced distinct plans.
+  Switching the store blocked the approved MCP move before journaling.
+  The first nested-profile writer reached the injected dispatch for a
+  `.TFSTATE` parent. The corrected writer rejected it and still accepted
+  valid profiles in both namespaces. The guarded fixture recorded five
+  CLI and two MCP moves.
+- A changed Buildx worker blocked dispatch even at the same estimate.
+  A failed journal write left the command pending. A failure removing
+  temporary files preserved a confirmed command and stopped the batch.
+  All 175 configurations of 23 models gave the expected outcomes,
+  including six deliberately faulty Buildx variants.
+- The [macOS 15 arm64 check](https://github.com/mneves75/devtrim/actions/runs/52840836420/job/163573779786)
+  established that Apple Git 2.39.5 rejected `--no-lazy-fetch`. The
+  shared arm64 gate now requests macOS 26. The local workflow policy
+  rejected the old runner and passed with the new pin. Packaging
+  rejected a mismatched deployment target and accepted both macOS 15.0
+  executables. Actual Blood runtime coverage on macOS 15 remains open.
+  The release jobs and the Rust production package remain unchanged.
+- Hosted Foundation verification, live menu behavior, additional
+  installation layouts, full interaction parity and distribution signing
+  still need evidence. No alpha installation or production deployment.
+
 ## Blood 0.29.0-alpha.13 (2026-12-30)
 
 - Verified the optimized Mac mini build at `0d2246f`. The 11 Desktop scenes,

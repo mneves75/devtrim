@@ -16,8 +16,10 @@ CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save a sortable offline dashboard. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
-Desktop can preview the largest eligible Trash category, show recovery
-costs and compare marked items. The macOS menu bar opens a 20 GiB preview.
+Desktop can show the six largest eligible items, preview the largest
+Trash category, show recovery costs and compare marked items. Use
+**Scan order** to leave the ranked view before reviewing a plan.
+The macOS menu bar opens a 20 GiB preview.
 Use ⌘, for appearance and read-only permanent previews. Use ⌘↑ in Explorer
 to open the parent folder. In the TUI, press `1` to watch all ten categories,
 then `v` to open the report or `/` in results to search. For an eligible

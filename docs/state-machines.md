@@ -1,6 +1,6 @@
 # State machines
 
-This page maps 23 devtrim protocols. For each it
+This page maps 24 devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -37,6 +37,7 @@ tracked invariants, evidence, and limits.
 | 21. Blood uv cache lock | journal admission, lock, validation and receipt | `formal/BloodUvLock.tla` |
 | 22. Blood command execution | consent, batch validation, journal, dispatch and restart | `formal/BloodCommand.tla` |
 | 23. Blood history and releases | retention checks, installer exclusion and receipt | `formal/BloodRetention.tla` |
+| 24. Blood Buildx | selected local alias, worker identity and isolated dispatch | `formal/BloodBuildx.tla` |
 
 ---
 
@@ -704,6 +705,23 @@ This models observations at specific checks. It cannot prevent an open
 writer from resuming, make the directory-lock fallback atomic, detect
 backdated writes or prove what happens after the last observation.
 
+## 24. Blood Buildx
+
+The model starts with a journaled CLI attempt on a fixed local socket.
+The reviewed builder has one worker and at most one alias. Each observation
+has the same byte estimate. The first listing must still select the reviewed
+name. A second listing after the storage query must confirm the exact name
+and worker ID. Prune requires a fresh configuration with that builder alone.
+
+The base configuration reached 78 states. Six controls reached a stable
+dispatch, an alias winner and four refusal paths. Six mutants violated the
+intended invariants. In one trace the worker changes while the storage
+query runs. A version that trusts the earlier listing sends the command
+to the replacement. The recorder reproduces that change without a daemon.
+The model ends at dispatch. It does not cover file parsing, plugin behavior
+or a worker changing after the last observation. The command model covers
+the pending journal and restart.
+
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
@@ -743,7 +761,7 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-30, all 162 configurations across 22 models
+**Local verification.** On 2026-12-30, all 175 configurations across 23 models
 gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
 

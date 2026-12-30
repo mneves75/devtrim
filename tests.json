@@ -6,6 +6,168 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha14": {
+      "source": "798e2b64a38bb61f97138616df6b63b949e063b3",
+      "ci": {
+        "source": "52206fe5d0af4a84672f5df6adf2444182c264b9",
+        "before": "Job 163573779786 at 3ee81ea reported Apple Git 2.39.5 and refused --no-lazy-fetch.",
+        "change": "Use macos-26 for the arm64 validation job. Keep the Rust release jobs on macos-15.",
+        "local": "actionlint, workflow-policy.rb --plant and release-policy.sh passed. The policy rejected reverting the arm64 job to macos-15.",
+        "negative_control": "The old package script accepted a test plist declaring 14.0 for a 15.0 executable. The new gate refused the mismatch before packaging and accepted both 15.0 binaries."
+      },
+      "mac": {
+        "platform": "Mac mini, Apple Silicon, Blood 0.0.27, minimum macOS 15.0 for both binaries",
+        "cli_sha256": "aef64f2340d82201a50c4a0a65f533c97b30bf600d78466f611ee3aef68429a7",
+        "desktop_sha256": "453e999a353b82c4cf721f556781bae7dd6ac581faf2f8b3e25ecb7f41c9d56e",
+        "zip_sha256": "c781807eb26aeee28ae801d533536b2f0df259fa357ae6f1aa613c0b4a00084e",
+        "build_log_sha256": "2b2757c8229ffb79b56aa58f4bb99bf6d96c73abad4d5ae7aebf50eb048328cd",
+        "package_log_sha256": "46c8616e7921694fd30b4b135f563ec8b8be4c5c70e4b10b65d774463ac42007",
+        "passed": [
+          "BLOOD_TEST_INSTALL_PARENT=<private> bash init.sh release, frozen check, zero lint findings, optimized CLI and Desktop",
+          "CLI, PTY in both locales, approved stop and fresh review, stale project report, status, installation and rollback",
+          "APFS native dispatch controls, guarded CLI, MCP, TUI, interrupted receipts, agent history and installer contention",
+          "14 of 14 Desktop scenes, including Largest 6, filtered approval refusal, Growth and recovery, plus native menu pipe and verified sibling worker",
+          "bash scripts/ci/blood.sh --package-only, ad hoc signature, extracted CLI and guide, distinct en_US and pt_BR Metal renders at 1600 by 1200",
+          "mandoc lint, Bash and Zsh completion syntax, ShellCheck on init, installer and CI script"
+        ]
+      },
+      "populated": {
+        "command": "scripts/tests/blood-plan-parity.py",
+        "matched": 48,
+        "total": 48,
+        "liveness_cases": 8,
+        "report_sha256": "a61082b349bfadf1c5f296666abd772dfdf05a3a67c50398bf8eacd2d863fd63"
+      },
+      "packages": {
+        "command": "scripts/tests/blood-packages.py",
+        "matched": 48,
+        "total": 48,
+        "cli_trash_moves": 5,
+        "mcp_trash_moves": 2,
+        "profiles": [
+          ".npm",
+          ".cache/npm",
+          ".npm/team/test",
+          ".cache/npm/dev"
+        ],
+        "controls": [
+          "Stale MCP approval refused after switching between populated equal-size stores. Original approval moved the intended store and left the alternate and _npx untouched.",
+          "Pre-fix nested-profile writer called the injected dispatch once for .npm/team.TFSTATE/_cacache. Corrected writer made zero calls. Both permitted namespaces reached dispatch.",
+          "Blocked hidden and _npx components, symlinked parent, paused project and conflicting pins."
+        ],
+        "log_sha256": "b69f932774f2c6c9731e19450bac8a006ea1f949341747a2612e032a42317806"
+      },
+      "recorded_commands": {
+        "command": "scripts/tests/blood-command-parity.py",
+        "matched": 10,
+        "total": 10,
+        "skipped": 0,
+        "fixture_cli_sha256": "1b8da68edda0e47141d65f98614a87f3860015896ed43e5ae4ed7f75be95d299",
+        "log_sha256": "6c714c7e3099665aadf4d557aab7720f92e4ba4528cc7f6d33e082912f85394d",
+        "controls": [
+          "Buildx aliases, named contexts and conflicting repeated rows, worker changes during measurement and after journal sync",
+          "A failed private directory cleanup preserved the confirmed command and stopped the batch. A missing journal result left zero confirmed and blocked retry."
+        ],
+        "limits": "Separate disposable recorder build, synthetic owners, private socket, no live device or daemon."
+      },
+      "general": {
+        "command": "scripts/tests/blood-parity.py --parent /private/tmp",
+        "matched": 102,
+        "total": 106,
+        "exit": 1,
+        "exit_mismatches": 0,
+        "stderr_mismatches": 0,
+        "missing_witnesses": 0,
+        "stdout_differences": {
+          "manpage": "Date, version and wrapping. Rendered mandoc bodies matched after stripping margins, substituting the version and folding whitespace.",
+          "status --json": [
+            "$.disk.available_bytes",
+            "$.disk.used_bytes",
+            "$.top_processes[].command",
+            "$.top_processes[].cpu_percent",
+            "$.top_processes[].pid",
+            "$.top_processes[].resident_bytes"
+          ],
+          "growth --json": [
+            "$.current.free_bytes"
+          ],
+          "mcp --structured-only (initialize)": [
+            "$.result.serverInfo.version"
+          ]
+        },
+        "report_sha256": "7b46d27a8abc7a377b7d7cadc7cfdf62c078a824f1e68c9789cfcc79415a08e5",
+        "extra_parser_pairs": 14,
+        "extra_parser_matched": 14
+      },
+      "comparison": {
+        "command": "scripts/perf/blood.py",
+        "fixture": "2,048 extra 4 KiB files in 64 directories, no simulator tools on the fixture PATH, identical previews, unchanged inputs",
+        "order": [
+          "Rust 0.28.0",
+          "Blood 0.29.0-alpha.14"
+        ],
+        "warmups": 2,
+        "samples_per_binary": 12,
+        "alternating": true,
+        "median_ms": {
+          "clean caches": [
+            25.2315,
+            14.038
+          ],
+          "scan": [
+            27.1105,
+            15.0855
+          ],
+          "free 1GiB": [
+            27.2995,
+            15.0135
+          ]
+        },
+        "median_peak_rss_bytes": {
+          "clean caches": [
+            6135808,
+            5701632
+          ],
+          "scan": [
+            6848512,
+            5718016
+          ],
+          "free 1GiB": [
+            6864896,
+            5832704
+          ]
+        },
+        "stdout_bytes": {
+          "clean caches": 449,
+          "scan": 366,
+          "free 1GiB": 447
+        },
+        "report_sha256": "e24e32a16acc1969e7c8711910b8baf5ae6e74399cf7388d86a3f7f0090ff3fb"
+      },
+      "formal": {
+        "models": 23,
+        "configurations": 175,
+        "unexpected": 0,
+        "buildx_states": 78,
+        "buildx_mutants": 6,
+        "buildx_reachability": 6,
+        "log_sha256": "938f96eb8582a5fbafc372f06f8bf1e008e197b0f1949fdd8dfaa340ab60c7f2"
+      },
+      "linux": {
+        "mode": "Clang 23.1.5 -O0 x86-64, generic LLVM, seven native C sources matched byte for byte",
+        "development_cli_sha256": "0c41de00b1e5ed7cfe4c95c1877e750b53ca9036c875c2bebe735bc6eb8e3a2d",
+        "ir_sha256": "e8ef6a7a254f868e1ee53ee2d8b9a4cd4719cf28cb4d451b291839ef34e1b243",
+        "shards": 107,
+        "passed": 5,
+        "total": 5,
+        "log_sha256": "8c0f9be2ba87dd03cc7fc35461d09d9bcb650461402a49377e70637b1186d819"
+      },
+      "open": [
+        "Raw output differences and remaining CLI, terminal and Desktop workflow coverage",
+        "Hosted Foundation probe, live menu and system appearance events, additional owner and installation layouts",
+        "Distribution signing, notarization and production release criteria"
+      ]
+    },
     "alpha13": {
       "source": "0d2246fee3780273873c0fcea627d1be3424f881",
       "mac": {

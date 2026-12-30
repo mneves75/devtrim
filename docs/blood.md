@@ -11,7 +11,9 @@ points. See [ADR-0002](adr/0002-blood-workspace.md).
 
 Use an Apple Silicon Mac with macOS 15 or newer, Xcode command-line tools,
 Git, Python 3.10+ and [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27)
-on PATH. Verify the macOS arm64 archive against SHA-256
+on PATH. Project reviews require `/usr/bin/git --no-lazy-fetch --version`
+to succeed with a clean environment. A newer Git on PATH cannot replace
+the system executable for that check. Verify the macOS arm64 archive against SHA-256
 `cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a`.
 The workspace pin and the committed package lock select the toolchain and
 the exact sources of the 11 UI dependencies and the TOML parser.
@@ -72,7 +74,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.13 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.14 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -83,6 +85,15 @@ checkout lets the tests check rejection of dashboard output on a volume
 mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
+
+On the Mac mini, optimized alpha.14 at `798e2b6` matched all 48 populated
+cases and all 48 package comparisons. The separate recorder matched
+10 of 10 command cases. The strict run exited 1 at 102 of 106 matches.
+All exits, stderr streams and required findings matched. Four stdout
+streams differed. The manual has a date and different line wrapping,
+MCP reports the alpha version, and the two live samples differed in
+process and disk readings for status and free bytes for growth.
+The [verification record](../tests.json) includes the exact field names.
 
 Alpha.13 at `0d2246f` matched all 48 populated cases, 24 package and
 goal comparisons and six recorded command cases. The strict comparison
@@ -190,18 +201,19 @@ across 64 directories to a disposable pnpm cache. It alternates which
 binary goes first, discards two warmups, times twelve runs of each binary
 per command and checks the fixture afterward. The output includes the raw
 samples. Elapsed time includes the `/usr/bin/time -l` wrapper. The paired
-measurements below use `2ea6101`, before the final wheel lock fix.
+measurements below use optimized alpha.14 at `798e2b6`.
 
 | Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
 | --- | ---: | ---: | ---: |
-| `clean caches` | 26.20 ms | 13.83 ms | 6,144,000 / 5,488,640 |
-| `scan` | 82.83 ms | 82.69 ms | 11,436,032 / 11,419,648 |
-| `free 1GiB` | 82.54 ms | 83.21 ms | 11,419,648 / 11,436,032 |
+| `clean caches` | 25.23 ms | 14.04 ms | 6,135,808 / 5,701,632 |
+| `scan` | 27.11 ms | 15.09 ms | 6,848,512 / 5,718,016 |
+| `free 1GiB` | 27.30 ms | 15.01 ms | 6,864,896 / 5,832,704 |
 
-On this fixture the alpha.11 cache preview was 1.89 times as fast and used
-10.7% less median peak memory. It counts allocated bytes while validating
-single-link files. Apply still measures separately. Scan and free differed
-by less than one millisecond. No network traffic was measured.
+On this fixture the median elapsed times were 44–45% lower in Blood.
+Median peak memory was 7–17% lower. The fixture keeps simulator tools
+off PATH for both CLIs. Older aggregate timings with those tools visible
+are not directly comparable. The experiment covers local previews only.
+It measures neither an actual cleanup nor network traffic.
 The fixture, platform and candidate hashes are in [tests.json](../tests.json).
 
 To compare just the native preflight check on two trusted source checkouts,
@@ -265,8 +277,10 @@ attempt finishes and retains its receipt. The result distinguishes
 completed items from those never attempted. Quit is unavailable during
 execution. After a voluntary stop with confirmed receipts, press `r` for
 a fresh scan, then `a` to review again. Nothing resumes automatically.
-The menu keeps measurements for unaffected categories. Refresh stale
-categories or press `1` before opening the combined report again.
+The menu keeps measurements for unaffected categories. A project skipped
+by the shared walk appears once. If it disappears when you refresh only
+one of the two categories, refresh the other category or press `1` before
+opening the combined report again.
 Trash measurement runs in the background so `q` remains available.
 
 The macOS status menu raises the current window, requests a fresh scan,
@@ -282,7 +296,12 @@ counts eligible bytes in the original result. Search and marks can narrow
 the list further. Press Escape to clear one filter at a time. Filtered
 lists and marked subsets cannot serve as approval for the whole plan.
 
-On Desktop, a complete overview can suggest the largest category eligible
+In a complete Desktop overview, **Largest 6** shows up to six matching
+items with actions, ordered by size. Ties keep their scan order.
+The view preserves marks and blocks approval. Choose **Scan order**
+to restore the list. Neither view changes the plan.
+
+A complete overview can suggest the largest category eligible
 for Trash. Preview opens a fresh review and requires separate confirmation.
 The inspector can also request a new preview of the entire category.
 Growth shows local snapshots that may retain blocks, and up to eight
@@ -329,9 +348,15 @@ The following stores require a verified installation and explicit settings.
 
 | Owner | Supported setting | Review boundary |
 | --- | --- | --- |
-| npm | `NPM_CONFIG_CACHE` or `npm_config_cache` set to `$HOME/.npm` or `$HOME/.cache/npm` | Only `_cacache`. The pins must agree. Keep `_npx` and logs. |
+| npm | `NPM_CONFIG_CACHE` or `npm_config_cache` set to `$HOME/.npm`, `$HOME/.cache/npm` or a profile below either | Only the configured root's `_cacache`. The pins must agree. Keep `_npx` and logs. |
 | Homebrew | `HOMEBREW_CACHE=$HOME/Library/Caches/Homebrew` | The whole cache, or eligible direct children when Git checkouts are present. Split plans leave links, hidden names and checkouts in place. |
 | Go | `GOMODCACHE=$HOME/go/pkg/mod` | The root must be writable and contain a real `cache/download`. Read-only descendants can move with it. Trash only. |
+
+For example, a pin of `$HOME/.npm/team/test` selects only
+`$HOME/.npm/team/test/_cacache`. Profile components must use printable
+ASCII and cannot start with a dot or underscore. Protected names, links,
+Git markers and paused parents block approval. Changing to another store
+requires a new review even when the byte counts match.
 
 Blood never executes npm, brew or a Go binary through a Homebrew link.
 A supported system Go installation can answer a restricted offline query.
