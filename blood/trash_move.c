@@ -1,4 +1,4 @@
-// The caller pins a reviewed target through its journal attempt, this
+// The caller pins a reviewed directory through its journal attempt, this
 // operation and the journal result. Never retry a lost or unverified result.
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE
@@ -14,20 +14,19 @@ enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED };
 #include <limits.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
-#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+extern int32_t devtrim_account_home(const char *home);
 extern int32_t devtrim_config_acl(int32_t fd);
 extern int32_t devtrim_check_ownership(int32_t fd);
 
-// These are vetoes on the reviewed, pinned item. The caller independently
-// checks the digest, fresh evidence, protection, activity and journal.
-enum { FIXED_CACHE, PNPM_METADATA, INSTALLER, XCODE_OUTPUT, PROJECT_OUTPUT, AGENT_CACHE };
-
+// Static caches have an independent allowlist.
 static int fixed_cache(const char *relative) {
     static const char *const allowed[] = {
         ".cache/huggingface/hub", ".cache/node/corepack", ".bun/install/cache",
@@ -43,32 +42,83 @@ static int fixed_cache(const char *relative) {
     return 0;
 }
 
+static int same_item(const struct stat *a, const struct stat *b) {
+    return ((S_ISDIR(a->st_mode) && S_ISDIR(b->st_mode)) ||
+            (S_ISREG(a->st_mode) && S_ISREG(b->st_mode))) &&
+           a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+           a->st_gen == b->st_gen && a->st_uid == b->st_uid &&
+           a->st_birthtimespec.tv_sec == b->st_birthtimespec.tv_sec &&
+           a->st_birthtimespec.tv_nsec == b->st_birthtimespec.tv_nsec;
+}
+
+static int unchanged(const struct stat *a, const struct stat *b) {
+    return same_item(a, b) && a->st_mode == b->st_mode && a->st_nlink == b->st_nlink &&
+           a->st_flags == b->st_flags && a->st_size == b->st_size &&
+           a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
+           a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
+}
+
+static int at_path(int fd, const char *expected) {
+    char actual[PATH_MAX];
+    return fcntl(fd, F_GETPATH, actual) == 0 && !strcmp(actual, expected);
+}
+
+// Only ancestors strictly above the home may be root-owned or sticky.
+static int checked_item(int fd, int above_home, int file, struct stat *st) {
+    struct statfs fs;
+    struct stat before;
+    if (fstat(fd, &before) || (file ? (!S_ISREG(before.st_mode) || before.st_nlink != 1)
+                                   : !S_ISDIR(before.st_mode)) || fstatfs(fd, &fs) ||
+        !(fs.f_flags & MNT_LOCAL) || strcmp(fs.f_fstypename, "apfs") ||
+        devtrim_check_ownership(fd) || devtrim_config_acl(fd) ||
+        fstat(fd, st) || !unchanged(&before, st)) return 0;
+    if (st->st_uid != geteuid() && !(above_home && !st->st_uid)) return 0;
+    return !(st->st_mode & 0022) || (above_home && (st->st_mode & S_ISVTX));
+}
+
+static int checked_dir(int fd, int above_home, struct stat *st) {
+    return checked_item(fd, above_home, 0, st);
+}
+
+static const int dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+
+// These discriminants are shared with the Blood dispatcher. A descriptor
+// for the reviewed checkout is mandatory only for project authorities.
+enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TAGGED_OUTPUT,
+                      AGENT_CACHE = 5, XCODE_DIRECTORY = 6, INSTALLER = 9,
+                      TRASH_CHILD /* internal only, never accepted by move_in_home */ };
+
 static int pnpm_metadata(const char *relative) {
-    static const char base[] = "Library/Caches/pnpm/";
-    if (strncmp(relative, base, sizeof base - 1)) return 0;
-    const char *name = relative + sizeof base - 1;
+    static const char prefix[] = "Library/Caches/pnpm/";
+    if (strncmp(relative, prefix, sizeof prefix - 1)) return 0;
+    const char *name = relative + sizeof prefix - 1;
     if (*name == 'v') {
-        const char *digits = name + 1;
-        size_t n = strspn(digits, "0123456789");
-        if (!n || digits[n] != '/') return 0;
-        name = digits + n + 1;
+        const char *part = name + 1;
+        name = part + strspn(part, "0123456789");
+        if (name == part || *name != '/') return 0;
+        ++name;
         return !strcmp(name, "metadata") || !strcmp(name, "metadata-full") ||
                !strcmp(name, "metadata-full-filtered");
     }
-    static const char *const prefixes[] = {"metadata-v", "metadata-full-v", "metadata-ff-v"};
-    for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++) {
-        size_t n = strlen(prefixes[i]);
-        if (strncmp(name, prefixes[i], n)) continue;
-        const char *part = name + n;
+    const char *const legacy[] = {"metadata-v", "metadata-full-v", "metadata-ff-v"};
+    for (size_t i = 0; i < sizeof legacy / sizeof *legacy; ++i) {
+        size_t len = strlen(legacy[i]);
+        if (strncmp(name, legacy[i], len)) continue;
+        const char *version = name + len;
         for (;;) {
-            size_t digits = strspn(part, "0123456789");
+            size_t digits = strspn(version, "0123456789");
             if (!digits) return 0;
-            part += digits;
-            if (!*part) return 1;
-            if (*part++ != '.') return 0;
+            version += digits;
+            if (!*version) return 1;
+            if (*version++ != '.') return 0;
         }
     }
     return 0;
+}
+
+static int absent(int dir, const char *name) {
+    struct stat st;
+    return fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
 }
 
 static int installer(const char *relative) {
@@ -78,28 +128,6 @@ static int installer(const char *relative) {
     const char *dot = strrchr(name, '.');
     return dot && dot != name && (!strcasecmp(dot, ".dmg") || !strcasecmp(dot, ".pkg") ||
         !strcasecmp(dot, ".mpkg") || !strcasecmp(dot, ".iso") || !strcasecmp(dot, ".xip"));
-}
-
-// Keep the names and corroborating files in sync with project_evidence.
-// No arbitrary CACHEDIR.TAG directory can reach this sink.
-struct project_rule { const char *name; const char *files[7]; };
-static const struct project_rule *project_rule(const char *leaf) {
-    static const struct project_rule rules[] = {
-        {"node_modules", {"package.json"}}, {".next", {"package.json"}}, {".nuxt", {"package.json"}},
-        {".turbo", {"package.json"}}, {".parcel-cache", {"package.json"}}, {".svelte-kit", {"package.json"}},
-        {".astro", {"package.json"}}, {".expo", {"package.json"}}, {".angular", {"package.json"}},
-        {"target", {"Cargo.toml"}}, {".venv", {"pyvenv.cfg"}}, {"venv", {"pyvenv.cfg"}},
-        {"__pycache__", {NULL}}, {".pytest_cache", {NULL}}, {".mypy_cache", {NULL}}, {".ruff_cache", {NULL}},
-        {".tox", {"tox.ini", "setup.cfg", "pyproject.toml"}}, {".nox", {"noxfile.py"}},
-        {"Pods", {"Podfile"}}, {".build", {"Package.swift"}}, {".dart_tool", {"pubspec.yaml"}},
-        {".gradle", {"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"}},
-        {".zig-cache", {"build.zig"}}, {"zig-out", {"build.zig"}}, {".cxx", {"build.gradle", "build.gradle.kts"}},
-        {".terragrunt-cache", {"terragrunt.hcl"}},
-        {".output", {"nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts", "nuxt.config.cjs", "nuxt.config.cts"}}
-    };
-    for (size_t i = 0; i < sizeof rules / sizeof *rules; i++)
-        if (!strcmp(leaf, rules[i].name)) return &rules[i];
-    return NULL;
 }
 
 // Limit variable directory components to printable ASCII. This also
@@ -114,16 +142,6 @@ static int safe_component(const char *name, size_t n) {
     for (size_t i = 0; i < sizeof denied / sizeof *denied; i++)
         if (n == strlen(denied[i]) && !strncasecmp(name, denied[i], n)) return 0;
     return 1;
-}
-
-static int project_output(const char *relative) {
-    if (*relative == '.' || !strncasecmp(relative, "Library/", 8) || !strchr(relative, '/')) return 0;
-    const char *slash;
-    while ((slash = strchr(relative, '/'))) {
-        if (!safe_component(relative, (size_t)(slash - relative))) return 0;
-        relative = slash + 1;
-    }
-    return project_rule(relative) != NULL;
 }
 
 // 1 = whole support tree, 2 = one child of a SwiftPM build folder.
@@ -143,89 +161,16 @@ static int xcode_output(const char *relative) {
     return 2;
 }
 
-static int allowed_shape(int32_t kind, const char *relative) {
-    switch (kind) {
-        case FIXED_CACHE: return fixed_cache(relative);
-        case PNPM_METADATA: return pnpm_metadata(relative);
-        case INSTALLER: return installer(relative);
-        case XCODE_OUTPUT: return xcode_output(relative);
-        case PROJECT_OUTPUT: return project_output(relative);
-        case AGENT_CACHE:
-            return !strcmp(relative, ".claude/cache") || !strcmp(relative, ".codex/cache") ||
-                   !strcmp(relative, ".pi/web-search-cache") || !strcmp(relative, ".cache/opencode");
-        default: return 0;
-    }
-}
-
-static int same_item(const struct stat *a, const struct stat *b) {
-    int shape = S_ISDIR(a->st_mode) ? S_ISDIR(b->st_mode) :
-        S_ISREG(a->st_mode) && S_ISREG(b->st_mode) && a->st_nlink == 1 && b->st_nlink == 1;
-    return shape && a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
-           a->st_gen == b->st_gen && a->st_uid == b->st_uid &&
-           a->st_birthtimespec.tv_sec == b->st_birthtimespec.tv_sec &&
-           a->st_birthtimespec.tv_nsec == b->st_birthtimespec.tv_nsec;
-}
-
-static int unchanged(const struct stat *a, const struct stat *b) {
-    return same_item(a, b) && a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
-           a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
-}
-
-static int at_path(int fd, const char *expected) {
-    char actual[PATH_MAX];
-    return fcntl(fd, F_GETPATH, actual) == 0 && !strcmp(actual, expected);
-}
-
-// Only ancestors strictly above the home may be root-owned or sticky.
-static int checked_item(int fd, int above_home, int file, struct stat *st) {
-    struct statfs fs;
-    struct stat before;
-    if (fstat(fd, &before) || (file ? !S_ISREG(before.st_mode) : !S_ISDIR(before.st_mode)) ||
-        fstatfs(fd, &fs) ||
-        !(fs.f_flags & MNT_LOCAL) || strcmp(fs.f_fstypename, "apfs") ||
-        devtrim_check_ownership(fd) || devtrim_config_acl(fd) ||
-        fstat(fd, st) || !unchanged(&before, st)) return 0;
-    if (st->st_uid != geteuid() && !(above_home && !st->st_uid)) return 0;
-    return !(st->st_mode & 0022) || (above_home && (st->st_mode & S_ISVTX));
-}
-
-static const int dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
-
-static int absent(int dir, const char *name) {
-    struct stat st;
-    return fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
-}
-
 static int checked_child(int parent, const char *name, dev_t device) {
     int child = openat(parent, name, dir_flags);
     if (child < 0) return -1;
     struct stat st, named;
-    if (!checked_item(child, 0, 0, &st) || st.st_dev != device ||
+    if (!checked_dir(child, 0, &st) || st.st_dev != device ||
         fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&st, &named)) {
         close(child);
         return -1;
     }
     return child;
-}
-
-static int project_evidence(int parent, int fd, const char *leaf, dev_t device) {
-    const struct project_rule *rule = project_rule(leaf);
-    if (!rule || !absent(parent, "DISK_SPACE_KEEP")) return 0;
-    int git = checked_child(parent, ".git", device);
-    if (git < 0) return 0;
-    close(git);
-    if (!rule->files[0]) return 1;
-    int base = !strcmp(rule->files[0], "pyvenv.cfg") ? fd : parent;
-    for (size_t i = 0; rule->files[i]; i++) {
-        struct stat st;
-        if (fstatat(base, rule->files[i], &st, AT_SYMLINK_NOFOLLOW)) {
-            if (errno == ENOENT) continue;
-            return 0;
-        }
-        if (S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_dev == device &&
-            st.st_nlink == 1 && !(st.st_mode & 0022)) return 1;
-    }
-    return 0;
 }
 
 // A split target requires a sibling checkout tree right now. A plain
@@ -235,34 +180,130 @@ static int swiftpm_sibling(int parent, dev_t device) {
     int packages = checked_child(parent, "SourcePackages", device);
     if (packages < 0) return 0;
     int checkouts = checked_child(packages, "checkouts", device);
-    close(packages);
-    if (checkouts < 0) return 0;
+    if (checkouts < 0) { close(packages); return 0; }
     DIR *dir = fdopendir(checkouts);
-    if (!dir) { close(checkouts); return 0; }
-    struct dirent *entry;
+    if (!dir) { close(checkouts); close(packages); return 0; }
     int found = 0;
-    while ((entry = readdir(dir))) {
-        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) { found = 1; break; }
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) found = 0; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        int checkout = checked_child(dirfd(dir), entry->d_name, device);
+        if (checkout < 0 || close(checkout)) { found = 0; break; }
+        found = 1;
     }
-    return closedir(dir) == 0 && found;
+    struct stat held, named;
+    int ok = found && !fstat(dirfd(dir), &held) &&
+             !fstatat(packages, "checkouts", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&held, &named) &&
+             !fstat(packages, &held) &&
+             !fstatat(parent, "SourcePackages", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&held, &named);
+    if (closedir(dir)) ok = 0;
+    return !close(packages) && ok;
 }
 
-static int target_evidence(int32_t kind, int fd, int parent, const char *relative,
-                           const char *leaf, dev_t device) {
-    if (kind == INSTALLER) return 1;
-    if (!absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP")) return 0;
-    if (kind == PROJECT_OUTPUT) return project_evidence(parent, fd, leaf, device);
-    if (kind == XCODE_OUTPUT) {
-        if (!absent(fd, "SourcePackages")) return 0;
-        if (xcode_output(relative) == 2) return swiftpm_sibling(parent, device);
+static int non_project_shape(enum TrashAuthority authority, const char *relative, int to_trash) {
+    switch (authority) {
+    case FIXED_CACHE: return fixed_cache(relative);
+    case PNPM_METADATA: return pnpm_metadata(relative);
+    case INSTALLER: return to_trash && installer(relative);
+    case XCODE_DIRECTORY: return to_trash && xcode_output(relative);
+    case AGENT_CACHE:
+        return to_trash && (!strcmp(relative, ".claude/cache") || !strcmp(relative, ".codex/cache") ||
+                            !strcmp(relative, ".pi/web-search-cache") || !strcmp(relative, ".cache/opencode"));
+    default: return 0;
     }
-    return 1;
+}
+
+static int directory_evidence(enum TrashAuthority authority, int fd, int parent,
+                              const char *relative, dev_t device) {
+    if (!absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP") || !absent(fd, "SourcePackages")) return 0;
+    return authority != XCODE_DIRECTORY || xcode_output(relative) != 2 || swiftpm_sibling(parent, device);
+}
+
+static int marker(int dir, const char *name, dev_t dev) {
+    struct stat st;
+    return !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+           st.st_dev == dev && st.st_nlink == 1 && st.st_uid == geteuid() && !(st.st_mode & 0022);
+}
+
+static int tagged_output(int fd, const char *leaf, dev_t dev) {
+    static const char *const excluded[] = {
+        "build", "dist", "out", "vendor", "bin", "obj", "coverage", "node_modules", "deriveddata",
+        ".git", "DISK_SPACE_KEEP", "SourcePackages", ".", ".."
+    };
+    for (size_t i = 0; i < sizeof excluded / sizeof *excluded; ++i)
+        if (!strcasecmp(leaf, excluded[i])) return 0;
+    for (const unsigned char *p = (const unsigned char *)leaf; *p; ++p)
+        if (*p < 32 || *p >= 127) return 0;
+    const char *tag = "CACHEDIR.TAG";
+    static const char signature[] = "Signature: 8a477f597d28d172789f06886806bc55";
+    if (!marker(fd, tag, dev)) return 0;
+    int proof = openat(fd, tag, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (proof < 0) return 0;
+    char bytes[sizeof signature - 1];
+    struct stat st, now;
+    int ok = !fstat(proof, &st) && S_ISREG(st.st_mode) && st.st_dev == dev &&
+             st.st_nlink == 1 && st.st_uid == geteuid() && !(st.st_mode & 0022) &&
+             pread(proof, bytes, sizeof bytes, 0) == (ssize_t)sizeof bytes &&
+             !memcmp(bytes, signature, sizeof bytes) &&
+             !fstatat(fd, tag, &now, AT_SYMLINK_NOFOLLOW) && st.st_dev == now.st_dev &&
+             st.st_ino == now.st_ino && st.st_ctimespec.tv_sec == now.st_ctimespec.tv_sec &&
+             st.st_ctimespec.tv_nsec == now.st_ctimespec.tv_nsec;
+    close(proof);
+    return ok;
+}
+
+static int named_output(int parent, int fd, const char *leaf, dev_t dev) {
+    // Mirror project_evidence. No path fragments or arbitrary sibling names.
+    static const struct { const char *name, *proof; } rules[] = {
+        {".next","package.json"}, {".nuxt","package.json"}, {".turbo","package.json"},
+        {".parcel-cache","package.json"}, {".svelte-kit","package.json"}, {".astro","package.json"},
+        {".expo","package.json"}, {".angular","package.json"}, {"target","Cargo.toml"},
+        {".tox","tox.ini"}, {".tox","setup.cfg"}, {".tox","pyproject.toml"}, {".nox","noxfile.py"},
+        {"Pods","Podfile"}, {".gradle","settings.gradle"}, {".gradle","settings.gradle.kts"},
+        {".gradle","build.gradle"}, {".gradle","build.gradle.kts"}, {".build","Package.swift"},
+        {".dart_tool","pubspec.yaml"}, {".zig-cache","build.zig"}, {"zig-out","build.zig"},
+        {".cxx","build.gradle"}, {".cxx","build.gradle.kts"}, {".terragrunt-cache","terragrunt.hcl"},
+        {".output","nuxt.config.ts"}, {".output","nuxt.config.js"}, {".output","nuxt.config.mjs"},
+        {".output","nuxt.config.mts"}, {".output","nuxt.config.cjs"}, {".output","nuxt.config.cts"}
+    };
+    if (!strcmp(leaf, "venv") || !strcmp(leaf, ".venv")) return marker(fd, "pyvenv.cfg", dev);
+    if (!strcmp(leaf, "__pycache__") || !strcmp(leaf, ".pytest_cache") ||
+        !strcmp(leaf, ".mypy_cache") || !strcmp(leaf, ".ruff_cache")) return 1;
+    for (size_t i = 0; i < sizeof rules / sizeof *rules; ++i)
+        if (!strcmp(leaf, rules[i].name) && marker(parent, rules[i].proof, dev)) return 1;
+    return 0;
+}
+
+static int verified_output(enum TrashAuthority authority, int checkout, int parent, int fd,
+                           const char *leaf, dev_t dev) {
+    struct stat held, opened, st;
+    if (!checked_dir(checkout, 0, &held) || !checked_dir(parent, 0, &opened) ||
+        !unchanged(&held, &opened) || held.st_dev != dev || !absent(parent, "DISK_SPACE_KEEP") ||
+        !absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP") || !absent(fd, "SourcePackages")) return 0;
+    int git = openat(parent, ".git", dir_flags);
+    if (git < 0) return 0;
+    int ok = checked_dir(git, 0, &st) && st.st_dev == dev &&
+             marker(git, "HEAD", dev) && marker(git, "index", dev) && marker(git, "config", dev);
+    close(git);
+    if (!ok) return 0;
+    switch (authority) {
+    case NODE_MODULES:
+        return !strcmp(leaf, "node_modules") && marker(parent, "package.json", dev);
+    case NAMED_OUTPUT:
+        return named_output(parent, fd, leaf, dev);
+    case TAGGED_OUTPUT:
+        return !named_output(parent, fd, leaf, dev) && tagged_output(fd, leaf, dev);
+    default:
+        return 0;
+    }
 }
 
 // Recheck each name in its pinned parent after examining the opened fd.
 // The sealed system root and /Users may be different APFS volumes. From
 // /Users down, including the Trash, every component must be on one device.
-static int walk_dirs(int start, const char *relative, dev_t device, int to_home) {
+static int walk_dirs(int start, const char *relative, dev_t device, int to_home, int project) {
     int dir = start;
     while (dir >= 0) {
         const char *slash = strchr(relative, '/');
@@ -272,11 +313,14 @@ static int walk_dirs(int start, const char *relative, dev_t device, int to_home)
         char name[NAME_MAX + 1];
         memcpy(name, relative, n);
         name[n] = '\0';
+        if (project && (!absent(dir, ".git") || !strcasecmp(name, ".git") ||
+            !strcasecmp(name, "node_modules") || !strcasecmp(name, ".Trash") ||
+            !strcasecmp(name, ".ssh") || !strcasecmp(name, ".gnupg") || !strcasecmp(name, "Library"))) break;
         int next = openat(dir, name, dir_flags);
         if (next < 0) break;
         int above_home = to_home && slash;
         struct stat st, named;
-        if (!checked_item(next, above_home, 0, &st) || st.st_dev != device ||
+        if (!checked_dir(next, above_home, &st) || st.st_dev != device ||
             fstatat(dir, name, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&st, &named)) {
             close(next);
             break;
@@ -308,6 +352,15 @@ static int url_path(id url, char path[PATH_MAX]) {
     return 1;
 }
 
+static int foundation_dispatch(id manager, id url, char receipt[PATH_MAX]) {
+    SEL trash = sel_registerName("trashItemAtURL:resultingItemURL:error:");
+    id moved = nil;
+    BOOL success = ((BOOL (*)(id, SEL, id, id *, id *))objc_msgSend)(
+        manager, trash, url, &moved, NULL);
+    if (!success) return MOVE_FAILED;
+    return moved && url_path(moved, receipt) ? MOVE_OK : MOVE_UNKNOWN;
+}
+
 static int foundation_move(const char *path, char receipt[PATH_MAX], const struct stat *expected) {
     id pool = send_id((id)objc_getClass("NSAutoreleasePool"), "new");
     if (!pool) return MOVE_REFUSED;
@@ -318,7 +371,6 @@ static int foundation_move(const char *path, char receipt[PATH_MAX], const struc
         path, S_ISDIR(expected->st_mode) ? YES : NO, nil);
     char source[PATH_MAX], foundation_home[PATH_MAX];
     struct stat named;
-    SEL trash = sel_registerName("trashItemAtURL:resultingItemURL:error:");
     // The account database and Foundation must agree on the home. A sandbox
     // or redirected Foundation home would invalidate our .Trash preflight.
     const char *end = strchr(path + sizeof "/Users/" - 1, '/');
@@ -326,50 +378,265 @@ static int foundation_move(const char *path, char receipt[PATH_MAX], const struc
         strlen(foundation_home) == (size_t)(end - path) && !memcmp(foundation_home, path, (size_t)(end - path)) &&
         url && url_path(url, source) && !strcmp(source, path) &&
         !lstat(path, &named) && unchanged(expected, &named)) {
-        id moved = nil;
-        BOOL success = ((BOOL (*)(id, SEL, id, id *, id *))objc_msgSend)(
-            manager, trash, url, &moved, NULL);
-        if (!success) result = MOVE_FAILED;
-        else result = moved && url_path(moved, receipt) ? MOVE_OK : MOVE_UNKNOWN;
+        result = foundation_dispatch(manager, url, receipt);
     }
     ((void (*)(id, SEL))objc_msgSend)(pool, sel_registerName("drain"));
     return result;
 }
 
+// Freeze an exact, bounded tree before the first mutation. Neither a new
+// child nor a replacement found during removal is eligible for deletion.
+struct ShredNode {
+    struct stat expected;
+    struct ShredNode *child, *next;
+    char name[];
+};
+
+static void free_tree(struct ShredNode *node) {
+    while (node) {
+        struct ShredNode *next = node->next;
+        free_tree(node->child);
+        free(node);
+        node = next;
+    }
+}
+
+#define QUARANTINE_PREFIX ".devtrim-quarantine-"
+
+static int removable_name(const char *name) {
+    if (!*name || !strcmp(name, ".") || !strcmp(name, "..") ||
+        !strcasecmp(name, ".git") || !strcasecmp(name, "DISK_SPACE_KEEP") || !strcasecmp(name, "SourcePackages") ||
+        !strncasecmp(name, QUARANTINE_PREFIX, sizeof QUARANTINE_PREFIX - 1)) return 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
+        if (*p == '/' || *p < 32 || *p >= 127) return 0;
+    static const char *const suffixes[] = {"-keypair.json", ".tfstate", ".tfstate.backup"};
+    size_t len = strlen(name);
+    for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; ++i) {
+        size_t n = strlen(suffixes[i]);
+        if (len >= n && !strcasecmp(name + len - n, suffixes[i])) return 0;
+    }
+    return 1;
+}
+
+static int removable_fd(int fd, const struct stat *expected) {
+    struct stat st;
+    if (expected->st_uid != geteuid() || (expected->st_mode & 0022) ||
+        (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
+    if (S_ISDIR(expected->st_mode))
+        return checked_dir(fd, 0, &st) && unchanged(expected, &st);
+    return S_ISREG(expected->st_mode) && expected->st_nlink == 1 &&
+           !devtrim_check_ownership(fd) && !devtrim_config_acl(fd) &&
+           !fstat(fd, &st) && unchanged(expected, &st);
+}
+
+// Never give a device or FIFO its ordinary open semantics.
+static int open_removable(int parent, const char *name, const struct stat *expected) {
+    int flags = dir_flags;
+    if (S_ISREG(expected->st_mode)) flags &= ~O_DIRECTORY;
+    else if (!S_ISDIR(expected->st_mode)) return -1;
+    int fd = openat(parent, name, flags);
+    if (fd < 0) return -1;
+    if (removable_fd(fd, expected)) return fd;
+    close(fd);
+    return -1;
+}
+
+static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode **head,
+                         unsigned depth, unsigned *remaining) {
+    if (depth > 64 || !removable_fd(fd, expected)) return 0;
+    if (S_ISREG(expected->st_mode)) return 1;
+    int listing = openat(fd, ".", dir_flags);
+    if (listing < 0) return 0;
+    DIR *stream = fdopendir(listing);
+    if (!stream) { close(listing); return 0; }
+    int ok = 0;
+    unsigned bare = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) { ok = !errno && bare != 7; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!*remaining || !removable_name(name)) break;
+        --*remaining;
+        if (!strcasecmp(name, "HEAD")) bare |= 1;
+        if (!strcasecmp(name, "objects")) bare |= 2;
+        if (!strcasecmp(name, "refs")) bare |= 4;
+        struct ShredNode *node = calloc(1, sizeof *node + strlen(name) + 1);
+        if (!node) break;
+        memcpy(node->name, name, strlen(name) + 1);
+        node->next = *head;
+        *head = node;
+        if (fstatat(fd, name, &node->expected, AT_SYMLINK_NOFOLLOW) ||
+            node->expected.st_dev != expected->st_dev) break;
+        int child = open_removable(fd, name, &node->expected);
+        if (child < 0) break;
+        int safe = snapshot_tree(child, &node->expected, &node->child, depth + 1, remaining);
+        if (close(child) || !safe) break;
+    }
+    struct stat now;
+    return !closedir(stream) && ok && !fstat(fd, &now) && unchanged(expected, &now);
+}
+
+static int still_named(int parent, const char *name, int fd, const struct stat *expected) {
+    struct stat held, named;
+    return !fstat(fd, &held) && same_item(expected, &held) &&
+           !fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) && unchanged(&held, &named);
+}
+
+// Revalidate the complete snapshot in quarantine before the destructive
+// pass. Recheck each held item's path and name immediately before unlinkat.
+static int walk_snapshot(int parent, const char *name, int fd, const struct stat *expected,
+                         const struct ShredNode *children, char path[PATH_MAX], int remove_items) {
+    if (!at_path(fd, path) || !removable_fd(fd, expected) ||
+        !still_named(parent, name, fd, expected)) return 0;
+    size_t n = strlen(path);
+    for (const struct ShredNode *node = children; node; node = node->next) {
+        size_t len = strlen(node->name);
+        if (n + len + 2 > PATH_MAX) return 0;
+        path[n] = '/';
+        memcpy(path + n + 1, node->name, len + 1);
+        int child = open_removable(fd, node->name, &node->expected);
+        if (child < 0) return 0;
+        int ok = walk_snapshot(fd, node->name, child, &node->expected, node->child, path, remove_items);
+        path[n] = '\0';
+        if (close(child) || !ok) return 0;
+    }
+    if (!at_path(fd, path) || !still_named(parent, name, fd, expected)) return 0;
+    if (!remove_items) return removable_fd(fd, expected);
+    int flags = S_ISDIR(expected->st_mode) ? AT_REMOVEDIR : 0;
+    if (!children && !removable_fd(fd, expected)) return 0;
+    struct stat after;
+    if (unlinkat(parent, name, flags) || !absent(parent, name) ||
+        fstat(fd, &after) || !same_item(expected, &after)) return 0;
+    if (!after.st_nlink) return 1;
+    // APFS directories store a child count rather than a file link count.
+    // A held directory may still report links after rmdir. Reject any live
+    // alternate path, including a concurrently renamed original directory.
+    if (!S_ISDIR(after.st_mode)) return 0;
+    char actual[PATH_MAX];
+    if (fcntl(fd, F_GETPATH, actual) < 0) return errno == ENOENT;
+    return !strcmp(actual, path) && absent(parent, name);
+}
+
+static int quarantine_entry(int parent, const char *parent_path, const char *leaf, int fd,
+                            const struct stat *expected, const struct ShredNode *children) {
+    char quarantine[64], path[PATH_MAX];
+    unsigned char token[16];
+    arc4random_buf(token, sizeof token);
+    memcpy(quarantine, QUARANTINE_PREFIX, sizeof QUARANTINE_PREFIX);
+    for (size_t i = 0; i < sizeof token; ++i)
+        snprintf(quarantine + sizeof QUARANTINE_PREFIX - 1 + 2 * i, 3, "%02x", (unsigned)token[i]);
+    int len = snprintf(path, sizeof path, "%s/%s", parent_path, quarantine);
+    struct stat before, held;
+    if (len <= 0 || len >= PATH_MAX || !at_path(parent, parent_path) ||
+        !removable_fd(fd, expected) || !still_named(parent, leaf, fd, expected) ||
+        !checked_dir(parent, 0, &before) || before.st_dev != expected->st_dev) return MOVE_REFUSED;
+    if (renameatx_np(parent, leaf, parent, quarantine, RENAME_EXCL)) {
+        return still_named(parent, leaf, fd, expected) && removable_fd(fd, expected) &&
+               absent(parent, quarantine) ? MOVE_REFUSED : MOVE_UNKNOWN;
+    }
+    // The top-level rename changes ctime. Bind the new timestamp only
+    // after checking the original handle, its identity and its new name.
+    int status = MOVE_REFUSED;
+    if (at_path(parent, parent_path) && absent(parent, leaf) &&
+        !fstat(fd, &held) && same_item(expected, &held) && expected->st_size == held.st_size &&
+        expected->st_mode == held.st_mode && expected->st_nlink == held.st_nlink &&
+        expected->st_flags == held.st_flags &&
+        held.st_mtimespec.tv_sec == expected->st_mtimespec.tv_sec &&
+        held.st_mtimespec.tv_nsec == expected->st_mtimespec.tv_nsec &&
+        walk_snapshot(parent, quarantine, fd, &held, children, path, 0)) {
+        status = MOVE_UNKNOWN;
+        if (walk_snapshot(parent, quarantine, fd, &held, children, path, 1) &&
+            at_path(parent, parent_path) && absent(parent, leaf)) return MOVE_OK;
+    }
+    // Never replace a recreated original or restore an unverified object.
+    // A failed destructive pass stays unknown even if the remainder returns.
+    if (!at_path(parent, parent_path) || !still_named(parent, quarantine, fd, expected) ||
+        renameatx_np(parent, quarantine, parent, leaf, RENAME_EXCL) ||
+        !still_named(parent, leaf, fd, expected) || !absent(parent, quarantine)) return MOVE_UNKNOWN;
+    return status;
+}
+
+// Batch validation and the final sink use the same bounded snapshot.
+// Nothing from the veto-only pass is reused as deletion authority.
+static int permanent_snapshot(int fd, const char *leaf, const struct stat *expected,
+                              struct ShredNode **children) {
+    char path[PATH_MAX];
+    struct statfs volume;
+    if (fcntl(fd, F_GETPATH, path) || path[0] != '/' || fstatfs(fd, &volume) ||
+        !(volume.f_flags & MNT_LOCAL) || strcmp(volume.f_fstypename, "apfs")) return 0;
+    const char *name = strrchr(path, '/') + 1;
+    if ((leaf && strcmp(leaf, name)) || !removable_name(name)) return 0;
+    unsigned remaining = 250000;
+    return snapshot_tree(fd, expected, children, 0, &remaining) && at_path(fd, path);
+}
+
+static int shred_entry(int parent, const char *parent_path, const char *leaf, int fd,
+                       const struct stat *expected, enum TrashAuthority authority, int checkout) {
+    struct ShredNode *children = NULL;
+    int status = MOVE_REFUSED;
+    struct stat begin, end;
+    if (checked_dir(parent, 0, &begin) &&
+        (authority != TRASH_CHILD || (begin.st_mode & 0777) == 0700) &&
+        permanent_snapshot(fd, leaf, expected, &children) &&
+        (checkout == -1 || verified_output(authority, checkout, parent, fd, leaf, expected->st_dev)) &&
+        checked_dir(parent, 0, &end) && unchanged(&begin, &end))
+        status = quarantine_entry(parent, parent_path, leaf, fd, expected, children);
+    free_tree(children);
+    return status;
+}
+
 typedef int (*TrashDispatch)(const char *, char *, const struct stat *);
+enum Disposition { TO_TRASH, PERMANENT };
 
 static int move_in_home(int fd, const char *home, const char *path, uint64_t dev, uint64_t ino,
-                        uint32_t generation, int64_t *changed_secs, int64_t *changed_nanos,
-                        int32_t kind, TrashDispatch dispatch) {
+                        uint32_t generation, enum TrashAuthority authority, int checkout,
+                        int64_t *changed_secs, int64_t *changed_nanos,
+                        enum Disposition disposition, TrashDispatch dispatch) {
     if (!home || !path || !changed_secs || !changed_nanos || *home != '/' ||
         strlen(path) >= PATH_MAX) return MOVE_REFUSED;
     size_t n = strlen(home);
     if (n <= 1 || n + sizeof "/.Trash" > PATH_MAX || strncmp(path, home, n) ||
-        path[n] != '/' || !allowed_shape(kind, path + n + 1)) return MOVE_REFUSED;
+        path[n] != '/') return MOVE_REFUSED;
+    const char *relative = path + n + 1;
+    const char *last = strrchr(relative, '/');
+    if (!last || last == relative || !last[1]) return MOVE_REFUSED;
+    int project = authority == NAMED_OUTPUT || authority == NODE_MODULES || authority == TAGGED_OUTPUT;
+    if (!project && (checkout != -1 || !non_project_shape(authority, relative, disposition == TO_TRASH)))
+        return MOVE_REFUSED;
     struct stat expected, st, named;
-    if (!checked_item(fd, 0, kind == INSTALLER, &expected) || (uint32_t)expected.st_dev != dev ||
+    if (!checked_item(fd, 0, authority == INSTALLER, &expected) || (uint32_t)expected.st_dev != dev ||
         expected.st_ino != ino || expected.st_gen != generation) return MOVE_REFUSED;
 
     int result = MOVE_REFUSED;
     int root = open("/", dir_flags);
     if (root < 0) return result;
-    if (!checked_item(root, 1, 0, &st)) { close(root); return result; }
-    int user = walk_dirs(root, home + 1, expected.st_dev, 1);
+    if (!checked_dir(root, 1, &st)) { close(root); return result; }
+    int user = walk_dirs(root, home + 1, expected.st_dev, 1, 0);
     if (user < 0) return result;
     char trash_path[PATH_MAX];
     memcpy(trash_path, home, n);
     memcpy(trash_path + n, "/.Trash", sizeof "/.Trash");
-    int trash = walk_dirs(fcntl(user, F_DUPFD_CLOEXEC, 0), ".Trash", expected.st_dev, 0);
+    int trash = walk_dirs(fcntl(user, F_DUPFD_CLOEXEC, 0), ".Trash", expected.st_dev, 0, 0);
     char parent_path[PATH_MAX];
-    const char *leaf = strrchr(path, '/') + 1;
+    const char *leaf = last + 1;
     size_t parent_len = (size_t)(leaf - path - 1);
     memcpy(parent_path, path, parent_len);
     parent_path[parent_len] = '\0';
-    int parent = walk_dirs(user, parent_path + n + 1, expected.st_dev, 0);
+    int parent = walk_dirs(user, parent_path + n + 1, expected.st_dev, 0, project);
     if (trash < 0 || parent < 0 || fstat(trash, &st) || (st.st_mode & 0777) != 0700 ||
-        !target_evidence(kind, fd, parent, path + n + 1, leaf, expected.st_dev) ||
+        (project && !verified_output(authority, checkout, parent, fd, leaf, expected.st_dev)) ||
+        (!project && authority != INSTALLER &&
+         !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
         !at_path(trash, trash_path) || !at_path(parent, parent_path) || !at_path(fd, path) ||
         fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named)) goto done;
+
+    if (disposition == PERMANENT) {
+        result = shred_entry(parent, parent_path, leaf, fd, &expected, authority, checkout);
+        goto done;
+    }
+    if (disposition != TO_TRASH || !dispatch) goto done;
 
     // NSFileManager resolves the path again. A same-account process can race
     // that lookup. Only accept a receipt matching the held object in .Trash.
@@ -391,7 +658,8 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT ||
         !at_path(trash, trash_path) || !at_path(fd, receipt) ||
         fstatat(trash, receipt + prefix + 1, &named, AT_SYMLINK_NOFOLLOW) ||
-        fstat(fd, &st) || !same_item(&expected, &st) || !unchanged(&st, &named)) goto done;
+        fstat(fd, &st) || !same_item(&expected, &st) || !unchanged(&st, &named) ||
+        (authority == INSTALLER && st.st_nlink != 1)) goto done;
     *changed_secs = st.st_ctimespec.tv_sec;
     *changed_nanos = st.st_ctimespec.tv_nsec;
     result = MOVE_OK;
@@ -400,25 +668,90 @@ done:
     if (trash >= 0) close(trash);
     return result;
 }
+
+static int empty_in_home(int fd, const char *home, const char *path, uint64_t dev, uint64_t ino,
+                         uint32_t generation, int trash_fd) {
+    char trash_path[PATH_MAX];
+    if (!home || !path || home[0] != '/' || !home[1] || strlen(path) >= PATH_MAX) return MOVE_REFUSED;
+    int n = snprintf(trash_path, sizeof trash_path, "%s/.Trash", home);
+    if (n <= 0 || n >= PATH_MAX || strncmp(path, trash_path, (size_t)n) || path[n] != '/' ||
+        !removable_name(path + n + 1)) return MOVE_REFUSED;
+    struct stat expected, held, st;
+    if (!checked_dir(trash_fd, 0, &held) || (held.st_mode & 0777) != 0700 ||
+        !at_path(trash_fd, trash_path) || fstat(fd, &expected) ||
+        (uint32_t)expected.st_dev != dev || expected.st_dev != held.st_dev ||
+        expected.st_ino != ino || expected.st_gen != generation || !at_path(fd, path)) return MOVE_REFUSED;
+    int root = open("/", dir_flags);
+    if (root < 0) return MOVE_REFUSED;
+    if (!checked_dir(root, 1, &st)) { close(root); return MOVE_REFUSED; }
+    int user = walk_dirs(root, home + 1, expected.st_dev, 1, 0);
+    if (user < 0) return MOVE_REFUSED;
+    int trash = walk_dirs(user, ".Trash", expected.st_dev, 0, 0);
+    if (trash < 0) return MOVE_REFUSED;
+    int result = MOVE_REFUSED;
+    const char *leaf = path + n + 1;
+    if (!fstat(trash, &st) && unchanged(&held, &st) && at_path(trash, trash_path) &&
+        still_named(trash, leaf, fd, &expected))
+        result = shred_entry(trash, trash_path, leaf, fd, &expected, TRASH_CHILD, -1);
+    close(trash);
+    return result;
+}
 #endif
 
 int32_t devtrim_trash_move(int32_t fd, const char *home, const char *path, uint64_t dev,
-                           uint64_t ino, uint32_t generation, int64_t *changed_secs,
-                           int64_t *changed_nanos, int32_t kind) {
+                           uint64_t ino, uint32_t generation, int32_t authority, int32_t checkout,
+                           int64_t *changed_secs,
+                           int64_t *changed_nanos) {
 #ifdef __APPLE__
     // Do not let an environment override turn a different tree into HOME.
-    struct passwd account, *found = NULL;
-    char buffer[16384];
-    uid_t uid = getuid();
-    if (!uid || uid != geteuid() || !home || strncmp(home, "/Users/", 7) ||
-        !home[7] || strchr(home + 7, '/') ||
-        getpwuid_r(uid, &account, buffer, sizeof buffer, &found) || !found ||
-        !found->pw_dir || strcmp(found->pw_dir, home)) return MOVE_REFUSED;
-    return move_in_home(fd, home, path, dev, ino, generation, changed_secs, changed_nanos,
-                        kind, foundation_move);
+    if (!devtrim_account_home(home)) return MOVE_REFUSED;
+    return move_in_home(fd, home, path, dev, ino, generation, (enum TrashAuthority)authority, checkout,
+                        changed_secs, changed_nanos,
+                        TO_TRASH, foundation_move);
 #else
     (void)fd; (void)home; (void)path; (void)dev; (void)ino; (void)generation;
-    (void)changed_secs; (void)changed_nanos; (void)kind;
+    (void)authority; (void)checkout;
+    (void)changed_secs; (void)changed_nanos;
+    return MOVE_UNSUPPORTED;
+#endif
+}
+
+int32_t devtrim_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+#ifdef __APPLE__
+    struct stat expected;
+    if (fstat(fd, &expected) || (uint32_t)expected.st_dev != dev ||
+        expected.st_ino != ino || expected.st_gen != generation) return 0;
+    struct ShredNode *children = NULL;
+    int ok = permanent_snapshot(fd, NULL, &expected, &children);
+    free_tree(children);
+    return ok;
+#else
+    (void)fd; (void)dev; (void)ino; (void)generation;
+    return 0;
+#endif
+}
+
+int32_t devtrim_shred(int32_t fd, const char *home, const char *path, uint64_t dev,
+                      uint64_t ino, uint32_t generation, int32_t authority, int32_t checkout) {
+#ifdef __APPLE__
+    if (!devtrim_account_home(home)) return MOVE_REFUSED;
+    int64_t secs, nanos;
+    return move_in_home(fd, home, path, dev, ino, generation, (enum TrashAuthority)authority, checkout,
+                        &secs, &nanos, PERMANENT, NULL);
+#else
+    (void)fd; (void)home; (void)path; (void)dev; (void)ino; (void)generation;
+    (void)authority; (void)checkout;
+    return MOVE_UNSUPPORTED;
+#endif
+}
+
+int32_t devtrim_empty_entry(int32_t fd, const char *home, const char *path, uint64_t dev,
+                            uint64_t ino, uint32_t generation, int32_t trash_fd) {
+#ifdef __APPLE__
+    if (!devtrim_account_home(home)) return MOVE_REFUSED;
+    return empty_in_home(fd, home, path, dev, ino, generation, trash_fd);
+#else
+    (void)fd; (void)home; (void)path; (void)dev; (void)ino; (void)generation; (void)trash_fd;
     return MOVE_UNSUPPORTED;
 #endif
 }

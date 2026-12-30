@@ -3,7 +3,8 @@ namespace devtrim
 // Queries keep all storage local to the caller. Both entry points set
 // the process materialization policy before starting any worker.
 pub shareable extern service Volume {
-    fn desktop_executable(home: std.ffi.CStr, mut bytes: [u8]) -> i32 = "devtrim_desktop_executable"
+    fn permanent_preflight(fd: i32, dev: u64, ino: u64, generation: u32) -> i32 = "devtrim_permanent_preflight"
+    fn account_home(home: std.ffi.CStr) -> i32 = "devtrim_account_home"
     fn build_busy(fd: i32, root: std.ffi.CStr) -> i32 = "devtrim_build_busy"
     fn xcode_busy() -> i32 = "devtrim_xcode_busy"
     fn gradle_busy() -> i32 = "devtrim_gradle_busy"

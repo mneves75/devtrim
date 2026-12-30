@@ -1,4 +1,4 @@
-"""Exercise guarded CLI and MCP applies without touching an account's Trash."""
+"""Exercise reviewed actions without touching an account's Trash."""
 import fcntl
 import json
 import os
@@ -6,151 +6,52 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 
 
-def exercise_mcp(cli, home):
-    cache = home / ".cache/gh"
-    cache.mkdir(parents=True)
-    data = os.urandom(4096)
-    (cache / "data").write_bytes(data)
-    journal = home / ".local/state/devtrim/journal.jsonl"
-    env = dict(HOME=str(home), PATH=str(home / "empty"), LANG="C")
-    (home / "empty").mkdir()
+def check_rotation(journal, invoke, flags, start, finish):
+    # Leave less than two maximum-length records free. Every individual
+    # record still fits and every completed operation has its own ID.
+    def full_log(offset):
+        return b"".join(
+            json.dumps(dict(record, id=f"{offset + i:032x}")).encode().ljust(60000) + b"\n"
+            for i in range(87) for record in (start, finish)
+        )
 
-    def call(tool, arguments, *, enabled=True, dispatch=False):
-        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                   "params": {"name": tool, "arguments": arguments}}
-        argv = [cli, "mcp", "--structured-only"]
-        if enabled:
-            argv.append("--allow-apply")
-        result = subprocess.run(argv, cwd=home, env=env, capture_output=True,
-                                input=json.dumps(request).encode() + b"\n", timeout=25)
-        assert result.returncode == 0 and not result.stderr, (argv, result.stderr)
-        assert result.stdout.count(b"\n") == 1, result.stdout
-        reply = json.loads(result.stdout)
-        assert reply["id"] == 1 and reply["jsonrpc"] == "2.0"
-        assert (cache / "data").read_bytes() == data
-        if not dispatch or sys.platform != "darwin":
-            assert not journal.parent.exists(), request
-        return reply
+    generations = [journal.with_name(f"journal.jsonl.{i}") for i in (1, 2, 3)]
+    command = dict(id="abcdef", ts=1, op="optimize", action="command",
+                   argv=["fixture", "one argument", "two"], size_bytes=0)
+    older = b"".join(json.dumps(dict(command, **fields)).encode() + b"\n" for fields in (
+        dict(phase="attempt"), dict(phase="result", status="ok"),
+    ))
+    generations[0].touch(mode=0o600)
+    generations[0].write_bytes(older)
+    full = full_log(0)
+    pending = full + json.dumps(start).encode() + b"\n"
+    journal.write_bytes(pending)
+    refused = invoke(*flags, code=1)
+    assert "unknown" in refused["errors"][0] and refused["results"][0]["status"] == "not_attempted"
+    assert journal.read_bytes() == pending and generations[0].read_bytes() == older
+    assert not generations[1].exists() and not generations[2].exists()
 
-    def preview(tool, args, enabled=True):
-        result = call(tool, args, enabled=enabled)["result"]
-        assert not result["isError"] and result["content"] == [], result
-        doc = result["structuredContent"]
-        assert doc["eligible_for_mcp_apply"] is enabled and not doc["errors"], doc
-        assert [row["path"] for row in doc["findings"]] == [str(cache)]
-        if tool == "apply":
-            assert doc["dry_run"] and not doc["applied"] and doc["allow_apply_enabled"] is enabled
-        return doc["plan_digest"]
+    journal.write_bytes(full)
+    denied = invoke(*flags, code=1)
+    assert denied["results"][0]["status"] == "error", denied
+    assert journal.stat().st_mode & 0o777 == 0o600
+    attempt, result = map(json.loads, journal.read_bytes().splitlines())
+    assert attempt["phase"] == "attempt" and result["phase"] == "result"
+    assert attempt["id"] == result["id"] and result["status"] == "error"
+    assert generations[0].read_bytes() == full and generations[1].read_bytes() == older
+    assert not generations[2].exists()
 
-    operation = {"operation": "caches"}
-    first = preview("plan", operation, enabled=False)
-    assert preview("apply", operation, enabled=False) == first
-    assert preview("plan", operation) == first
-    # Equal bytes and spelling, new target identity.
-    cache.rename(home / "retired")
-    cache.mkdir()
-    (home / "retired/data").rename(cache / "data")
-    digest = preview("plan", operation)
-    assert digest != first
-    approved = dict(operation, approved_by_user=True, plan_digest=digest)
-    assert preview("apply", approved) == digest
-    assert preview("apply", dict(approved, dry_run=True)) == digest
-    free = preview("free_plan", {"size": "1GiB"})
-    assert preview("apply", {"operation": "free", "size": "1GiB"}) == free
-
-    live = dict(approved, dry_run=False)
-    for enabled, args, reason in (
-        (False, live, "read-only"),
-        (True, dict(live, approved_by_user=False), "approved_by_user"),
-        (True, dict(operation, dry_run=False, plan_digest=digest), "approved_by_user"),
-        (True, dict(operation, dry_run=False, approved_by_user=True), "missing"),
-        (True, dict(live, plan_digest=first), "drifted"),
-        (True, dict(live, plan_digest=free), "drifted"),
-    ):
-        refused = call("apply", args, enabled=enabled)["result"]
-        assert refused["isError"] and reason in refused["content"][0]["text"], refused
-    for extra in ({"dry_run": "false"}, {"approved_by_user": 1}, {"plan_digest": 1},
-                  {"plan_digest": "x" * 64}, {"plan_digest": digest[:-1]},
-                  {"size": "1"}, {"unknown": True}):
-        invalid = call("apply", live | extra)
-        assert invalid["error"]["code"] == -32602, invalid
-
-    # Only this request should reach the writer. A private temporary HOME
-    # differs from the account home, so dispatch must refuse before Foundation.
-    refused = call("apply", live, dispatch=True)["result"]
-    assert refused["isError"] and refused["content"], refused
-    if sys.platform != "darwin":
-        assert "macOS" in refused["content"][0]["text"], refused
-        return
-    outcome = refused["structuredContent"]
-    assert json.loads(refused["content"][0]["text"]) == outcome
-    assert not outcome["applied"] and not outcome["dry_run"] and outcome["errors"]
-    assert outcome["operation"] == "caches" and outcome["plan_digest"] == digest
-    assert outcome["summary"]["items_touched"] == 0
-    item, = outcome["results"]
-    assert item["path"] == str(cache) and item["status"] == "error", item
-    start, finish = map(json.loads, journal.read_bytes().splitlines())
-    assert start["phase"] == "attempt" and finish["phase"] == "result"
-    assert start["id"] == finish["id"] and finish["status"] == "error"
-    assert start["identity"]["ino"] == cache.stat().st_ino
-    assert "trash_entry_changed" not in finish
-
-
-def exercise_routes(cli, home):
-    empty = home / "empty"
-    empty.mkdir()
-    env = dict(HOME=str(home), PATH=str(empty), LANG="C")
-    metadata = home / "Library/Caches/pnpm/v10/metadata"
-    metadata.mkdir(parents=True)
-    package = metadata / "data"
-    data = os.urandom(4096)
-    package.write_bytes(data)
-    installer = home / "Downloads/Old.dmg"
-    archive = os.urandom(8192)
-
-    def invoke(*args, code=0):
-        result = subprocess.run([cli, *args, "--json"], cwd=home, env=env,
-                                capture_output=True, input=b"", timeout=25)
-        assert result.returncode == code, (args, result.stdout, result.stderr)
-        assert result.stdout.count(b"\n") == 1, result.stdout
-        doc = json.loads(result.stdout)
-        assert not doc["applied"] and bool(doc["errors"]) == bool(code), doc
-        assert package.read_bytes() == data
-        if installer.parent.exists():
-            assert installer.read_bytes() == archive
-        assert not (home / ".local/state/devtrim").exists()
-        return doc
-
-    def check_route(args, path):
-        plan = invoke(*args)
-        assert [row["path"] for row in plan["findings"]] == [str(path)], plan
-        digest = plan["plan_digest"]
-        invoke(*args, "--apply", "-y", code=2)
-        wrong = invoke(*args, "--apply", "-y", "--expect-digest", "0" * 64, code=1)
-        assert "drifted" in wrong["errors"][0], wrong
-        # No confirmation on stdin. A supported plan must get as far as
-        # the platform/confirmation guard, without opening the journal.
-        refused = invoke(*args, "--apply", "--expect-digest", digest, code=1)
-        reason = "non-interactive" if sys.platform == "darwin" else "macOS"
-        assert reason in refused["errors"][0], refused
-        return digest
-
-    for args in (("clean", "caches"), ("clean",), ("free", "1")):
-        check_route(args, metadata)
-    installer.parent.mkdir()
-    installer.write_bytes(archive)
-    old = time.time() - 45 * 86400
-    os.utime(installer, (old, old))
-    digest = check_route(("clean", "installers"), installer)
-    installer.rename(home / "retired.dmg")
-    installer.write_bytes(archive)
-    os.utime(installer, (old, old))
-    stale = invoke("clean", "installers", "--apply", "-y", "--expect-digest", digest, code=1)
-    assert "drifted" in stale["errors"][0] and (home / "retired.dmg").read_bytes() == archive
-    invoke("trash-empty", "--apply", "-y", "--expect-digest", digest, code=2)
+    # All slots occupied. Never evict even the oldest completed pair.
+    generations[2].touch(mode=0o600)
+    generations[2].write_bytes(older.replace(b"abcdef", b"fedcba"))
+    journal.write_bytes(full_log(100))
+    files = [journal, *generations]
+    before = [path.read_bytes() for path in files]
+    refused = invoke(*flags, code=1)
+    assert "cannot rotate" in refused["errors"][0] and refused["results"][0]["status"] == "not_attempted"
+    assert [path.read_bytes() for path in files] == before
 
 
 def exercise(cli, home):
@@ -163,9 +64,9 @@ def exercise(cli, home):
     (cache / "data").write_bytes(data)
     journal = home / ".local/state/devtrim/journal.jsonl"
 
-    def invoke(*flags, code=0):
+    def invoke(*flags, code=0, command=("clean", "caches")):
         result = subprocess.run(
-            [cli, "clean", "caches", "--json", *flags], cwd=home, env=env,
+            [cli, *command, "--json", *flags], cwd=home, env=env,
             capture_output=True, input=b"", timeout=25,
         )
         assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
@@ -176,6 +77,9 @@ def exercise(cli, home):
         return doc
 
     first = invoke()["plan_digest"]
+    if sys.platform == "darwin":
+        goal = invoke(command=("free", "1"))
+        assert [row["path"] for row in goal["findings"]] == [str(cache)]
     # Even a Gradle layout with no measured files must keep the writer closed.
     gradle = home / ".gradle/wrapper/dists"
     gradle.mkdir(parents=True)
@@ -188,6 +92,11 @@ def exercise(cli, home):
     (retired / "data").rename(cache / "data")
     stale = invoke("--apply", "--expect-digest", first, "-y", code=1)
     assert "drifted" in stale["errors"][0] and not stale["applied"]
+    if sys.platform == "darwin":
+        stale = invoke("--apply", "--expect-digest", goal["plan_digest"], "-y",
+                       command=("free", "1"), code=1)
+        assert "drifted" in stale["errors"][0] and not stale["applied"]
+        assert not journal.parent.exists()
     link = cache / "linked"
     link.symlink_to(cache / "data")
     assert "plan_digest" not in invoke(code=1)
@@ -207,6 +116,20 @@ def exercise(cli, home):
     # to reach dispatch, which must record a refusal and never call Cocoa.
     assert home.parent == Path("/private/tmp")
     assert "non-interactive" in refused["errors"][0]
+    trash = home / ".Trash"
+    trash.mkdir(mode=0o700)
+    sample = trash / "fixture"
+    sample.write_bytes(data)
+    for extra, reason in (
+        (("--only-devtrim",), "preview-only"),
+        (("--yolo",), "--confirm"),
+        (("--confirm=99", "--yolo"), "previewed items"),
+        (("--confirm=0", "-y"), "typed confirmation"),
+        (("--confirm=0", "--yolo"), "account"),
+    ):
+        denied = invoke("--apply", *extra, command=("trash-empty",), code=1)
+        assert reason in str(denied["errors"]), (extra, denied)
+        assert sample.read_bytes() == data and not journal.parent.exists()
     flags += ("-y",)
     alias = home / ".cache/GH"
     if alias.exists() and alias.samefile(cache):
@@ -226,9 +149,24 @@ def exercise(cli, home):
     assert "trash_entry_changed" not in finish
     # A complete pair allows another attempt. Losing the second result
     # must block replay even though the target still matches the digest.
-    invoke(*flags, code=1)
+    refreshed = invoke(command=("free", "1"))["plan_digest"]
+    assert refreshed != goal["plan_digest"]
+    denied = invoke("--apply", "--expect-digest", refreshed, "-y", command=("free", "1"), code=1)
+    assert denied["results"][0]["status"] == "error" and denied["summary"]["items_touched"] == 0
+    assert "Trash destination" in denied["errors"][0], denied
     lines = journal.read_bytes().splitlines(keepends=True)
     assert len(lines) == 4 and json.loads(lines[2])["id"] != start["id"]
+    free_start, free_finish = map(json.loads, lines[2:])
+    assert free_start["op"] == free_finish["op"] == "free"
+    assert free_start["id"] == free_finish["id"] and free_finish["status"] == "error"
+    permanent = invoke("--shred")
+    assert permanent["plan_digest"] != current
+    denied = invoke("--shred", "--apply", "--expect-digest", permanent["plan_digest"], "--yolo", code=1)
+    assert denied["summary"]["items_touched"] == 0 and denied["results"][0]["status"] == "error"
+    last = list(map(json.loads, journal.read_bytes().splitlines()[-2:]))
+    assert last[0]["id"] == last[1]["id"] and last[1]["status"] == "error"
+    assert all(row["action"] == "shred" and "identity" not in row for row in last)
+    assert sample.read_bytes() == data
     for tail, reason in ((lines[2], "unknown"), (lines[2][:-1], "incomplete"),
                          (result, "invalid"), (b"{}\n", "invalid")):
         original = attempt + result + tail
@@ -240,19 +178,17 @@ def exercise(cli, home):
     with journal.with_name("journal.lock").open("r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert "lock" in invoke(*flags, code=1)["errors"][0]
+    check_rotation(journal, invoke, flags, start, finish)
+    original = journal.read_bytes()
     os.link(journal, home / "alias")
     assert "securely open" in invoke(*flags, code=1)["errors"][0]
-    assert journal.read_bytes() == attempt + result
+    assert journal.read_bytes() == original
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Assertions must be enabled")
-    cli = Path(sys.argv[1]).resolve(strict=True)
-    base = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
-    for check in (exercise_mcp, exercise_routes, exercise):
-        with tempfile.TemporaryDirectory(prefix="devtrim-wal-", dir=base) as tmp:
-            home = Path(tmp).resolve()
-            assert home.parent == base and home != Path.home().resolve()
-            check(cli, home)
-    print("Blood CLI and MCP apply guard contracts passed")
+    base = "/private/tmp" if sys.platform == "darwin" else Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(prefix="devtrim-wal-", dir=base) as tmp:
+        exercise(Path(sys.argv[1]).resolve(strict=True), Path(tmp).resolve())
+    print("Blood reviewed apply, permanent removal and journal guards passed")

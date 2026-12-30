@@ -608,23 +608,25 @@ resize recovery and repeat scans in English and Portuguese.
 
 ## 20. Blood guarded Trash request
 
-One target goes through the paired Desktop CLI in `blood/desktop_apply.blood`,
-`blood/apply.blood` and the journal writer. A complete plan, matching digest,
+One directory goes through the paired Desktop CLI in `blood-desktop/approval.blood`,
+`blood/desktop.blood`, `blood/apply.blood` and the journal writer. A complete plan, matching digest,
 eligibility and confirmation are one admission decision. The model allows
 one later manual request after a restart with the same retained journal.
 
 | Event | Durable journal | Desktop outcome |
 | --- | --- | --- |
+| Sibling identity or version check fails | Unchanged | Not started, zero apply calls |
 | CLI rejects a request before starting and returns an exact unapplied report | Unchanged | Refused, allow another review |
 | Attempt saved, then recheck fails or the native boundary refuses | Error if the result is durable | Unknown to Desktop, no replay |
 | Move returns a verified receipt and the result is saved | Success | Success only after a verified reply |
 | Reply is lost after the result is saved | Success | Unknown, check history |
 | Receipt is lost or the result cannot be saved | Pending | Unknown, the journal blocks a new attempt after restart |
 
-The base configuration of `BloodGuardedMove.tla` reaches 26 distinct states.
-Each of eight mutations fails its corresponding invariant. Seven reachability
-controls include the path from review to a lost receipt and a blocked later
-request. The model takes the native receipt and the result of each check as
+The base configuration of `BloodGuardedMove.tla` reaches 32 distinct states.
+Each of nine mutations fails its corresponding invariant. Nine reachability
+controls include a mismatched selection, a failed pairing and the path from
+review to a lost receipt and a blocked later request. Permanent removal and
+installer moves fall outside this model. The model takes the native receipt and the result of each check as
 inputs. It cannot establish filesystem identity, crash durability, concurrent
 writer behavior or the correctness of Foundation.
 
@@ -667,7 +669,7 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-30, all 122 configurations across 19 models
+**Local verification.** On 2026-12-30, all 125 configurations across 19 models
 gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
 

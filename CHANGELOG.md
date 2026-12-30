@@ -6,15 +6,21 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
-- Blood 0.29.0-alpha.7 adds guarded Trash requests for reviewed plans on
-  macOS. The TUI confirms a marked selection. Desktop checks a paired CLI
-  and shows whether a request was refused or its outcome is unknown.
-  MCP stays read-only unless explicitly enabled and approved. An unresolved
-  move prevents another attempt, even after restarting the process.
-- The Blood CLI previews ordinary uv cache trees, checks option scope and
-  provides contextual shell completions. The macOS suite verifies nine
-  successful fixture moves across four surfaces and a lost receipt.
-  The real account Trash remains untested.
+- Blood 0.29.0-alpha.8 adds Trash moves for eligible old installers, local
+  agent caches and selected Xcode output. The installer must still be a
+  single-link regular file under Downloads or Desktop at dispatch. The app
+  bundle now includes its matching CLI. Isolated controls exercise successful
+  moves and a lost receipt without using the user's Trash.
+
+- Blood 0.29.0-alpha.7 shares reviewed Trash plans across the CLI, opt-in
+  MCP server, terminal selection and Desktop. The CLI verifies project and
+  pnpm evidence, supports permanent removal with a separate acknowledgment,
+  and journals fixed maintenance commands. A full journal rotates only when
+  a retained slot is available. Unknown results block further execution.
+- The native help and shell generators share option metadata. The bundled
+  agent reference is generated from the project's Markdown. The Apple
+  Silicon workflow checks Foundation on an isolated disk image.
+
 - Blood 0.29.0-alpha.6 previews installers, Gradle caches, old agent history,
   Xcode output and Swift toolchains. It excludes archives, SwiftPM checkouts,
   runtime disk images and managed versions. The CLI can preview permanent

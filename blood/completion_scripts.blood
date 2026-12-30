@@ -1,0 +1,405 @@
+namespace devtrim
+
+// Shared CLI metadata, in declaration order. The compatibility target is
+// clap_complete 4.6.12. "help" has its own tree of optionless subcommands.
+priv fn completion_options(cmd: str) -> Vec<str> {
+    if cmd == "help" || cmd.starts_with("help ") { return [] }
+    let options: Vec<str> = match cmd {
+        "scan" => ["all"]
+        "trash-empty" => ["confirm", "only-devtrim"]
+        "history" => ["limit"]
+        "largest" | "suggest" => ["top"]
+        "growth" => ["since", "record"]
+        "status" => ["watch"]
+        "disk" => ["warn-below"]
+        "dashboard" => ["output", "no-open"]
+        "optimize" => ["task"]
+        "mcp" => ["allow-apply", "structured-only"]
+        _ => []
+    }
+    for name in "apply yes yolo shred json root expect-digest help".split(" ") {
+        options.push(name.clone())
+    }
+    if cmd.is_empty() { options.push("version") }
+    move options
+}
+
+priv fn completion_short(long: str) -> str {
+    match long {
+        "yes" => "y"
+        "help" => "h"
+        "version" => "V"
+        _ => ""
+    }
+}
+
+priv fn completion_value(long: str) -> str {
+    match long {
+        "root" => "ROOTS"
+        "expect-digest" => "SHA256"
+        "confirm" => "CONFIRM_GB"
+        "limit" => "LIMIT"
+        "top" => "TOP"
+        "since" => "SINCE"
+        "warn-below" => "SIZE"
+        "output" => "OUTPUT"
+        "task" => "TASKS"
+        _ => ""
+    }
+}
+
+priv fn completion_help(cmd: str, long: str) -> str {
+    match long {
+        "apply" => "Apply the exact previewed actions; can delete data (clean except leftovers, purge, trash-empty, optimize)"
+        "yes" => "Accept data-loss risk and skip y/N prompts; non-TTY y/N plans need it, typed-size plans need --yolo"
+        "yolo" => "Accept data-loss risk and skip all interactive prompts, typed-size confirmations included; operation acknowledgments such as --confirm still apply (cleanup commands only)"
+        "shred" => "Permanently delete instead of moving filesystem targets to Trash (filesystem cleanup and `scan` previews only)"
+        "json" => "Emit one machine-readable JSON document"
+        "root" => "Replace configured/default scan roots"
+        "expect-digest" => "Require the fresh apply scan to match this exact SHA-256 preview plan digest (requires --apply)"
+        "help" => "Print help"
+        "version" => "Print version"
+        "all" => "List every finding instead of the largest few in each category"
+        "confirm" => "Approximate Trash size in GB as acknowledgment (e.g. --confirm=14)"
+        "only-devtrim" => "List only items devtrim itself moved to the Trash, recognized by its journal; preview-only, so it refuses --apply"
+        "limit" => "Maximum entries to show (default 20, clamped to 1..=1000)"
+        "top" => if cmd == "suggest" { "Maximum entries to show (default: 15, clamped to 1..=100)" } else { "Number of entries to show (clamped 1..=100)" }
+        "since" => "Comparison window in days (default: 7, clamped to 1..=365)"
+        "record" => "Append the current scan snapshot to ~/.local/state/devtrim/snapshots.jsonl"
+        "watch" => "Refresh continuously in a live dashboard until you press q"
+        "warn-below" => "Print only a warning, and only when free space is below SIZE (e.g. 20GiB, 500MB, 1.5T; K/M/G/T are powers of 1024)"
+        "output" => "New HTML file to create; an existing file is never overwritten"
+        "no-open" => "Generate the snapshot without opening the default browser"
+        "task" => "Task to run; repeatable. Default: every task"
+        "allow-apply" => "Explicitly authorize the `apply` MCP tool to execute reviewed plans (off by default: MCP stays strictly read-only unless opted in)"
+        "structured-only" => "Omit the duplicate JSON text on successful calls. Requires a client that reads structuredContent. Errors still include text"
+        _ => ""
+    }
+}
+
+priv fn completion_children() -> str { "$COMMANDS help" }
+
+priv fn completion_paths() -> Vec<str> {
+    let paths: Vec<str> = [""]
+    for name in completion_children().split(" ") {
+        paths.push(name.clone())
+        paths.push("help $name")
+    }
+    paths.sort()
+    move paths
+}
+
+// Fish and Zsh emit all value-taking options first, then switches.
+priv fn completion_grouped(cmd: str) -> Vec<str> {
+    let options = completion_options(cmd)
+    let grouped: Vec<str> = []
+    for name in options {
+        if !completion_value(name).is_empty() { grouped.push(name.clone()) }
+    }
+    for name in options {
+        if completion_value(name).is_empty() { grouped.push(name.clone()) }
+    }
+    move grouped
+}
+
+priv fn completion_function(cmd: str) -> str {
+    if cmd.is_empty() { return "devtrim" }
+    let suffix = cmd.replace(" ", "__subcmd__")
+    "devtrim__subcmd__$suffix"
+}
+
+priv fn bash_words(cmd: str) -> str {
+    let options = completion_options(cmd)
+    let words: Vec<str> = []
+    for name in options {
+        let short = completion_short(name)
+        if !short.is_empty() { words.push("-$short") }
+    }
+    for name in options { words.push("--$name") }
+    if cmd == "clean" {
+        let categories = std.text.join(inventory_categories(), " ")
+        words.push("all $categories")
+    }
+    if cmd.is_empty() || cmd == "help" { words.push(completion_children()) }
+    std.text.join(words, " ")
+}
+
+priv fn bash_script() -> str {
+    let text = r#"_devtrim() {
+    local i cur prev opts cmd
+    COMPREPLY=()
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+        cur="$2"
+    else
+        cur="${COMP_WORDS[COMP_CWORD]}"
+    fi
+    prev="$3"
+    cmd=""
+    opts=""
+
+    for i in "${COMP_WORDS[@]:0:COMP_CWORD}"
+    do
+        case "${cmd},${i}" in
+            ",$1")
+                cmd="devtrim"
+                ;;
+"#
+    let children = completion_children().split(" ")
+    children.sort()
+    for parent in ["devtrim", "devtrim__subcmd__help"] {
+        for child in children {
+            let suffix = child.replace("-", "__subcmd__")
+            text.push("            $parent,$child)\n                cmd=\"${parent}__subcmd__$suffix\"\n                ;;\n")
+        }
+    }
+    text.push(r#"            *)
+                ;;
+        esac
+    done
+
+    case "${cmd}" in
+"#)
+    for path in completion_paths() {
+        let id = completion_function(path).replace("-", "__subcmd__")
+        let level: u64 = if path.is_empty() { 1 } else if path.starts_with("help ") { 3 } else { 2 }
+        text.push("        $id)\n            opts=\"${bash_words(path)}\"\n")
+        text.push(r#"            if [[ ${cur} == -* || ${COMP_CWORD} -eq "#)
+        text.push("$level")
+        text.push(r#" ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+"#)
+        for name in completion_options(path) {
+            if completion_value(name).is_empty() { continue }
+            text.push("                --$name)\n")
+            text.push(r#"                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+"#)
+        }
+        text.push(r#"                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+"#)
+    }
+    text.push(r#"    esac
+}
+
+if [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 4 || "${BASH_VERSINFO[0]}" -gt 4 ]]; then
+    complete -F _devtrim -o nosort -o bashdefault -o default devtrim
+else
+    complete -F _devtrim -o bashdefault -o default devtrim
+fi
+"#)
+    move text
+}
+
+priv fn fish_quote(help: str) -> str {
+    help.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+}
+
+priv fn fish_entries(cmd: str) -> str {
+    let predicate = if cmd.is_empty() { "__fish_devtrim_needs_command" } else { "__fish_devtrim_using_subcommand $cmd" }
+    if cmd == "help" { predicate.push("; and not __fish_seen_subcommand_from ${completion_children()}") }
+    let prefix = "complete -c devtrim -n \"$predicate\""
+    let text = ""
+    for name in completion_grouped(cmd) {
+        text.push(prefix)
+        let short = completion_short(name)
+        if !short.is_empty() { text.push(" -s $short") }
+        let help = fish_quote(completion_help(cmd, name))
+        text.push(" -l $name -d '$help'")
+        if !completion_value(name).is_empty() { text.push(" -r") }
+        if name == "output" { text.push(" -F") }
+        text.push("\n")
+    }
+    if cmd.is_empty() || cmd == "help" {
+        for child in completion_children().split(" ") {
+            let about = fish_quote(command_description(child))
+            text.push("$prefix -f -a \"$child\" -d '$about'\n")
+        }
+    }
+    move text
+}
+
+priv fn fish_script() -> str {
+    let text = r#"# Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
+function __fish_devtrim_global_optspecs
+    string join \n"#
+    for name in completion_options("") {
+        let short = completion_short(name)
+        text.push(" ")
+        if !short.is_empty() { text.push("$short/") }
+        text.push(name)
+        if !completion_value(name).is_empty() { text.push("=") }
+    }
+    text.push(r#"
+end
+
+function __fish_devtrim_needs_command
+    # Figure out if the current invocation already has a command.
+    set -l cmd (commandline -opc)
+    set -e cmd[1]
+    argparse -s (__fish_devtrim_global_optspecs) -- $cmd 2>/dev/null
+    or return
+    if set -q argv[1]
+        # Also print the command, so this can be used to figure out what it is.
+        echo $argv[1]
+        return 1
+    end
+    return 0
+end
+
+function __fish_devtrim_using_subcommand
+    set -l cmd (__fish_devtrim_needs_command)
+    test -z "$cmd"
+    and return 1
+    contains -- $cmd[1] $argv
+end
+
+"#)
+    text.push(fish_entries(""))
+    for name in completion_children().split(" ") { text.push(fish_entries(name)) }
+    move text
+}
+
+priv fn zsh_quote(help: str) -> str {
+    let value = help.replace("\\", "\\\\").replace("'", "'\\''").replace("[", "\\[").replace("]", "\\]")
+    value.replace(":", "\\:").replace(r#"$"#, r#"\$"#).replace("`", "\\`").replace("\n", " ")
+}
+
+priv fn zsh_positional(cmd: str) -> str {
+    let argument = match cmd {
+        "clean" => {
+            let names = inventory_categories()
+            let categories = std.text.join(names, " | ")
+            let words = std.text.join(names, " ")
+            "::target -- all (default) | $categories:(all $words)"
+        }
+        "free" => ":size -- Target space to reclaim (e.g. 20GiB, 5GB, 500MB):_default"
+        "explain" => ":path -- Path to explain, relative to the current directory; its last component is not followed:_files"
+        "analyze" => "::path -- Directory to start from (default\\: your home directory):_default"
+        "dashboard" => "::path -- Directory to map (default\\: your home directory):_files"
+        "uninstall" => ":app -- Application name or bundle path (e.g. AltTab, \"Visual Studio Code\"):_default"
+        "completions" => ":shell -- Shell to generate for\\: bash, zsh or fish:_default"
+        _ => return ""
+    }
+    "'$argument' \\\n"
+}
+
+priv fn zsh_arguments(cmd: str) -> str {
+    let text = r#"_arguments "${_arguments_options[@]}" : \
+"#
+    for name in completion_grouped(cmd) {
+        let help = zsh_quote(completion_help(cmd, name))
+        let value = completion_value(name)
+        if value.is_empty() {
+            let short = completion_short(name)
+            if !short.is_empty() { text.push("'-${short}[$help]' \\\n") }
+            text.push("'--${name}[$help]' \\\n")
+        } else {
+            let repeat = if name == "root" || name == "task" { "*" } else { "" }
+            let hint = if name == "output" { "_files" } else { "_default" }
+            text.push("'$repeat--$name=[$help]:$value:$hint' \\\n")
+        }
+    }
+    text.push(zsh_positional(cmd))
+    if cmd.is_empty() || cmd == "help" {
+        let state = if cmd.is_empty() { "devtrim" } else { "help" }
+        let id = completion_function(cmd)
+        text.push("\":: :_${id}_commands\" \\\n\"*::: :->$state\" \\\n")
+    }
+    text.push("&& ret=0")
+    move text
+}
+
+priv fn zsh_cases(parent: str) -> str {
+    let state = if parent.is_empty() { "devtrim" } else { "help" }
+    let context = if parent.is_empty() { "devtrim" } else { "devtrim-help" }
+    let text = "\n    case "
+    text.push(r#"$state in
+"#)
+    text.push("    ($state)\n")
+    text.push(r#"        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:"#)
+    text.push(context)
+    text.push(r#"-command-$line[1]:"
+        case $line[1] in
+            "#)
+    for child in completion_children().split(" ") {
+        let cmd = if parent.is_empty() { child.clone() } else { "$parent $child" }
+        text.push("($child)\n${zsh_arguments(cmd)}\n")
+        if cmd == "help" { text.push("${zsh_cases(cmd)}\n") }
+        text.push(";;\n")
+    }
+    text.push("        esac\n    ;;\nesac")
+    move text
+}
+
+priv fn zsh_describe(cmd: str) -> str {
+    let id = "_${completion_function(cmd)}_commands"
+    let bin = if cmd.is_empty() { "devtrim" } else { "devtrim $cmd" }
+    let text = r#"(( $+functions["#
+    text.push("$id] )) ||\n$id() {\n    local commands; commands=(")
+    if cmd.is_empty() || cmd == "help" {
+        text.push("\n")
+        for child in completion_children().split(" ") {
+            let about = zsh_quote(command_description(child))
+            text.push("'$child:$about' \\\n")
+        }
+        text.push("    ")
+    }
+    text.push(")\n    _describe -t commands '$bin commands' commands ")
+    text.push(r#""$@"
+}
+"#)
+    move text
+}
+
+priv fn zsh_script() -> str {
+    let text = r#"#compdef devtrim
+
+autoload -U is-at-least
+
+_devtrim() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    "#
+    text.push(zsh_arguments(""))
+    text.push(zsh_cases(""))
+    text.push("\n}\n\n")
+    for cmd in completion_paths() { text.push(zsh_describe(cmd)) }
+    text.push(r#"
+if [ "$funcstack[1]" = "_devtrim" ]; then
+    _devtrim "$@"
+else
+    compdef _devtrim devtrim
+fi
+"#)
+    move text
+}
+
+priv fn shell_completion(shell: str) -> str {
+    match shell {
+        "bash" => bash_script()
+        "zsh" => zsh_script()
+        "fish" => fish_script()
+        _ => ""
+    }
+}

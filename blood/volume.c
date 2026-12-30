@@ -1,5 +1,8 @@
 #include <errno.h>
 #include <stddef.h>
+#include <string.h>
+#include <unistd.h>
+#include <pwd.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -10,6 +13,21 @@
 #elif defined(__linux__)
 #include <sys/xattr.h>
 #endif
+
+int32_t devtrim_account_home(const char *home) {
+#ifdef __APPLE__
+    struct passwd user, *found = NULL;
+    char buffer[16384];
+    uid_t uid = getuid();
+    return uid && uid == geteuid() && home && !strncmp(home, "/Users/", 7) &&
+           home[7] && !strchr(home + 7, '/') &&
+           !getpwuid_r(uid, &user, buffer, sizeof buffer, &found) &&
+           found && found->pw_dir && !strcmp(found->pw_dir, home);
+#else
+    (void)home;
+    return 0;
+#endif
+}
 
 // Darwin's inode generation is part of the v1 preview digest. Never reopen a path here.
 int64_t devtrim_plan_generation(int32_t fd) {

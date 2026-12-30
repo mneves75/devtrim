@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.7 is an experimental build.** The current release
+**0.29.0-alpha.9 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -29,9 +29,7 @@ lints the workspace, builds the CLI, runs black-box checks in a temporary
 home, exercises installation and rollback, and builds Desktop on macOS.
 It tests both terminal locales through a pseudo-terminal. The windowless
 Desktop test drives real scene events with fixture replies and verifies
-comparison, navigation, refusal and recovery through the accessibility tree.
-On macOS a separate test build embeds a temporary home and replaces the
-system Trash move with an exclusive rename inside it. It is never packaged.
+comparison, navigation and protection errors through the accessibility tree.
 The status check reads the host's system metrics
 and process names without storing them. `./init.sh release` selects optimized output under
 `target/blood/release`. Neither mode installs anything. Verify the Mach-O
@@ -54,6 +52,12 @@ checkout lets the tests check rejection of dashboard output on a volume
 mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
+
+On the Mac mini, 0.29.0-alpha.8 matched all 44 populated cases and 102 of
+106 general cases. Exit status and stderr matched throughout. The raw
+comparison includes release identifiers in the manual and MCP initialization
+and live measurements in status JSON and growth. It does not establish
+coverage of every execution path.
 
 On macOS, point `RUST_CLI` at the verified 0.28.0 executable. The harness
 checks its SHA-256 against `tests.json`. Set `CANDIDATE_SHA256` to the
@@ -97,15 +101,6 @@ matched throughout. The remaining differences were in help, integrations,
 MCP capabilities, the reported version and live status and growth readings.
 Those differences still block a release.
 
-The optimized alpha.7 at `939dfce` matched 46 of 46 populated comparisons
-and 71 of 106 general cases. No exit code, stderr stream or required
-finding differed. The 35 stdout differences comprised 26 help pages,
-three completions, the manual, the agent skill, MCP initialization and
-three live measurements. Run the populated comparison while Xcode is
-idle. The reference correctly withheld DerivedData during an active build.
-The separate guarded fixture covered nine successful moves, a lost receipt
-and a blocked follow-up. A real Foundation move remains unverified.
-
 ### Reproduce the Mac mini measurements
 
 Build with `./init.sh release`. Check the candidate SHA-256 against the
@@ -129,18 +124,9 @@ samples. Elapsed time includes the `/usr/bin/time -l` wrapper.
 | `scan` | 84.44 ms | 83.81 ms | 11,190,272 / 11,182,080 |
 | `free 1GiB` | 84.18 ms | 83.30 ms | 11,190,272 / 11,182,080 |
 
-On the alpha.6 fixture the cache preview was 2.17 times as fast and used
-11.9% less peak memory. Repeating the procedure for alpha.7 gave these medians.
-
-| Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
-| --- | ---: | ---: | ---: |
-| `clean caches` | 29.57 ms | 14.29 ms | 6,193,152 / 5,398,528 |
-| `scan` | 89.27 ms | 89.30 ms | 11,223,040 / 11,182,080 |
-| `free 1GiB` | 92.85 ms | 89.89 ms | 11,214,848 / 11,190,272 |
-
-The cache preview took 52% less time and used 12.8% less peak memory.
-The small gaps for full scans and free-space goals can vary with host
-load. No network traffic was measured. The fixture, platform and candidate
+On this fixture the cache preview was 2.17 times as fast and used 11.9%
+less peak memory. The sub-millisecond gaps for the other commands may be
+noise. No network traffic was measured. The fixture, platform and candidate
 hashes are recorded in [tests.json](../tests.json).
 
 ## Apple Silicon test archive
@@ -149,20 +135,13 @@ Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
 for five days. Unpack that download and run `shasum -a 256 -c SHA256SUMS.txt`
 next to the inner zip before extracting it. The archive contains the
 `devtrim-blood` CLI, `devtrim Blood.app`, these instructions and the license.
+The signed bundle includes the same CLI beside the Desktop executable.
+Desktop checks the sibling's location and version before requesting a move.
 After extraction, run `./devtrim-blood --version` from its folder.
 
-The app includes a second copy of the CLI beside its executable, checked
-against the standalone file after extraction. The app has an ad hoc signature
-for testing. It has no Developer ID signature
+The app has an ad hoc signature for testing. It has no Developer ID signature
 or [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 If macOS blocks the download, use the source build above. Leave Gatekeeper enabled.
-
-After a local `./init.sh release`, set `RUNNER_TEMP` to a disposable
-directory on local APFS and run `bash scripts/ci/blood.sh --package-only`
-to reproduce the archive checks with those binaries. CI performs the full
-build. On the Mac mini the extracted app timed out while Launch Services
-inspected an external volume. The identical archive rendered both languages
-after extraction on local APFS. Keep the 40-second render timeout.
 
 ## Select the CLI
 
@@ -193,17 +172,25 @@ usage and can include exclusions. Project artifacts and node_modules share
 one walk. Press Escape to return to the menu. A scan already in progress
 finishes in the background and its result is discarded. A new scan can
 start after it finishes. Use `v` for the last completed report, then `r`
-to refresh it. At least 64 columns and 18 rows are required.
+to refresh it. At least 64 columns and 18 rows are required. On supported
+category results, mark the items with Space and press `a` to review.
+Scroll to the end, enter `TRASH` or `LIXO` in the active language, then
+press Return. The terminal checks the exact selection again. Execution is
+synchronous and does not support pausing between items.
 
 On Desktop, choose a category with Tab and Return or enter a target such
 as `1.5GiB` and press Return to preview a plan. A zero or invalid target
-disables Preview. Command-comma shows the effective settings.
+disables Preview. Command-comma shows the effective settings. To request
+a move, review an eligible full plan and explicitly confirm it. Desktop
+requires a matching native `devtrim` next to the executable, under a trusted
+directory hierarchy. It verifies the version and checks the reply against
+the ordered paths and byte count. Never retry a missing reply automatically.
 
 | Surface | Behavior in this build |
 | --- | --- |
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
 | `growth [--since DAYS] [--record]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. Only an explicit `--record` can save a complete sample. |
-| `trash-empty [--only-devtrim]` | Estimate allocated bytes in the current user's private `~/.Trash`. Optionally restrict the preview to items matching recorded moves. No item can be removed. |
+| `trash-empty [--only-devtrim]` | Estimate allocated bytes in the private Trash. The journal-filtered view is always read-only. Permanent purge of a nonempty Trash requires `--apply`, explicit size acknowledgment and consent. |
 | `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, offline HTML report. The CSP permits only the embedded script and style with matching hashes. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
 | `free SIZE` | Rank eligible items by recovery cost, danger and decreasing size. Select only the prefix needed for the goal. On incomplete review, exit 1 with zero selected bytes and the inventory. |
@@ -213,11 +200,11 @@ disables Preview. Command-comma shows the effective settings.
 | `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
 | `worktrees [--root DIR]...` | Check linked checkouts against the main repository's registry. Report possible submodules separately. Never execute Git or use a gitfile as a path to open. |
 | `uninstall APP` | Inspect an installed bundle and support paths keyed by its exact identifier. Accepts a name or an immediate bundle path in `/Applications` or `~/Applications`. |
-| `optimize [--task NAME]...` | Preview the fixed program and arguments for `quicklook`, `fonts` and `launch-services`. Repeated selections keep their first position. No maintenance runs. |
+| `optimize [--task NAME]...` | Preview fixed programs and arguments for `quicklook`, `fonts` and `launch-services`. Repeated selections keep their first position. Execution requires `--apply`, consent and the current macOS account's home. |
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
-| `mcp` | Discovery lists 12 tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. The default is read-only. History accepts limits of 1 through 200. |
+| `mcp` | Discovery lists 12 tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. Read-only by default. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
 | Desktop | Inspect folders and categories, mark items for comparison, review costs and preview a free-space goal. Use ⌘E on a finding to check protections. From Overview, ⌘, shows the effective scan roots, retention, protection rules and journal path. Refresh with ⌘R. |
 
@@ -237,8 +224,9 @@ previews exclude Swiftly-managed versions and targets of local installation
 links. An unresolved reference blocks the preview. Installer inventory covers direct, regular
 installer files under Downloads and Desktop aged at least the configured
 retention period, normally 30 days. Eligible installers produce a reviewed
-file identity for previews, free-space goals and guarded moves. A file
-with more than one hard link cannot be moved.
+file identity for previews and free-space goals. The Trash writer pins an
+installer without following links, checks its age and allocation again and
+rejects multiple links or changed identities.
 All ten category names are available in the CLI and the MCP filters.
 The three additional inventories have narrower coverage than Rust.
 
@@ -276,10 +264,8 @@ measured bytes. Its recorded path is never opened. Activity, uncommitted work
 and removal eligibility remain unknown.
 
 In a TUI category, Space toggles a reviewed row and A toggles all eligible
-rows. Enter shows details. Press lowercase `a` to review the marked rows.
-Read the paths and totals, then type the eight displayed hex digits and
-press Enter. Escape cancels. A new scan resets the selection. Press R at
-the menu for project roots. In results,
+rows. Enter shows details. The selection changes the size and risk summary
+only. A new scan resets it. Press R at the menu for project roots. In results,
 use / to search and n or N to move between matches without changing marks.
 The dashboard supports literal search, English and Brazilian Portuguese,
 sorting by size or name, folder filters and keyboard navigation.
@@ -331,7 +317,9 @@ a mount crossing or a failed measurement withholds the affected item and
 returns status 1. With `--only-devtrim`, the CLI reads the apply journal
 and checks each item's device, inode, birth time and change time against
 recorded moves. Missing identity evidence excludes the item. An unreadable
-journal fails the filtered request. Both modes refuse `--apply`.
+journal fails the filtered request. Only the unfiltered Trash can be
+purged. A size acknowledgment uses the measured items in whole GiB and
+allows a difference of up to two GiB. Any unsafe item blocks the batch.
 
 `status --watch` refreshes two seconds after each sample. Press q or Escape to
 quit. The terminal reports a partial sample even when the rows do not fit.
@@ -347,40 +335,27 @@ one is supplied. For `list_findings`, use `min_bytes`, `max_danger`, `query`,
 `redownload`, `rebuild` or `irreplaceable`. `total_matched` counts matches
 before the limit. Check `structuredContent.errors` even when `isError` is
 false. A successful tool call can include partial measurements and scan
-errors together.
+errors together. Live calls require the server's `--allow-apply` flag,
+`dry_run: false`, `approved_by_user: true`, an identical reviewed digest,
+and a supported Trash plan of danger 8 or less.
 
-## Guarded Trash moves and recovery
+## Execution and recovery
 
-Use Rust 0.28.0 for routine cleanup. The Blood workflow is experimental.
-On macOS, every path to the writer requires a complete reviewed selection,
-danger at most 8 and a fresh digest. A preview alone grants no permission.
+On macOS, review a fresh plan before any execution. A
+`devtrim clean caches --json` preview must be complete and nonempty.
+Review every path and size before passing its exact `plan_digest` to
+`clean caches --apply --expect-digest`. Interactive confirmation defaults
+to no. An automation caller must also explicitly confirm with `-y`.
+Automation requires an explicit digest. Interactive users can review the
+plan in the same invocation. The CLI supports `clean`, `purge` and `free`
+for fixed caches, pnpm metadata and eligible project output. Selected
+agent caches, Xcode output and installers support only Trash moves. The whole
+selection must pass preflight. Unsupported targets, unverified owner
+layouts and state directories outside the home block execution.
+The published Rust CLI remains the supported way to clean.
 
-- **CLI** — Review the full JSON from `clean [category]`, `purge` or
-  `free SIZE`. The same command requires `--apply --expect-digest` with
-  the exact `plan_digest`. Confirmation defaults to no. Automation also
-  needs `-y`. Even `--yolo` cannot skip the digest, rules or journal.
-- **MCP** — Start with `plan` or `free_plan`. The default server cannot
-  write. With `mcp --allow-apply`, check `eligible_for_mcp_apply`, show
-  the plan and obtain explicit approval. Only then may `apply` receive
-  `dry_run: false`, `approved_by_user: true` and the exact `plan_digest`.
-- **TUI** — The confirmation applies only to the rows on the review
-  screen. Pasted or queued keys cannot confirm a move.
-- **Desktop** — Clear marks and filters before choosing **Review full Trash
-  plan**. Check the full list, acknowledge it and confirm once. Desktop
-  verifies the sibling executable and runs the CLI with the digest. A
-  verified refusal permits a new preview. A missing reply blocks a retry.
-
-The supported targets are fixed caches, selected pnpm metadata, aged
-installers, verified Xcode output and device support, selected project
-output and four agent cache locations. Linked files, unsafe permissions,
-unsupported actions or an unverified owner layout can block the whole
-plan. A cache tag on its own cannot authorize a move. The uv, Gradle
-and Go module caches, agent history, toolchains and maintenance commands
-stay outside this writer. A plain uv tree can be previewed without
-creating a lock. Embedded Git metadata withholds that preview.
-
-The CLI rejects a journal inside a target, including case aliases.
-It checks the category rule, settings, activity and pinned identity again
+The CLI rejects a journal inside the reviewed cache, including case aliases.
+It checks the fixed rule, settings, activity and pinned identity again
 after syncing the journal. The destination must be the account's private Trash on the
 same local APFS volume. The CLI records an attempt before dispatch. It
 accepts success only when the receipt names the original object in Trash.
@@ -391,21 +366,32 @@ Check the source and Trash manually. Do not rerun a move with an unknown
 outcome. The writer checks all four retained generations while holding
 the journal lock. Incomplete lines, mismatched pairs, outstanding attempts,
 ambiguous identities and unsafe journal files block subsequent moves.
-This build has no automated repair or rotation. It refuses a journal
-without room for another pair. Do not erase the journal to clear a failure.
+When another pair cannot fit, the writer rotates completed journals into
+free retained slots. It refuses to overwrite the oldest generation. Back
+up the complete history before any manual investigation. There is no
+automatic repair. Do not erase the journal to clear a failure.
 
 The Apple Silicon test suite replaces the final move with a local rename
-inside an isolated fixture. It also exercises the production CLI with a
+inside an isolated fixture. A throwaway build binds the fake destination
+to the fixture path, device and inode. The test covers completed operations
+and an intentionally missing receipt. It also exercises the production CLI with a
 temporary home that must fail the account check. Neither test proves an
-actual Foundation move. The path lookup in NSFileManager leaves a race
+actual Foundation move. A separate GitHub-hosted macOS check runs Foundation
+against a disposable APFS volume. It cannot prove the full production
+account and receipt path. The path lookup in NSFileManager leaves a race
 with concurrent changes by the same account. A post-dispatch mismatch
 is an unknown outcome and stops the batch.
 
 ## Preview boundaries
 
 The CLI accepts `--shred` on compatible filesystem previews. A permanent
-preview raises the danger to at least 9 and changes the plan digest. No
-permanent deletion can run. The scan JSON preserves category declaration
+preview raises the danger to at least 9 and changes the plan digest.
+Only the CLI may execute permanent deletion. `-y` cannot skip the typed
+size prompt. `--yolo` skips typing, including on a noninteractive terminal,
+but still requires the Trash acknowledgment where applicable. Permanent
+operations quarantine each root with exclusive rename and reject unsafe
+trees, non-ASCII entries, symlinks and hard-linked files. A partial removal
+is not reversible. The scan JSON preserves category declaration
 order and omits the internal category field, as in Rust 0.28.0. Use the
 MCP `list_findings` tool for category names.
 
@@ -423,8 +409,11 @@ Any symlink or multiply linked file in a fixed cache withholds the complete
 plan. This can affect model stores and browser caches. Use `scan --all` to
 inspect the remaining rows without receiving an incomplete digest.
 The digest binds the operation, raw paths, project, identities, actions, danger
-and size using the Rust v1 format. A digest can describe a preview that
-the writer refuses. Eligibility requires checking every selected target.
+and size using the Rust v1 format. A project Trash move can carry an
+owned symlink or hard link inside a directory. The walker never follows
+the symlink. Permanent deletion and fixed-cache moves reject linked files.
+After an interrupted permanent action, inspect the original parent for
+`.devtrim-quarantine-*` and check the journal before attempting recovery.
 
 The Trash preview describes a permanent purge. A hard-linked item carries a
 conservative lower bound of zero. Private allocations of APFS clones still

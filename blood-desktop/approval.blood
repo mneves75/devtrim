@@ -1,0 +1,140 @@
+namespace devtrim_desktop
+
+pub shareable extern service DesktopHost {
+    fn executable(mut path: [u8]) -> i32 = "devtrim_desktop_executable"
+}
+
+priv enum Outcome { NotStarted, Refused(str), Unknown, Completed }
+
+// No path, shell text or display label from a finding can become an argument.
+priv struct Approval {
+    category: str
+    target: u64
+    digest: str
+    cli: devtrim.DesktopCli
+    roots: Vec<str>
+    paths: Vec<str>
+    selected: u64
+}
+
+priv fn whole_list(s: State) -> bool {
+    !s.outcome_unknown && !s.explorer && s.review.position.is_none() && s.review.count == 0 &&
+        !s.review.only_marked && s.filter.is_empty() && s.result.report.errors.is_empty() &&
+        !s.result.findings.is_empty()
+}
+
+priv fn clean_scope(category: str) -> bool {
+    category == "all" || category == "caches" || category == "artifacts" || category == "node-modules" ||
+        category == "agents" || category == "xcode" || category == "installers"
+}
+
+priv fn can_prepare(s: State) -> bool {
+    s.phase is .Results && !s.result.preview && clean_scope(s.category) && whole_list(s)
+}
+
+priv fn can_review(s: State) -> bool {
+    s.result.preview && s.result.cli.is_some() && whole_list(s) && s.result.digest.is_some() && s.result.selected > 0 &&
+        (clean_scope(s.category) || s.category == "free")
+}
+
+priv fn approval(s: State) -> Option<Approval> {
+    if !can_review(s) { return .None }
+    let .Some(cli) = s.result.cli else { return .None }
+    let .Some(digest) = s.result.digest else { return .None }
+    if digest.len() != 64 { return .None }
+    for i in 0..digest.len() {
+        let b = digest.byte(i)
+        if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'f') { return .None }
+    }
+    let target = if s.category == "free" { devtrim.parse_size(s.goal) ?? 0 } else { 0 }
+    if s.category == "free" && target == 0 { return .None }
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let total: u64 = 0
+    for row in s.result.findings {
+        let .Some(path) = row.path else { return .None }
+        if row.action.kind != "trash" || row.danger > 8 || row.size_bytes == 0 ||
+            !path.starts_with("${s.home}/") || !std.path.is_normalized(path) ||
+            !seen.insert(path.clone()) || row.size_bytes > std.u64.MAX - total { return .None }
+        total += row.size_bytes
+        paths.push(path.clone())
+    }
+    if total != s.result.selected { return .None }
+    .Some(Approval {
+        category: s.category.clone(), target, digest: digest.clone()
+        cli: cli.clone(), roots: s.result.roots.clone(), paths: move paths, selected: total
+    })
+}
+
+priv fn trusted_cli() -> Option<devtrim.DesktopCli> needs { DesktopHost, std.os.Libc, devtrim.Volume } {
+    let bytes: Vec<u8> = Vec.filled(4096, 0)
+    let n = DesktopHost.executable(mut bytes[0..4096])
+    if n <= 0 || n >= 4096 { return .None }
+    let path = std.bytes.to_str(bytes[0..n.to_u64()]) catch { std.Malformed { .. } => return .None }
+    devtrim.desktop_cli(path) catch { std.os.Errno { .. } => .None }
+}
+
+priv fn matching_cli(home: str) -> Option<devtrim.DesktopCli>
+    needs { std.os.Libc, std.sys.Process, devtrim.Volume, DesktopHost } {
+    if !std.os.macos() { return .None }
+    provide { std.mem.Arena } {
+        let base = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => return .None }
+        if devtrim.Volume.account_home(base) != 1 { return .None }
+    }
+    let .Some(program) = trusted_cli() else { return .None }
+    let probe = std.sys.Command {
+        program: program.path.clone(), args: ["--version"], cwd: "/"
+        stdout: .Capture, stderr: .Capture, timeout_ns: 5_000_000_000
+    }
+    let version = std.sys.run_bytes(probe, 1024) catch { std.sys.IoError { .. } => return .None }
+    let text = std.bytes.to_str(version.stdout.view_of()) catch { std.Malformed { .. } => return .None }
+    if version.timed_out || version.truncated || !(version.status is .Code(0)) ||
+        version.stderr.len() != 0 || text != "devtrim ${devtrim.VERSION}\n" { return .None }
+    if trusted_cli() != .Some(program.clone()) { return .None }
+    .Some(move program)
+}
+
+priv fn dispatch_plan(home: str, ticket: Approval) -> Outcome
+    needs { std.os.Libc, std.sys.Process, devtrim.Volume, DesktopHost } {
+    if (!clean_scope(ticket.category) && ticket.category != "free") ||
+        ticket.paths.is_empty() || ticket.selected == 0 || ticket.digest.len() != 64 { return .NotStarted }
+    let .Some(program) = matching_cli(home) else { return .NotStarted }
+    if program != ticket.cli { return .NotStarted }
+    let args: Vec<str> = []
+    for root in ticket.roots {
+        if root == "/" || !std.path.is_abs(root) || !std.path.is_normalized(root) || root.contains("\x00") {
+            return .NotStarted
+        }
+        args.push("--root")
+        args.push(root.clone())
+    }
+    if ticket.category == "free" {
+        if ticket.target == 0 { return .NotStarted }
+        args.push("free")
+        args.push("${ticket.target}B")
+    } else {
+        args.push("clean")
+        if ticket.category != "all" { args.push(ticket.category.clone()) }
+    }
+    args.push("--apply")
+    args.push("--expect-digest")
+    args.push(ticket.digest.clone())
+    args.push("--yes")
+    args.push("--json")
+    let command = std.sys.Command {
+        program: program.path.clone(), args: move args, cwd: "/"
+        stdout: .Capture, stderr: .Capture, timeout_ns: 900_000_000_000
+    }
+    // A failure after spawning may follow a successful move. Never infer
+    // that nothing happened, nor repeat the command to recover its output.
+    let output = std.sys.run_bytes(command, 16777216) catch { std.sys.IoError { .. } => return .Unknown }
+    if output.timed_out || output.truncated || output.stderr.len() != 0 { return .Unknown }
+    if trusted_cli() != .Some(program.clone()) { return .Unknown }
+    if output.status is .Code(1) || output.status is .Code(2) {
+        let .Some(reason) = devtrim.desktop_refusal(output.stdout.view_of(), ticket.category) else { return .Unknown }
+        return .Refused(reason.clone())
+    }
+    if !(output.status is .Code(0)) || !devtrim.desktop_confirmed(output.stdout.view_of(),
+            ticket.category, ticket.paths, ticket.selected) { return .Unknown }
+    .Completed
+}

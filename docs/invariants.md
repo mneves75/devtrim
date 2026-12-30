@@ -243,18 +243,19 @@ the unresolved journal. A real receipt is a model input.
 | BG6 | A known refusal precedes any attempt. | BloodGuardedMove RefusalIsPreflight, FalseRefusal |
 | BG7 | A later request after restart cannot bypass a pending attempt. | BloodGuardedMove PendingBlocks, ForgetPending |
 | BG8 | The controller never resends an unknown request automatically. | BloodGuardedMove NoRetry, Retry |
+| BG9 | Success requires the ordered paths and total bytes in the reply to match the approved selection. | BloodGuardedMove SelectionRequired, IgnoreSelection |
 
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 59 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 DW1 DW2 DW3 DW4 G1 G2 TI1 TI2 TI3 DL1 DL2 DL3 PL1 PL2 SK1 MF1 MF2 MF3 BT1 BT2 BT3 BT4 BT5 BT6 BG1 BG2 BG3 BG4 BG5 BG6 BG7 BG8 |
+| model-checked | 60 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 DW1 DW2 DW3 DW4 G1 G2 TI1 TI2 TI3 DL1 DL2 DL3 PL1 PL2 SK1 MF1 MF2 MF3 BT1 BT2 BT3 BT4 BT5 BT6 BG1 BG2 BG3 BG4 BG5 BG6 BG7 BG8 BG9 |
 | mutation-proven | 24 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J6 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 9 | T3 T7 T8 F4 F6 J4 J5 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 6 | P4 F3 Q6 O10 B4 SK2 |
-| **total** | **100** | |
+| **total** | **101** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

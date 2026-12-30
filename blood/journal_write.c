@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
@@ -8,6 +11,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
 #ifdef __APPLE__
@@ -122,7 +126,7 @@ int32_t devtrim_journal_open(const char *path, int32_t *fds, size_t count,
         if (pin_leaf(dir, i, &fds[i], &sizes[i])) return 4;
         if (i < GENERATIONS - 1 && fds[i] < 0 && fds[i + 1] >= 0) return 4;
     }
-    // Reserve room for a whole pair. A full journal requires reviewed rotation.
+    // 5 is a successful open that needs rotation after recovery validation.
     return sizes[0] > MAX_FILE - 2 * MAX_LINE ? 5 : 0;
 }
 
@@ -136,6 +140,43 @@ static int still_current(const char *path, const int32_t *fds, uint64_t expected
                b.st_size >= 0 && (uint64_t)b.st_size == expected;
     close(dir);
     return same;
+}
+
+static int move_generation(int dir, const char *source, const char *destination) {
+#ifdef __APPLE__
+    return renameatx_np(dir, source, dir, destination, RENAME_EXCL);
+#elif defined(__linux__)
+    return renameat2(dir, source, dir, destination, RENAME_NOREPLACE);
+#else
+    (void)dir; (void)source; (void)destination;
+    return -1;
+#endif
+}
+
+// Never discard a retained generation. Every rename is exclusive and moves
+// its associated lock with the descriptor. An interruption may leave a gap,
+// which the next open refuses rather than guessing the missing history.
+int32_t devtrim_journal_rotate(const char *path, int32_t *fds, size_t count,
+                              uint64_t *sizes, size_t lengths) {
+    if (count != SLOTS || lengths != GENERATIONS || fds[GENERATIONS - 1] >= 0 ||
+        sizes[0] <= MAX_FILE - 2 * MAX_LINE || !still_current(path, fds, sizes[0])) return -1;
+    const int dir = fds[DIR_SLOT];
+    struct stat st;
+    for (int i = GENERATIONS - 2; i >= 0; --i) {
+        if (fds[i] < 0) continue;
+        if (!pinned(dir, fds[i], names[i], &st) || (uint64_t)st.st_size != sizes[i] ||
+            move_generation(dir, names[i], names[i + 1])) return -1;
+        fds[i + 1] = fds[i];
+        fds[i] = -1;
+        sizes[i + 1] = sizes[i];
+        sizes[i] = 0;
+        if (!pinned(dir, fds[i + 1], names[i + 1], &st) || sync_fd(dir)) return -1;
+    }
+    fds[0] = openat(dir, names[0], O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC |
+                    O_NOFOLLOW | O_APPEND | O_NONBLOCK, 0600);
+    if (fds[0] < 0 || flock(fds[0], LOCK_EX | LOCK_NB) || sync_fd(dir) ||
+        !still_current(path, fds, 0)) return -1;
+    return 0;
 }
 
 int32_t devtrim_journal_append(const char *path, const int32_t *fds, size_t count,

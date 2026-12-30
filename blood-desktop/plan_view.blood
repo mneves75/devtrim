@@ -1,0 +1,84 @@
+namespace devtrim_desktop
+
+priv fn plan_view(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: ui.StyleId) {
+    let pt = s.pt
+    if s.phase is .Applying {
+        v.text_box("applying", if pt { "Conferindo o plano e movendo os itens para a Lixeira…" }
+            else { "Checking the plan and moving items to Trash…" }, .Fill, .Hug, warning)
+        v.describe_live_polite()
+        return
+    }
+    if s.phase is .Finished {
+        let message = match s.result.outcome {
+            .Completed => if pt { "Todos os itens do plano foram movidos para a Lixeira." }
+                else { "All items in the plan were moved to Trash." }
+            .NotStarted => if pt { "A operação não começou. Confira a instalação do aplicativo e da CLI da mesma versão." }
+                else { "Nothing started. Check the app and its matching CLI installation." }
+            .Refused(_) => if pt { "A CLI recusou o plano antes de mover os itens. Gere uma nova prévia para revisar as condições atuais." }
+                else { "The CLI refused the plan before moving any items. Generate a new preview to review current conditions." }
+            .Unknown => if pt { "Resultado incerto. Não repita a operação. Confira o histórico e a Lixeira." }
+                else { "Outcome unknown. Do not retry. Check History and Trash." }
+        }
+        v.text_box("outcome", message, .Fill, .Hug, if s.result.outcome is .Completed { ui.StyleId.none() } else { warning })
+        v.describe_live_polite()
+        if s.result.outcome is .Refused(reason) {
+            v.scroll("refusal", ui.Box { h: .Fill }) { mut v =>
+                v.text_box("reason", devtrim.terminal_safe(reason), .Fill, .Hug, secondary)
+            }
+        }
+        ui.kit.button(mut v, "history", if pt { "Ver histórico" } else { "View history" },
+            ui.kit.ButtonStyle {}, .Dark, .Category("history"))
+        ui.kit.button(mut v, "done", if pt { "Voltar à visão geral" } else { "Back to overview" },
+            ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Section(false))
+        return
+    }
+    v.key(.Escape, ui.Mods {}, .CancelPlan)
+    let count = s.result.findings.len()
+    let end = std.num.min(count, s.offset + PAGE_SIZE)
+    let size = devtrim.gb(s.result.selected)
+    let digest = s.result.digest ?? ""
+    let scope = category_label(s.category, pt)
+    v.text_box("plan-title", if pt { "$scope · Itens: $count · $size" }
+        else { "$scope · Items: $count · $size" }, .Fill, .Hug, warning)
+    v.describe_heading()
+    v.scroll("plan-${s.revision}", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if s.category == "free" {
+            let goal = devtrim.terminal_safe(s.goal)
+            let gap = devtrim.gb(std.u64.saturating_sub(devtrim.parse_size(s.goal) ?? 0, s.result.selected))
+            v.text_box("goal", if pt { "Meta de $goal · Faltam $gap" }
+                else { "Goal $goal · Shortfall $gap" }, .Fill, .Hug, secondary)
+        }
+        v.text_box("digest", "SHA-256 · $digest", .Fill, .Hug, secondary)
+        v.text_box("notice", if pt { "A CLI recusará o plano se os itens mudarem. A Lixeira ainda ocupa espaço." }
+            else { "The CLI will refuse a changed plan. Trash still uses disk space." }, .Fill, .Hug, secondary)
+        for i in s.offset..end {
+            finding(s.result.findings[i], mut v, i, pt, secondary, warning, true)
+        }
+    }
+    if count > PAGE_SIZE {
+        v.row("pages", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if s.offset > 0 {
+                ui.kit.button(mut v, "previous", if pt { "Anterior" } else { "Previous" },
+                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page { offset: s.offset - PAGE_SIZE, revision: s.revision })
+            }
+            v.text("range", "${s.offset + 1}–$end / $count", secondary)
+            if end < count {
+                ui.kit.button(mut v, "next", if pt { "Próxima" } else { "Next" },
+                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page { offset: end, revision: s.revision })
+            }
+        }
+    }
+    if end == count {
+        let check: ui.kit.CheckState = if s.acknowledged { .Checked } else { .Unchecked }
+        ui.kit.checkbox(mut v, "acknowledge", if pt { "Revisei tudo e aceito o risco de perda de dados." }
+            else { "I reviewed all items and accept the risk of data loss." }, check, .Acknowledge(s.revision), .Dark)
+    }
+    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "cancel", if pt { "Cancelar" } else { "Cancel" },
+            ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .CancelPlan)
+        if end == count {
+            ui.kit.button(mut v, "confirm", if pt { "Mover para a Lixeira" } else { "Move all to Trash" },
+                ui.kit.ButtonStyle { kind: .Danger, disabled: !s.acknowledged }, .Dark, .ConfirmPlan(s.revision))
+        }
+    }
+}

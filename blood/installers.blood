@@ -14,8 +14,15 @@ priv fn retained_file_age(st: std.sys.CStat, retain_days: u64) -> Option<u64> ne
     if days < retain_days { .None } else { .Some(days) }
 }
 
-// A plan records the regular file identity. Dispatch separately verifies
-// that the pinned file still has one link and meets the retention policy.
+priv fn installer_path(home: str, path: str) -> bool {
+    if !path.starts_with("$home/") || !std.path.is_normalized(path) { return false }
+    let relative = path[home.len() + 1..].clone()
+    let parts = relative.split("/")
+    parts.len() == 2 && (parts[0] == "Downloads" || parts[0] == "Desktop") && matches_source(.Installer, parts[1])
+}
+
+// Retention and allocation are checked on the handle and then rechecked
+// against the directory entry. A name alone never authorizes a move.
 priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain_days: u64)
     -> Option<ReviewItem> needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
     let parts = relative.split("/")
@@ -49,4 +56,61 @@ priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain
         action: Info { kind: "trash" }
     }
     .Some(ReviewItem { source: .Filesystem(identity), finding: move finding })
+}
+
+priv fn installer_witness(home: str, row: Finding, expected: PlanIdentity) -> bool
+    needs { std.os.Libc, std.sys.Clock, Volume } {
+    let .Some(path) = row.path else { return false }
+    if row.action.kind != "trash" || row.project.is_some() || target_scope(home, row) != .Some(.Installer) {
+        return false
+    }
+    let .Ok(settings) = configured_settings(home) else { return false }
+    if protected_path(path, settings.protect).is_some() { return false }
+    let item = review_installer(home, path[home.len() + 1..], path, row.size_bytes, settings.retain_days) catch {
+        std.os.Errno { .. } => return false
+    }
+    let .Some(reviewed) = item else { return false }
+    let .Filesystem(identity) = reviewed.source else { return false }
+    reviewed.finding.category = .None
+    identity == expected && std.json.encode(reviewed.finding) == std.json.encode(row)
+}
+
+priv fn checked_installer(home: str, row: Finding, expected: PlanIdentity, fd: std.os.BorrowedFd)
+    -> Option<CheckedTarget> needs { std.os.Libc, std.sys.Clock, Volume } {
+    let before = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    if !(std.sys.stat_meta(before).kind is .File) || std.sys.stat_nlink(before) != 1 ||
+        std.sys.stat_dev(before) != expected.dev || std.sys.stat_ino(before) != expected.ino ||
+        Volume.plan_generation(fd.raw_fd()) != expected.generation.to_u64().to_i64() ||
+        !installer_witness(home, row, expected) { return .None }
+    let after = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    let .Some(birth) = std.sys.stat_birth(after) else { return .None }
+    if snapshot_identity(before) != snapshot_identity(after) { return .None }
+    .Some(CheckedTarget {
+        identity: TrashIdentity { dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec }
+        scope: .Installer
+        project: .None
+    })
+}
+
+priv fn move_installer(home: str, state: str, operation: str, row: Finding, expected: PlanIdentity,
+                       mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    let path = item.path.clone()
+    if !installer_path(home, path) { fail HistoryError { message: "unrecognized installer: $path" } }
+    let relative = path[home.len() + 1..].clone()
+    let parts = relative.split("/")
+    let dir = inspect_home_dir(home, parts[0]) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot open installer directory: $path" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(parts[1], flags, 0) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed installer: $path" }
+    }
+    defer std.os.close_quiet(move fd)
+    let .Some(checked) = checked_installer(home, row, expected, fd.borrow()) else {
+        fail HistoryError { message: "installer changed since preview: $path" }
+    }
+    send_reviewed(home, state, operation, [], row, expected, fd.borrow(), checked, -1, mut item)?
 }

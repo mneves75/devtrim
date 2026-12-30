@@ -1,5 +1,34 @@
 # Progress
 
+## Blood 0.29.0-alpha.8 (2026-12-30)
+
+- Incorporated additional category checks and adapted the isolated positive
+  control from dc94589. The same Home and pinned inode are required by the
+  test dispatcher. The production binary contains no runtime override.
+  Checked CLI, MCP, terminal, missing receipt and no-retry behavior.
+- Apple Silicon release checks passed. The extracted ad-hoc signed app
+  included the matching CLI. Metal rendered both languages from a private
+  APFS location. Earlier, launching the alpha.7 bundle from an external
+  mount timed out in Launch Services while Metal initialized.
+- On the Mac mini, the final alpha.8 pair matched all 44 populated cases.
+  Of 106 general comparisons, 102 matched byte for byte. All exits and
+  stderr matched. The manual, MCP initialize, live status JSON and growth
+  differed. Raw measurements include all differences. See tests.json.
+
+## Blood 0.29.0-alpha.7 (2026-12-30)
+
+- Integrated the 3291178 changes on the Blood branch. All three packages
+  build with Blood 0.0.27. The macOS release suite passed, including
+  bilingual terminal consent, six Desktop checks and installer rollback.
+- Compared the published Rust CLI with the optimized candidate on the
+  same host. All 26 help topics, three completion scripts and bundled
+  skill matched. The manpage differs in its two version strings. An active
+  Xcode build affected project observations during the first comparison.
+- CLI, opt-in MCP, Desktop and terminal now share a reviewed Trash path.
+  The CLI adds permanent quarantine, Trash acknowledgment and maintenance.
+  Tests use disposable data. Do not infer a live deployment from these
+  checks. See tests.json for exact binary hashes and outstanding gates.
+
 ## Blood parity with Rust 0.28.0 (2026-12-30)
 
 - `939dfce` defers the extra output walk until a client requests eligibility.

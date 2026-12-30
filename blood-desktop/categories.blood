@@ -69,8 +69,8 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
             else { "Goal $goal · Selected $selected · Shortfall $gap" }
         }
         v.text_box("goal-summary", summary, .Fill, .Hug, ui.StyleId.none())
-        v.text_box("preview", if pt { "Somente prévia. A seleção não garante espaço livre." }
-            else { "Preview only. Selected sizes do not guarantee space reclaimed." }, .Fill, .Hug, secondary)
+        v.text_box("preview", if pt { "Mover itens para a Lixeira não garante espaço livre." }
+            else { "Moving items to Trash does not guarantee free space." }, .Fill, .Hug, secondary)
         return
     }
     let capacity = if s.result.volume is .Some(space) {

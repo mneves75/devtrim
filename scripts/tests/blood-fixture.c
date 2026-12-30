@@ -1,20 +1,21 @@
-// Compiled only in the temporary workspace from blood-guarded.py. The
-// absolute home is baked into the executable. No runtime switch exists.
-#include <stdio.h>
-
-static int fixture_rename(const char *path, char *receipt, const struct stat *expected) {
-    const char *leaf = strrchr(path, '/');
-    struct stat named;
-    if (!leaf || lstat(path, &named) || !unchanged(expected, &named)) return MOVE_REFUSED;
-    int n = snprintf(receipt, PATH_MAX, "%s/.Trash%s", FIXTURE_HOME, leaf);
-    if (n <= 0 || n >= PATH_MAX || renamex_np(path, receipt, RENAME_EXCL)) return MOVE_FAILED;
-    // A lost receipt after a successful rename must never be retried.
-    return !strcmp(leaf, "/mise") ? MOVE_UNKNOWN : MOVE_OK;
+// Included only by the disposable macOS build in blood-guarded.py.
+static int fixture_home(const char *home) {
+    struct stat st;
+    return home && !strcmp(home, FIXTURE_HOME) && !lstat(home, &st) &&
+           S_ISDIR(st.st_mode) && (uint64_t)st.st_dev == FIXTURE_DEVICE &&
+           st.st_ino == FIXTURE_INODE;
 }
 
-int32_t devtrim_trash_move(int32_t fd, const char *home, const char *path, uint64_t dev,
-                           uint64_t ino, uint32_t generation, int64_t *seconds,
-                           int64_t *nanos, int32_t kind) {
-    if (!home || strcmp(home, FIXTURE_HOME)) return MOVE_REFUSED;
-    return move_in_home(fd, home, path, dev, ino, generation, seconds, nanos, kind, fixture_rename);
+static int fixture_rename(const char *path, char *receipt, const struct stat *expected) {
+    (void)foundation_move;
+    const char *leaf = strrchr(path, '/');
+    struct stat named;
+    if (!leaf || !fixture_home(FIXTURE_HOME) || lstat(path, &named) ||
+        !unchanged(expected, &named)) return MOVE_REFUSED;
+    int n = snprintf(receipt, PATH_MAX, "%s/.Trash%s", FIXTURE_HOME, leaf);
+    if (n <= 0 || n >= PATH_MAX || renamex_np(path, receipt, RENAME_EXCL)) return MOVE_FAILED;
+    // Simulate a successful system call with no usable receipt. The real
+    // post-move verification must classify this as unknown.
+    if (!strcmp(leaf, "/mise")) receipt[0] = '\0';
+    return MOVE_OK;
 }

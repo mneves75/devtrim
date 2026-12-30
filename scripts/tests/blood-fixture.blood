@@ -1,31 +1,34 @@
-namespace devtrim_cli
+namespace devtrim_desktop
 
 // Exercise the real Desktop review, executable selection and result parser
 // without giving the caller either of the CLI's write capabilities.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let home = std.sys.Env.var("HOME") ?? ""
-    provide { std.os.Libc, devtrim.Volume } {
+    provide { std.os.Libc, devtrim.Volume, DesktopHost } {
         if devtrim.Volume.metadata_only() != 0 { return 2 }
         let .Ok(settings) = devtrim.configured_settings(home) else { return 2 }
         settings.environment = devtrim.scan_environment(home)
-        let earlier = std.sys.Env.var("TEST_ALL_DIGEST")
-        let category = if earlier.is_some() { "all" } else { "caches" }
-        let digest = if earlier is .Some(value) { value.clone() } else {
-            let preview = devtrim.desktop_review(home, [], category, 0, settings)
-            let .Some(current) = preview.plan_digest else { return 2 }
-            current.clone()
+        let category = if std.sys.Env.var("TEST_ALL").is_some() { "all" } else { "caches" }
+        let roots: Vec<str> = ["$home/example"]
+        let preview = devtrim.desktop_preview(home, roots, category, 0, settings)
+        let .Some(digest) = preview.plan_digest else { return 2 }
+        if !preview.errors.is_empty() || preview.findings.len() != 1 { return 2 }
+        let .Some(path) = preview.findings[0].path else { return 2 }
+        let .Some(cli) = matching_cli(home) else { return 4 }
+        let ticket = Approval {
+            category, target: 0, cli, roots, paths: [path.clone()], selected: preview.findings[0].size_bytes
+            digest: if std.sys.Env.var("TEST_DRIFT").is_some() {
+                "0000000000000000000000000000000000000000000000000000000000000000"
+            } else { digest.clone() }
         }
-        let roots: Vec<str> = ["$home/missing"]
-        let expected = if std.sys.Env.var("TEST_DRIFT").is_some() {
-            "0000000000000000000000000000000000000000000000000000000000000000"
-        } else { digest.clone() }
-        match devtrim.desktop_apply(home, roots, category, 0, expected) {
-            .Succeeded(report) => if report.applied && report.errors.is_empty() { 0u8 } else { 2u8 }
-            .Refused(report) => {
-                for error in report.errors { std.sys.Stdio.eprintln(error) }
+        match dispatch_plan(home, ticket) {
+            .Completed => 0u8
+            .Refused(reason) => {
+                std.sys.Stdio.eprintln(reason)
                 1u8
             }
-            .Unknown(_) => 3u8
+            .Unknown => 3u8
+            .NotStarted => 4u8
         }
     }
 }

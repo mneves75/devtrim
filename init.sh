@@ -16,6 +16,7 @@ case "${1:-dev}" in
 esac
 
 output="$PWD/target/blood/${1:-dev}"
+python3 -B scripts/blood-skill.py --check
 mkdir -p "$output"
 blood pkg fetch
 export BLOOD_OFFLINE=1
@@ -31,8 +32,8 @@ if [[ "$(uname -s)" == Darwin ]]; then
   clang -Wall -Wextra -Werror scripts/tests/blood-trash.c blood/volume.c \
     -framework Foundation -lobjc -o "$output/blood-trash-test"
   "$output/blood-trash-test"
+  python3 -B scripts/tests/blood-guarded.py
   blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
   python3 -B scripts/tests/blood-desktop.py
-  python3 -B scripts/tests/blood-guarded.py
 fi
 printf 'Built and checked %s\n' "$output"

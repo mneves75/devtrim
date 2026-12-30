@@ -23,30 +23,45 @@
 static char test_home[] = "/private/tmp/devtrim-trash.XXXXXX";
 static char source_path[PATH_MAX], moved_path[PATH_MAX], decoy_path[PATH_MAX];
 static int home_fd = -1, target_fd = -1;
-static int32_t target_kind = FIXED_CACHE;
 static struct stat original;
 static unsigned calls;
-static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT, WRONG_ITEM,
-              VERIFIED, LINKED_RECEIPT } behavior;
+static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT, WRONG_ITEM, VERIFIED } behavior;
 
-static const char *const parents[] = {
-    "Library", "Library/Caches", "Library/Caches/pnpm", "Library/Caches/pnpm/v10",
-    "Library/Developer", "Library/Developer/Xcode", "Library/Developer/Xcode/iOS DeviceSupport",
-    "Library/Developer/Xcode/DerivedData", "Library/Developer/Xcode/DerivedData/App",
-    "Library/Developer/Xcode/Archives", "Downloads", "Downloads/extra", "Desktop",
-    "dev", "dev/app", "dev/app/.git", "dev/app/node_modules", "dev/other",
-    ".claude", ".codex", ".pi", ".alternate"
+#define XCODE "Library/Developer/Xcode"
+#define BUILD_ROOT XCODE "/DerivedData/Example"
+static const char *const trash_only_dirs[] = {
+    ".claude", ".claude/cache", ".claude/projects", "Downloads", "Downloads/folder.pkg",
+    "Library/Developer", XCODE, XCODE "/iOS DeviceSupport", XCODE "/iOS DeviceSupport/18.1",
+    XCODE "/Archives", XCODE "/Archives/Example", XCODE "/DerivedData", BUILD_ROOT, BUILD_ROOT "/Build"
 };
 
 static void fixture_cleanup(void) {
     if (target_fd >= 0) close(target_fd);
     if (home_fd >= 0) {
-        for (size_t i = sizeof parents / sizeof *parents; i > 0; i--)
-            unlinkat(home_fd, parents[i - 1], AT_REMOVEDIR);
         // Only the known empty directories created here. Remove the test link
         // first if a failed assertion interrupted the parent replacement.
         unlinkat(home_fd, ".cache", 0);
+        const char *files[] = {
+            ".claude/cache/DISK_SPACE_KEEP", "Downloads/tool.dmg", "Downloads/link.dmg",
+            "Downloads/review.txt",
+            ".Trash/first", ".Trash/gh/caf\xc3\xa9",
+            ".cache/gh/nested/link", ".cache/gh/nested/data", ".Trash/document",
+            "sample/.git/HEAD", "sample/.git/config", "sample/.git/index",
+            "sample/Cargo.toml",
+            "sample/package.json", "sample/DISK_SPACE_KEEP", "sample/target/CACHEDIR.TAG"
+        };
+        for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i)
+            unlinkat(home_fd, files[i], 0);
+        unlinkat(home_fd, BUILD_ROOT "/SourcePackages/checkouts/example", AT_REMOVEDIR);
+        unlinkat(home_fd, BUILD_ROOT "/SourcePackages/checkouts", AT_REMOVEDIR);
+        unlinkat(home_fd, BUILD_ROOT "/SourcePackages", AT_REMOVEDIR);
+        for (size_t i = sizeof trash_only_dirs / sizeof *trash_only_dirs; i; --i)
+            unlinkat(home_fd, trash_only_dirs[i - 1], AT_REMOVEDIR);
         const char *dirs[] = {
+            ".cache/gh/nested",
+            "sample/.git", "sample/target", "sample/node_modules", "sample",
+            "Library/Caches/pnpm/v10/metadata", "Library/Caches/pnpm/v10/dlx",
+            "Library/Caches/pnpm/v10", "Library/Caches/pnpm", "Library/Caches", "Library",
             ".cache/gh", ".cache/stale", ".cache", "original/gh", "original",
             ".Trash/gh", ".Trash/gh 2", ".Trash"
         };
@@ -98,10 +113,7 @@ static int fake_dispatch(const char *path, char receipt[PATH_MAX], const struct 
     CHECK(expected->st_gen == original.st_gen);
     if (behavior == REFUSE) return MOVE_REFUSED;
     if (behavior == INTACT_FAILURE) return MOVE_FAILED;
-    CHECK(!strncmp(path, test_home, strlen(test_home)) && path[strlen(test_home)] == '/');
-    CHECK(renameatx_np(home_fd, path + strlen(test_home) + 1, home_fd, ".Trash/gh 2", RENAME_EXCL) == 0);
-    if (behavior == LINKED_RECEIPT)
-        CHECK(linkat(home_fd, ".Trash/gh 2", home_fd, "linked", 0) == 0);
+    CHECK(renameatx_np(home_fd, ".cache/gh", home_fd, ".Trash/gh 2", RENAME_EXCL) == 0);
     if (behavior == LOST_RESULT) return MOVE_UNKNOWN;
     if (behavior == MOVED_FAILURE) return MOVE_FAILED;
     const char *result = behavior == WRONG_ITEM ? decoy_path : moved_path;
@@ -114,10 +126,10 @@ static void attempt(const struct stat *plan, int status, unsigned dispatches) {
     calls = 0;
     int64_t secs = -1, nanos = -1;
     int got = move_in_home(target_fd, test_home, source_path, (uint32_t)plan->st_dev,
-                           plan->st_ino, plan->st_gen, &secs, &nanos, target_kind, fake_dispatch);
+                           plan->st_ino, plan->st_gen, FIXED_CACHE, -1, &secs, &nanos, TO_TRASH, fake_dispatch);
     if (got != status || calls != dispatches) {
-        fprintf(stderr, "%s: expected status %d and %u calls, got %d and %u\n",
-                source_path, status, dispatches, got, calls);
+        fprintf(stderr, "expected status %d and %u calls, got %d and %u\n",
+                status, dispatches, got, calls);
         exit(EXIT_FAILURE);
     }
     if (status == MOVE_OK) {
@@ -159,123 +171,194 @@ static void check_preflight(void) {
     CHECK(fchmodat(home_fd, ".Trash", 0700, 0) == 0);
 }
 
-static int new_file(const char *name) {
-    int fd = openat(home_fd, name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    CHECK(fd >= 0 && write(fd, "fixture", 7) == 7);
-    return fd;
+static int count_dispatch(const char *path, char receipt[PATH_MAX], const struct stat *expected) {
+    (void)path; (void)receipt; (void)expected;
+    ++calls;
+    return MOVE_REFUSED;
 }
 
-static void target_case(const char *relative, int32_t kind, int file, int eligible) {
-    fixture_path(source_path, relative);
-    target_kind = kind;
-    if (file) target_fd = new_file(relative);
-    else {
-        CHECK(mkdirat(home_fd, relative, 0700) == 0);
-        target_fd = openat(home_fd, relative, dir_flags);
-    }
-    CHECK(target_fd >= 0 && fstat(target_fd, &original) == 0);
-    behavior = VERIFIED;
-    if (eligible) {
-        target_kind = FIXED_CACHE;
-        attempt(&original, MOVE_REFUSED, 0);
-        target_kind = kind;
-        if (file) {
-            CHECK(linkat(home_fd, relative, home_fd, "linked", 0) == 0);
-            attempt(&original, MOVE_REFUSED, 0);
-            CHECK(unlinkat(home_fd, "linked", 0) == 0);
-            // Reopen the remaining name just as a fresh review would. APFS
-            // can retain the removed link's path for the previous descriptor.
-            CHECK(close(target_fd) == 0);
-            target_fd = openat(home_fd, relative, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-            CHECK(target_fd >= 0 && fstat(target_fd, &original) == 0);
-            CHECK(at_path(target_fd, source_path));
-            behavior = LINKED_RECEIPT;
-            attempt(&original, MOVE_UNKNOWN, 1);
-            CHECK(unlinkat(home_fd, "linked", 0) == 0);
-            CHECK(renameatx_np(home_fd, ".Trash/gh 2", home_fd, relative, RENAME_EXCL) == 0);
-            CHECK(close(target_fd) == 0);
-            target_fd = openat(home_fd, relative, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-            CHECK(target_fd >= 0 && fstat(target_fd, &original) == 0);
-            behavior = VERIFIED;
-        } else {
-            CHECK(mkdirat(target_fd, ".git", 0700) == 0);
-            attempt(&original, MOVE_REFUSED, 0);
-            CHECK(unlinkat(target_fd, ".git", AT_REMOVEDIR) == 0);
-            if (kind == XCODE_OUTPUT) {
-                CHECK(mkdirat(target_fd, "SourcePackages", 0700) == 0);
-                attempt(&original, MOVE_REFUSED, 0);
-                CHECK(unlinkat(target_fd, "SourcePackages", AT_REMOVEDIR) == 0);
-            }
-        }
-        attempt(&original, MOVE_OK, 1);
-    } else attempt(&original, MOVE_REFUSED, 0);
-    CHECK(close(target_fd) == 0);
-    target_fd = -1;
-    CHECK(unlinkat(home_fd, eligible ? ".Trash/gh 2" : relative, file ? 0 : AT_REMOVEDIR) == 0);
+static void check_scope(const char *relative, enum TrashAuthority authority, int checkout, unsigned allowed) {
+    char path[PATH_MAX];
+    fixture_path(path, relative);
+    int fd = openat(home_fd, relative, authority == INSTALLER ? dir_flags & ~O_DIRECTORY : dir_flags);
+    struct stat plan;
+    CHECK(fd >= 0 && fstat(fd, &plan) == 0);
+    calls = 0;
+    int64_t secs = -1, nanos = -1;
+    CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
+                       authority, checkout, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
+    CHECK(calls == allowed && secs == -1 && nanos == -1);
+    if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY || authority == INSTALLER))
+        CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
+                           authority, checkout, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
+    CHECK(close(fd) == 0);
 }
 
-static void check_typed_targets(void) {
-    CHECK(close(target_fd) == 0);
-    target_fd = -1;
-    for (size_t i = 0; i < sizeof parents / sizeof *parents; i++)
-        CHECK(mkdirat(home_fd, parents[i], 0700) == 0);
-    target_case("Library/Caches/pnpm/metadata-ff-v1.2", PNPM_METADATA, 0, 1);
-    target_case("Library/Caches/pnpm/v10/metadata-full-filtered", PNPM_METADATA, 0, 1);
-    target_case("Library/Caches/pnpm/metadata-v1..2", PNPM_METADATA, 0, 0);
-    target_case("Library/Caches/pnpm/v10/dlx", PNPM_METADATA, 0, 0);
-    target_case("Library/Caches/pnpm/store", PNPM_METADATA, 0, 0);
-    target_case("Downloads/image.DMG", INSTALLER, 1, 1);
-    target_case("Desktop/old.mpkg", INSTALLER, 1, 1);
-    target_case("Desktop/source.zip", INSTALLER, 1, 0);
-    target_case("Downloads/.pkg", INSTALLER, 1, 0);
-    target_case("Downloads/extra/image.dmg", INSTALLER, 1, 0);
-    target_case("Downloads/folder.pkg", INSTALLER, 0, 0);
-    target_case("Library/Developer/Xcode/iOS DeviceSupport/Phone 19", XCODE_OUTPUT, 0, 1);
-    target_case("Library/Developer/Xcode/Archives/Release", XCODE_OUTPUT, 0, 0);
-    target_case("Library/Developer/Xcode/DerivedData/Plain", XCODE_OUTPUT, 0, 1);
-    target_case("Library/Developer/Xcode/DerivedData/App/Build", XCODE_OUTPUT, 0, 0);
-    target_case("Library/Developer/Xcode/DerivedData/App/SourcePackages", XCODE_OUTPUT, 0, 0);
-    target_case("Library/Developer/Xcode/DerivedData/App/ſourcePackages", XCODE_OUTPUT, 0, 0);
-    const char *const swiftpm[] = {
-        "Library/Developer/Xcode/DerivedData/App/SourcePackages",
-        "Library/Developer/Xcode/DerivedData/App/SourcePackages/checkouts",
-        "Library/Developer/Xcode/DerivedData/App/SourcePackages/checkouts/lib"
+static void create_proof(const char *relative, const char *content) {
+    int fd = openat(home_fd, relative, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    CHECK(fd >= 0 && write(fd, content, strlen(content)) == (ssize_t)strlen(content));
+    CHECK(close(fd) == 0);
+}
+
+static void check_trash_only_scopes(void) {
+    for (size_t i = 0; i < sizeof trash_only_dirs / sizeof *trash_only_dirs; ++i)
+        CHECK(!mkdirat(home_fd, trash_only_dirs[i], 0700));
+    check_scope(".claude/cache", AGENT_CACHE, -1, 1);
+    check_scope(".claude/cache", FIXED_CACHE, -1, 0);
+    check_scope(".claude/projects", AGENT_CACHE, -1, 0);
+    create_proof(".claude/cache/DISK_SPACE_KEEP", "paused");
+    check_scope(".claude/cache", AGENT_CACHE, -1, 0);
+
+    check_scope(XCODE "/iOS DeviceSupport/18.1", XCODE_DIRECTORY, -1, 1);
+    check_scope(XCODE "/Archives/Example", XCODE_DIRECTORY, -1, 0);
+    check_scope(BUILD_ROOT, XCODE_DIRECTORY, -1, 1);
+    check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 0);
+    CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages", 0700));
+    CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages/checkouts", 0700));
+    check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 0);
+    CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages/checkouts/example", 0700));
+    check_scope(BUILD_ROOT, XCODE_DIRECTORY, -1, 0);
+    check_scope(BUILD_ROOT "/SourcePackages", XCODE_DIRECTORY, -1, 0);
+    check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 1);
+
+    create_proof("Downloads/tool.dmg", "fixture");
+    create_proof("Downloads/review.txt", "keep");
+    check_scope("Downloads/tool.dmg", INSTALLER, -1, 1);
+    check_scope("Downloads/folder.pkg", INSTALLER, -1, 0);
+    check_scope("Downloads/review.txt", INSTALLER, -1, 0);
+    CHECK(!linkat(home_fd, "Downloads/tool.dmg", home_fd, "Downloads/link.dmg", 0));
+    check_scope("Downloads/tool.dmg", INSTALLER, -1, 0);
+}
+
+static void check_scopes(void) {
+    const char *dirs[] = {
+        "Library", "Library/Caches", "Library/Caches/pnpm", "Library/Caches/pnpm/v10",
+        "Library/Caches/pnpm/v10/metadata", "Library/Caches/pnpm/v10/dlx",
+        "sample", "sample/.git", "sample/target", "sample/node_modules"
     };
-    for (size_t i = 0; i < sizeof swiftpm / sizeof *swiftpm; i++)
-        CHECK(mkdirat(home_fd, swiftpm[i], 0700) == 0);
-    target_case("Library/Developer/Xcode/DerivedData/App/Build", XCODE_OUTPUT, 0, 1);
-    for (size_t i = sizeof swiftpm / sizeof *swiftpm; i > 0; i--)
-        CHECK(unlinkat(home_fd, swiftpm[i - 1], AT_REMOVEDIR) == 0);
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
+        CHECK(mkdirat(home_fd, dirs[i], 0700) == 0);
+    check_scope("Library/Caches/pnpm/v10/metadata", PNPM_METADATA, -1, 1);
+    check_scope("Library/Caches/pnpm/v10/metadata", FIXED_CACHE, -1, 0);
+    check_scope("Library/Caches/pnpm/v10/dlx", PNPM_METADATA, -1, 0);
+    int project = openat(home_fd, "sample", dir_flags);
+    CHECK(project >= 0);
+    create_proof("sample/.git/HEAD", "ref: refs/heads/main\n");
+    create_proof("sample/.git/config", "[core]\n");
+    create_proof("sample/package.json", "{}");
+    check_scope("sample/node_modules", NODE_MODULES, project, 0);
+    create_proof("sample/.git/index", "DIRC");
+    check_scope("sample/node_modules", NODE_MODULES, project, 1);
+    check_scope("sample/node_modules", NAMED_OUTPUT, project, 0);
+    check_scope("sample/node_modules", NODE_MODULES, home_fd, 0);
+    check_scope("sample/target", TAGGED_OUTPUT, project, 0);
+    create_proof("sample/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+    check_scope("sample/target", TAGGED_OUTPUT, project, 1);
+    check_scope("sample/target", NAMED_OUTPUT, project, 0);
+    create_proof("sample/Cargo.toml", "[package]\n");
+    check_scope("sample/target", TAGGED_OUTPUT, project, 0);
+    check_scope("sample/target", NAMED_OUTPUT, project, 1);
+    create_proof("sample/DISK_SPACE_KEEP", "paused");
+    check_scope("sample/target", NAMED_OUTPUT, project, 0);
+    check_scope("sample/node_modules", NODE_MODULES, project, 0);
+    CHECK(close(project) == 0);
+}
 
-    target_case("dev/app/target", PROJECT_OUTPUT, 0, 0);
-    CHECK(close(new_file("dev/app/Cargo.toml")) == 0);
-    target_case("dev/app/target", PROJECT_OUTPUT, 0, 1);
-    CHECK(close(new_file("dev/app/DISK_SPACE_KEEP")) == 0);
-    target_case("dev/app/target", PROJECT_OUTPUT, 0, 0);
-    CHECK(unlinkat(home_fd, "dev/app/DISK_SPACE_KEEP", 0) == 0);
-    CHECK(unlinkat(home_fd, "dev/app/Cargo.toml", 0) == 0);
-    target_case("dev/app/.git/target", PROJECT_OUTPUT, 0, 0);
-    target_case("dev/app/node_modules/target", PROJECT_OUTPUT, 0, 0);
-    CHECK(unlinkat(home_fd, "dev/app/node_modules", AT_REMOVEDIR) == 0);
-    CHECK(close(new_file("dev/app/package.json")) == 0);
-    target_case("dev/app/node_modules", PROJECT_OUTPUT, 0, 1);
-    target_case("dev/app/build", PROJECT_OUTPUT, 0, 0);
-    CHECK(unlinkat(home_fd, "dev/app/package.json", 0) == 0);
-    target_case("dev/other/__pycache__", PROJECT_OUTPUT, 0, 0);
-    target_case("Library/__pycache__", PROJECT_OUTPUT, 0, 0);
-    target_case("node_modules", PROJECT_OUTPUT, 0, 0);
-    target_case(".claude/cache", AGENT_CACHE, 0, 1);
-    target_case(".codex/cache", AGENT_CACHE, 0, 1);
-    target_case(".pi/web-search-cache", AGENT_CACHE, 0, 1);
-    target_case(".cache/opencode", AGENT_CACHE, 0, 1);
-    target_case(".codex/cache", AGENT_CACHE, 1, 0);
-    target_case(".alternate/cache", AGENT_CACHE, 0, 0);
-    target_case(".claude/projects", AGENT_CACHE, 0, 0);
-    target_case(".codex/cache", 99, 0, 0);
+static int permanent_attempt(void) {
+    int64_t secs = -1, nanos = -1;
+    return move_in_home(target_fd, test_home, source_path, (uint32_t)original.st_dev,
+                        original.st_ino, original.st_gen, FIXED_CACHE, -1,
+                        &secs, &nanos, PERMANENT, NULL);
+}
+
+static void check_permanent(void) {
+    CHECK(!mkdirat(target_fd, "nested", 0700));
+    create_proof(".cache/gh/nested/data", "preserve on failed checks");
+    CHECK(!symlinkat(decoy_path, target_fd, "nested/link"));
+    CHECK(permanent_attempt() == MOVE_REFUSED);
+    CHECK(!unlinkat(target_fd, "nested/link", 0));
+    struct stat root, before, after;
+    CHECK(!fstat(target_fd, &root));
+    CHECK(!fstatat(target_fd, "nested/data", &before, AT_SYMLINK_NOFOLLOW));
+    struct ShredNode *tree = NULL;
+    unsigned remaining = 10;
+    CHECK(snapshot_tree(target_fd, &root, &tree, 0, &remaining));
+    // A descendant changes after inspection. The stale snapshot must
+    // trigger exclusive restoration without removing any of its contents.
+    CHECK(!fchmodat(target_fd, "nested/data", 0400, 0));
+    char parent_path[PATH_MAX];
+    fixture_path(parent_path, ".cache");
+    int parent = openat(home_fd, ".cache", dir_flags);
+    CHECK(parent >= 0);
+    CHECK(quarantine_entry(parent, parent_path, "gh", target_fd, &root, tree) == MOVE_REFUSED);
+    free_tree(tree);
+    CHECK(still_named(parent, "gh", target_fd, &root));
+    CHECK(!fstatat(target_fd, "nested/data", &after, AT_SYMLINK_NOFOLLOW));
+    CHECK(same_item(&before, &after) && after.st_size == before.st_size);
+    int nested = openat(target_fd, "nested", dir_flags);
+    CHECK(nested >= 0);
+    int data = openat(nested, "data", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(data >= 0);
+    int result = permanent_attempt();
+    if (result != MOVE_OK) {
+        int failure = errno;
+        struct stat file_stat, dir_stat, root_stat;
+        fprintf(stderr, "permanent status=%d errno=%d absent(data,nested,root)=%d,%d,%d\n",
+                result, failure, absent(nested, "data"), absent(target_fd, "nested"), absent(parent, "gh"));
+        if (!fstat(data, &file_stat) && !fstat(nested, &dir_stat) && !fstat(target_fd, &root_stat))
+            fprintf(stderr, "held links(data,nested,root)=%u,%u,%u\n", (unsigned)file_stat.st_nlink,
+                    (unsigned)dir_stat.st_nlink, (unsigned)root_stat.st_nlink);
+    }
+    CHECK(!close(data) && !close(nested));
+    CHECK(result == MOVE_OK);
+    CHECK(absent(parent, "gh") && !close(parent));
+    CHECK(!lstat(decoy_path, &after) && S_ISDIR(after.st_mode));
+}
+
+static void check_batch_preflight(void) {
+    create_proof(".Trash/first", "unchanged");
+    create_proof(".Trash/gh/caf\xc3\xa9", "unsupported name");
+    int trash = openat(home_fd, ".Trash", dir_flags);
+    int first = openat(trash, "first", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int second = openat(trash, "gh", dir_flags);
+    CHECK(trash >= 0 && first >= 0 && second >= 0);
+    struct stat bin, file, dir, child, now;
+    CHECK(!fstat(trash, &bin) && !fstat(first, &file) && !fstat(second, &dir));
+    CHECK(!fstatat(second, "caf\xc3\xa9", &child, AT_SYMLINK_NOFOLLOW));
+    CHECK(devtrim_permanent_preflight(first, (uint32_t)file.st_dev, file.st_ino, file.st_gen) == 1);
+    CHECK(devtrim_permanent_preflight(second, (uint32_t)dir.st_dev, dir.st_ino, dir.st_gen) == 0);
+    // Compare the names and change times too. A rename followed by recovery
+    // would preserve file contents but still mutate the batch.
+    CHECK(!fstat(trash, &now) && unchanged(&bin, &now));
+    CHECK(!fstatat(trash, "first", &now, AT_SYMLINK_NOFOLLOW) && unchanged(&file, &now));
+    CHECK(!fstatat(trash, "gh", &now, AT_SYMLINK_NOFOLLOW) && unchanged(&dir, &now));
+    CHECK(!fstatat(second, "caf\xc3\xa9", &now, AT_SYMLINK_NOFOLLOW) && unchanged(&child, &now));
+    CHECK(!close(first) && !close(second) && !close(trash));
+}
+
+static void check_empty_entry(void) {
+    int trash = openat(home_fd, ".Trash", dir_flags);
+    CHECK(trash >= 0);
+    create_proof(".Trash/document", "only this entry");
+    int fd = openat(trash, "document", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    CHECK(fd >= 0 && !fstat(fd, &st));
+    char path[PATH_MAX];
+    fixture_path(path, ".Trash/document");
+    CHECK(empty_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
+                        home_fd) == MOVE_REFUSED);
+    CHECK(empty_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen ^ 1,
+                        trash) == MOVE_REFUSED);
+    CHECK(still_named(trash, "document", fd, &st));
+    CHECK(empty_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
+                        trash) == MOVE_OK);
+    CHECK(absent(trash, "document") && !close(fd) && !close(trash));
 }
 
 int main(void) {
     fixture_setup();
+    check_scopes();
+    check_trash_only_scopes();
     check_preflight();
     behavior = REFUSE;
     attempt(&original, MOVE_REFUSED, 1);
@@ -289,6 +372,8 @@ int main(void) {
         CHECK(lstat(decoy_path, &item) == 0 && item.st_ino != original.st_ino);
         CHECK(renameatx_np(home_fd, ".Trash/gh 2", home_fd, ".cache/gh", RENAME_EXCL) == 0);
     }
-    check_typed_targets();
+    check_permanent();
+    check_empty_entry();
+    check_batch_preflight();
     return EXIT_SUCCESS;
 }

@@ -52,6 +52,10 @@ def terminal(cli, home, language):
     session.environment.pop("XDG_CACHE_HOME")
     session.environment.update(DEVTRIM_LANG=language, LANG=language.replace("-", "_") + ".UTF-8")
     selected = "Seleção" if pt else "Selected"
+    review = "Revisar seleção" if pt else "Review selection"
+    cancel = "Cancelado" if pt else "Cancelled"
+    prompt = "Digite " if pt else "Type "
+    echo = "Entrada: " if pt else "Input: "
     with session as s:
         for key, text in (
             (b"", "Caches"),
@@ -64,36 +68,52 @@ def terminal(cli, home, language):
             (b"nN\r", "Fora da seleção" if pt else "Excluded from selection"),
             (b"b", selected + " 0/1"),
             (b"A", selected + " 1/1"),
-            (b"a", "Mover para o Lixo?" if pt else "Move to Trash?"),
+            (b"a", review),
+            (b"\r", "Confirmação incorreta" if pt else "Confirmation mismatch"),
+            (b" ", selected + " 0/1"),
+            (b"a", "Selecione pelo menos um item" if pt else "Select at least one item"),
+            (b"A", selected + " 1/1"),
+            (b"a", review),
         ):
             if key:
                 s.send(key)
             if not s.shows_within(text, 5):
                 raise AssertionError((language, key, text, s.output[-800:]))
-        s.wait_for_screen(str(payload.parent), "SHA-256")
-        cancel = "Cancelado" if pt else "Canceled"
-        prompt = "Digite " if pt else "Type "
-        for keys in (b"\x1b", b"\x1b[200~12345678\r\x1b[201~", b"abcdefgh\r"):
+        s.wait_for_screen("SHA-256", str(payload.parent), prompt, f"{payload.stat().st_blocks * 512} bytes")
+        screen = screen_text(render_screen(s.output, s.rows, s.columns))
+        challenge = re.search(r"(?:Digite|Type) ([0-9a-f]{8}) ", screen)[1]
+        assert "SHA-256 · " + challenge in screen
+        answer = challenge.encode() + b"\r"
+        for keys in (b"\x1b", b"\x1b[200~" + answer[:-1] + b"\x1b[201~", answer[:-1]):
             s.send(keys)
-            s.wait_for_screen(cancel)
+            s.wait_for_screen(cancel, selected + " 1/1")
             assert payload.read_bytes() == expected
             assert not (home / "state/devtrim/journal.jsonl").exists()
             s.send(b"a")
-            s.wait_for_screen(prompt, "SHA-256")
-        screen = screen_text(render_screen(s.output, s.rows, s.columns))
-        challenge = re.search(r"(?:Digite|Type) ([0-9a-f]{8}) ", screen)[1]
-        assert "SHA-256 " + challenge in screen
-        for i, key in enumerate(challenge):
-            s.send(key.encode())
-            s.wait_for_screen(("Entrada: " if pt else "Input: ") + challenge[:i + 1])
-        # A replacement with the same size cannot inherit this confirmation.
-        old = home / "before"
-        payload.parent.rename(old)
+            s.wait_for_screen(prompt + challenge)
+        s.send(answer[:1])
+        s.wait_for_screen(echo + challenge[:1])
+        s.columns -= 1
+        fcntl.ioctl(s.slave, termios.TIOCSWINSZ, struct.pack("HHHH", s.rows, s.columns, 0, 0))
+        s.wait_for_screen(cancel, selected + " 1/1")
+        s.send(b"a")
+        s.wait_for_screen(prompt + challenge)
+        for i, digit in enumerate(challenge):
+            s.send(digit.encode())
+            s.wait_for_screen(echo + challenge[:i + 1])
+        # A same-size replacement at the same path must invalidate this
+        # approval before the shared Trash executor is reached.
+        payload.parent.rename(home / "previous")
         payload.parent.mkdir()
         payload.write_bytes(expected)
         s.send(b"\r")
-        s.wait_for_screen("Recusado" if pt else "Refused")
-        assert (old / "payload").read_bytes() == payload.read_bytes() == expected
+        changed = "O plano mudou" if pt else "Plan changed"
+        s.wait_for_screen(changed)
+        s.send(b"a")
+        assert s.shows_within_steady(changed, 0.3)
+        s.send(b"b")
+        s.wait_for_screen("2  Caches")
+        assert payload.read_bytes() == (home / "previous/payload").read_bytes() == expected
         assert not (home / "state/devtrim/journal.jsonl").exists()
         s.quit(expected_status=1)
         try:

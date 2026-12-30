@@ -28,7 +28,8 @@ priv fn scan_button(mut v: ui.View<Msg>, key: str, label: str, width: ui.Sizing,
 
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let pt = s.pt
-    let busy = s.phase is .Busy
+    let busy = s.phase is .Busy || s.phase is .Applying
+    let gate = s.phase is .Confirming || s.phase is .Applying || s.phase is .Finished
     let compact = v.width() < 540.0
     let t = ui.Theme.dark()
     let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(if compact { 12.0 } else { 24.0 }) })
@@ -37,11 +38,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let warning = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFFD280, 1.0)) })
     v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
         v.describe_locale(if pt { "pt-BR" } else { "en-US" })
-        if !(s.cleanup.stage is .Idle) {
-            cleanup_view(s, mut v, title, secondary, warning)
-            return
-        }
-        if !busy {
+        if !busy && !gate {
             v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, .Section(false))
             v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, .Section(true))
             if !s.explorer { v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Category("settings")) }
@@ -59,9 +56,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.text("brand", "devtrim", title)
             v.describe_heading()
             v.space()
-            if !compact { v.text("scope", if pt { "Análise de disco" } else { "Disk inspection" }, secondary) }
+            if !compact && !gate { v.text("scope", if pt { "Somente leitura" } else { "Read only" }, secondary) }
             ui.kit.button(mut v, "locale", if pt { "English" } else { "Português" },
                 ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Language)
+        }
+        if gate {
+            plan_view(s, mut v, secondary, warning)
+            return
         }
         v.row("sections", ui.Box { gap: 8.0 }) { mut v =>
             let tab = ui.kit.ButtonStyle { fill: true, disabled: busy }
@@ -82,6 +83,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             category_controls(s, mut v, compact, busy, secondary)
         }
         match s.phase {
+            .Confirming | .Applying | .Finished => ()
             .Ready => {
                 if s.explorer {
                     v.text_box("hint", if pt { "Digite ou cole um caminho e pressione Enter." }
@@ -169,6 +171,26 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
     }
     let count = result_count(s)
     let total = count + errors
+    if s.outcome_unknown && !s.result.findings.is_empty() && (clean_scope(s.category) || s.category == "free") {
+        v.text_box("unknown", if pt { "Resultado anterior incerto. Não repita a operação. Confira o histórico e a Lixeira." }
+            else { "Previous outcome unknown. Do not retry. Check History and Trash." }, .Fill, .Hug, warning)
+    } else if can_prepare(s) {
+        ui.kit.button(mut v, "prepare-plan", if pt { "Gerar prévia da Lixeira" } else { "Preview Trash plan" },
+            ui.kit.ButtonStyle { size: .Sm }, .Dark, .Prepare(s.revision))
+    } else if can_review(s) {
+        ui.kit.button(mut v, "review-plan", if pt { "Revisar plano completo" } else { "Review full plan" },
+            ui.kit.ButtonStyle { size: .Sm }, .Dark, .ReviewPlan(s.revision))
+    } else if s.result.preview && errors == 0 && !s.result.findings.is_empty() {
+        let note = if s.result.digest.is_none() {
+            if pt { "Somente prévia. O plano contém itens sem autorização para mover." }
+            else { "Preview only. This plan contains items that cannot be moved." }
+        } else if s.result.cli.is_none() {
+            if pt { "Somente prévia. Não foi possível verificar a conta e a CLI instalada ao lado do aplicativo." }
+            else { "Preview only. Could not verify the account and the CLI installed alongside the app." }
+        } else if pt { "Limpe o filtro e desmarque os itens para revisar o plano completo." }
+        else { "Clear the filter and marks to review the complete plan." }
+        v.text_box("scope-note", note, .Fill, .Hug, secondary)
+    }
     if !s.result.findings.is_empty() {
         v.row("search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.text("filter-label", if pt { "Filtrar" } else { "Filter" }, secondary)
@@ -182,10 +204,6 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
             }
         }
         if s.review.count > 0 { review_controls(s, mut v, secondary) }
-        if can_review(s) {
-            scan_button(mut v, "review-plan", if pt { "Revisar plano completo para a Lixeira" }
-                else { "Review full Trash plan" }, .Fill, .Cleanup(.Review(s.revision)))
-        }
     }
     if total == 0 {
         let message = if !s.filter.is_empty() {

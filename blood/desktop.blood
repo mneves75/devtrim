@@ -33,21 +33,127 @@ pub fn desktop_inventory(home: str, roots: Vec<str>, category: str, settings: Se
     scan
 }
 
-pub fn desktop_preview(home: str, roots: Vec<str>, target: u64, settings: Settings) -> Report
+pub fn desktop_preview(home: str, roots: Vec<str>, category: str, target: u64, settings: Settings) -> Report
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
-    let config = worker_settings(home, "all", settings)
-    let scan = collect_scan(home, roots, "all", "free", config)
-    let result = Report { operation: "free", findings: [], errors: [] }
-    if !scan.errors.is_empty() {
-        result.errors = move scan.errors
-        return result
+    let scope = if category == "free" { "all" } else { category.clone() }
+    let config = worker_settings(home, scope, settings)
+    let result = Report { operation: category.clone(), findings: [], errors: [] }
+    let reviewed = if category == "free" {
+        let scan = collect_scan(home, roots, "all", "free", config)
+        review_scan(scan, home, roots, config, .Some(target))
+    } else {
+        reviewed_plan(home, roots, category, config)
     }
-    match review_scan(scan, home, roots, config, .Some(target)) {
+    match reviewed {
         .Ok(plan) => {
-            if !plan.findings.is_empty() { result.plan_digest = .Some(move plan.plan_digest) }
+            let eligible = !plan.findings.is_empty() && plan.plan_danger <= 8 &&
+                plan.findings.len() == plan.identities.len()
+            let fixed_cache = false
+            for row in plan.findings {
+                let scope = target_scope(home, row)
+                if scope.is_none() || row.action.kind != "trash" { eligible = false }
+                if scope == .Some(.FixedCache) { fixed_cache = true }
+            }
+            if fixed_cache && !growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"]) {
+                eligible = false
+            }
+            for identity in plan.identities {
+                if identity.is_none() { eligible = false }
+            }
+            if eligible { result.plan_digest = .Some(move plan.plan_digest) }
             result.findings = move plan.findings
         }
         .Err(message) => result.errors.push(move message)
     }
     result
+}
+
+@derive(Eq)
+pub struct DesktopCli { path: str, dev: u64, ino: u64, sec: i64, nsec: i64 }
+
+// The CLI is the only execution authority. Inspect every ancestor, including
+// the installation directory, before running the exact sibling by absolute path.
+pub fn desktop_cli(executable: str) -> Option<DesktopCli>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if !std.os.macos() || !std.path.is_abs(executable) || !std.path.is_normalized(executable) ||
+       !executable.ends_with("/devtrim-desktop") || std.text.escape_term_hazards(executable) != executable { return .None }
+    let parent = std.path.parent(executable) catch { std.NotFound {} => return .None }
+    if parent == "/" { return .None }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let relative = parent[1..].clone()
+    for part in relative.split("/") {
+        let st = dir.borrow().fstat()?
+        if config_permission_error(dir.borrow(), st, "directory", parent, false)?.is_some() { return .None }
+        let child = dir.open_dir_at_nofollow(part)?
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+    }
+    let st = dir.borrow().fstat()?
+    if config_permission_error(dir.borrow(), st, "directory", parent, false)?.is_some() { return .None }
+    let app = dir.fstatat("devtrim-desktop", std.os.AT_SYMLINK_NOFOLLOW)?
+    let named = dir.fstatat("devtrim", std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(app).kind is .File) || !(std.sys.stat_meta(named).kind is .File) ||
+        std.sys.stat_dev(app) != std.sys.stat_dev(named) || std.sys.stat_uid(app) != std.sys.stat_uid(named) ||
+        std.sys.stat_nlink(named) != 1 { return .None }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let file = dir.open_at_bytes("devtrim", flags, 0)?
+    defer std.os.close_quiet(move file)
+    let meta = file.fstat()?
+    let mode = std.sys.stat_mode(meta)
+    let identity = snapshot_identity(meta)
+    if identity != snapshot_identity(named) || (mode & 0o6000u16) != 0 || (mode & 0o111u16) == 0 ||
+       config_permission_error(file.borrow(), meta, "CLI", parent, false)?.is_some() { return .None }
+    // Do not start an interpreter or a script in place of the native sibling.
+    let header: Vec<u8> = Vec.filled(16, 0)
+    if file.read(mut header[0..16])? != 16 { return .None }
+    let native = header[0] == 0xcf && header[1] == 0xfa && header[2] == 0xed && header[3] == 0xfe &&
+        header[12] == 2 && header[13] == 0 && header[14] == 0 && header[15] == 0
+    let universal = header[0] == 0xca && header[1] == 0xfe && header[2] == 0xba &&
+        (header[3] == 0xbe || header[3] == 0xbf)
+    if !native && !universal { return .None }
+    .Some(DesktopCli {
+        path: "$parent/devtrim", dev: identity.dev, ino: identity.ino, sec: identity.sec, nsec: identity.nsec
+    })
+}
+
+// The matching CLI emits exactly one newline-terminated Report on refusal.
+// Require the same wire representation to reject missing or duplicate keys,
+// extra result fields, and ambiguous partial-apply payloads.
+pub fn desktop_refusal(bytes: [u8], category: str) -> Option<str> {
+    let parser = std.json.Pull.with_surrogates(bytes, .Reject)
+    let report: Report = parser.decode() catch { std.json.Bad { .. } => return .None }
+    let operation = if category == "all" { "clean" } else { category.clone() }
+    if !parser.at_end() || report.applied || report.operation != operation ||
+        report.plan_digest.is_some() || report.errors.is_empty() { return .None }
+    for message in report.errors {
+        if message.trim().is_empty() { return .None }
+    }
+    let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => return .None }
+    if text != "${std.json.encode(report)}\n" { return .None }
+    .Some(report.errors[0].clone())
+}
+
+pub fn desktop_confirmed(bytes: [u8], category: str, paths: Vec<str>, selected: u64) -> bool {
+    let count = paths.len()
+    let parser = std.json.Pull.with_surrogates(bytes, .Reject)
+    let out: CacheOutcome = parser.decode() catch { std.json.Bad { .. } => return false }
+    let operation = if category == "all" { "clean" } else { category.clone() }
+    if !parser.at_end() || !out.applied || !out.errors.is_empty() || out.operation != operation ||
+        out.summary.op != operation || out.summary.items_touched != count || count == 0 ||
+        out.summary.bytes_trashed_estimate != selected || out.results.len() != count ||
+        out.findings.len() != count { return false }
+    let seen: Set<str> = Set.new()
+    let total: u64 = 0
+    for i in 0..count {
+        let row = out.results[i]
+        let finding = out.findings[i]
+        if row.finding != i || row.status != "ok" || row.error.is_some() || row.path != paths[i] ||
+            finding.path != .Some(row.path.clone()) || finding.action.kind != "trash" ||
+            !seen.insert(row.path.clone()) || finding.size_bytes == 0 ||
+            finding.size_bytes > std.u64.MAX - total { return false }
+        total += finding.size_bytes
+    }
+    let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => return false }
+    total == selected && text == "${std.json.encode(out)}\n"
 }

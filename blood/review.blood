@@ -7,7 +7,6 @@ priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(str), Disclosure }
 priv struct ReviewItem {
     finding: Finding
     source: ReviewSource
-    inventory_label: str = ""
     cost: u8 = 0
 }
 
@@ -35,8 +34,8 @@ priv fn review_entry(item: ReviewItem) -> PlanEntry {
 
 priv struct ReviewedPlan {
     operation: str
-    bindings: Vec<Option<TrashBinding>> = []
     roots: Vec<str> = []
+    identities: Vec<Option<PlanIdentity>> = []
     actionable_bytes: u64
     plan_danger: u8
     plan_digest: str
@@ -45,8 +44,8 @@ priv struct ReviewedPlan {
 }
 
 priv struct ReviewedFree {
-    bindings: Vec<Option<TrashBinding>> = []
     roots: Vec<str> = []
+    identities: Vec<Option<PlanIdentity>> = []
     target_bytes: u64
     selected_bytes: u64
     shortfall_bytes: u64
@@ -125,7 +124,17 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     if invalid.is_some() { return .None }
     let .Ok(identity) = plan_identity(dir) else { return .None }
     let .Some(finding) = review_rule(home, path, row, roots, settings) else { return .None }
-    if row.category is .Some("caches") && (relative == ".cache/uv" || static_cache_label(relative).is_some()) &&
+    if finding.project.is_some() {
+        let links: LinkPolicy = if settings.preview_shred { .Strict } else { .MoveProject }
+        if !safe_output_tree(dir, path, settings, links) { return .None }
+    } else if (row.category is .Some("agents") || row.category is .Some("xcode")) &&
+              extra_directory_scope(home, path) is .Some(scope) {
+        if !extra_directory_safe(home, dir, path, scope, settings) { return .None }
+    }
+    // uv remains read-only. A verified preview neither creates its lock
+    // nor qualifies the directory for a fixed-cache move.
+    if row.category is .Some("caches") && (relative == ".cache/uv" || static_cache_label(relative).is_some() ||
+        relative.starts_with("Library/Caches/pnpm/")) &&
         !safe_cache_tree(dir, path, settings) { return .None }
     let size = if row.category is .Some("caches") && relative != "go/pkg/mod" {
         cache_review_size(dir, path, identity.dev, home)
@@ -139,8 +148,8 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     .Some(ReviewItem { finding: move finding, source: .Filesystem(identity) })
 }
 
-// Only the CLI can request this hypothetical action, after write flags have
-// been rejected. Apply the higher danger before ranking and digesting.
+// Only the CLI can request permanent removal. Bind its higher danger and
+// distinct action before ranking and computing the review digest.
 priv fn preview_action(mut row: Finding, shred: bool) {
     if shred && row.action.kind == "trash" {
         row.action.kind = "shred"
@@ -213,7 +222,6 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         let .Some(item) = review_item(home, projects, row, settings) else {
             return .Err("Incomplete preview for ${scan.operation}. Inspect the inventory with scan.")
         }
-        item.inventory_label = row.label.clone()
         preview_action(mut item.finding, settings.preview_shred)
         if goal is .Some { item.cost = review_cost(item.finding) }
         items.push(move item)
@@ -224,20 +232,20 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         }
     }
     let entries: Vec<PlanEntry> = []
-    let bindings: Vec<Option<TrashBinding>> = []
+    let identities: Vec<Option<PlanIdentity>> = []
     let findings: Vec<Finding> = []
     let total: u64 = 0
     let danger: u8 = 1
     for item in move items {
         if goal is .Some(target) && total >= target { break }
         if item.source is .Disclosure {
-            bindings.push(.None)
+            identities.push(.None)
             item.finding.category = .None
             findings.push(move item.finding)
             continue
         }
         let entry = review_entry(item)
-        bindings.push(trash_binding(home, item))
+        identities.push(entry.identity)
         entries.push(move entry)
         let row = move item.finding
         if row.size_bytes > std.u64.MAX - total { return .Err("preview size overflow") }
@@ -248,8 +256,8 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     }
     .Ok(ReviewedPlan {
         operation: scan.operation.clone()
-        bindings: move bindings
         roots: move projects
+        identities: move identities
         actionable_bytes: total
         plan_danger: review_danger(danger, total)
         plan_digest: plan_digest(scan.operation, entries)
@@ -281,8 +289,8 @@ priv fn reviewed_free(home: str, roots: Vec<str>, size: str, settings: Settings)
         .Err(message) => return .Err(move message)
     }
     .Ok(ReviewedFree {
-        bindings: move plan.bindings
         roots: move plan.roots
+        identities: move plan.identities
         target_bytes: target
         selected_bytes: plan.actionable_bytes
         shortfall_bytes: std.u64.saturating_sub(target, plan.actionable_bytes)

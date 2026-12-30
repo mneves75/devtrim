@@ -2,28 +2,30 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.7
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.9
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
-The alpha previews maintenance commands without running them. Never derive deletion authority
+Maintenance accepts only the closed task list. Never derive deletion authority
 from a path, a displayed row or an inventory result. Bump all three package
 versions together with `blood/main.blood`, `scripts/ci/blood.sh` and
 `scripts/install-blood.sh`. Only `dashboard` may create a new private HTML report.
 Only CLI `growth --record` can publish a complete snapshot under the state lock.
-Only the CLI binary provides JournalWriter and TrashWriter. MCP requires
-`--allow-apply`, explicit approval, a fresh digest and `dry_run: false`.
-The TUI consumes a single marked plan after confirmation. Desktop launches
-only a verified sibling CLI with fixed arguments and the reviewed digest.
-Require the complete ordered Trash plan, danger at most 8, a closed target
-rule, fresh protection checks and the original filesystem identities.
-Never retry an unknown result. Use only disposable homes and the injected
-APFS rename harness. Never test with the account Trash. Run
-`scripts/tests/blood-apply.py` against the exact CLI being evaluated.
-Run `scripts/tests/blood-guarded.py` only on macOS. Its separate build
-pins a disposable home and replaces the system move at compile time.
-Keep this adapter out of the workspace packages and the test archive.
+Only the CLI provides JournalWriter, TrashWriter and EmptyWriter. MCP is
+read-only by default. Its opt-in apply, TUI review and the Desktop sibling
+CLI may request only Trash moves. Require a reviewed plan, explicit consent,
+fresh checks before and after journaling, and matching identities. Never retry an unknown
+result. Exercise the receipt guard with the injected rename in the standalone
+APFS harness, never the account Trash. Keep the dispatch replacement in
+scripts/tests/blood-guarded.py confined to throwaway builds and pinned
+fixtures. Run scripts/tests/blood-apply.py with
+the exact CLI being evaluated. Keep activity and Git evidence in the project
+validator. Only the hosted Apple Silicon workflow runs the isolated Foundation
+probe. Keep it off personal Macs. Regenerate the embedded reference after
+changing src/skill.md with `python3 -B scripts/blood-skill.py`.
 Preserve declaration order for plans and rank only the free-space selection.
-The CLI can preview `--shred` but never execute it. Metadata-only history
+Only the CLI accepts permanent actions. Bind `--shred` to the digest before
+confirmation. Never let `-y` skip typed consent or `--yolo` waive a required
+Trash size acknowledgment. Metadata-only history
 inspection must never read transcript contents. Include disclosures in
 category reports without counting them toward a goal or digest. The
 windowless Desktop tests exercise scene events with fixture replies and
@@ -63,7 +65,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 19 bounded models, 122 configurations
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 19 bounded models, 125 configurations
 python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew
