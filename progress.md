@@ -1,5 +1,35 @@
 # Progress
 
+## Blood 0.29.0-alpha.2 user installation (2026-12-30)
+
+- Upgraded the workspace to Blood 0.0.27 and verified the 12 locked packages.
+  The CLI now recognizes all 25 Rust command names. This measures entry
+  points only. `dashboard` exports a private static report and `free` lists
+  storage by category while selecting zero bytes. Cleanup remains disabled.
+- The portable Linux build uses generic x86-64 instructions and the development
+  profile. The optimized local build emitted an upstream Clang 23.1.5
+  miscompilation warning, so it was excluded from distribution. Linux
+  `status` now uses procfs and native process and disk probes.
+- The Apple Silicon release build ran on an external APFS disk. Both native
+  executables built, the CLI and status checks passed, the extracted app
+  signature verified, and Metal rendered both locales at 1600 × 1200.
+  The ad hoc signature is only for testing.
+- Reviewed the per-user installer, replaced device-number receipts with
+  exact, owner-checked link targets and tested interrupted selection and
+  repeated rollback. Existing Rust installations remain available separately.
+  New login shells on two Macs and three Linux systems resolved the same
+  CLI version. No system packages or shell startup files were changed.
+- On the M5's external disk, the HTML export twice exceeded 20 seconds.
+  Measured full-device flush latency separately and stopped forcing a
+  device flush for a regenerable report. The writer verifies the byte
+  count and checks for close errors. The full CLI, status and installation
+  suites then passed on the same external volume with the original timeout.
+  The final executable digests matched on both Macs and all three Linux
+  hosts. Both existing Rust executable digests were unchanged.
+- Public distribution stays at 0.28.0 pending full plans, APFS recovery,
+  MCP and Desktop parity, signing and rollback evidence. See the
+  [verification ledger](tests.json) and [release criteria](docs/blood.md#release-criteria).
+
 ## Blood 0.29.0-alpha.1 development (2026-12-30)
 
 - The Rust line ends at 0.28.0. [ADR-0002](docs/adr/0002-blood-workspace.md)
@@ -72,15 +102,15 @@
   It has an ad hoc signature and has not been notarized.
 - [All six jobs at `d9ee3a6`](https://github.com/mneves75/devtrim/actions/runs/52674341810)
   passed. The extracted files and localized screenshots matched `937556e`.
-- The CLI now accepts 23 of the 25 Rust command names. `growth` compares
+- At [`68b6f92`](https://github.com/mneves75/devtrim/actions/runs/52676997448)
+  all six hosted jobs passed. The CLI accepted 23 of the 25 Rust command names. `growth` compares
   available space with existing snapshots. `trash-empty` inspects private
   Trash items and withholds unsafe subtrees. Both are read-only. The Linux
   suite passed in an ordinary home and under a simulated `/Volumes` path.
   The command count measures entry points only. `dashboard`, `free`, recording
-  and cleanup remain unavailable.
-- The M5 confirmed a mounted external SSD. Two interrupted sessions produced
-  no receipts for the packaged app. Keep the physical Mac result open until
-  the package has been verified there.
+  and cleanup were unavailable in that build.
+- The M5 confirmed a mounted external SSD. Two early interrupted sessions
+  produced no receipts. The later alpha.2 installation used the mounted SSD.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

@@ -142,6 +142,12 @@ against directory entries with exact spelling. Group containers are excluded.
 The process check refuses a known running app or a failed probe. A successful
 probe does not prove the app will stay closed.
 
+The dashboard writer checks the output size and closes the new report
+before returning. On macOS it does not force the entire device cache to
+stable storage. After a power loss, regenerate the report if necessary.
+An interrupted write can leave an incomplete file. Choose a new output
+name when retrying. Never use a dashboard as a recovery record.
+
 `growth` reads the existing `devtrim/snapshots.jsonl` under an absolute
 `XDG_STATE_HOME` or `~/.local/state`. The file must be a single-link regular
 file owned by the current user, at most 4 MiB. Invalid records suppress the

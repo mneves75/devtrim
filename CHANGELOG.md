@@ -29,6 +29,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 
+- Blood dashboard exports on macOS now check the size and close result
+  without forcing a device-wide flush on external disks. A power loss may
+  require regenerating the HTML report.
 - Improved narrow-screen wrapping, touch target sizes and keyboard behavior in the
   website, manual and local dashboard. The manual applies search input immediately.
 

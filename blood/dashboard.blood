@@ -103,7 +103,13 @@ priv fn write_dashboard(fd: std.os.Fd, html: str) needs { std.os.Libc } fails { 
         fail std.os.Errno { code: std.os.EACCES }
     }
     std.os.write_all(fd, html)?
-    std.os.sync(fd)?
+    // This regenerable report is never recovery state. A macOS full-device
+    // flush can stall behind unrelated writes on an external volume.
+    if std.os.linux() { std.os.sync(fd)? }
+    let written = fd.fstat()?
+    if std.sys.stat_size(written) != html.len().to_i64() || std.sys.stat_nlink(written) != 1 {
+        fail std.os.Errno { code: std.os.EIO }
+    }
 }
 
 priv fn dashboard(home: str, path: str, output: Option<str>, no_open: bool, json: bool) -> u8
