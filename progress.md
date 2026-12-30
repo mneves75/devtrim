@@ -1,5 +1,28 @@
 # Progress
 
+## Blood 0.29.0-alpha.13 (2026-12-30)
+
+- Verified the optimized Mac mini build at `0d2246f`. The 11 Desktop scenes,
+  disposable sibling CLI, macOS menu routing, terminal interactions, guarded
+  writers, installer, rollback, archive checks and two Metal renders passed.
+  The five Linux development suites passed on the same CLI sources.
+- Matched 48/48 populated, 24/24 package and 6/6 recorded command cases.
+  Both strict runs exited 1 at 102/106. The manual, process sample, growth
+  sample and MCP version differed. No exit, stderr or required finding
+  differed. Field diagnostics now identify differences on the original run.
+- A session resumed after journal sync stayed in place. On `155914b` a
+  resumed transcript across rename was reported as success. The new
+  receipt check returned unknown, kept the attempt pending and prevented
+  a second dispatch. The standalone installer test held off macOS `lockf`
+  through the receipt and detected a late directory lock.
+- All 162 configurations of 22 bounded models gave expected results.
+  Desktop review raised the risk of discarding selection when raising
+  the window. Activation now preserves the preview and marks. The menu
+  can quit during a scan and after a result. An accepted move must finish.
+- No real Trash, simulator, package store or daemon was used for cleanup.
+  Live menu registration, the hosted Foundation move, broader package
+  layouts, Buildx, full interaction parity and signing remain open.
+
 ## Blood 0.29.0-alpha.12 (2026-12-30)
 
 - On the Mac mini, `2418309` passed the optimized build, 10 Desktop

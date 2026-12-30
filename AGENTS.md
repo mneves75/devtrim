@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.12
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.13
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 Maintenance accepts only the closed task list. Never derive deletion authority
@@ -39,6 +39,13 @@ the real Swiftly worker in a throwaway home. Capture ScanEnvironment at
 the entry point and pass it intact to workers. Never run a package helper
 from a caller-controlled path. Codex release inspection requires synchronized
 installer evidence, a validated current package and a process mapping check.
+Keep the shared installer lock through the receipt. Reject an active
+`install.lock.d`. Recheck the newest history timestamp after journal sync
+and at native dispatch. Recheck the receipt for a writer that resumed
+across rename. Keep a changed receipt pending. Never request permanent removal of agent data.
+The macOS status menu may navigate and request read-only previews only.
+Keep the menu and the close button from interrupting an accepted apply.
+Filters, marks and permanent previews preclude Desktop approval.
 Reject incomplete selections. Test state writes only in disposable profiles.
 Test the installer and rollback in a throwaway HOME before selecting the CLI.
 Keep `inventory_categories()` in `blood/scan.blood` as the shared category
@@ -82,7 +89,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 21 bounded models, 149 configurations
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 22 bounded models, 162 configurations
 python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew

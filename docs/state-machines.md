@@ -1,6 +1,6 @@
 # State machines
 
-This page maps 21 devtrim protocols. For each it
+This page maps 23 devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the

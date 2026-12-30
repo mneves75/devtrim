@@ -6,6 +6,14 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.13 can move eligible old Claude Code shell snapshots,
+  Codex history and older standalone packages to Trash. A resumed session
+  or a changed installer selection cancels the move. Unsupported history
+  layouts stay out of the plan. Desktop adds a bilingual macOS status menu,
+  System, Light and Dark appearance, rebuild-cost filters and a read-only
+  permanent deletion preview. Closing the window cannot cancel an accepted
+  move.
+
 - Blood 0.29.0-alpha.12 previews pinned npm, Homebrew and Go caches.
   A split Homebrew cache leaves its Git checkouts in place. The terminal
   keeps measured totals visible when an owner could not be verified.

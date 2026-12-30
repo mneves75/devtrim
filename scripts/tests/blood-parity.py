@@ -225,6 +225,25 @@ def check_response(row, side, home, stream):
         row["witness"][side] = ok
         if not ok:
             diff.append(side + " missing witness")
+    return doc
+
+
+def differing_fields(reference, candidate, prefix="$"):
+    """Report field paths from the original pair without retaining process or path values."""
+    if type(reference) is not type(candidate):
+        yield prefix
+    elif isinstance(reference, dict):
+        for key in reference.keys() ^ candidate.keys():
+            yield f"{prefix}.{key}"
+        for key in reference.keys() & candidate.keys():
+            yield from differing_fields(reference[key], candidate[key], f"{prefix}.{key}")
+    elif isinstance(reference, list):
+        if len(reference) != len(candidate):
+            yield f"{prefix}.length"
+        for left, right in zip(reference, candidate):
+            yield from differing_fields(left, right, f"{prefix}[]")
+    elif reference != candidate:
+        yield prefix
 
 
 def compare(reference, candidate, command, home, fixture):
@@ -242,6 +261,7 @@ def compare(reference, candidate, command, home, fixture):
         diff.append("fixture setup")
         return row
     outputs = []
+    documents = []
     for side, binary in (("reference", reference), ("candidate", candidate)):
         try:
             actual = run(binary, command, home, fixture)
@@ -250,7 +270,7 @@ def compare(reference, candidate, command, home, fixture):
             if actual[0] < 0:
                 diff.append(side + " signal")
             if "--json" in command or category == "mcp":
-                check_response(row, side, home, actual[1])
+                documents.append(check_response(row, side, home, actual[1]))
         except subprocess.TimeoutExpired:
             diff.append(side + " timeout")
         except OSError:
@@ -266,6 +286,8 @@ def compare(reference, candidate, command, home, fixture):
             break
     if len(outputs) == 2:
         diff.extend(key for key, a, b in zip(("exit", "stdout", "stderr"), *outputs) if a != b)
+        if "stdout" in diff and len(documents) == 2:
+            row["json_differences"] = sorted(set(differing_fields(*documents)))
     return row
 
 

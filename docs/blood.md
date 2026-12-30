@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.12 is an experimental build.** The current release
+**0.29.0-alpha.13 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -72,7 +72,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.12 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.13 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -83,6 +83,22 @@ checkout lets the tests check rejection of dashboard output on a volume
 mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
+
+Alpha.13 at `0d2246f` matched all 48 populated cases, 24 package and
+goal comparisons and six recorded command cases. The strict comparison
+returned 1 in both runs, each with 102 of 106 byte-for-byte matches.
+Every exit code, stderr stream and required finding matched.
+The candidate identifies its own version in MCP. Its manual has a date
+and wraps long source lines. The rendered body matched after removing
+the margins, substituting the version and collapsing whitespace.
+
+The second run records differing JSON field names from the same pair of
+executions. No live process values are saved in the comparison report.
+The status differences involved the sampled process list. The differing
+growth field was available disk space. The first run differed on a separate
+growth case without field diagnostics. A repeat of that case matched in
+11 of 12 pairs. The remaining pair differed on timestamp and daily burn.
+All differences count against the raw comparison.
 
 On the Mac mini, alpha.12 at `2418309` matched all 48 populated cases and
 103 of 106 general cases. All exits, stderr and required findings matched.
@@ -244,6 +260,19 @@ attempt finishes and retains its receipt. The result distinguishes
 completed items from those never attempted. Quit is unavailable during
 execution. Review a fresh plan before continuing.
 
+The macOS status menu raises the current window, requests a fresh scan,
+previews a 20 GiB goal or opens Explorer or Growth. It can quit the app
+unless an apply is in progress. A partial scan shows no free-space figure
+in the menu. The menu has no approval action. Windowless runs skip it.
+Settings (⌘,) offers System, Light and Dark for the current session.
+System follows the app's effective appearance. The permanent deletion
+option requests a read-only preview. Switch it off to request Trash moves.
+
+Select a recovery cost to filter a successful inventory. Each subtotal
+counts eligible bytes in the original result. Search and marks can narrow
+the list further. Press Escape to clear one filter at a time. Filtered
+lists and marked subsets cannot serve as approval for the whole plan.
+
 On Desktop, a complete overview can suggest the largest category eligible
 for Trash. Preview opens a fresh review and requires separate confirmation.
 Choose a category with Tab and Return or enter a target such
@@ -328,6 +357,22 @@ The three additional inventories have narrower coverage than Rust.
   requires an installer lock, a validated current package and an older
   package with corroborating manifest hashes. Running releases stay out.
   Unknown process activity or a missing active version blocks the plan.
+  Eligible history includes direct `.sh` files under Claude Code or Codex
+  shell snapshots, direct `.jsonl` Codex archives and whole Codex
+  `sessions/YYYY/MM/DD` directories. Other layouts are excluded. A fresh
+  check after journal sync and another in the native writer require all
+  regular files to meet the retention interval. If a writer updates a
+  transcript across the move, the final check leaves the attempt pending.
+  Check both history and Trash before continuing. Review backups first.
+  Neither history nor standalone releases support permanent deletion.
+
+  The [standalone installer](https://github.com/openai/codex/blob/30fdd9bd68b2961ef87377177cf11fad53e3a6f1/scripts/install/install.sh#L712-L742)
+  prefers macOS `lockf`, then `flock`, with a directory fallback.
+  Blood holds a shared descriptor on `install.lock` through the receipt.
+  It checks for `install.lock.d` again before and after dispatch. This
+  fallback can still start between checks. An ambiguous result requires
+  manual inspection. The checks protect `current` and mapped processes.
+  Review custom launchers that point directly into an older release.
 - `clean leftovers` reports local Ollama and LM Studio model stores, recognized
   scratch names directly under each project root, and Supergoal evidence
   and performance directories under the root or its immediate children.
@@ -436,7 +481,8 @@ for fixed caches, uv, Gradle, npm, Homebrew, pnpm metadata and eligible project 
 Typed CLI commands bypass Trash even without `--shred`. Inspect every
 command in a mixed plan, including goal-based and aggregate plans.
 An interrupted child with an unknown outcome leaves a pending attempt.
-Selected agent caches, Xcode output, Swift toolchains and installers
+Selected agent caches, retained history older than the cutoff, standalone
+Codex releases, Xcode output, Swift toolchains and installers
 support only Trash moves. The whole
 selection must pass preflight. Unsupported targets, unverified owner
 layouts and state directories outside the home block execution.

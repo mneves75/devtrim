@@ -1,11 +1,118 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.12",
+    "version": "0.29.0-alpha.13",
     "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha13": {
+      "source": "0d2246fee3780273873c0fcea627d1be3424f881",
+      "mac": {
+        "cli_sha256": "759846f0f2d1e7dcba7c84dd8efc2ed477053b26a079a45b1a8bd569ff8a37f0",
+        "desktop_sha256": "f22efa479c04638038a603b4f3e24f2c6b165a5f99bf9ffdf929ebb1df447253",
+        "zip_sha256": "83537b612efebde4ce56cff73a654f319397a452f6fa763a5a554b37389e74f8",
+        "build_log_sha256": "ba2ef4bde6e38636b608cf4474c03d505d029e960d1225ea909f47bafc1cdc0a",
+        "package_log_sha256": "7d633f1f9874f0d2c96be6db4320addfde7dc55989649050db21d6f37e5cba5f",
+        "passed": [
+          "frozen check, lint and optimized CLI and Desktop builds",
+          "CLI, PTY, status, installer and rollback",
+          "APFS native controls, guarded CLI, MCP, TUI, interrupted receipts and typed command fixtures",
+          "11 Desktop scenes, native menu pipe, sibling identity, refusal and lost receipt",
+          "archive check, English and Portuguese headless Metal renders",
+          "mandoc lint, Bash and Zsh syntax, ShellCheck, native C diagnostics"
+        ]
+      },
+      "retention": {
+        "before": "155914b",
+        "fault": "A transcript resumed between the fixture rename and receipt. CLI returned 0.",
+        "after": "Unknown result, zero confirmed items, pending attempt, next target not attempted. Late activity after journal sync and before dispatch produced a refusal.",
+        "passed": [
+          "CLI and MCP history on disposable profiles",
+          "unsupported layouts excluded, resumed day blocked",
+          "macOS lockf contention before dispatch and before receipt",
+          "late installer directory, wrong lock file, changed current release, unexpected links and permanent intent refused"
+        ],
+        "log_sha256": "5d8244726c7bbd728cc5126949b13d3b6b499d6dffb6c01ec05e7bd6713a8f3a"
+      },
+      "populated": {
+        "matched": 48,
+        "total": 48,
+        "report_sha256": "3d788a1fe51ad0deab785933e406677477428e0b3d1eb4c61fefe16fde301982"
+      },
+      "general": {
+        "matched": 102,
+        "total": 106,
+        "exit": 1,
+        "exit_mismatches": 0,
+        "stderr_mismatches": 0,
+        "missing_witnesses": 0,
+        "stdout_differences": [
+          "manpage",
+          "status --json",
+          "growth --since 2 --json",
+          "mcp --structured-only"
+        ],
+        "report_sha256": "214ce8a2621df77fb56e63f5092560fc43f10b382b32de3faaf3fc5fbff8aa25",
+        "repeat": {
+          "matched": 102,
+          "total": 106,
+          "exit": 1,
+          "report_sha256": "45b8430d482b8eacb73168a91e1300c398884ffadf9fca9d9203890af1638654",
+          "stdout_differences": [
+            "manpage",
+            "status --json (top process samples)",
+            "growth --json (current.free_bytes)",
+            "mcp --structured-only (serverInfo.version)"
+          ],
+          "growth_since_2_pairs": {
+            "matches": 11,
+            "total": 12,
+            "changed": [
+              "current.ts",
+              "daily_burn_bytes"
+            ]
+          },
+          "mandoc_body": "equal after margin removal, version substitution and whitespace folding"
+        }
+      },
+      "packages": {
+        "matched": 24,
+        "total": 24,
+        "cli_trash_moves": 5,
+        "mcp_trash_moves": 2,
+        "log_sha256": "bb12caab80930a7ecf737bb5841eff3f5024a8cd94fdff990d1e4eb571ef5560"
+      },
+      "recorded_commands": {
+        "matched": 6,
+        "total": 6,
+        "fixture_cli_sha256": "3e202aed257a503606524d4560a32b64790ca5ac06f7fc711d01d27e0bae5f3a",
+        "log_sha256": "ca35f1644120f014d3c0dff101e846f90e0b6bcc87d2c3822aa0eaec2e0c5179",
+        "limits": "Private recorder and local socket only. Synthetic owner and executable header. No real daemon, simulator or account Trash. Real installation permissions can prevent dispatch."
+      },
+      "formal": {
+        "models": 22,
+        "configurations": 162,
+        "unexpected": 0,
+        "retention_states": 37,
+        "retention_mutants": 7,
+        "retention_reachability": 5,
+        "log_sha256": "513a0a608afc64e1c27e98098d819ce2a2bd0e3bfa3c07a939b21b83eccbfd5f"
+      },
+      "linux": {
+        "development_cli_sha256": "aeb3c317b7ea142bf12a190839b00ebac8014bff1943775594ad2c0784c514db",
+        "ir_sha256": "b84ff734c395143fd767fe5f31a06a742dbb38ae12a9b5f79023bbebd4e6930b",
+        "shards": 107,
+        "passed": 5,
+        "total": 5,
+        "log_sha256": "2a8ba3a9276353c8f69859d134b3111df69b50389e4fd57bd5b5cb6287583943"
+      },
+      "open": [
+        "hosted Foundation move, live menu activation and system appearance changes",
+        "owner configurations beyond tested pins, real installations, Buildx",
+        "full terminal and Desktop interaction parity, signing and notarization"
+      ]
+    },
     "alpha12": {
       "source": "24183095cb864924aa44c896ae0d5af50c18b0ab",
       "mac": {
