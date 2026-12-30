@@ -8,7 +8,7 @@ priv fn expand_home(path: str, home: str) -> str {
     path.clone()
 }
 
-priv fn resolve_root(raw: str, home: str) -> Result<str, str> needs { std.sys.Fs } {
+pub fn resolve_root(raw: str, home: str) -> Result<str, str> needs { std.sys.Fs } {
     let root = expand_home(raw, home)
     if root.is_empty() || root.split("/").contains("..") {
         return .Err("root must not be empty or contain parent components")
@@ -53,9 +53,9 @@ priv fn run(opts: Options, home: str) -> u8
     fails { std.sys.IoError } {
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
-        "growth" => growth(home, opts.roots, opts.since ?? 7, opts.json)?
+        "growth" => growth(home, opts.roots, opts.since ?? 7, opts.json, opts.settings)?
         "dashboard" => dashboard(home, opts.operand ?? home.clone(), opts.output_file, opts.no_open, opts.json)?
-        "trash-empty" => trash_empty(home, opts.only_devtrim, opts.json, opts.protect)?
+        "trash-empty" => trash_empty(home, opts.only_devtrim, opts.json, opts.settings.protect)?
         "status" if opts.watch => watch_status()?
         "status" => status(opts.json)?
         "scan" | "clean" | "purge" => scan(home, opts)?
@@ -69,10 +69,10 @@ priv fn run(opts: Options, home: str) -> u8
         "icloud" => print_report(icloud(home), opts.json)?
         "largest" | "suggest" | "explain" | "worktrees" | "free" => {
             let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
-            if opts.command == "free" { return free_report(home, opts.operand ?? "", roots, opts.origin, opts.retain_days, opts.json)? }
+            if opts.command == "free" { return free_report(home, opts.operand ?? "", roots, opts.origin, opts.settings, opts.json)? }
             if opts.command == "worktrees" { return print_worktrees(home, roots, opts.origin, opts.json)? }
-            if opts.command == "suggest" { return suggest(home, roots, opts.top ?? 15, opts.protect, opts.origin, opts.json)? }
-            if opts.command == "explain" { return explain(home, roots, expand_home(opts.operand ?? "", home), opts.protect, opts.origin, opts.json)? }
+            if opts.command == "suggest" { return suggest(home, roots, opts.top ?? 15, opts.origin, opts.json, opts.settings)? }
+            if opts.command == "explain" { return explain(home, roots, expand_home(opts.operand ?? "", home), opts.origin, opts.json, opts.settings)? }
             print_largest(home, roots, opts.origin, opts.top ?? 20, opts.json)?
         }
         "analyze" | "tui" => {
@@ -138,8 +138,7 @@ pub fn run_cli() -> u8
         opts.origin = "config"
         opts.roots = config.roots.clone()
     }
-    opts.protect = config.protect.clone()
-    opts.retain_days = config.retain_days
+    opts.settings = move config
     if opts.watch && opts.json {
         return cli_failure("status", "status --watch has no JSON form; use `status --json` for one document", 1, true)?
     }

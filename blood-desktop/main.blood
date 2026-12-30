@@ -3,13 +3,20 @@ namespace devtrim_desktop
 priv struct Request { path: str, largest: bool, category: str = "" }
 
 // std.sys.Env belongs to the main thread. Keep the worker's inputs immutable.
-priv struct Inputs { state_root: str, path: Option<str>, gradle_unset: bool }
+priv struct Inputs { home: str, state_root: Result<str, str>, path: Option<str>, gradle_unset: bool }
+
+priv fn journal_path(home: str) -> Result<str, str> needs { std.sys.Env } {
+    let root = devtrim.journal_root(home) catch {
+        devtrim.HistoryError { message } => return .Err(message.clone())
+    }
+    .Ok(root)
+}
 
 priv fn inputs(home: str) -> Inputs needs { std.sys.Env } {
-    let state_root = devtrim.journal_root(home) catch { devtrim.HistoryError { .. } => "" }
+    let state_root = journal_path(home)
     let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
     let gradle = std.sys.Env.var_strict("GRADLE_USER_HOME") catch { std.Malformed { .. } => .Some("") }
-    Inputs { state_root, path, gradle_unset: gradle.is_none() }
+    Inputs { home: home.clone(), state_root, path, gradle_unset: gradle.is_none() }
 }
 
 priv struct Reply {
@@ -25,6 +32,21 @@ priv struct Reply {
 
 priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> Reply
     needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal } {
+    // A refresh must observe changed settings. Explorer paths are never config roots.
+    if !std.path.is_abs(env.home) || env.home == "/" {
+        return Reply { report: devtrim.Inventory { rows: [], errors: ["HOME must name an absolute home directory"] } }
+    }
+    let settings = match devtrim.configured_settings(env.home) {
+        .Ok(value) => value
+        .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+    }
+    let roots: Vec<str> = []
+    for raw in settings.roots {
+        match devtrim.resolve_root(raw, env.home) {
+            .Ok(absolute) => roots.push(absolute.clone())
+            .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+        }
+    }
     if request.category.is_empty() {
         return Reply { report: devtrim.inventory_until([request.path.clone()], request.largest, stop) }
     }
@@ -32,11 +54,18 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         let (text, complete) = devtrim.status_snapshot()
         return Reply { vitals: .Some(text), complete }
     }
-    if (request.category == "history" || request.category == "growth") && env.state_root.is_empty() {
-        return Reply { report: devtrim.Inventory { rows: [], errors: ["invalid XDG_STATE_HOME"] } }
-    }
-    if request.category == "history" {
-        let log = devtrim.read_history_at(env.state_root, 100) catch {
+    if request.category == "history" || request.category == "growth" {
+        let root = match env.state_root {
+            .Ok(path) => path.clone()
+            .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+        }
+        if request.category == "growth" {
+            return match devtrim.growth_report_at(request.path, 7, root, env.path, env.gradle_unset, roots, settings) {
+                .Ok(trend) => Reply { growth: .Some(trend.clone()) }
+                .Err(reason) => Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+            }
+        }
+        let log = devtrim.read_history_at(root, 100) catch {
             devtrim.HistoryError { message } => {
                 return Reply { report: devtrim.Inventory { rows: [], errors: [message.clone()] } }
             }
@@ -47,16 +76,10 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
             truncated: log.truncated
         }
     }
-    if request.category == "growth" {
-        return match devtrim.growth_report_at(request.path, 7, env.state_root, env.path, env.gradle_unset) {
-            .Ok(trend) => Reply { growth: .Some(trend.clone()) }
-            .Err(reason) => Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
-        }
-    }
     let data = if request.category == "icloud" {
         devtrim.icloud(request.path)
     } else {
-        devtrim.collect_scan(request.path, [], request.category, "scan")
+        devtrim.scan_with_settings(request.path, roots, request.category, "scan", settings)
     }
     let volume: Option<devtrim.FreeSpace> = match devtrim.free_space(request.path) {
         .Ok(space) => .Some(space)

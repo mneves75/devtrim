@@ -281,11 +281,11 @@ priv fn analyze_root_error(root: str, code: i32) -> str needs { std.os.Libc } {
     if code == std.os.ENOTDIR || code == std.os.ELOOP {
         let parent = std.path.parent(root) catch { std.NotFound {} => "." }
         let dir = open_inventory_root(parent, false) catch {
-            _ => return "cannot open inventory root $root (errno $code)"
+            err => return "cannot open inventory root $root (errno ${err.code})"
         }
         defer std.os.DirFd.close_quiet(move dir)
         let st = dir.fstatat(std.path.file_name(root) ?? "", std.os.AT_SYMLINK_NOFOLLOW) catch {
-            _ => return "cannot inspect $root (errno $code)"
+            err => return "cannot inspect $root (errno ${err.code})"
         }
         if std.sys.stat_meta(st).kind is .Symlink { return "refusing to explore through a symlink: $root" }
         return "not a directory: $root"

@@ -13,6 +13,16 @@
 - The first integrated arm64 development CLI passed the updated black-box
   suite. The workspace type check passed including Desktop. Completing a
   type check does not prove interactive behavior or distribution readiness.
+- Reproduced a failure with a linked configuration file. The new reader
+  verifies dotfile links, records protection aliases and rejects a missing
+  target or a writable file. CLI, Desktop and MCP now share retention and
+  additional Codex profile settings. The macOS release-mode suite passed.
+- The first 105-case comparison caught an invalid assertion about relative
+  hard-link paths. Corrected the check against both captured outputs. After
+  ordering MCP keys and verifying the populated cases, the optimized CLI
+  matched 64 cases. All exit codes and stderr matched. The 41 stdout
+  differences include help for disabled operations and action-bearing
+  previews. Dynamic samples can also vary between consecutive processes.
 - Keep the installed version separate from the development candidate.
   Any unverified feature or unsafe write blocks promotion and the next rollout.
 

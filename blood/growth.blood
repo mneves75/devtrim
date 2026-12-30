@@ -24,9 +24,9 @@ pub struct GrowthReport {
     errors: Vec<str> = []
 }
 
-priv fn snapshot_bytes(path: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+priv fn snapshot_bytes(path: str) -> Result<std.bytes.Bytes, str> needs { std.os.Libc } fails { std.os.Errno } {
     for part in std.text.split(path, "/") {
-        if part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        if part == ".." { return .Err("refusing non-normal state directory path $path") }
     }
     let dir = open_inventory_root(path, false)?
     defer std.os.DirFd.close_quiet(move dir)
@@ -35,10 +35,15 @@ priv fn snapshot_bytes(path: str) -> std.bytes.Bytes needs { std.os.Libc } fails
     defer std.os.close_quiet(move fd)
     let st = fd.fstat()?
     let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
-    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_uid(st) != uid || std.sys.stat_nlink(st) != 1 {
-        fail std.os.Errno { code: std.os.EACCES }
+    let file = "$path/snapshots.jsonl"
+    if !(std.sys.stat_meta(st).kind is .File) { return .Err("refusing non-regular state file $file") }
+    if std.sys.stat_nlink(st) != 1 { return .Err("refusing hard-linked state file $file") }
+    if std.sys.stat_uid(st) != uid { return .Err("refusing state file not owned by current user: $file") }
+    let limit: i64 = 4194304
+    if std.sys.stat_size(st) > limit {
+        return .Err("snapshot file $file exceeds $limit byte safety cap")
     }
-    read_stable_file(fd, st, 4194304)?
+    .Ok(read_stable_file(fd, st, limit)?)
 }
 
 priv fn growth_delta(current: u64, older: u64) -> i64 {
@@ -121,7 +126,7 @@ priv fn scan_snapshots(mut report: GrowthReport, data: [u8], path: str) -> Optio
 }
 
 priv fn growth_history(mut report: GrowthReport, root: str) needs { std.os.Libc } {
-    let bytes = snapshot_bytes("$root/devtrim") catch {
+    let loaded = snapshot_bytes("$root/devtrim") catch {
         e => {
             if e.code != std.os.ENOENT {
                 report.errors.push("cannot safely read $root/devtrim/snapshots.jsonl (owned single-link regular file, maximum 4 MiB, errno ${e.code})")
@@ -129,15 +134,19 @@ priv fn growth_history(mut report: GrowthReport, root: str) needs { std.os.Libc 
             return
         }
     }
+    let bytes = match move loaded {
+        .Err(reason) => { report.errors.push(move reason); return }
+        .Ok(value) => value
+    }
     if scan_snapshots(mut report, bytes.view_of(), "$root/devtrim/snapshots.jsonl") is .Some(reason) { report.errors.push(reason.clone()) }
 }
 
-pub fn growth_report(home: str, since: u64) -> Result<GrowthReport, str>
+pub fn growth_report(home: str, since: u64, settings: Settings) -> Result<GrowthReport, str>
     needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume } {
-    growth_for_roots(home, [], since)
+    growth_for_roots(home, [], since, settings)
 }
 
-priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64) -> Result<GrowthReport, str>
+priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64, settings: Settings) -> Result<GrowthReport, str>
     needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume } {
     let state = std.sys.Env.var_strict("XDG_STATE_HOME") catch {
         std.Malformed { .. } => return .Err("invalid XDG_STATE_HOME")
@@ -148,38 +157,30 @@ priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64) -> Result<Growt
     }
     let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
     let gradle = std.sys.Env.var_strict("GRADLE_USER_HOME") catch { std.Malformed { .. } => .Some("") }
-    growth_from_inputs(home, roots, since, root, path, gradle.is_none())
+    growth_report_at(home, since, root, path, gradle.is_none(), roots, settings)
 }
 
-pub fn growth_report_at(home: str, since: u64, root: str, path: Option<str>, gradle_unset: bool) -> Result<GrowthReport, str>
-    needs { std.os.Libc, std.sys.Clock, Volume } {
-    growth_from_inputs(home, [], since, root, path, gradle_unset)
-}
-
-priv fn growth_from_inputs(home: str, roots: Vec<str>, since: u64, root: str, path: Option<str>, gradle_unset: bool) -> Result<GrowthReport, str>
+pub fn growth_report_at(home: str, since: u64, root: str, path: Option<str>, gradle_unset: bool, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
     needs { std.os.Libc, std.sys.Clock, Volume } {
     if !std.path.is_abs(root) { return .Err("invalid XDG_STATE_HOME") }
-    let now = std.sys.Clock.wall().ns / 1_000_000_000
-    if now <= 0 { return .Err("invalid system time") }
-    let errors: Vec<str> = []
+    let report = GrowthReport {
+        since_days: std.num.clamp(since, 1, 365)
+        current: GrowthSnapshot { ts: 0, free_bytes: 0, total_bytes: 0, categories: Map.new() }
+    }
+    growth_measure(mut report, home, roots, path, gradle_unset, settings)
+    // A long scan must not backdate the free-space measurement used for the forecast.
     let space = match free_space(home) {
         .Ok(value) => value
         .Err(reason) => {
-            errors.push("volume space unavailable: $reason: $home")
+            report.errors.push("volume space unavailable: $reason: $home")
             FreeSpace { available: 0, total: 0 }
         }
     }
-    let report = GrowthReport {
-        since_days: std.num.clamp(since, 1, 365)
-        current: GrowthSnapshot {
-            ts: now.to_u64()
-            free_bytes: space.available
-            total_bytes: space.total
-            categories: Map.new()
-        }
-        errors
-    }
-    growth_measure(mut report, home, roots, path, gradle_unset)
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if now <= 0 { return .Err("invalid system time") }
+    report.current.ts = now.to_u64()
+    report.current.free_bytes = space.available
+    report.current.total_bytes = space.total
     growth_history(mut report, root)
     .Ok(move report)
 }
@@ -193,7 +194,7 @@ priv fn growth_text(report: GrowthReport) -> str {
         let sign = if delta >= 0 { "+" } else { "-" }
         text.push("  free space change: $sign${gb(std.i64.unsigned_abs(delta))}\n")
     } else if report.errors.is_empty() {
-        text.push("  no prior snapshot available\n")
+        text.push("  no prior snapshot yet\n")
     }
     if report.days_until_full is .Some(days) {
         let runway = std.text.fmt_f64_fixed_ties_even(days, 1)
@@ -203,9 +204,9 @@ priv fn growth_text(report: GrowthReport) -> str {
     text
 }
 
-priv fn growth(home: str, roots: Vec<str>, since: u64, json: bool) -> u8
+priv fn growth(home: str, roots: Vec<str>, since: u64, json: bool, settings: Settings) -> u8
     needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, Volume } fails { std.sys.IoError } {
-    let report = match growth_for_roots(home, roots, since) {
+    let report = match growth_for_roots(home, roots, since, settings) {
         .Ok(value) => value
         .Err(reason) => return error_report("growth", reason, 1, json)?
     }

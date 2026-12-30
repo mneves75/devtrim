@@ -5,8 +5,7 @@ priv struct Options {
     operand: Option<str> = .None
     roots: Vec<str> = []
     origin: str = "default"
-    retain_days: u64 = 30
-    protect: Vec<str> = []
+    settings: Settings = Settings {}
     implicit: bool = false
     display: str = ""
     only_devtrim: bool = false

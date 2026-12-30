@@ -99,7 +99,7 @@ priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str, origin: str) 
     text
 }
 
-priv fn explain_report(home: str, roots: Vec<str>, path: str, protected: Vec<str>) -> Explanation
+priv fn explain_report(home: str, roots: Vec<str>, path: str, settings: Settings) -> Explanation
     needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let doc = Explanation {
         path: path.clone()
@@ -121,7 +121,7 @@ priv fn explain_report(home: str, roots: Vec<str>, path: str, protected: Vec<str
     let subject = std.path.normalize(absolute)
     doc.path = subject.clone()
     doc.protected.builtin = builtin_protection(subject, home).is_some()
-    doc.protected.config = protected_path(subject, protected)
+    doc.protected.config = protected_path(subject, settings.protect)
     doc.protected.project_keep = explain_markers(subject) catch {
         DirectoryError { message } => {
             doc.errors.push("cannot tell whether DISK_SPACE_KEEP pauses $subject: $message")
@@ -129,7 +129,7 @@ priv fn explain_report(home: str, roots: Vec<str>, path: str, protected: Vec<str
         }
     }
     if doc.errors.is_empty() {
-        let report = collect_scan(home, roots, "all", "scan")
+        let report = scan_with_settings(home, roots, "all", "scan", settings)
         for row in move report.findings {
             if explain_matches(row, subject) { doc.findings.push(move row) }
         }
@@ -138,12 +138,12 @@ priv fn explain_report(home: str, roots: Vec<str>, path: str, protected: Vec<str
     doc
 }
 
-pub fn explain(home: str, roots: Vec<str>, path: str, protected: Vec<str>, origin: str, json: bool) -> u8
+pub fn explain(home: str, roots: Vec<str>, path: str, origin: str, json: bool, settings: Settings) -> u8
     needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     if path.is_empty() || path.split("/").contains("..") {
         return error_report("explain", "Expected a nonempty path without parent components.", 2, json)?
     }
-    let doc = explain_report(home, roots, path, protected)
+    let doc = explain_report(home, roots, path, settings)
     if json {
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
     } else {

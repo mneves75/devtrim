@@ -52,8 +52,9 @@ priv fn growth_empty(home: str, name: str, no_projects: bool, path: Option<str>,
         "xcode" => growth_sources_absent(home, ["Library/Developer/Xcode"])
         "toolchains" => growth_sources_absent(home, ["Library/Developer/Toolchains"])
         "docker" => growth_helpers_absent(["docker"], path)
+        // A configuration may name extra Codex homes outside the default paths.
         "agents" => growth_sources_absent(home, [
-            ".claude", ".codex", ".pi/web-search-cache", ".cache/opencode", ".local/share/claude/versions"
+            ".config/devtrim.toml", ".claude", ".codex", ".pi/web-search-cache", ".cache/opencode", ".local/share/claude/versions"
         ])
         "caches" => {
             gradle_unset && growth_helpers_absent(["npm", "brew", "go"], path) &&
@@ -63,11 +64,11 @@ priv fn growth_empty(home: str, name: str, no_projects: bool, path: Option<str>,
     }
 }
 
-priv fn growth_measure(mut report: GrowthReport, home: str, requested: Vec<str>, path: Option<str>, gradle_unset: bool)
+priv fn growth_measure(mut report: GrowthReport, home: str, requested: Vec<str>, path: Option<str>, gradle_unset: bool, settings: Settings)
     needs { std.os.Libc, std.sys.Clock } {
     let roots = if requested.is_empty() { project_roots(home) } else { requested.clone() }
     let no_projects = roots.is_empty()
-    let scan = collect_scan(home, roots, "all", "growth")
+    let scan = scan_with_settings(home, roots, "all", "growth", settings)
     if !scan.errors.is_empty() {
         for message in move scan.errors { report.errors.push(move message) }
         return
@@ -77,12 +78,11 @@ priv fn growth_measure(mut report: GrowthReport, home: str, requested: Vec<str>,
     let unmeasured: Vec<str> = []
     let names = inventory_categories()
     names.sort()
-    let defaults = growth_sources_absent(home, [".config/devtrim.toml"])
     for name in names {
         let empty = for row in scan.findings {
             if row.category is .None || (row.category ?? "") == name { break false }
         } else { true }
-        if defaults && empty && growth_empty(home, name, no_projects, path, gradle_unset) {
+        if empty && growth_empty(home, name, no_projects, path, gradle_unset) {
             report.current.categories.insert(name.clone(), 0)
             report.categories.push(CategoryDelta { category: name.clone(), current_bytes: 0 })
         } else {

@@ -13,8 +13,13 @@ Supported security fixes target the latest release and `main`.
 ## Blood development build
 
 The [Blood alpha](docs/blood.md) accepts no destructive operations. It reads
-filesystem metadata and the existing local journal. `suggest` and `explain`
-also read up to 1 MiB of `~/.config/devtrim.toml`. Keep untrusted clients
+filesystem metadata, cache tag signatures, application manifests, growth
+samples and the existing local journal. Ordinary CLI commands, Desktop and
+MCP read up to 1 MiB of `~/.config/devtrim.toml`. The CLI can still read
+`history` when that configuration is invalid. Configuration links are
+resolved one component at a time, with a limit of 32 hops. The reader checks
+ownership, permissions and ACLs before accepting a regular file. Protection
+entries keep both the supplied and resolved paths. Keep untrusted clients
 away from the MCP server, which can expose paths from journal entries.
 Only `snapshots` and `status` run external programs. Both use fixed absolute paths and arguments,
 a restricted environment and timeouts. The status report can include local

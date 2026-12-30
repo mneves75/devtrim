@@ -1,7 +1,5 @@
 namespace devtrim
 
-// Only the read-only reports use this loader. Refuse linked config files and
-// linked protect entries until their aliases can be represented as a pair.
 priv fn config_permission_error(fd: std.os.BorrowedFd, st: std.sys.CStat, what: str, path: str, sticky_allowed: bool)
     -> Option<str> needs { std.os.Libc, Volume } fails { std.os.Errno } {
     if Volume.check_ownership(fd.raw_fd()) != 0 {
@@ -30,51 +28,133 @@ priv fn config_permission_error(fd: std.os.BorrowedFd, st: std.sys.CStat, what: 
     .None
 }
 
-// Verify the chain once a file is present. A disappearing ancestor after
-// opening the file is a failure, never equivalent to an absent config.
-priv fn config_home_error(home: str, expected: std.sys.CStat) -> Option<str>
+// Config files may live behind dotfile links. Inspect every link through
+// its parent descriptor. Only the final regular file is read.
+priv fn link_target(dir: std.os.DirFd, name: str, before: std.sys.CStat) -> str
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let out: [u8] = buf.slice_mut(0, 4096)
+    let n = std.os.readlinkat(dir, name, mut out)?
+    if n == 0 || n == 4096 { fail std.os.Errno { code: std.os.EINVAL } }
+    let after = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let t = std.sys.stat_ctime(before)
+    let u = std.sys.stat_ctime(after)
+    if std.sys.stat_dev(before) != std.sys.stat_dev(after) || std.sys.stat_ino(before) != std.sys.stat_ino(after) ||
+        t.sec != u.sec || t.nsec != u.nsec {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    buf.to_str_range(0, n) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+}
+
+priv fn push_parts(mut pending: Vec<str>, path: str) {
+    let parts = path.split("/")
+    parts.reverse()
+    for part in move parts {
+        if !part.is_empty() && part != "." { pending.push(move part) }
+    }
+}
+
+priv struct ConfigPath { path: str, bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+priv fn config_source(dir: std.os.DirFd, name: str, path: str, expected: std.sys.CStat)
+    -> Result<ConfigPath, str> needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if !(std.sys.stat_meta(expected).kind is .File) { return .Err("refusing non-regular config: $path") }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if std.sys.stat_dev(st) != std.sys.stat_dev(expected) || std.sys.stat_ino(st) != std.sys.stat_ino(expected) ||
+        !(std.sys.stat_meta(st).kind is .File) {
+        return .Err("config changed while opening: $path")
+    }
+    let issue = config_permission_error(fd.borrow(), st, "config", path, false)?
+    if issue is .Some(message) { return .Err(message.clone()) }
+    if std.sys.stat_size(st) > 1048576 { return .Err("config exceeds 1048576 bytes: $path") }
+    .Ok(ConfigPath { path: path.clone(), bytes: read_stable_file(fd, st, 1048576)? })
+}
+
+// Protect entries record an alias without reading the target file.
+priv fn config_path(path: str, read_config: bool, observed: bool) -> Result<ConfigPath, str>
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let pending: Vec<str> = []
+    push_parts(mut pending, path)
     let dir = std.os.DirFd.open_dir_nofollow("/")?
     defer std.os.DirFd.close_quiet(move dir)
-    let path = "/"
-    for part in std.text.split(home, "/") {
-        if part == "" || part == "." { continue }
-        if part == ".." { return .Some("refusing parent component in HOME") }
-        let issue = config_permission_error(dir.borrow(), dir.borrow().fstat()?, "config ancestor", path, true)?
-        if issue.is_some() { return issue }
+    let walked = "/"
+    let parents: Vec<LinkId> = []
+    let hops: u64 = 0
+    let leaf_seen = observed
+    while !pending.is_empty() {
+        let part = pending.pop() catch { std.NotFound {} => return .Err("invalid path: $path") }
+        let leaf = pending.is_empty()
+        let current = dir.borrow().fstat()?
+        if read_config {
+            let issue = config_permission_error(dir.borrow(), current, "config ancestor", walked, !leaf)?
+            if issue is .Some(message) { return .Err(message.clone()) }
+        }
+        if part == ".." {
+            if parents.is_empty() { continue }
+            let parent = parents.pop() catch { std.NotFound {} => return .Err("invalid parent: $path") }
+            let up = dir.open_dir_at_nofollow("..")?
+            let old = std.mem.replace(mut dir, move up)
+            std.os.DirFd.close_quiet(move old)
+            let st = dir.borrow().fstat()?
+            if std.sys.stat_dev(st) != parent.dev || std.sys.stat_ino(st) != parent.ino {
+                return .Err("parent changed while resolving $path")
+            }
+            walked = std.path.parent(walked) catch { std.NotFound {} => return .Err("invalid parent: $path") }
+            continue
+        }
+        let next = std.path.join(walked, part)
+        let st = dir.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                if e.code != std.os.ENOENT { fail std.os.Errno { code: e.code } }
+                if read_config {
+                    if leaf_seen { return .Err("refusing missing config or symlink target: $next") }
+                    return .Ok(ConfigPath { path: next.clone() })
+                }
+                if pending.contains("..") { return .Err("unresolved parent in protect entry: $path") }
+                pending.reverse()
+                let missing = next.clone()
+                for item in pending { missing = std.path.join(missing, item) }
+                return .Ok(ConfigPath { path: move missing })
+            }
+        }
+        if std.sys.stat_meta(st).kind is .Symlink {
+            hops += 1
+            if hops > 32 { return .Err("too many symlink hops: $path") }
+            if read_config {
+                let .Some(uid) = std.os.current_euid() else { return .Err("cannot determine effective UID") }
+                let owner = std.sys.stat_uid(st)
+                if owner != 0 && owner != uid { return .Err("untrusted config symlink: $next") }
+                if leaf { leaf_seen = true }
+            }
+            let target = link_target(dir, part, st)?
+            if read_config && leaf && (target.ends_with("/") || target.ends_with("/.") || target == ".") {
+                return .Err("config link requires a directory: $next")
+            }
+            if std.path.is_abs(target) {
+                let root = std.os.DirFd.open_dir_nofollow("/")?
+                let old = std.mem.replace(mut dir, move root)
+                std.os.DirFd.close_quiet(move old)
+                walked = "/"
+                parents = []
+            }
+            push_parts(mut pending, target)
+            continue
+        }
+        if leaf {
+            if read_config { return config_source(dir, part, next, st)? }
+            return .Ok(ConfigPath { path: next.clone() })
+        }
         let child = dir.open_dir_at_nofollow(part)?
         let old = std.mem.replace(mut dir, move child)
         std.os.DirFd.close_quiet(move old)
-        path = std.path.join(path, part)
+        parents.push(LinkId { dev: std.sys.stat_dev(current), ino: std.sys.stat_ino(current) })
+        walked = move next
     }
-    let st = dir.borrow().fstat()?
-    if std.sys.stat_ino(st) != std.sys.stat_ino(expected) || std.sys.stat_dev(st) != std.sys.stat_dev(expected) {
-        return .Some("home changed while opening config: $home")
-    }
-    config_permission_error(dir.borrow(), st, "config ancestor", home, true)?
-}
-
-priv fn config_bytes(home: str) -> Result<std.bytes.Bytes, str> needs { std.os.Libc, Volume } fails { std.os.Errno } {
-    let user = open_inventory_root(home, true)?
-    defer std.os.DirFd.close_quiet(move user)
-    let dir = user.open_dir_at_nofollow(".config")?
-    defer std.os.DirFd.close_quiet(move dir)
-    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
-    let fd = dir.open_at_bytes("devtrim.toml", flags, 0)?
-    defer std.os.close_quiet(move fd)
-    let st = fd.fstat()?
-    let path = "$home/.config/devtrim.toml"
-    if !(std.sys.stat_meta(st).kind is .File) { return .Err("refusing non-regular config: $path") }
-    let user_error = config_home_error(home, user.borrow().fstat()?) catch {
-        e => return .Err("cannot verify config ancestors: $home (errno ${e.code})")
-    }
-    if user_error is .Some(message) { return .Err(message.clone()) }
-    let dir_error = config_permission_error(dir.borrow(), dir.borrow().fstat()?, "config ancestor", "$home/.config", false)?
-    if dir_error is .Some(message) { return .Err(message.clone()) }
-    let file_error = config_permission_error(fd.borrow(), st, "config", path, false)?
-    if file_error is .Some(message) { return .Err(message.clone()) }
-    if std.sys.stat_size(st) > 1048576 { return .Err("config exceeds 1048576 bytes: $path") }
-    .Ok(read_stable_file(fd, st, 1048576)?)
+    if read_config { return .Err("config resolves to a directory: $path") }
+    .Ok(ConfigPath { path: move walked })
 }
 
 priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.bytes.Bytes
@@ -100,21 +180,7 @@ priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.by
     bytes
 }
 
-priv fn config_unlinked(path: str) -> bool needs { std.os.Libc } {
-    if path == "/" { return true }
-    let parent = std.path.parent(path) catch { std.NotFound {} => return false }
-    let leaf = std.path.file_name(path) catch { std.NotFound {} => return false }
-    let dir = open_inventory_root(parent, true) catch {
-        e => return e.code == std.os.ENOENT
-    }
-    defer std.os.DirFd.close_quiet(move dir)
-    let st = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
-        e => return e.code == std.os.ENOENT
-    }
-    !(std.sys.stat_meta(st).kind is .Symlink)
-}
-
-priv struct Settings {
+pub struct Settings {
     roots: Vec<str> = []
     protect: Vec<str> = []
     codex_homes: Vec<str> = []
@@ -146,7 +212,7 @@ priv fn reserve_default_codex(home: str, mut ids: Set<LinkId>) -> bool needs { s
     ids.insert(LinkId { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) })
 }
 
-priv fn config_values(doc: toml.Value, home: str) -> Result<Settings, str> needs { std.os.Libc } {
+priv fn config_values(doc: toml.Value, home: str) -> Result<Settings, str> needs { std.os.Libc, Volume } {
     let .Table(entries) = doc else { return .Err("expected a table") }
     let result = Settings {}
     let retain: Option<u64> = .None
@@ -187,27 +253,53 @@ priv fn config_values(doc: toml.Value, home: str) -> Result<Settings, str> needs
             if !std.path.is_abs(path) { return .Err("protect entry `$raw` must expand to an absolute path") }
             if path.split("/").contains("..") { return .Err("parent component in protect entry `$raw`") }
             let clean = std.path.normalize(path)
-            if !config_unlinked(clean) { return .Err("cannot safely resolve protect entry `$raw`") }
-            result.protect.push(move clean)
+            let alias = config_path(clean, false, false) catch {
+                e => return .Err("cannot resolve protect entry `$raw` (errno ${e.code})")
+            }
+            result.protect.push(clean.clone())
+            match alias {
+                .Err(reason) => return .Err(reason.clone())
+                .Ok(resolved) => if resolved.path != clean { result.protect.push(resolved.path.clone()) }
+            }
         }
     }
     result.retain_days = retain ?? std.num.max(30, result.active_days)
     .Ok(move result)
 }
 
-priv fn configured_settings(home: str) -> Result<Settings, str>
+// A home on a noowners volume can be inspected when there is no config.
+// Only a missing entry permits skipping the permission checks.
+priv enum ConfigProbe { Missing, Unknown, Present }
+
+priv fn config_probe(home: str) -> ConfigProbe needs { std.os.Libc } fails { std.os.Errno } {
+    let user = open_inventory_root(home, true)?
+    defer std.os.DirFd.close_quiet(move user)
+    let dir = user.open_dir_at_nofollow(".config") catch {
+        e => return if e.code == std.os.ENOENT { .Missing } else { .Unknown }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let _ = dir.fstatat("devtrim.toml", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => return if e.code == std.os.ENOENT { .Missing } else { .Unknown }
+    }
+    .Present
+}
+
+pub fn configured_settings(home: str) -> Result<Settings, str>
     needs { std.os.Libc, Volume } {
-    let loaded = config_bytes(home) catch {
+    let probe = config_probe(home) catch {
+        e => return .Err("cannot inspect $home/.config (errno ${e.code})")
+    }
+    if probe is .Missing { return .Ok(Settings {}) }
+    let loaded = config_path("$home/.config/devtrim.toml", true, probe is .Present) catch {
         e => {
-            if e.code == std.os.ENOENT { return .Ok(Settings {}) }
             return .Err("cannot safely read $home/.config/devtrim.toml (regular file, maximum 1 MiB, errno ${e.code})")
         }
     }
-    let bytes = match move loaded {
+    let source = match move loaded {
         .Err(message) => return .Err(move message)
         .Ok(value) => value
     }
-    let doc = toml.parse_bytes(bytes.view_of()) catch {
+    let doc = toml.parse_bytes(source.bytes.view_of()) catch {
         e => return .Err("invalid config: $home/.config/devtrim.toml at line ${e.line}, column ${e.col}")
     }
     match config_values(doc, home) {

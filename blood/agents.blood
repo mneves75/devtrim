@@ -1,17 +1,38 @@
 namespace devtrim
 
-priv fn agent_report(home: str) -> Report needs { std.os.Libc } {
+priv fn agent_report(home: str, codex_homes: Vec<str>) -> Report needs { std.os.Libc } {
     let report = Report { operation: "agents", findings: [], errors: [] }
     // src/ops/agents.rs::REGENERABLE, CODEX_RELEASES and CLAUDE_VERSIONS_RELATIVE.
     // Inventory whole release directories without consulting active-version links.
     let roots: Vec<(str, str)> = [
         (".claude/cache", "Claude Code metadata cache"),
-        (".codex/cache", "Codex catalog cache"),
         (".pi/web-search-cache", "Pi web-search cache"),
         (".cache/opencode", "OpenCode cache"),
-        (".codex/packages/standalone/releases", "Codex standalone releases"),
         (".local/share/claude/versions", "Claude Code native versions")
     ]
+    let profiles: Vec<str> = [".codex"]
+    let prefix = "$home/"
+    for profile in codex_homes {
+        if !profile.starts_with(prefix) {
+            report.errors.push("Codex home outside $home: $profile")
+            continue
+        }
+        let relative = profile[prefix.len()..].clone()
+        // A configured profile must still exist. Its cache and releases are optional.
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                report.errors.push("cannot open Codex home $profile (errno ${e.code})")
+                continue
+            }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        profiles.push(move relative)
+    }
+    for profile in profiles {
+        let suffix = if profile == ".codex" { "" } else { " (~/$profile)" }
+        roots.push(("$profile/cache", "Codex catalog cache$suffix"))
+        roots.push(("$profile/packages/standalone/releases", "Codex standalone releases$suffix"))
+    }
     for (relative, label) in roots {
         let path = std.path.join(home, relative)
         let dir = inspect_home_dir(home, relative) catch {

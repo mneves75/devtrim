@@ -72,11 +72,11 @@ priv fn ScanCoverage.overlaps(coverage: ScanCoverage, path: str) -> bool {
     false
 }
 
-priv fn suggest_report(home: str, roots: Vec<str>, top: u64, protected: Vec<str>) -> Report
+priv fn suggest_report(home: str, roots: Vec<str>, top: u64, settings: Settings) -> Report
     needs { std.os.Libc, std.sys.Clock } {
     let report = Report { operation: "suggest", findings: [], errors: [] }
     let ranked = inventory(roots, true)
-    let scan = collect_scan(home, roots, "all", "scan")
+    let scan = scan_with_settings(home, roots, "all", "scan", settings)
     for message in move ranked.errors { report.errors.push(move message) }
     for message in move scan.errors { report.errors.push(move message) }
     let coverage = ScanCoverage {}
@@ -88,7 +88,7 @@ priv fn suggest_report(home: str, roots: Vec<str>, top: u64, protected: Vec<str>
     for row in ranked.rows {
         if row.partial || coverage.overlaps(row.path) { continue }
         if builtin_protection(row.path, home) is .Some { continue }
-        if protected_path(row.path, protected) is .Some { continue }
+        if protected_path(row.path, settings.protect) is .Some { continue }
         report.findings.push(Finding {
             label: "unexplained large directory"
             path: .Some(row.path.clone())
@@ -100,9 +100,9 @@ priv fn suggest_report(home: str, roots: Vec<str>, top: u64, protected: Vec<str>
     report
 }
 
-pub fn suggest(home: str, roots: Vec<str>, top: u64, protected: Vec<str>, origin: str, json: bool) -> u8
+pub fn suggest(home: str, roots: Vec<str>, top: u64, origin: str, json: bool, settings: Settings) -> u8
     needs { std.os.Libc, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError } {
     if !json { std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}") }
-    print_report(suggest_report(home, roots, top, protected), json)?
+    print_report(suggest_report(home, roots, top, settings), json)?
 }

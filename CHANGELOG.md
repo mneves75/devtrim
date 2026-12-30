@@ -6,7 +6,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
-- [0.29.0-alpha.2 Blood workspace](docs/blood.md) with an inspection CLI, terminal explorer,
+- [0.29.0-alpha.3 Blood workspace](docs/blood.md) with an inspection CLI, terminal explorer,
   MCP tools and a native Desktop inspector. The 0.28.0 Rust line remains the
   cleanup and release reference.
 - The Blood CLI supports live and single-sample macOS status, compact or expanded scan
@@ -26,9 +26,20 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   offline HTML snapshots and a `free` inventory that reports the full
   shortfall until cleanup eligibility can be verified. The per-user installer
   verifies the executable and supports reversing the default selection.
+- The Blood Desktop inspector now includes category navigation, journal history,
+  growth and system status. The read-only MCP server advertises nine tools.
+- Added a macOS comparison against the pinned Rust CLI. It checks raw output,
+  exit status and fixture changes, including populated directories and MCP calls.
+- Blood reads configured project roots, installer retention and additional
+  Codex profiles. It recognizes tagged caches and can restrict a Trash
+  inventory to moves identified by the existing journal.
 
 ### Fixed
 
+- Blood checks linked dotfile targets and keeps both spellings of protected
+  paths. CLI, Desktop and MCP share the same scan settings.
+- The Blood disk explorer counts hard links independently across siblings
+  while folding duplicate entries inside each directory.
 - On macOS, Blood refuses to store a private dashboard on a volume that
   ignores ownership. You can still inspect that disk and save the HTML
   under your home folder.

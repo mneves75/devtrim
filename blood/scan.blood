@@ -174,7 +174,7 @@ priv fn scan(home: str, opts: Options) -> u8
             std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, opts.origin))}")
         }
     }
-    let report = scan_with_retention(home, opts.roots, category, operation, opts.retain_days)
+    let report = scan_with_settings(home, opts.roots, category, operation, opts.settings)
     if opts.command == "scan" && !opts.json { return print_scan(report, opts.all)? }
     if !opts.json && report.findings.is_empty() && report.errors.is_empty() {
         if category == "all" { return output("✓ nothing actionable to clean\n")? }
@@ -183,16 +183,11 @@ priv fn scan(home: str, opts: Options) -> u8
     print_report(report, opts.json)?
 }
 
-pub fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str) -> Report
-    needs { std.os.Libc, std.sys.Clock } {
-    scan_with_retention(home, roots, category, operation, 30)
-}
-
-priv fn scan_with_retention(home: str, roots: Vec<str>, category: str, operation: str, retain_days: u64) -> Report
+pub fn scan_with_settings(home: str, roots: Vec<str>, category: str, operation: str, settings: Settings) -> Report
     needs { std.os.Libc, std.sys.Clock } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" { append_report(mut report, cache_report(home)) }
-    if category == "all" || category == "agents" { append_report(mut report, agent_report(home)) }
+    if category == "all" || category == "agents" { append_report(mut report, agent_report(home, settings.codex_homes)) }
     if category == "all" || category == "docker" { append_report(mut report, docker_report(home)) }
     if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" || category == "leftovers" {
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
@@ -201,7 +196,7 @@ priv fn scan_with_retention(home: str, roots: Vec<str>, category: str, operation
             append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
         }
     }
-    append_report(mut report, developer_storage(home, category, retain_days))
+    append_report(mut report, developer_storage(home, category, settings.retain_days))
     report.findings.sort_by { a, b =>
         if a.size_bytes == b.size_bytes { (a.path ?? "").cmp(b.path ?? "") } else { b.size_bytes.cmp(a.size_bytes) }
     }

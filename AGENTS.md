@@ -12,7 +12,10 @@ versions together with `blood/main.blood`, `scripts/ci/blood.sh` and
 Test the installer and rollback in a throwaway HOME before selecting the CLI.
 Keep `inventory_categories()` in `blood/scan.blood` as the shared category
 list for the CLI and MCP. Preserve `/Volumes` protection when testing a
-checkout on external storage. The test fixture follows the checkout.
+checkout on external storage. The CLI suite uses separate private and
+checkout fixtures. Run `scripts/tests/blood-parity.py` against the pinned
+0.28.0 executable and the exact candidate digest as documented in the
+port contract. Keep raw output mismatches visible, including live metrics.
 Keep production packaging on the Rust line
 until the documented release criteria have been verified.
 

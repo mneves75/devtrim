@@ -107,7 +107,6 @@ priv fn rpc_parse_error(text: str, bad: std.json.Bad) -> str {
 priv fn mcp_tools() -> str {
     let annotations = r#"{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}"#
     let disk_schema = r#"{"type":"object","properties":{"warn_below":{"type":"string","description":"Optional threshold size, e.g. 20GiB"}},"additionalProperties":false}"#
-    let largest_schema = r#"{"type":"object","properties":{"top":{"type":"integer","minimum":1,"maximum":100,"default":20}},"additionalProperties":false}"#
     let history_schema = r#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#
     let empty_schema = r#"{"type":"object","properties":{},"additionalProperties":false}"#
     let space = "{\"name\":\"disk\",\"description\":\"Read home volume available and total bytes, with optional warn_below threshold (read-only).\",\"inputSchema\":$disk_schema,\"annotations\":$annotations}"
@@ -118,28 +117,75 @@ priv fn mcp_tools() -> str {
     let suggested = "{\"name\":\"suggest\",\"description\":\"Find large directories under scan roots not covered by any cleanup category (read-only).\",\"inputSchema\":$suggest_schema,\"annotations\":$annotations}"
     let explain_schema = r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute or home-relative path to inspect"}},"required":["path"],"additionalProperties":false}"#
     let explained = "{\"name\":\"explain_path\",\"description\":\"Explain built-in protection, configured protect rules, and matching inventory rows (read-only).\",\"inputSchema\":$explain_schema,\"annotations\":$annotations}"
-    let files = "{\"name\":\"largest\",\"description\":\"Measure the largest directories in the first two levels of the default project roots.\",\"inputSchema\":$largest_schema,\"annotations\":$annotations}"
     let journal = "{\"name\":\"history\",\"description\":\"Read recent apply entries from devtrim's write-ahead journal (read-only).\",\"inputSchema\":$history_schema,\"annotations\":$annotations}"
     let local_snapshots = "{\"name\":\"snapshots\",\"description\":\"List local APFS / Time Machine snapshots with owner attribution (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
-    let category = "{\"type\":\"string\",\"enum\":${std.json.encode(inventory_categories())}}"
+    let categories = std.text.join(inventory_categories(), ", ")
+    let category = "{\"type\":\"string\",\"description\":\"Optional category: $categories\"}"
     let filters = r#""rebuild_cost":{"type":"string","enum":["none","redownload","rebuild","irreplaceable"]},"min_bytes":{"type":"integer","minimum":0},"max_danger":{"type":"integer","minimum":1,"maximum":10},"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200}"#
     let scan = "{\"name\":\"scan\",\"description\":\"Run a fresh read-only scan across all categories or one named category.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category},\"additionalProperties\":false},\"annotations\":$annotations}"
-    let listed = "{\"name\":\"list_findings\",\"description\":\"Filter findings from a fresh scan by category, rebuild_cost, min_bytes, max_danger, or query substring (read-only).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category,$filters},\"additionalProperties\":false},\"annotations\":$annotations}"
-    "{\"tools\":[$overview,$scan,$listed,$explained,$growth_tool,$local_snapshots,$suggested,$journal,$space,$files]}"
+    let listed = "{\"name\":\"list_findings\",\"description\":\"Filter findings from a fresh scan by category, rebuild_cost, min_bytes, max_danger, or query substring (read-only).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},$filters},\"additionalProperties\":false},\"annotations\":$annotations}"
+    "{\"tools\":[$overview,$scan,$listed,$explained,$growth_tool,$local_snapshots,$suggested,$journal,$space]}"
 }
 
 priv fn mcp_failure(id: str, message: str) -> str {
     rpc_result(id, "{\"content\":[{\"text\":${std.json.encode(message)},\"type\":\"text\"}],\"isError\":true}")
 }
 
-priv fn mcp_output(id: str, payload: str, structured_only: bool, failed: bool) -> str {
+// Rust serializes MCP results through serde_json::Value, which sorts object
+// keys. Preserve array order and copy scalar tokens verbatim, including u64s.
+priv fn write_mcp_value(mut out: std.bytes.Bytes, node: std.json.DocNode) -> bool {
+    if node.is_object() {
+        let keys: Vec<str> = []
+        let fields = node.fields()
+        loop {
+            let .Some(field) = fields.next(node) else { break }
+            keys.push(field.key_str())
+        }
+        keys.sort()
+        out.push_byte('{')
+        for i in 0..keys.len() {
+            if i > 0 {
+                if keys[i] == keys[i - 1] { return false }
+                out.push_byte(',')
+            }
+            let .Some(value) = node.get(keys[i]) else { return false }
+            std.json.push_str(mut out, keys[i])
+            out.push_byte(':')
+            if !write_mcp_value(mut out, value) { return false }
+        }
+        out.push_byte('}')
+    } else if node.is_array() {
+        let items = node.elems()
+        out.push_byte('[')
+        for i in 0..node.len() {
+            let .Some(item) = items.next(node) else { return false }
+            if i > 0 { out.push_byte(',') }
+            if !write_mcp_value(mut out, item) { return false }
+        }
+        out.push_byte(']')
+    } else {
+        out.push_bytes(node.raw_bytes())
+    }
+    true
+}
+
+priv fn mcp_ordered(text: str) -> Option<str> {
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    if !write_mcp_value(mut out, doc.root()) { return .None }
+    let ordered = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move ordered)
+}
+
+priv fn mcp_output(id: str, raw: str, structured_only: bool, failed: bool) -> str {
+    let .Some(payload) = mcp_ordered(raw) else { return rpc_error(id, -32603, "internal error") }
     let content = if structured_only && !failed { "[]" } else {
         "[{\"text\":${std.json.encode(payload)},\"type\":\"text\"}]"
     }
     rpc_result(id, "{\"content\":$content,\"isError\":$failed,\"structuredContent\":$payload}")
 }
 
-priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, structured_only: bool, tool: str, args: std.json.DocNode) -> str
+priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, structured_only: bool, tool: str, args: std.json.DocNode) -> str
     needs { std.os.Libc, std.sys.Clock } {
     let supplied: u64 = 0
     let category = "all"
@@ -151,7 +197,7 @@ priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, structured_only: bool
     if tool == "scan" {
         if args.len() != supplied { return rpc_error(id, -32602, "unexpected scan arguments") }
         let operation = if category == "all" { "scan" } else { category.clone() }
-        let scan = collect_scan(home, roots, category, operation)
+        let scan = scan_with_settings(home, roots, category, operation, settings)
         return mcp_output(id, std.json.encode(scan), structured_only, false)
     }
     let limit: u64 = 100
@@ -189,7 +235,7 @@ priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, structured_only: bool
     }
     if args.len() != supplied { return rpc_error(id, -32602, "unexpected list_findings arguments") }
     // Scope discovery itself. An unreadable unrelated tree must not affect this response.
-    let scan = collect_scan(home, roots, category, tool)
+    let scan = scan_with_settings(home, roots, category, tool, settings)
     let matches: Vec<McpFinding> = []
     let count: u64 = 0
     for row in move scan.findings {
@@ -238,10 +284,12 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
             .Err(message) => return mcp_failure(id, "configuration error: $message")
         }
     }
-    if tool == "scan" || tool == "list_findings" { return mcp_inventory(id, home, roots, structured_only, tool, args) }
+    if tool == "scan" || tool == "list_findings" {
+        return mcp_inventory(id, home, roots, config, structured_only, tool, args)
+    }
     if tool == "overview" {
         if args.len() != 0 { return rpc_error(id, -32602, "unexpected overview arguments") }
-        return mcp_output(id, mcp_overview(home, roots), structured_only, false)
+        return mcp_output(id, mcp_overview(home, roots, config), structured_only, false)
     }
     if tool == "growth" {
         let since: u64 = 7
@@ -252,7 +300,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
                 return rpc_error(id, -32602, "expected since_days between 1 and 365")
             }
         }
-        let report = match growth_for_roots(home, roots, since) {
+        let report = match growth_for_roots(home, roots, since, config) {
             .Ok(doc) => doc
             .Err(message) => return mcp_failure(id, message)
         }
@@ -262,8 +310,9 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         let raw = args.get("path") ?? empty
         let .Some(path) = raw.as_str() else { return mcp_failure(id, "explain_path requires string `path`") }
         if args.len() != 1 { return rpc_error(id, -32602, "unexpected explain_path arguments") }
+        if path.contains("\u{0}") { return mcp_failure(id, "explain_path does not accept NUL in `path`") }
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
-        let doc = explain_report(home, projects, expand_home(path, home), config.protect)
+        let doc = explain_report(home, projects, expand_home(path, home), config)
         return mcp_output(id, mcp_explanation(home, move doc), structured_only, false)
     }
     if tool == "disk" {
@@ -285,6 +334,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         let payload = "{\"available_bytes\":${space.available},\"below_threshold\":$below,\"operation\":\"disk\",\"total_bytes\":${space.total}}"
         return mcp_output(id, payload, structured_only, false)
     }
+    // Older preview clients may still call largest directly.
     if tool == "largest" || tool == "suggest" {
         let top: u64 = if tool == "suggest" { 15 } else { 20 }
         if args.len() > 0 {
@@ -296,7 +346,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         }
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
         if tool == "suggest" {
-            let data = suggest_report(home, projects, top, config.protect)
+            let data = suggest_report(home, projects, top, config)
             let payload = "{\"errors\":${std.json.encode(data.errors)},\"findings\":${std.json.encode(data.findings)},\"operation\":\"suggest\"}"
             return mcp_output(id, payload, structured_only, false)
         }
@@ -354,10 +404,13 @@ priv fn mcp_reply(text: str, home: str, roots: Vec<str>, structured_only: bool) 
             let requested = params.get("protocolVersion") ?? empty.root()
             let version = if (requested.as_str() ?? "") == "2025-03-26" { "2025-03-26" } else { "2024-11-05" }
             let info = "{\"name\":\"devtrim\",\"version\":${std.json.encode(VERSION)}}"
-            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$info,\"instructions\":\"Read-only. Start with `overview` or `disk`. Use `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, and `suggest` to inspect disk state. Rows grant no cleanup authority.\"}")
+            rpc_result(id, "{\"capabilities\":{\"tools\":{}},\"instructions\":\"Read-only. Start with `overview` or `disk`. Use `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, and `suggest` to inspect disk state. Rows grant no cleanup authority.\",\"protocolVersion\":\"$version\",\"serverInfo\":$info}")
         }
         "ping" => rpc_result(id, "{}")
-        "tools/list" => rpc_result(id, mcp_tools())
+        "tools/list" => {
+            let .Some(tools) = mcp_ordered(mcp_tools()) else { return rpc_error(id, -32603, "internal error") }
+            rpc_result(id, tools)
+        }
         "tools/call" => mcp_call(id, home, roots, structured_only, params, empty.root())
         _ => rpc_error(id, -32601, "unknown method `$method`")
     }

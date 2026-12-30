@@ -40,8 +40,8 @@ priv struct McpCategory {
     total_findings: u64 = 0
 }
 
-priv fn mcp_overview(home: str, roots: Vec<str>) -> str needs { std.os.Libc, std.sys.Clock, Volume } {
-    let scan = collect_scan(home, roots, "all", "scan")
+priv fn mcp_overview(home: str, roots: Vec<str>, settings: Settings) -> str needs { std.os.Libc, std.sys.Clock, Volume } {
+    let scan = scan_with_settings(home, roots, "all", "scan", settings)
     let disk = match free_space(home) {
         .Ok(space) => "{\"available_bytes\":${space.available},\"total_bytes\":${space.total}}"
         .Err(why) => {

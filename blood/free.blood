@@ -48,7 +48,7 @@ priv fn free_inventory(mut doc: FreeReport, rows: Vec<Finding>) {
     }
 }
 
-priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, retain_days: u64, json: bool) -> u8
+priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, settings: Settings, json: bool) -> u8
     needs { std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let target = match parse_size_result(size) {
         .Ok(bytes) => bytes
@@ -65,7 +65,7 @@ priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, retain_d
         std.sys.Stdio.eprintln("devtrim planning least-regret cleanup for ${gb(target)}…")
         std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}")
     }
-    let scan = scan_with_retention(home, roots, "all", "free", retain_days)
+    let scan = scan_with_settings(home, roots, "all", "free", settings)
     if scan.findings.is_empty() && scan.errors.is_empty() {
         if json { return print_report(scan, true)? }
         return output("✓ nothing actionable to reclaim\n")?

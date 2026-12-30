@@ -60,7 +60,7 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
 priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.StyleId) {
     let names = devtrim.inventory_categories()
     let columns: u64 = if compact { 1 } else { 2 }
-    let style = ui.kit.ButtonStyle { fill: true, size: .Lg }
+    let style = ui.kit.ButtonStyle { fill: true, size: if compact { .Lg } else { .Md } }
     v.scroll("category-list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         v.row("reports", ui.Box { gap: 8.0 }) { mut v =>
             ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, .Dark, .Category("growth"))

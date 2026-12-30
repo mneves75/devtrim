@@ -14,9 +14,23 @@
         "result": "pass"
       },
       {
-        "command": "python3 -B scripts/tests/blood-parity.py <reference> <candidate>",
+        "command": "bash scripts/ci/blood.sh",
+        "scope": "Apple Silicon optimized preview, Metal, installation and rollback, prior to the final layout adjustment",
+        "cli_sha256": "77a2c46c69aa4e73b01da9f2fb44f2882f97b4cea3d148cdcf9be73b4418aa18",
+        "result": "pass"
+      },
+      {
+        "command": "python3 -B scripts/tests/blood-parity.py <reference> <candidate> --candidate-sha256 <digest> --parent <private-fixtures>",
         "expected": "Both streams and the exit status match in every exercised case.",
-        "result": "pending"
+        "cli_sha256": "77a2c46c69aa4e73b01da9f2fb44f2882f97b4cea3d148cdcf9be73b4418aa18",
+        "result": "fail",
+        "cases": 105,
+        "seeded_witnesses_verified_on_both": 12,
+        "exact": 64,
+        "stdout_differences": 41,
+        "stderr_differences": 0,
+        "exit_differences": 0,
+        "fixture_mutations": 0
       }
     ]
   },

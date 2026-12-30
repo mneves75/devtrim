@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,79 +41,270 @@ def cases():
         "optimize --task bad --json", "status --watch --json", "tui --json",
         "completions bash", "completions zsh", "completions fish", "skill", "manpage",
         "mcp --structured-only", "--json", "--json --help", "--json --version",
+        "status", "status --json", "disk", "disk --json", "growth", "growth --json",
+        "snapshots", "snapshots --json", "analyze ./example", "largest --root ./example",
         "invalid-command --json", "--json invalid-command", "--json disk --oops",
     )
 
 
-def run(binary, command, home):
-    env = {key: str(home) for key in (
-        "HOME", "TMPDIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "CARGO_HOME",
-        "NPM_CONFIG_CACHE", "UV_CACHE_DIR", "UV_TOOL_DIR",
-    )}
-    env.update(PATH="/usr/bin:/bin", LANG="C")
-    data = b'{"jsonrpc":"2.0","method":"tools/list","params":{},"id":1}\n' if command.startswith("mcp ") else b""
+PROBES = (
+    ("trash", "trash-empty --json"),
+    ("history", "history --limit 1 --json"),
+    ("caches", "clean caches --json"),
+    ("tagged", "clean artifacts --root ./example --json"),
+    ("config-root", "largest --top 1 --json"),
+    ("config-protect", "explain ./other/protected/data --json"),
+    ("hardlinks", "analyze ./example --json"),
+    ("cloud", "icloud --json"),
+    ("growth", "growth --since 2 --json"),
+    ("initialize", "mcp --structured-only"),
+    ("history-call", "mcp --structured-only"),
+    ("cache-call", "mcp"),
+)
+CACHE = "Library/Caches/pnpm/v10/metadata"
+TARGETS = {
+    "trash": ".Trash/item", "caches": CACHE, "cache-call": CACHE,
+    "tagged": "example/cache", "config-root": "other/protected",
+    "config-protect": "other/protected", "cloud": "Library/Mobile Documents/com~apple~CloudDocs/blob",
+}
+
+
+def environment(home):
+    return dict(HOME=str(home), TMPDIR=str(home), XDG_STATE_HOME=str(home / ".state"),
+                XDG_CONFIG_HOME=str(home / ".config"), CARGO_HOME=str(home / ".cargo"),
+                NPM_CONFIG_CACHE=str(home / ".npm"), UV_CACHE_DIR=str(home / ".cache/uv"),
+                UV_TOOL_DIR=str(home / ".local/share/uv/tools"), PATH="/usr/bin:/bin", LANG="C")
+
+
+def seed(home, fixture):
+    example = home / "example"
+    (example / "folder").mkdir(parents=True)
+    (example / "a").write_bytes(b"a" * 8192)
+    (example / "folder/data").write_bytes(b"b" * 16384)
+    if fixture == "hardlinks":
+        os.link(example / "a", example / "alias")
+    elif fixture in ("history", "history-call", "growth"):
+        base = home / ".state/devtrim"
+        base.mkdir(mode=0o700, parents=True)
+        if fixture == "growth":
+            path = base / "snapshots.jsonl"
+            record = dict(ts=1700000000, total_bytes=2**40, free_bytes=2**39, categories={"caches": 8192})
+        else:
+            path = base / "journal.jsonl"
+            record = dict(id="ce-01", ts=2, phase="result", op="artifacts", action="trash",
+                          target=str(example / "a"), size_bytes=8192, status="ok")
+        path.write_text(json.dumps(record) + "\n")
+        path.chmod(0o600)
+    elif fixture in TARGETS:
+        target = home / TARGETS[fixture]
+        if fixture == "cloud":
+            target.parent.mkdir(parents=True)
+            with target.open("wb") as stream:
+                stream.truncate(100 * 1024**2)
+            return
+        target.mkdir(parents=True)
+        (target / "data").write_bytes(b"d" * 16384)
+        if fixture in ("caches", "cache-call"):
+            store = target.parent / "store"
+            store.mkdir()
+            (store / "data").write_bytes(b"s" * 8192)
+        elif fixture == "trash":
+            target.parent.chmod(0o700)
+            os.link(target / "data", target / "alias")
+        elif fixture.startswith("config-"):
+            (home / ".config").mkdir(mode=0o700)
+            line = 'roots = ["~/other"]' if fixture == "config-root" else 'protect = ["~/other/protected"]'
+            (home / ".config/devtrim.toml").write_text(line + "\n")
+        elif fixture == "tagged":
+            (target / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+            old = "2020-01-01T00:00:00+0000"
+            env = dict(environment(home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                       GIT_AUTHOR_DATE=old, GIT_COMMITTER_DATE=old, GIT_CEILING_DIRECTORIES=str(home))
+            for args in (["init", "--template="], ["add", "a"], ["commit", "-m", "fixture"]):
+                subprocess.run(["/usr/bin/git", "-c", "user.name=Fixture", "-c",
+                                "user.email=fixture@example.invalid", *args], cwd=example, env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True)
+
+
+def snapshot(home):
+    # Access time can change on a read. Contents, mode, identity and mtime must not.
+    result = {}
+    for path in (home, *home.rglob("*")):
+        info = path.lstat()
+        value = None
+        if stat.S_ISREG(info.st_mode):
+            with path.open("rb") as stream:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(65536), b""):
+                    digest.update(chunk)
+                value = digest.digest()
+        elif stat.S_ISLNK(info.st_mode):
+            value = os.readlink(path)
+        result[path] = (info.st_mode, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, value)
+    return result
+
+
+def request(fixture):
+    method, params = "tools/list", {}
+    if fixture == "initialize":
+        method = "initialize"
+        params = dict(protocolVersion="2025-03-26", capabilities={}, clientInfo=dict(name="parity", version="1"))
+    elif fixture == "history-call":
+        method, params = "tools/call", dict(name="history", arguments={"limit": 1})
+    elif fixture == "cache-call":
+        method, params = "tools/call", dict(name="list_findings", arguments={"category": "caches", "query": "pnpm"})
+    return (json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=1)) + "\n").encode()
+
+
+def run(binary, command, home, fixture=None):
+    data = request(fixture) if command.split()[0] == "mcp" and "--help" not in command else b""
     result = subprocess.run(
-        ["devtrim", *command.split()], executable=binary, env=env, cwd=home,
+        ["devtrim", *command.split()], executable=binary, env=environment(home), cwd=home,
         input=data, capture_output=True, timeout=45, check=False,
     )
     return result.returncode, result.stdout, result.stderr
 
 
-def compare(reference, candidate, command, home):
-    # Each pair sees the very same path, inode layout and environment.
-    actual = []
-    for binary in (reference, candidate):
+def witnessed(fixture, doc, home):
+    if fixture in ("initialize", "history-call", "cache-call"):
+        if doc.get("id") != 1 or doc.get("jsonrpc") != "2.0":
+            return False
+        reply = doc["result"]
+        if fixture == "initialize":
+            return reply["serverInfo"]["name"] == "devtrim" and reply["protocolVersion"] == "2025-03-26"
+        if reply.get("isError"):
+            return False
+        doc = reply["structuredContent"]
+    if fixture in ("history", "history-call"):
+        entry = doc["entries"][0]
+        return entry["id"] == "ce-01" and entry["target"] == str(home / "example/a") and entry["status"] == "ok"
+    if fixture == "growth":
+        return doc["baseline_ts"] == 1700000000 and doc["recorded"] is False
+    if fixture == "config-protect":
+        return doc["protected"]["config"] == str(home / TARGETS[fixture])
+    if doc.get("applied"):
+        return False
+    paths = {item["path"] for item in doc["findings"] if item["size_bytes"] > 0}
+    if fixture in ("caches", "cache-call") and str((home / CACHE).parent / "store") in paths:
+        return False
+    if fixture == "hardlinks":
+        # Analyze preserves the caller's relative spelling. Each immediate child
+        # gets an independent allocation budget even when two names share an inode.
+        names = {"./example/a", "./example/alias"}
+        links = [item for item in doc["findings"] if item["path"] in names]
+        return (names <= paths and len(links) == 2
+                and links[0]["size_bytes"] == links[1]["size_bytes"]
+                and all(item["action"] == {"type": "info"} for item in links))
+    return str(home / TARGETS[fixture]) in paths
+
+
+def check_response(row, side, home, stream):
+    diff = row["different"]
+    try:
+        doc = json.loads(stream)
+        if not isinstance(doc, dict) or stream.count(b"\n") != 1 or not stream.endswith(b"\n"):
+            raise ValueError
+    except (ValueError, RecursionError):
+        diff.append(side + " invalid JSON")
+        doc = {}
+    if row["fixture"]:
         try:
-            actual.append(run(binary, command, home))
+            ok = witnessed(row["fixture"], doc, home)
+        except (KeyError, IndexError, TypeError, AttributeError):
+            ok = False
+        row["witness"][side] = ok
+        if not ok:
+            diff.append(side + " missing witness")
+
+
+def compare(reference, candidate, command, home, fixture):
+    # Every pair uses the same files at the same paths. Never reuse mutated input.
+    diff = []
+    category = "help" if "--help" in command else command.split()[0]
+    row = dict(command=command, fixture=fixture, different=diff, exit=[],
+               category=category if category in COMMANDS or category == "help" else "parser")
+    if fixture:
+        row["witness"] = {}
+    try:
+        seed(home, fixture)
+        pristine = snapshot(home)
+    except (OSError, subprocess.SubprocessError):
+        diff.append("fixture setup")
+        return row
+    outputs = []
+    for side, binary in (("reference", reference), ("candidate", candidate)):
+        try:
+            actual = run(binary, command, home, fixture)
+            outputs.append(actual)
+            row["exit"].append(actual[0])
+            if actual[0] < 0:
+                diff.append(side + " signal")
+            if "--json" in command or category == "mcp":
+                check_response(row, side, home, actual[1])
         except subprocess.TimeoutExpired:
-            return {"command": command, "different": ["timeout"], "side": len(actual)}
-    fields = ("exit", "stdout", "stderr")
-    left, right = actual
-    diff = [key for key, a, b in zip(fields, left, right) if a != b]
-    if left[0] < 0 or right[0] < 0:
-        diff.append("signal")
-    if "--json" in command:
-        for stream in (left[1], right[1]):
-            try:
-                if not isinstance(json.loads(stream), dict) or stream.count(b"\n") != 1 or not stream.endswith(b"\n"):
-                    raise ValueError
-            except ValueError:
-                diff.append("invalid JSON")
+            diff.append(side + " timeout")
+        except OSError:
+            diff.append(side + " launch")
+        try:
+            if snapshot(home) != pristine:
+                diff.append(side + " mutation")
                 break
-    return {"command": command, "different": diff, "exit": [left[0], right[0]]}
+        except OSError:
+            diff.append(side + " unreadable tree")
+            break
+        if not outputs:
+            break
+    if len(outputs) == 2:
+        diff.extend(key for key, a, b in zip(("exit", "stdout", "stderr"), *outputs) if a != b)
+    return row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--candidate-sha256", required=True)
     parser.add_argument("--parent", type=Path, default=Path("/private/tmp"))
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("The 0.28.0 reference requires macOS")
     binaries = [p.resolve(strict=True) for p in (args.reference, args.candidate)]
     hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries]
+    manifest = json.loads((Path(__file__).resolve().parents[2] / "tests.json").read_bytes())
     if hashes[0] == hashes[1]:
         parser.error("The reference and candidate are identical")
+    if hashes[0] != manifest["blood_candidate"]["rust_reference_sha256"]:
+        parser.error("Reference SHA-256 differs from tests.json")
+    if hashes[1] != args.candidate_sha256.lower():
+        parser.error("Candidate SHA-256 differs from the supplied digest")
     results = []
     with tempfile.TemporaryDirectory(dir=args.parent.resolve(strict=True)) as folder:
         root = Path(folder)
-        versions = [run(exe, "--version", root) for exe in binaries]
-        if versions[0] != (0, b"devtrim 0.28.0\n", b"") or versions[1][0] or not versions[1][1].startswith(b"devtrim "):
-            parser.error("Expected a working 0.28.0 reference and a working candidate")
-        for command in cases():
+        expected = [b"devtrim 0.28.0\n", b"devtrim 0.29.0-alpha.3\n"]
+        for exe, version in zip(binaries, expected):
+            pristine = snapshot(root)
+            if run(exe, "--version", root) != (0, version, b"") or snapshot(root) != pristine:
+                parser.error("Expected read-only devtrim 0.28.0 and devtrim 0.29.0-alpha.3")
+        suite = [(None, command) for command in cases()]
+        for fixture, command in suite + list(PROBES):
             with tempfile.TemporaryDirectory(dir=root) as tmp:
-                home = Path(tmp)
-                example = home / "example"
-                (example / "folder").mkdir(parents=True)
-                (example / "a").write_bytes(b"a" * 8192)
-                (example / "folder/data").write_bytes(b"b" * 16384)
-                results.append(compare(*binaries, command, home))
+                results.append(compare(*binaries, command, Path(tmp), fixture))
     failed = sum(bool(row["different"]) for row in results)
+    coverage = {}
+    for row in results:
+        count = coverage.setdefault(row["category"], dict(total=0, matched=0))
+        count["total"] += 1
+        count["matched"] += int(not row["different"])
+    missing = {side: [row["fixture"] for row in results if row["fixture"]
+                      and not row["witness"].get(side)] for side in ("reference", "candidate")}
     print(json.dumps({"sha256": hashes, "cases": results, "total": len(results),
-                      "matched": len(results) - failed, "mismatched": failed}))
+                      "matched": len(results) - failed, "mismatched": failed,
+                      "coverage": coverage, "missing_witnesses": missing}))
     return int(bool(failed) or not results)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit("Parity setup or verification failed: " + type(error).__name__)

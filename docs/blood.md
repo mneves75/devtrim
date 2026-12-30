@@ -42,11 +42,32 @@ snapshots still need macOS. Use a Clang release outside the
 [known optimizer issue](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/compiler/drive_core/toolchain/link_toolchain.blood#L677-L688)
 for optimized Linux builds.
 
-For a checkout on a mounted Mac disk, keep the compiler cache, temporary
-files and build output on that disk. The CLI test creates its disposable home
-inside the checkout. Under `/Volumes`, it verifies that the built-in protection
-blocks suggestions even for folders absent from the user's protection list.
-On an unprotected volume it verifies the highest-ranked eligible result.
+For a checkout on a mounted Mac disk, keep the compiler cache and build
+output there. The macOS CLI checks use a disposable home under `/private/tmp`
+for configuration, journal and Trash fixtures. A second fixture in the
+checkout lets the tests check rejection of dashboard output on a volume
+mounted with `noowners`. Built-in protection still covers `/Volumes`.
+
+## Compare with Rust 0.28.0
+
+On macOS, point `RUST_CLI` at the verified 0.28.0 executable. The harness
+checks its SHA-256 against `tests.json`. Set `CANDIDATE_SHA256` to the
+executable digest from the build receipt. Use a private, ownership-enforcing
+directory for `FIXTURE_PARENT` outside protected paths such as `/Volumes`.
+
+```sh
+python3 -B scripts/tests/blood-parity.py "$RUST_CLI" target/blood/dev/devtrim \
+  --candidate-sha256 "$CANDIDATE_SHA256" --parent "$FIXTURE_PARENT"
+```
+
+This local comparison runs each pair of commands in a disposable home.
+It compares exit status and the bytes of stdout and stderr, checks JSON
+output and checks the files before and after each command. The seeded
+cases also check for the expected findings on both sides. A mismatch
+fails the run, including changes in live measurements such as free bytes.
+The harness covers selected CLI cases, MCP discovery and calls. Alpha.3 still
+has differences from Rust. Matching these cases alone cannot establish
+cleanup safety, interactive behavior or Desktop parity.
 
 ## Apple Silicon test archive
 
@@ -88,7 +109,7 @@ to restore the previous selection. It retains versioned binaries.
 | --- | --- |
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
 | `growth [--since DAYS]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. The preview never records a sample. |
-| `trash-empty` | Estimate the allocated bytes of each item in the current user's private `~/.Trash`. No item can be removed. |
+| `trash-empty [--only-devtrim]` | Estimate allocated bytes in the current user's private `~/.Trash`. Optionally restrict the preview to items matching recorded moves. No item can be removed. |
 | `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, script-free HTML report. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
 | `free SIZE` | Rank category inventories alongside a storage goal. No items are selected. The shortfall always equals the requested size because this build cannot determine what is safe to remove. |
@@ -102,9 +123,9 @@ to restore the previous selection. It retains versioned binaries.
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
-| `mcp` | Stdio only. `disk`, `largest`, `history`, `snapshots`, `scan` and `list_findings` have closed argument schemas. History accepts limits of 1 through 200. Explicit roots and writes are unavailable to clients. |
+| `mcp` | Discovery lists nine read-only tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history` and `disk`. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
-| Desktop | Blood UI in English or Brazilian Portuguese. Enter an absolute directory and request a scan. Results arrive from a worker. |
+| Desktop | Blood UI in English or Brazilian Portuguese. Inspect a directory, rank large folders and review categories, growth and history. Results arrive from a worker. |
 
 The project inventory recognizes local Git directories and regular gitfiles,
 project manifests and pause markers. It never reads a gitfile pointer to infer
@@ -113,7 +134,8 @@ Cache coverage includes fixed tool locations and selected pnpm
 metadata. Dynamic package-manager locations remain outside this build.
 Xcode, simulator and Swift toolchain rows describe storage used, including
 potentially active installations. Installer inventory covers direct, regular
-installer files aged at least 30 days under Downloads and Desktop.
+installer files under Downloads and Desktop aged at least the configured
+retention period, normally 30 days.
 All ten category names are available in the CLI and the MCP filters.
 The three additional inventories have narrower coverage than Rust.
 
@@ -160,29 +182,54 @@ name when retrying. Never use a dashboard as a recovery record.
 `XDG_STATE_HOME` or `~/.local/state`. The file must be a single-link regular
 file owned by the current user, at most 4 MiB. Invalid records suppress the
 forecast. Missing history leaves it unmeasured. Samples less than an hour apart
-give a change in bytes only. The CLI cannot compare category totals because
-Rust recorded bytes eligible for cleanup and Blood measures storage in use.
-It rejects `--record`.
+give a change in bytes only. Rust samples count bytes eligible for cleanup.
+Blood currently reports a category total only when it can establish zero
+eligible bytes under the default configuration. It compares those rows
+with matching baseline categories. Unknown totals appear in `errors` and
+the command exits with status 1. A storage inventory alone cannot establish
+eligibility. The CLI rejects `--record`.
 
 `trash-empty` reports estimates per top-level item. Hard links count once
 within each item, so adding rows can overstate usage. A link, Git metadata,
 a mount crossing or a failed measurement withholds the affected item and
-returns status 1. The preview refuses `--only-devtrim` because it cannot
-verify which items were moved by devtrim. It also refuses `--apply`.
+returns status 1. With `--only-devtrim`, the CLI reads the apply journal
+and checks each item's device, inode, birth time and change time against
+recorded moves. Missing identity evidence excludes the item. An unreadable
+journal fails the filtered request. Both modes refuse `--apply`.
 
 `status --watch` refreshes two seconds after each sample. Press q or Escape to
 quit. The terminal reports a partial sample even when the rows do not fit.
 Use `status --json` for automation. Combining JSON and watch mode exits with
-status 2.
+status 1.
+
+Older preview clients can still call `largest` directly. MCP omits it from
+`tools/list` to match Rust 0.28.0.
 
 MCP `scan` and `list_findings` inspect only the requested category when
-one is supplied. Use `min_bytes`, `max_danger`, `query` and `limit` to narrow
-the list. `total_matched` counts matches before the limit. When a scan is
-incomplete, the response carries `isError`, details and any measurements
-that succeeded. This preview cannot assess rebuild costs or issue plan digests.
+one is supplied. For `list_findings`, use `min_bytes`, `max_danger`, `query`,
+`limit` and `rebuild_cost` to narrow the list. Cost estimates are `none`,
+`redownload`, `rebuild` or `irreplaceable`. `total_matched` counts matches
+before the limit. Check `structuredContent.errors` even when `isError` is
+false. A successful tool call can include partial measurements and scan
+errors together. The preview cannot issue plan digests or apply changes.
 
-Use `--root` to set project roots explicitly. The default discovery list
-does not use config overrides. Protection matching checks whole path components
+## Configuration and diagnostics
+
+Explicit `--root` flags replace `roots` in `~/.config/devtrim.toml`. Without
+either, discovery uses conventional project directories. Screen Studio
+discovery in `app-storage` requires explicit roots. MCP reloads the file
+for each tool call and honors roots supplied at server startup. Clients
+cannot override the scan roots in a tool request.
+
+`active_days` defaults to 30. When `retain_days` is omitted, retention is
+the greater of 30 days and `active_days`. Zero means one day for either
+setting. The inventory includes caches and releases under validated
+`codex_homes` entries. The CLI, Desktop and MCP share retention and profile
+settings. Invalid settings fail ordinary commands.
+`history`, `skill`, `manpage` and `completions` remain available for recovery
+and shell integration.
+
+Protection matching checks whole path components
 with simple Unicode case folding. It cannot resolve every name alias on APFS.
 Missing coverage in `suggest` or `explain` never establishes that a path can be removed.
 

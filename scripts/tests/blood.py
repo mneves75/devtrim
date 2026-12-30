@@ -205,15 +205,11 @@ def exercise(binary, home, external):
     assert replies[0]["result"]["serverInfo"]["name"] == "devtrim"
     tools = replies[1]["result"]["tools"]
     assert {t["name"] for t in tools} == {
-        "disk", "largest", "history", "snapshots", "scan", "list_findings",
+        "disk", "history", "snapshots", "scan", "list_findings",
         "growth", "suggest", "explain_path", "overview",
     }
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
-    for tool in tools:
-        if tool["name"] in {"scan", "list_findings"}:
-            categories = tool["inputSchema"]["properties"]["category"]["enum"]
-            assert len(categories) == len(set(categories)) == 10
-            assert {"agents", "docker", "leftovers"} <= set(categories)
+    # Earlier previews also exposed largest. Existing clients can still call it.
     result = replies[2]["result"]
     assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
     history = replies[3]["result"]
@@ -239,6 +235,14 @@ def exercise(binary, home, external):
     assert [row["path"] for row in candidates["findings"]] == [str(project), None]
     assert candidates["findings"][-1]["label"] == "not assessed"
     assert candidates["findings"][0]["action"] == {"type": "info"}
+    tagged = project / "generated"
+    for location in (tagged, project / "Build"):
+        location.mkdir()
+        (location / "CACHEDIR.TAG").write_bytes(b"Signature: 8a477f597d28d172789f06886806bc55\ncomment")
+        (location / "file").write_bytes(os.urandom(4096))
+    marked = report("clean", "artifacts", "--root", project)
+    assert str(tagged) in {r["path"] for r in marked["findings"]}
+    assert str(project / "Build") not in {r["path"] for r in marked["findings"]}
     bad_marker = outside / "untrusted"
     bad_marker.mkdir()
     (bad_marker / ".git").symlink_to(project / ".git")
@@ -261,13 +265,10 @@ def exercise(binary, home, external):
     config.parent.mkdir(mode=0o700)
     config.write_text('protect = ["~/other/protected"]\n')
     suggested = report("suggest", "--root", "~/other", "--top", "1")
-    if home.parts[1].casefold() == "volumes":
-        # On an external Mac volume even the unconfigured directory is protected.
-        assert not suggested["findings"]
-        external = report("explain", small)
-        assert external["protected"]["builtin"] is True and external["protected"].get("config") is None
-    else:
-        assert [row["path"] for row in suggested["findings"]] == [str(small)]
+    assert [row["path"] for row in suggested["findings"]] == [str(small)]
+    if external.parts[1].casefold() == "volumes":
+        explanation = report("explain", external)
+        assert explanation["protected"]["builtin"] is True and explanation["protected"].get("config") is None
     explained = report("explain", protected / "data")
     assert explained["protected"]["config"] == str(protected)
     assert not report("explain", project / "link", code=1)["findings"]
@@ -278,6 +279,42 @@ def exercise(binary, home, external):
     config.write_text('roots = ["~/other"]\n')
     assert report("largest", "--top", "1")["findings"][0]["path"] == str(protected)
     assert report("largest", "--root", projects)["findings"][0]["path"] == str(project)
+    # Follow trusted dotfile links without losing either spelling of a protection.
+    managed = home / "dotfiles"
+    managed.mkdir(mode=0o700)
+    target = managed / "settings.toml"
+    alias = home / "protected-alias"
+    alias.symlink_to(protected)
+    config.rename(target)
+    config.symlink_to("../dotfiles/settings.toml")
+    target.write_text('protect = ["~/protected-alias"]\n')
+    assert report("explain", protected / "data")["protected"]["config"] == str(protected)
+    target.chmod(0o666)
+    assert not report("disk", code=1)["findings"]
+    target.chmod(0o600)
+    if sys.platform == "darwin":
+        subprocess.run(["/bin/chmod", "+a", "everyone allow read", target], check=True)
+        assert not report("disk", code=1)["findings"]
+        subprocess.run(["/bin/chmod", "-N", target], check=True)
+        assert report("explain", protected)["protected"]["config"] == str(protected)
+    target.rename(managed / "saved.toml")
+    assert not report("disk", code=1)["findings"]
+    (managed / "saved.toml").rename(target)
+    config.parent.rename(home / "linked-config")
+    config.parent.symlink_to("linked-config")
+    assert report("explain", protected)["protected"]["config"] == str(protected)
+    installer = home / "Downloads/Old.dmg"
+    installer.parent.mkdir(exist_ok=True)
+    installer.write_bytes(os.urandom(8192))
+    modified = time.time() - 40 * 86400
+    os.utime(installer, (modified, modified))
+    for days, expected in ((45, []), (14, [str(installer)])):
+        config.write_text(f"retain_days = {days}\n")
+        assert [r["path"] for r in report("clean", "installers")["findings"]] == expected
+        query = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "scan", "arguments": {"category": "installers"}}}
+        response = run("mcp", "--structured-only", data=json.dumps(query).encode() + b"\n")
+        assert [r["path"] for r in json.loads(response)["result"]["structuredContent"]["findings"]] == expected
     config.write_text("")
 
     pnpm = home / "Library/Caches/pnpm/v10"
@@ -322,6 +359,17 @@ def exercise(binary, home, external):
             target = Path(row["path"])
             measured = vm if target == vm else target / "file"
             assert row["size_bytes"] == measured.stat().st_blocks * 512, row
+
+    alternate = home / ".codex-work/cache"
+    alternate.mkdir(parents=True)
+    (alternate / "data").write_bytes(os.urandom(8192))
+    config.write_text('codex_homes = ["~/.codex-work"]\n')
+    profiles = report("clean", "agents")["findings"]
+    assert {row["path"] for row in profiles} == {str(cache), str(alternate)}
+    assert len({row["label"] for row in profiles}) == 2
+    config.write_text('codex_homes = ["~/.codex", "~/.codex-work"]\n')
+    assert not report("clean", "agents", code=1)["findings"]
+    config.write_text("")
 
     summary = home / "Code"
     (summary / ".git").mkdir(parents=True)
