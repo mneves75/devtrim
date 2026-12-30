@@ -26,6 +26,17 @@ def resume_after_sync(work, home):
     native.write_text(text.replace(final, f"""
     if (!access({marker}, F_OK) && utimensat(AT_FDCWD, {payload}, NULL, AT_SYMLINK_NOFOLLOW)) return -1;
     {final}"""))
+    # An open transcript may still receive a write after its directory is
+    # renamed. Change only its metadata, within the fixture dispatch.
+    sink = work / "blood/trash_move.c"
+    source = sink.read_text()
+    point = "    // Let the PTY stop the batch"
+    assert source.count(point) == 1
+    sink.write_text(source.replace(point, """
+    if (!strcmp(leaf, "/16") &&
+        utimensat(AT_FDCWD, FIXTURE_HOME "/.Trash/16/rollout.jsonl", NULL, AT_SYMLINK_NOFOLLOW))
+        return MOVE_FAILED;
+""" + point))
 
 
 def exercise(cli, home):
@@ -206,6 +217,24 @@ def exercise(cli, home):
     attempt, finish = [json.loads(line) for line in journal.read_bytes().splitlines()[prior:]]
     assert attempt["target"] == str(day) and attempt["id"] == finish["id"] and finish["status"] == "error"
     assert all(p.exists() for p in odd) and [snapshot(p) for p in controls] == retained
+
+    (home / "resume").unlink()
+    late = seed(".codex/sessions/2025/01/16/rollout.jsonl")
+    inode = late.stat().st_ino
+    before = journal.read_bytes().splitlines()
+    plan = run("clean", "agents", "--json")
+    result = run("clean", "agents", "--apply", "--expect-digest", plan["plan_digest"], "-y", "--json",
+                 code=1, write=True)
+    assert result["results"][0]["status"] == "unknown" and result["summary"]["items_touched"] == 0, result
+    assert not late.parent.exists() and (trash / "16/rollout.jsonl").stat().st_ino == inode
+    pending = journal.read_bytes().splitlines()
+    assert pending[:-1] == before and json.loads(pending[-1])["target"] == str(late.parent)
+    next_file = seed(".codex/archived_sessions/next.jsonl")
+    fresh = run("clean", "agents", "--json")
+    blocked = run("clean", "agents", "--apply", "--expect-digest", fresh["plan_digest"], "-y", "--json", code=1)
+    assert "previous apply outcome unknown" in blocked["errors"][0]
+    assert blocked["results"][0]["status"] == "not_attempted" and next_file.exists()
+    assert journal.read_bytes().splitlines() == pending
 
 
 if __name__ == "__main__":

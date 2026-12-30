@@ -1215,6 +1215,13 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         fstatat(trash, receipt + prefix + 1, &named, AT_SYMLINK_NOFOLLOW) ||
         fstat(fd, &st) || !same_item(&expected, &st) || !unchanged(&st, &named) ||
         (file && st.st_nlink != 1)) goto done;
+    // A writer can hold a transcript open across the rename. The enclosing
+    // day can keep its identity and timestamps while that transcript changes.
+    // The move happened, so loss of retention evidence is an unknown outcome.
+    if ((authority == SESSION_DAY || authority == HISTORY_FILE) &&
+        (!retained_history(fd, &st, history_days) || !at_path(fd, receipt) ||
+         fstatat(trash, receipt + prefix + 1, &named, AT_SYMLINK_NOFOLLOW) ||
+         !unchanged(&st, &named))) goto done;
     *changed_secs = st.st_ctimespec.tv_sec;
     *changed_nanos = st.st_ctimespec.tv_nsec;
     result = MOVE_OK;
