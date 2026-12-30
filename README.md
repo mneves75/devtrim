@@ -11,13 +11,14 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.11 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.12 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save a sortable offline dashboard. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
-Desktop can preview a free-space goal, compare marked items and inspect
-effective settings. In the TUI, press `1` to watch all ten categories,
+Desktop can open a fresh preview of the largest eligible Trash category,
+compare marked items and inspect effective settings. Use ⌘↑ in Explorer
+to open the parent folder. In the TUI, press `1` to watch all ten categories,
 then `v` to open the report or `/` in results to search. For an eligible
 selection, press `a`, review every page and type the eight digits shown
 for that plan. Press `x` during a batch to stop before the next attempt.
@@ -26,10 +27,13 @@ Incomplete plans return an error.
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.
 The macOS alpha supports reviewed actions on fixed caches, pnpm metadata,
+explicitly configured npm, Homebrew and Go stores,
 eligible project outputs, old installers, selected Xcode output and agent
 caches. It checks for active uv and Gradle users before cleanup. It can
 also move an unreferenced Swift toolchain to Trash while keeping versions
-managed by Swiftly. Its CLI includes permanent operations and maintenance.
+managed by Swiftly. The CLI can also review unavailable simulator devices
+and selected Docker storage on a verified local endpoint. These actions
+are irreversible. MCP, Desktop and the TUI can request only Trash moves.
 Review the [execution limits](docs/blood.md#execution-and-recovery)
 before use. Keep Rust as the default during verification. The commands and Homebrew
 instructions below describe that release.

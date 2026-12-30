@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.11 is an experimental build.** The current release
+**0.29.0-alpha.12 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -72,7 +72,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.11 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.12 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -84,11 +84,11 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-On the Mac mini, alpha.11 at `bb66f34` matched all 48 populated cases and
-102 of 106 general cases. All exits, stderr and required findings matched.
+On the Mac mini, alpha.12 at `2418309` matched all 48 populated cases and
+103 of 106 general cases. All exits, stderr and required findings matched.
 The strict comparison exited 1. The generated manual has a valid date and
-wrapped source lines, and MCP reports the candidate version. Both the text
-and JSON status reports differed. On a diagnostic repeat only resident
+wrapped source lines, and MCP reports the candidate version. The JSON
+status report differed. On a diagnostic repeat only resident
 bytes of live processes differed in status JSON. The manual
 passed `mandoc -Tlint`. Past the title line, only the version token differed
 after collapsing whitespace. These checks do not establish feature parity.
@@ -103,7 +103,22 @@ python3 -B scripts/tests/blood-parity.py "$RUST_CLI" target/blood/dev/devtrim \
   --candidate-sha256 "$CANDIDATE_SHA256" --parent "$FIXTURE_PARENT"
 python3 -B scripts/tests/blood-plan-parity.py "$RUST_CLI" target/blood/dev/devtrim \
   --candidate-sha256 "$CANDIDATE_SHA256"
+python3 -B scripts/tests/blood-packages.py "$RUST_CLI" target/blood/dev/devtrim \
+  --candidate-sha256 "$CANDIDATE_SHA256"
+python3 -B scripts/tests/blood-command-parity.py "$RUST_CLI"
 ```
+
+The package comparison expects the Apple Silicon Homebrew layout with
+npm and Go installed. It uses synthetic owner replies for the Rust
+reference. Only the inode-bound test build can move fixture contents.
+The simulator and Docker checks in `init.sh` compile extra temporary
+copies that replace the fixed executable paths with recorders. They
+exercise the plan, approval and journal without contacting a device or daemon.
+The Docker control binds a private Unix socket and uses a synthetic Mach-O
+header, fixture owner and private paths. It exercises the native socket
+check and refuses a regular file, symlink and writable parents. It does
+not validate Docker Desktop's real installation layout. The paired runs
+matched 24 package previews and six recorded CLI and MCP command previews.
 
 This local comparison runs each pair of commands in a disposable home.
 It compares exit status and the bytes of stdout and stderr, checks JSON
@@ -214,8 +229,9 @@ to restore the previous selection. It retains versioned binaries.
 
 ## Scope
 
-In the TUI, press `1` to watch each category finish. Counts describe disk
-usage and can include exclusions. Project artifacts and node_modules share
+In the TUI, press `1` to watch each category finish. A read-only total
+can include exclusions. A failed scan has no reliable total. Press `o` on
+an eligible result to open its category. Project artifacts and node_modules share
 one walk. Press Escape to return to the menu. A scan already in progress
 finishes in the background and its result is discarded. A new scan can
 start after it finishes. Use `v` for the last completed report, then `r`
@@ -228,7 +244,9 @@ attempt finishes and retains its receipt. The result distinguishes
 completed items from those never attempted. Quit is unavailable during
 execution. Review a fresh plan before continuing.
 
-On Desktop, choose a category with Tab and Return or enter a target such
+On Desktop, a complete overview can suggest the largest category eligible
+for Trash. Preview opens a fresh review and requires separate confirmation.
+Choose a category with Tab and Return or enter a target such
 as `1.5GiB` and press Return to preview a plan. A zero or invalid target
 disables Preview. Command-comma shows the effective settings. To request
 a move, review an eligible full plan and explicitly confirm it. Desktop
@@ -258,22 +276,29 @@ dismiss the result. Check history and Trash before doing anything else.
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
 | `mcp` | Discovery lists 12 tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. Read-only by default. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
-| Desktop | Inspect folders and categories, mark items for comparison, review costs and preview a free-space goal. Use ⌘E on a finding to check protections. From Overview, ⌘, shows the effective scan roots, retention, protection rules and journal path. Refresh with ⌘R. |
+| Desktop | Inspect folders and categories, mark items for comparison, review costs and preview a free-space goal. In Explorer, ⌘↑ opens the parent folder and Escape restores the previous path and mode. Use ⌘E on a finding to check protections. From Overview, ⌘, shows the effective scan roots, retention, protection rules and journal path. Refresh with ⌘R. |
 
 The project inventory recognizes local Git directories and regular gitfiles,
 project manifests and pause markers. It never reads a gitfile pointer to infer
 permission to clean. A withheld path shows the reason and zero measured bytes.
-Cache coverage includes fixed tool locations and selected pnpm
-metadata. Go module previews require an explicit default `GOMODCACHE`,
-a verified native Go installation and the expected download tree. npm
-and Homebrew helpers are never executed. Blood recognizes explicit
-environment settings for conventional cache paths when it can verify
-the installation. Nonempty npm and Homebrew stores remain inventory-only
-and produce an incomplete review.
-This also blocks aggregate previews and recording a growth sample.
+Cache coverage includes fixed tool locations and selected pnpm metadata.
+The following stores require a verified installation and explicit settings.
+
+| Owner | Supported setting | Review boundary |
+| --- | --- | --- |
+| npm | `NPM_CONFIG_CACHE` or `npm_config_cache` set to `$HOME/.npm` or `$HOME/.cache/npm` | Only `_cacache`. The pins must agree. Keep `_npx` and logs. |
+| Homebrew | `HOMEBREW_CACHE=$HOME/Library/Caches/Homebrew` | The whole cache, or eligible direct children when Git checkouts are present. Split plans leave links, hidden names and checkouts in place. |
+| Go | `GOMODCACHE=$HOME/go/pkg/mod` | The root must be writable and contain a real `cache/download`. Read-only descendants can move with it. Trash only. |
+
+Blood never executes npm, brew or a Go binary through a Homebrew link.
+A supported system Go installation can answer a restricted offline query.
+An unverified owner blocks a complete plan. Do not set a pin to bypass
+this check. Confirm it describes the installation you actually use.
 Xcode previews separate build output from SwiftPM checkouts and never offer
 Archives. Uncertain Xcode process activity withholds DerivedData. An unavailable
-simulator can show a command preview, which cannot be executed. Toolchain
+simulator can be reviewed in the CLI. Its UDID, home, device identity,
+availability, allocation and protection rules are checked again before
+dispatch. **The command permanently removes the device and its data.** Toolchain
 previews exclude Swiftly-managed versions and targets of local installation
 links. An unresolved reference blocks the preview. Installer inventory covers direct, regular
 installer files under Downloads and Desktop aged at least the configured
@@ -284,12 +309,17 @@ rejects multiple links or changed identities.
 All ten category names are available in the CLI and the MCP filters.
 The three additional inventories have narrower coverage than Rust.
 
-- `clean docker` measures allocated blocks in the fixed Docker Desktop and
-  OrbStack sparse VM images. It never contacts a daemon, reads container
-  files or estimates the space a guest prune might release. A Docker CLI
-  on PATH blocks Docker, aggregate cleanup and free-space plans until the
-  daemon and its builders can be verified. Individual other categories
-  can still be inspected.
+- `clean docker` reports the fixed Docker Desktop and OrbStack sparse
+  disk images. They are excluded from cleanup. Core image and builder
+  estimates require a verified Docker Desktop executable and an explicit
+  `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock` without context or
+  configuration overrides. Strict ownership checks may exclude installations
+  with shared writable parents. The CLI can prune unused images, including
+  local builds, and unused builder cache. Containers, volumes and separate
+  Buildx builders stay outside this command set. A change to the socket
+  identity or estimate cancels that action. Docker determines the eligible
+  objects at execution time. Estimated bytes inside the VM may not become
+  free space on the host.
 - `clean agents` previews selected Claude Code, Codex, Pi and OpenCode caches.
   Session history is irreplaceable. The inventory measures metadata, including
   the newest file timestamp, without reading transcripts. History with
@@ -353,7 +383,7 @@ give a change in bytes only. Rust samples count bytes eligible for cleanup.
 Blood uses the preview checks for caches, installers, Xcode, project output,
 toolchains, agent data and simulator commands. The estimate includes
 eligible irreplaceable history. Leftovers and excluded rows contribute
-zero. Docker requires evidence of zero eligible bytes. Unknown
+zero. Docker requires either a verified observation or an absent client. Unknown
 totals appear in `errors` and the command exits with status 1. A storage
 inventory alone cannot establish eligibility.
 
@@ -402,7 +432,10 @@ Review every path and size before passing its exact `plan_digest` to
 to no. An automation caller must also explicitly confirm with `-y`.
 Automation requires an explicit digest. Interactive users can review the
 plan in the same invocation. The CLI supports `clean`, `purge` and `free`
-for fixed caches, uv, Gradle, pnpm metadata and eligible project output.
+for fixed caches, uv, Gradle, npm, Homebrew, pnpm metadata and eligible project output.
+Typed CLI commands bypass Trash even without `--shred`. Inspect every
+command in a mixed plan, including goal-based and aggregate plans.
+An interrupted child with an unknown outcome leaves a pending attempt.
 Selected agent caches, Xcode output, Swift toolchains and installers
 support only Trash moves. The whole
 selection must pass preflight. Unsupported targets, unverified owner
@@ -496,6 +529,9 @@ The planner checks protection, ownership, directory identity and allocation.
 For tagged caches it also checks Git activity, tracked files, pause markers
 and build processes. It withholds a plan when it cannot establish eligibility,
 including configurations that need package-manager discovery or Gradle inspection.
+Within Homebrew, Trash can carry an owned link naming one sibling or a
+direct file under `downloads/`. Both validators inspect the link text
+without following it. Permanent removal refuses these links.
 Outside the uv exception, a link in a fixed cache withholds the complete
 plan. This can affect model stores and browser caches. Use `scan --all` to
 inspect the remaining rows without receiving an incomplete digest.

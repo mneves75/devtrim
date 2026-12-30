@@ -1,5 +1,23 @@
 # Progress
 
+## Blood 0.29.0-alpha.12 (2026-12-30)
+
+- On the Mac mini, `2418309` passed the optimized build, 10 Desktop
+  scenes, sibling worker, installer and rollback, guarded fixture moves,
+  archive inspection and both Metal renders. All five Linux suites passed.
+  All 149 configurations of 21 bounded models returned expected results.
+- Matched Rust 0.28.0 in 48 populated cases, 24 owner and goal comparisons,
+  and six CLI and MCP previews using recorders. The strict general run
+  exited 1 with 103/106 matches. Manual formatting, candidate version and
+  live resident memory differed. No exit, stderr or witness mismatch.
+- The Docker fixture now verifies a private socket and rejects a file,
+  symlink or writable path before probing. The simulator fixture rejects
+  replacement of the data directory even at the same size. Neither test
+  validates a real installation. Unknown outcomes block another dispatch.
+- A new disposable profile exposed the next gap. Blood offered an old
+  shell snapshot, a session day and an archive, then refused the reviewed
+  batch at preflight. Rust remains the release line.
+
 ## Blood 0.29.0-alpha.11 (2026-12-30)
 
 - Reproduced a native preflight that accepted a nameless shared wheel

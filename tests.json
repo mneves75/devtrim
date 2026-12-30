@@ -1,11 +1,86 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.11",
+    "version": "0.29.0-alpha.12",
     "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha12": {
+      "source": "24183095cb864924aa44c896ae0d5af50c18b0ab",
+      "mac": {
+        "cli_sha256": "d0ea5d28a141530847248e6392d83263537e1f30073408c8a669863a10be4fd7",
+        "desktop_sha256": "d543ec65d9da089048ccbfd3d05a3a1c46f5f1e9ab77544d2b0b5661cb9f9764",
+        "zip_sha256": "2604741072bb23fe7f2a341f0529772efdffcb647874e2e7e608c116b60242f8",
+        "build_log_sha256": "5348df63b55eda6a64d0c1a2a64755ffdc6b5958b1c7bf6cf370a3fe02400ab8",
+        "package_log_sha256": "9658a401d4dd3f5e0c52353af9a6551e7be3bfa6f16ccf8a6863ab368e8560e3",
+        "passed": [
+          "frozen check and lint",
+          "optimized CLI, PTY, status, install and rollback",
+          "APFS receipt guard and disposable writers",
+          "simulator data replacement, Docker socket checks and lost command receipts",
+          "10 Desktop scenes, worker and sibling identity",
+          "archive check, English and Portuguese Metal renders",
+          "mandoc lint, Bash and Zsh syntax, ShellCheck, native C diagnostics"
+        ]
+      },
+      "populated": {
+        "matched": 48,
+        "total": 48,
+        "report_sha256": "8406c01fcdca4d8f2445f7ca03dae78060d9a509639b279c83174d008d9aded7"
+      },
+      "general": {
+        "matched": 103,
+        "total": 106,
+        "exit": 1,
+        "exit_mismatches": 0,
+        "stderr_mismatches": 0,
+        "missing_witnesses": 0,
+        "stdout_differences": [
+          "manpage title, version and wrapping",
+          "status --json live resident memory on diagnostic repeat",
+          "MCP serverInfo.version"
+        ],
+        "report_sha256": "b0dcb115e233a3aeb3bcc07a9999d53447b343810ece7eebb1d33d316b521555"
+      },
+      "packages": {
+        "matched": 24,
+        "total": 24,
+        "cli_trash_moves": 5,
+        "mcp_trash_moves": 2,
+        "log_sha256": "5bb62bc51b36d03bb14f8b267d0e161e24b3b56ecf3183c4368dc6ea70f7b866"
+      },
+      "recorded_commands": {
+        "matched": 6,
+        "total": 6,
+        "fixture_cli_sha256": "6148830336215457ceb7a9a0e1f10dc21164c646e76e9f62ed79f8c0e23eaeeb",
+        "log_sha256": "a87649e4826df18186e24344dfd8a74249b32005746e52d0b9371b61197c99ed",
+        "limits": "Private recorder and local socket only. Synthetic owner and executable header. No real daemon, simulator or account Trash. Real installation permissions can prevent dispatch."
+      },
+      "formal": {
+        "models": 21,
+        "configurations": 149,
+        "unexpected": 0,
+        "command_states": 459,
+        "command_mutants": 8,
+        "command_reachability": 6,
+        "log_sha256": "21d13d1bc9f53d0dfd97bf03d2a7fa84ca68299d903f1ae2943c7dab652d2327"
+      },
+      "open": [
+        "unverified Apple Foundation move on disposable hosted runner",
+        "agent history preview passed while approved fixture move returned an unsupported-target error",
+        "owner configurations beyond verified pins, Buildx and real tool installations",
+        "interactive and category parity, release signing"
+      ],
+      "linux": {
+        "development_cli_sha256": "6fa5c4beb2ef79696b6d02f34efbb0a713a957b18899f731f2a619b0c523546d",
+        "ir_sha256": "b11f159f448923b46441d4c17e0e9f1a4db7d8408a9ce2adc8c0d885bbccf55e",
+        "shards": 104,
+        "passed": 5,
+        "total": 5,
+        "log_sha256": "780c64952140b0efd5054b4bed70d87c7065756d51a946c288cf27af14c60163"
+      }
+    },
     "alpha11": {
       "final_recheck": {
         "source": "bb66f342d18f333a8e5f4ae07102433f446cf34d",

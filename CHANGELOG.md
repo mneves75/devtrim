@@ -6,6 +6,15 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.12 previews pinned npm, Homebrew and Go caches.
+  A split Homebrew cache leaves its Git checkouts in place. The terminal
+  keeps measured totals visible when an owner could not be verified.
+  Desktop can open a fresh preview of the largest eligible category.
+  Explorer opens the parent folder with ⌘↑ and restores the previous
+  view with Escape. Dry runs distinguish actionable and excluded bytes.
+  The CLI checks unavailable simulator devices and selected local Docker
+  actions again after journaling. It blocks retries after an unknown result.
+
 - Blood 0.29.0-alpha.11 checks the uv lock and Gradle activity before
   removing their caches. A tagged uv wheel cache can go to Trash with its
   shared lock files and relative archive links intact. Desktop requires a

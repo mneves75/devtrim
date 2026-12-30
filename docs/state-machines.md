@@ -35,6 +35,7 @@ tracked invariants, evidence, and limits.
 | 19. Blood aggregate TUI scan | explicit messages, view and busy flag | `formal/BloodTuiScan.tla` |
 | 20. Blood guarded Trash request | review, journal, move, paired reply and restart | `formal/BloodGuardedMove.tla` |
 | 21. Blood uv cache lock | journal admission, lock, validation and receipt | `formal/BloodUvLock.tla` |
+| 22. Blood command execution | consent, batch validation, journal, dispatch and restart | `formal/BloodCommand.tla` |
 
 ---
 
@@ -661,6 +662,24 @@ kernel scheduling, permanent removal and failure to persist the result.
 The native harness exercises the lock against a second file descriptor
 on a temporary APFS volume or directory.
 
+## 22. Blood command execution
+
+The model selects zero, one or two ordered items from a two-item plan.
+It distinguishes images, builder cache, an unavailable device and a
+filesystem move. Only the CLI may authorize a command. A stale digest,
+declined prompt, invalid later item or request from another surface
+must stop the batch before dispatch. After recording each attempt the
+CLI checks the exact approved target again. An error stops the batch.
+A missing reply leaves the attempt pending and blocks a later invocation.
+
+The base model reached 459 states. Eight deliberate faults were detected,
+including substituting a target, skipping the journal or fresh check,
+continuing after failure, trusting a lost reply and replaying the action.
+Six additional configurations establish that representative outcomes
+are reachable. The model bounds restart to one further request. It cannot
+exclude a change between the last check and an external command, or prove
+physical persistence of a journal write.
+
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
@@ -700,7 +719,7 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-30, all 134 configurations across 20 models
+**Local verification.** On 2026-12-30, all 149 configurations across 21 models
 gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
 
