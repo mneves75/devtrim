@@ -9,6 +9,7 @@ priv struct ReviewItem {
 
 priv struct ReviewedPlan {
     operation: str
+    identities: Vec<PlanIdentity> = []
     actionable_bytes: u64
     plan_danger: u8
     plan_digest: str
@@ -53,21 +54,7 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
         if path.starts_with("$home/Library/Caches/pnpm/") { return review_pnpm(home, path, row.size_bytes) }
         return cache_rule(home, path, row.size_bytes)
     }
-    if !(row.category is .Some("artifacts")) || row.label != "CACHEDIR.TAG cache" { return .None }
-    let .Ok(date) = tagged_review(home, path, roots, settings) else { return .None }
-    let project = std.path.parent(path) catch { std.NotFound {} => return .None }
-    .Some(Finding {
-        category: .Some("artifacts")
-        label: "stale CACHEDIR.TAG cache"
-        path: .Some(path.clone())
-        size_bytes: row.size_bytes
-        note: "repo last active $date UTC; corroboration: CACHEDIR.TAG signature"
-        danger: review_danger(5, row.size_bytes)
-        action: Info { kind: "trash" }
-        rebuild_cost: .Some("rebuild")
-        rebuild_hint: .Some("rebuild project")
-        project: .Some(project.clone())
-    })
+    review_project(home, path, row, roots, settings)
 }
 
 // Re-open from HOME after measuring. Refuse changed paths even if the
@@ -92,9 +79,12 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     if invalid.is_some() { return .None }
     let .Ok(identity) = plan_identity(dir) else { return .None }
     let .Some(finding) = review_rule(home, path, row, roots, settings) else { return .None }
-    let walk = Walk { mode: .Totals }
-    let bytes = inventory_total(mut walk, dir, path, identity.dev)
-    if walk.issue_count != 0 || bytes != row.size_bytes { return .None }
+    if row.category is .Some("caches") && static_cache_label(relative).is_some() &&
+        !safe_cache_tree(dir, path, settings) { return .None }
+    let size = if row.category is .Some("caches") {
+        cache_review_size(dir, path, identity.dev, home)
+    } else { project_review_size(dir, path, identity.dev) }
+    if size != .Some(row.size_bytes) { return .None }
     let again = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
     defer std.os.DirFd.close_quiet(move again)
     let .Ok(current) = plan_identity(again) else { return .None }
@@ -160,6 +150,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     }
     if goal is .Some { items.sort_by { a, b => cheaper_first(a.finding, b.finding) } }
     let entries: Vec<PlanEntry> = []
+    let identities: Vec<PlanIdentity> = []
     let findings: Vec<Finding> = []
     let total: u64 = 0
     let danger: u8 = 1
@@ -170,6 +161,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         total += row.size_bytes
         danger = std.num.max(danger, row.danger)
         row.category = .None
+        identities.push(item.identity)
         entries.push(PlanEntry {
             label: row.label.clone()
             target: row.path.clone()
@@ -183,6 +175,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     }
     .Ok(ReviewedPlan {
         operation: scan.operation.clone()
+        identities: move identities
         actionable_bytes: total
         plan_danger: review_danger(danger, total)
         plan_digest: plan_digest(scan.operation, entries)

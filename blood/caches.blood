@@ -37,6 +37,7 @@ priv fn pnpm_metadata_name(name: str, in_version: bool) -> bool {
     for prefix in ["metadata-v", "metadata-full-v", "metadata-ff-v"] {
         if !name.starts_with(prefix) { continue }
         let value = name[prefix.len()..].clone()
+        if value.is_empty() || value.starts_with(".") || value.ends_with(".") || value.contains("..") { return false }
         for part in std.text.split(value, ".") {
             if !cache_digits(part) { return false }
         }
@@ -61,8 +62,10 @@ priv fn pnpm_entries(mut report: Report, dir: std.os.DirFd, path: str, device: u
                 continue
             }
         }
-        if !(std.sys.stat_meta(st).kind is .Dir) || std.sys.stat_dev(st) != device {
-            report.errors.push("expected a directory on the same device at $child")
+        // real_subfolders does not count a file or a symlink with a metadata name.
+        if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+        if std.sys.stat_dev(st) != device {
+            report.errors.push("skipped another device at $child")
             continue
         }
         let opened = inventory_child(dir, name, child, st, 1) catch {
@@ -113,7 +116,7 @@ pub fn cache_report(home: str) -> Report needs { std.os.Libc } {
     let report = Report { operation: "caches", findings: [], errors: [] }
     for (relative, label) in cache_catalog() {
         let path = std.path.join(home, relative)
-        let dir = open_inventory_root(path, false) catch {
+        let dir = inspect_home_dir(home, relative) catch {
             e => {
                 if e.code != std.os.ENOENT {
                     report.errors.push("cannot open cache $path (errno ${e.code})")

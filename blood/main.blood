@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.4"
+pub const VERSION: str = "0.29.0-alpha.5"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -78,7 +78,7 @@ priv fn run(opts: Options, home: str) -> u8
             if opts.json {
                 print_inventory("analyze", analyze_inventory(root), std.u64.MAX, true)?
             } else {
-                explore(root, portuguese())?
+                explore(root, portuguese(), home, opts)?
             }
         }
         _ => error_report(opts.command, "Unsupported command in the Blood preview. Use --help.", 2, opts.json)?
@@ -86,7 +86,7 @@ priv fn run(opts: Options, home: str) -> u8
 }
 
 pub fn run_cli() -> u8
-    needs { std.os.Libc, Volume, Journal, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let raw = std.os.args_bytes()
     let args: Vec<str> = []
@@ -157,6 +157,7 @@ pub fn run_cli() -> u8
     if opts.command == "clean" || opts.command == "free" {
         opts.settings.cache_layout_verified = cache_layout_clear(home)
     }
+    if opts.apply { return apply_caches(home, opts)? }
     let queries: Vec<str> = ["growth", "suggest", "explain"]
     opts.settings.probe_simulators = can_probe_simulators()
     if opts.settings.probe_simulators && queries.contains(opts.command) {

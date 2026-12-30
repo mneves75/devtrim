@@ -188,6 +188,18 @@ priv fn ProjectScan.measure(mut scan: ProjectScan, dir: std.os.DirFd, output: st
     .Some(total)
 }
 
+// Recheck authored entries during the final pinned measurement. A new
+// repository, keypair or state file can replace an equally large cache file.
+priv fn project_review_size(dir: std.os.DirFd, path: str, device: u64) -> Option<u64>
+    needs { std.os.Libc } {
+    let scan = ProjectScan { report: Report { operation: "review", findings: [], errors: [] } }
+    let .Some(names) = scan.names(dir, path) else { return .None }
+    let seen: Set<LinkId> = Set.new()
+    scan.measure(dir, path, path, device, 0, mut seen, move names) catch {
+        DirectoryError { .. } => .None
+    }
+}
+
 priv fn ProjectScan.output(mut scan: ProjectScan, dir: std.os.DirFd, path: str, device: u64,
                           depth: u64, node: bool, move label: str, evidence: str, move names: Vec<str>)
     needs { std.os.Libc } fails { DirectoryError } {

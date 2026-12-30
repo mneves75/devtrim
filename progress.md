@@ -1,5 +1,18 @@
 # Progress
 
+## Blood cache operations and recovery (2026-12-30)
+
+- Resumed at `aa32232` with `d60f725` included. The Mac mini compiled the
+  alpha.5 CLI and Desktop in release mode. The versioned Rust release stays
+  on 0.28.0.
+- Connected the CLI to a restricted macOS cache mover and a durable journal.
+  Reject changed digests, mixed plans and unresolved previous attempts.
+  Added an isolated APFS move harness and an interrupted-journal exercise.
+- The raw Mac mini comparison matched 71/106 general cases and 7/7 additional
+  reviewed plans. Keep this run separate from the M5 measurements below.
+  General output equality, live Foundation moves, full category coverage,
+  execution from the other interfaces and distribution remain unverified.
+
 ## Blood plan previews and terminal navigation (2026-12-30)
 
 - Based on `22edf1e`, with `origin/main` at `d60f725` included. The candidate

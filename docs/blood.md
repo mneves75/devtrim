@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.4 is an inspection build.** The current release
+**0.29.0-alpha.5 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -231,16 +231,50 @@ before the limit. Check `structuredContent.errors` even when `isError` is
 false. A successful tool call can include partial measurements and scan
 errors together. The server rejects `dry_run: false` even with a matching digest.
 
+## Cache execution and recovery
+
+Only the macOS CLI accepts a write request for fixed caches. A fresh
+`devtrim clean caches --json` preview must be complete and nonempty.
+Review every path and size before passing its exact `plan_digest` to
+`clean caches --apply --expect-digest`. Interactive confirmation defaults
+to no. An automation caller must also explicitly confirm with `-y`.
+Neither confirmation nor `--yolo` bypasses the digest, rules or journal.
+The operation refuses a mixed plan containing pnpm metadata, an unsupported
+location, an unverified owner layout or a state directory outside the home.
+The published Rust CLI remains the supported way to clean.
+
+The CLI rejects a journal inside the reviewed cache, including case aliases.
+It checks the fixed rule, settings, activity and pinned identity again
+after syncing the journal. The destination must be the account's private Trash on the
+same local APFS volume. The CLI records an attempt before dispatch. It
+accepts success only when the receipt names the original object in Trash.
+A move to Trash does not immediately free that space.
+
+Run `devtrim history --json` to investigate an interrupted operation.
+Check the source and Trash manually. Do not rerun a move with an unknown
+outcome. The writer checks all four retained generations while holding
+the journal lock. Incomplete lines, mismatched pairs, outstanding attempts,
+ambiguous identities and unsafe journal files block subsequent moves.
+This build has no automated repair or rotation. It refuses a journal
+without room for another pair. Do not erase the journal to clear a failure.
+
+The Apple Silicon test suite replaces the final move with a local rename
+inside an isolated fixture. It also exercises the production CLI with a
+temporary home that must fail the account check. Neither test proves an
+actual Foundation move. The path lookup in NSFileManager leaves a race
+with concurrent changes by the same account. A post-dispatch mismatch
+is an unknown outcome and stops the batch.
+
 ## Preview boundaries
 
 The supported subset covers 18 fixed cache locations, pnpm metadata and
-tagged cache directories directly under eligible standalone Git checkouts.
+corroborated outputs directly under eligible standalone Git checkouts.
 The planner checks protection, ownership, directory identity and allocation.
 For tagged caches it also checks Git activity, tracked files, pause markers
 and build processes. It withholds a plan when it cannot establish eligibility,
 including configurations that need package-manager discovery or Gradle inspection.
 The digest binds the operation, raw paths, project, identities, actions, danger
-and size using the Rust v1 format. The CLI and MCP never execute that plan.
+and size using the Rust v1 format. Project and pnpm plans remain previews.
 
 The Trash preview describes a permanent purge. A hard-linked item carries a
 conservative lower bound of zero. Private allocations of APFS clones still

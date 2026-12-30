@@ -23,21 +23,23 @@ priv struct TuiState {
     full: Report = Report { operation: "", findings: [], errors: [] }
 }
 
+priv fn tui_scan(home: str, opts: Options, category: str) -> Report
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process } {
+    if category == "icloud" { return icloud(home) }
+    let settings = opts.settings.clone()
+    if settings.probe_simulators && (category == "all" || category == "simulators") {
+        let inventory = simulator_inventory(home, settings.protect)
+        settings.simulators = .Some(move inventory.report)
+    }
+    scan_with_settings(home, opts.roots, category, category, settings)
+}
+
 priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, replies: std.sync.Channel<Report>)
     needs { std.os.Libc, std.sys.Clock, std.sys.Process } {
     defer replies.close()
     loop {
         let category = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
-        let report = if category == "icloud" {
-            icloud(home)
-        } else {
-            let settings = opts.settings.clone()
-            if settings.probe_simulators && (category == "all" || category == "simulators") {
-                let inventory = simulator_inventory(home, settings.protect)
-                settings.simulators = .Some(move inventory.report)
-            }
-            scan_with_settings(home, opts.roots, category, category, settings)
-        }
+        let report = tui_scan(home, opts, category)
         if replies.try_send(move report) is .Err(_) { break }
     }
 }
@@ -57,7 +59,9 @@ priv fn tui_receive(mut s: TuiState, move report: Report) {
     s.items = tui_menu(s.pt)
     for row in s.full.findings {
         for i in 0..s.items.len() {
-            if i == 0 || s.items[i].category == (row.category ?? "") {
+            let category = row.category ?? ""
+            let project = category == "node-modules" || category == "artifacts"
+            if i == 0 || s.items[i].category == category || (s.items[i].category == "purge" && project) {
                 let total = std.u64.saturating_add(s.items[i].bytes, row.size_bytes)
                 s.items[i].bytes = total
                 s.items[i].count += 1
@@ -66,7 +70,7 @@ priv fn tui_receive(mut s: TuiState, move report: Report) {
     }
     let largest: u64 = 0
     for i in 1..s.items.len() {
-        if s.items[i].bytes > largest {
+        if s.items[i].category != "purge" && s.items[i].bytes > largest {
             largest = s.items[i].bytes
             s.selected = i
         }
@@ -147,8 +151,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
     let code = std.os.term_exit_enter_raw(0, 1)
     if code != 0 { fail std.sys.io_of(code, "<terminal>") }
     defer restore_terminal()?
-    let step = std.os.term_exit_step_for(1, 1, b"\x1b[?1049h\x1b[?25l\x1b[?2004h", b"\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l")
-    if step != 0 { fail std.sys.io_of(step, "<terminal>") }
+    enter_screen()?
     let input = std.bytes.Bytes.new()
     let pasting = false
     let dirty = true
@@ -201,7 +204,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
             }
             if key == "\x1b" && s.view is .Menu { return if s.incomplete { 1 } else { 0 } }
             if key == "?" { s.help = true; continue }
-            if tui_request(mut s, key, rows - 4) {
+            if tui_request(mut s, key, rows - 5) {
                 let category = s.items[s.selected].category.clone()
                 s.title = s.items[s.selected].title.clone()
                 s.view = .Scanning

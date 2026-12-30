@@ -113,11 +113,72 @@ priv fn mcp_explanation(home: str, move doc: Explanation) -> str {
             "inside this path" => "inside"
             _ => continue
         }
-        offers.push(McpOffer { category: category.clone(), finding: move row, relation })
+        let group = category.clone()
+        row.category = .None
+        offers.push(McpOffer { category: move group, finding: move row, relation })
     }
     let reason = builtin_protection(doc.path, home)
     let protection = "{\"builtin\":${doc.protected.builtin},\"builtin_reason\":${std.json.encode(reason)},\"config\":${std.json.encode(doc.protected.config)},\"project_keep\":${std.json.encode(doc.protected.project_keep)}}"
     "{\"errors\":${std.json.encode(doc.errors)},\"offers\":${std.json.encode(offers)},\"operation\":\"explain\",\"path\":${std.json.encode(doc.path)},\"protected\":$protection}"
+}
+
+// Preserve each operation's native order. Unknown categories must still be
+// visible, so keep a final section for unclassified inventory.
+priv fn mcp_sections(mut scan: Report) {
+    let names = inventory_categories()
+    let sections: Vec<Report> = []
+    for name in names { sections.push(Report { operation: name.clone(), findings: [], errors: [] }) }
+    sections.push(Report { operation: "", findings: [], errors: [] })
+    let empty: Vec<Finding> = []
+    let rows = std.mem.replace(mut scan.findings, move empty)
+    for row in move rows {
+        let group = row.category ?? ""
+        let index: u64 = 0
+        while index < names.len() && names[index] != group { index += 1 }
+        sections[index].findings.push(move row)
+    }
+    for section in move sections { append_report(mut scan, move section) }
+}
+
+// A scan can contain informational rows and errors, even when no executable
+// preview exists. Bind its digest to the same identities used for the rows.
+priv fn mcp_scan(home: str, roots: Vec<str>, category: str, settings: Settings) -> str
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let operation = if category == "all" { "scan" } else { category.clone() }
+    let scan = collect_scan(home, roots, category, operation, settings)
+    if category == "all" { mcp_sections(mut scan) }
+    let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+    let entries: Vec<PlanEntry> = []
+    let total: u64 = 0
+    let danger: u8 = 1
+    for i in 0..scan.findings.len() {
+        if !scan.errors.is_empty() { break }
+        let .Some(item) = review_item(home, projects, scan.findings[i], settings) else { continue }
+        let row = move item.finding
+        if row.action.kind != "trash" { continue }
+        total = std.u64.saturating_add(total, row.size_bytes)
+        danger = std.num.max(danger, row.danger)
+        entries.push(PlanEntry {
+            label: row.label.clone()
+            target: row.path.clone()
+            project: row.project.clone()
+            identity: .Some(item.identity)
+            action: .Trash
+            danger: row.danger
+            size_bytes: row.size_bytes
+        })
+        scan.findings[i] = move row
+    }
+    for i in 0..scan.findings.len() { scan.findings[i].category = .None }
+    let result = ReviewedPlan {
+        operation: operation.clone()
+        actionable_bytes: total
+        plan_danger: review_danger(danger, total)
+        plan_digest: plan_digest(operation, entries)
+        findings: move scan.findings
+        errors: move scan.errors
+    }
+    mcp_plan_payload(result, "scan")
 }
 
 // The digest identifies the reviewed rows. This server never authorizes execution.

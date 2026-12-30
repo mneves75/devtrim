@@ -13,7 +13,7 @@ priv struct Options {
     yes: bool = false
     yolo: bool = false
     shred: bool = false
-    digest: bool = false
+    digest: Option<str> = .None
     tasks: Vec<str> = []
     warn: Option<str> = .None
     top: Option<u64> = .None
@@ -103,7 +103,11 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                         args[i - 1].clone()
                     }
                     if flag == "--expect-digest" {
-                        opts.digest = true
+                        if opts.digest.is_some() || value.len() != 64 { return .Some("invalid or duplicate value for --expect-digest") }
+                        for j in 0..value.len() {
+                            if !std.text.is_ascii_hexdigit(value.byte(j)) { return .Some("invalid value for --expect-digest") }
+                        }
+                        opts.digest = .Some(value.clone())
                     } else if !assign_value(mut opts, flag, value) { return .Some("invalid or duplicate value for $flag") }
                     continue
                 }
@@ -216,7 +220,7 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
     if opts.yes && !apply { rejected.push("-y/--yes") }
     if opts.yolo && !apply { rejected.push("--yolo") }
     if opts.shred && !shred { rejected.push("--shred") }
-    if opts.digest && (!opts.apply || !plan) { rejected.push("--expect-digest") }
+    if opts.digest.is_some() && (!opts.apply || !plan) { rejected.push("--expect-digest") }
     if opts.json && (cmd == "tui" || cmd == "skill" || cmd == "mcp") {
         rejected.push("--json")
     }
@@ -226,7 +230,11 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
         return .Some("$name does not accept flag(s): $list")
     }
     // Never silently downgrade a write request to a successful inventory.
-    if opts.apply || opts.yes || opts.yolo || opts.shred || opts.digest {
+    if cmd == "clean" && target == "caches" && opts.apply && !opts.shred {
+        if opts.digest.is_none() { return .Some("clean caches --apply requires --expect-digest from a fresh preview") }
+        return .None
+    }
+    if opts.apply || opts.yes || opts.yolo || opts.shred || opts.digest.is_some() {
         return .Some("Cleanup is disabled in the Blood preview. No cleanup was started.")
     }
     .None

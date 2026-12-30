@@ -57,14 +57,14 @@ priv struct ScanCoverage {
     ancestors: Set<str> = Set.new()
 }
 
-priv fn ScanCoverage.record(mut coverage: ScanCoverage, path: str) {
+priv fn coverage_record(mut coverage: ScanCoverage, path: str) {
     let _ = coverage.measured.insert(path.clone())
     for i in 1..path.len() {
         if path.byte(i) == '/' { let _ = coverage.ancestors.insert_str_view(path[0..i]) }
     }
 }
 
-priv fn ScanCoverage.overlaps(coverage: ScanCoverage, path: str) -> bool {
+priv fn coverage_overlaps(coverage: ScanCoverage, path: str) -> bool {
     if coverage.measured.contains(path) || coverage.ancestors.contains(path) { return true }
     for i in 1..path.len() {
         if path.byte(i) == '/' && coverage.measured.contains_str(path[0..i]) { return true }
@@ -82,11 +82,11 @@ priv fn suggest_report(home: str, roots: Vec<str>, top: u64, settings: Settings)
     let coverage = ScanCoverage {}
     for finding in scan.findings {
         if finding.category is .None { continue }
-        if finding.path is .Some(path) { coverage.record(path) }
+        if finding.path is .Some(path) { coverage_record(mut coverage, path) }
     }
     let limit = std.num.clamp(top, 1, 100)
     for row in ranked.rows {
-        if row.partial || coverage.overlaps(row.path) { continue }
+        if row.partial || coverage_overlaps(coverage, row.path) { continue }
         if builtin_protection(row.path, home) is .Some { continue }
         if protected_path(row.path, settings.protect) is .Some { continue }
         report.findings.push(Finding {

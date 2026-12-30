@@ -12,7 +12,9 @@ priv fn cache_layout_clear(home: str) -> bool needs { std.os.Libc, std.sys.Env }
         ("NPM_CONFIG_USERCONFIG", "$home/.npmrc"),
         ("npm_config_userconfig", "$home/.npmrc"),
         ("XDG_CACHE_HOME", "$home/.cache"),
-        ("GRADLE_USER_HOME", "$home/.gradle")
+        ("GRADLE_USER_HOME", "$home/.gradle"),
+        ("GOPATH", "$home/go"),
+        ("GOMODCACHE", "$home/go/pkg/mod")
     ]
     for (name, expected) in defaults {
         let value = std.sys.Env.var_strict(name) catch { std.Malformed { .. } => return false }
@@ -28,6 +30,64 @@ priv fn cache_layout_clear(home: str) -> bool needs { std.os.Libc, std.sys.Env }
         std.os.DirFd.close_quiet(move dir)
     }
     true
+}
+
+// Paths alone cannot rule out case aliases. Keep the identity of every
+// component, including the leaf, and never traverse a redirected component.
+priv fn cache_ancestry(home: str, relative: str) -> Vec<LinkId>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = open_inventory_root(home, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let device = std.sys.stat_dev(dir.borrow().fstat()?)
+    let lineage: Vec<LinkId> = []
+    for part in relative.split("/") {
+        if part == "" || part == "." || part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        let child = dir.open_dir_at_nofollow(part)?
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+        let id = storage_identity(dir.borrow().fstat()?)
+        if id.dev != device { fail std.os.Errno { code: std.os.EXDEV } }
+        lineage.push(id)
+    }
+    lineage
+}
+
+// Both directions matter: a cache might contain an install, or be part
+// of one. Only a verified pnpm metadata leaf may live inside the pnpm root.
+priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
+    needs { std.os.Libc } {
+    let target = cache_ancestry(home, relative) catch { std.os.Errno { .. } => return false }
+    if target.is_empty() || target[target.len() - 1] != pinned { return false }
+    let pnpm = "Library/Caches/pnpm"
+    for root in [".npm", ".cache/npm", ".cache/pnpm", pnpm.clone(), ".gradle", "go/pkg/mod",
+                 ".gradle/caches", ".gradle/wrapper/dists",
+                 ".npm/_npx", ".cache/npm/_npx", ".cache/pnpm/dlx", "Library/Caches/pnpm/dlx"] {
+        let owns = root == pnpm && relative.starts_with("$pnpm/")
+        let owner = cache_ancestry(home, root) catch {
+            e => {
+                if !owns && e.code == std.os.ENOENT { continue }
+                return false
+            }
+        }
+        if owner.is_empty() || owner.contains(pinned) { return false }
+        if target.contains(owner[owner.len() - 1]) != owns { return false }
+    }
+    true
+}
+
+// Withhold an apparent Go module cache without an owner query and
+// writable-root proof. Recheck protected descendants on the pinned tree.
+priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str) -> Option<u64>
+    needs { std.os.Libc } {
+    if !path.starts_with("$home/") { return .None }
+    for part in path.split("/") {
+        if part.eq_ignore_ascii_case(".git") { return .None }
+    }
+    let relative = path[home.len() + 1..].clone()
+    let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    if std.sys.stat_dev(st) != device || !cache_layout_disjoint(home, relative, storage_identity(st)) ||
+        !growth_sources_absent(home, ["$relative/cache/download"]) { return .None }
+    project_review_size(dir, path, device)
 }
 
 // Closed subset of src/ops/caches.rs::CACHES and MANAGED_LIBRARY_CACHES.

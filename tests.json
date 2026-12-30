@@ -1,11 +1,68 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.4",
+    "version": "0.29.0-alpha.5",
     "base": "22edf1e67f2db9aac6a1a7c3c2d47990d5ea2147",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "cache_operations": {
+      "base": "aa32232b2032f1aef0e0b2199e3a4f098589b31e",
+      "platform": "Apple Silicon Mac mini",
+      "cli_sha256": "cd76ff54e823150ad8faab0f83161e919c90525f6ba3fb8651c5e7e0aa37e476",
+      "desktop_sha256": "0fb86ce31abea2de2c4b765196a1c1a682e2379fe1f2a364a68ea9c78256e9b2",
+      "result": "blocked",
+      "checks": [
+        {
+          "command": "blood check --frozen && blood lint --frozen",
+          "expected": "No errors or lint findings",
+          "result": "pass"
+        },
+        {
+          "command": "blood build devtrim_cli.main --release --frozen && blood build devtrim_desktop.main --release --frozen",
+          "expected": "Two arm64 Mach-O executables",
+          "result": "pass"
+        },
+        {
+          "command": "scripts/tests/blood.py, blood-apply.py, blood-status.py, blood-install.py",
+          "expected": "Contracts, journal interlocks, status and rollback in temporary homes",
+          "modes": ["dev", "release"],
+          "result": "pass"
+        },
+        {
+          "command": "clang scripts/tests/blood-trash.c blood/volume.c -framework Foundation -lobjc -o harness && ./harness",
+          "expected": "Check APFS receipts and reject stale or swapped targets",
+          "result": "pass",
+          "scope": "Injected local rename. The production account guard refuses a temporary HOME. No actual Foundation move."
+        },
+        {
+          "command": "scripts/tests/blood-plan-parity.py",
+          "expected": "7 exact plans and idle/busy/idle status 0/1/0",
+          "result": "pass",
+          "exact": 7,
+          "total": 7,
+          "liveness": [0, 1, 0]
+        },
+        {
+          "command": "scripts/tests/blood-parity.py",
+          "expected": "All outputs exact",
+          "result": "fail",
+          "exact": 71,
+          "total": 106,
+          "differences": {"stdout": 35, "stderr": 0, "exit": 0},
+          "missing_witnesses": {"reference": [], "candidate": []}
+        },
+        {
+          "command": "compare-terminal.py",
+          "expected": "Identical raw TUI and analyze output in both languages",
+          "result": "fail",
+          "exact": 0,
+          "total": 4,
+          "all_files_unchanged": true,
+          "all_exits_zero": true
+        }
+      ]
+    },
     "reviewed_plans": {
       "source": "f5b3e54a2f205898abf87148d326d7f68a0169b2",
       "result": "blocked",

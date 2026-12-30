@@ -70,6 +70,12 @@ priv fn option_help(cmd: str) -> str {
     let text = "Options:\n"
     match cmd {
         "scan" => text.push("      --all                     List every finding instead of the largest few in each category\n")
+        "clean" => {
+            text.push("      --apply                   Move reviewed fixed caches to Trash on macOS\n")
+            text.push("      --expect-digest <SHA256>  Require the exact digest from clean caches --json\n")
+            text.push("  -y, --yes                     Confirm the reviewed cache plan\n")
+            text.push("      --yolo                    Skip prompts for eligible reviewed caches\n")
+        }
         "trash-empty" => text.push("      --only-devtrim            List only items devtrim itself moved to the Trash, recognized by its journal\n")
         "history" => text.push("      --limit <LIMIT>           Maximum entries to show (default 20, clamped to 1..=1000)\n")
         "largest" => text.push("      --top <TOP>               Number of entries to show (clamped 1..=100)\n")
@@ -108,7 +114,7 @@ priv fn help() -> str {
     let topic = command_description("help")
     text.push("  help         $topic\n\n")
     text.push(option_help(""))
-    text.push("\nBlood preview: dashboard and growth --record write files. Cleanup is disabled.\n")
+    text.push("\nBlood preview: only clean caches supports digest-bound Trash on macOS. Dashboard and growth --record write files.\n")
     text.push("\n")
     text.push(examples())
     text
@@ -120,7 +126,7 @@ priv fn examples() -> str {
     text.push("  devtrim scan                      preview every category; nothing changes\n")
     text.push("  devtrim clean                     inspect every category; nothing changes\n")
     text.push("  devtrim clean caches              preview one category\n")
-    text.push("  devtrim clean caches --apply      refused in this preview; nothing changes\n")
+    text.push("  devtrim clean caches --json       review fixed caches and their plan digest\n")
     text.push("  devtrim explain ~/Library/Caches  why a path is or is not offered\n")
     text.push("  devtrim history                   what earlier applies changed\n")
     text.push("  devtrim growth --record           save a complete sample for future comparisons\n")
@@ -141,7 +147,7 @@ priv fn manpage() -> str {
     let text = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n.TH devtrim 1  \"devtrim $VERSION\"\n.SH NAME\n"
     text.push("devtrim \\- Developer\\-machine disk hygiene: measure, classify, trim — safely.\n")
     text.push(".SH SYNOPSIS\n.B devtrim\n[OPTIONS] [COMMAND]\n.SH DESCRIPTION\n")
-    text.push("Inspect disk usage. The Blood preview does not authorize cleanup.\n")
+    text.push("Inspect disk usage. Only reviewed fixed cache plans support Trash on macOS.\n")
     text.push(".SH OPTIONS\n.nf\n")
     let options = option_help("").replace("-", "\\-")
     text.push(options)

@@ -40,60 +40,151 @@ priv fn tui_space(home: str, pt: bool) -> str needs { Volume } {
         .Ok(space) => {
             let free = gb(space.available)
             let total = gb(space.total)
-            let used = std.f64.round_ties_even((space.total - space.available).to_f64() * 100.0 / space.total.to_f64()).to_u64()
+            let used = ((space.total - space.available).to_f64() * 100.0 / space.total.to_f64()).to_u64()
             if pt { "$free livres de $total · $used% usados" } else { "$free free of $total · $used% used" }
         }
     }
 }
 
-priv fn tui_row(mut screen: str, text: str, width: u64, selected: bool) {
-    if selected { screen.push("\x1b[7m▶ ") } else { screen.push("  ") }
-    screen.push(explorer_clip(text, width - 2))
-    if selected { screen.push("\x1b[0m") }
-    screen.push("\r\n")
+// Reserve the final column to avoid automatic line wrapping at the right edge.
+priv fn terminal_header(mut screen: str, title: str, width: u64) {
+    let prefix = " devtrim v$VERSION · "
+    let room = width - std.text.str_width(prefix)
+    let safe = terminal_safe(title)
+    let remaining = std.text.str_width(safe)
+    let offset: u64 = 0
+    if remaining > room {
+        while offset < safe.len() && remaining >= room {
+            let cluster = std.text.cluster_at(safe, offset)
+            remaining = std.u64.saturating_sub(remaining, cluster.width)
+            offset = cluster.end
+        }
+    }
+    screen.push("\x1b[1m$prefix")
+    if offset > 0 { screen.push("…") }
+    screen.push(safe[offset..safe.len()])
+    screen.push("\x1b[0m\r\n")
 }
 
-priv fn tui_home(mut screen: str, s: TuiState, width: u64) {
+priv fn terminal_border(mut screen: str, title: str, width: u64, bottom: bool) {
+    let text = explorer_clip(title, width - 2)
+    screen.push(if bottom { "└" } else { "┌" })
+    screen.push(text)
+    screen.push(std.text.repeat("─", width - 2 - std.text.str_width(text)))
+    screen.push(if bottom { "┘\r\n" } else { "┐\r\n" })
+}
+
+priv fn terminal_row(mut screen: str, text: str, width: u64, selected: bool) {
+    let clipped = explorer_clip(text, width - 4)
+    screen.push(if selected { "│\x1b[1m▶ " } else { "│  " })
+    screen.push(clipped)
+    if selected { screen.push("\x1b[0m") }
+    screen.push(std.text.repeat(" ", width - 4 - std.text.str_width(clipped)))
+    screen.push("│\r\n")
+}
+
+priv fn terminal_footer(mut screen: str, keys: str, status: str, width: u64, rows: u64) {
+    screen.push("\x1b[${rows - 1};1H ")
+    screen.push(explorer_clip(keys, width - 1))
+    screen.push("\r\n ")
+    screen.push(explorer_clip(status, width - 1))
+}
+
+priv fn tui_description(category: str, pt: bool) -> str {
+    match category {
+        "all" => if pt { "Mede todas as categorias; somente leitura, nada muda." } else { "Sizes every category below; read-only, nothing changes." }
+        "caches" => if pt { "Caches regeneráveis de pacotes e modelos." } else { "Regenerable package and model download caches." }
+        "node-modules" => if pt { "Pastas node_modules nos projetos examinados." } else { "Installed dependencies in the scanned projects." }
+        "artifacts" => if pt { "Saídas de build nos projetos examinados." } else { "Build output in the scanned projects." }
+        "purge" => if pt { "node_modules e builds juntos, por projeto." } else { "node_modules and build output together, by project." }
+        "simulators" => if pt { "Espaço ocupado por simuladores Apple." } else { "Storage used by Apple simulator devices." }
+        "xcode" => if pt { "DeviceSupport e DerivedData; Archives ficam fora." } else { "DeviceSupport and DerivedData; Archives stay excluded." }
+        "docker" => if pt { "Espaço do Docker; volumes nunca são tocados." } else { "Docker storage; volumes are never touched." }
+        "toolchains" => if pt { "Toolchains Swift instaladas localmente." } else { "Locally installed Swift toolchains." }
+        "installers" => if pt { ".dmg/.pkg antigos em Downloads e Mesa." } else { "Stale .dmg/.pkg archives in Downloads and Desktop." }
+        "agents" => if pt { "Caches de agentes e sessões antigas." } else { "Agent caches and session history." }
+        "leftovers" => if pt { "Avisos somente leitura; worktrees nunca são apagados." } else { "Read-only hints; whole worktrees are never deleted." }
+        "icloud" => if pt { "Status local somente leitura de arquivos grandes." } else { "Read-only local-materialization status for large uploads." }
+        _ => if pt { "Prévia do Lixo. Nenhum arquivo será removido." } else { "Trash preview. No files will be removed." }
+    }
+}
+
+priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
+    let pt = s.pt
+    let disk = "  ${s.space}"
+    let count = s.full.findings.len()
+    let errors = s.full.errors.len()
+    let summary = if pt { "$count itens · $errors erros" } else { "$count findings · $errors errors" }
+    if s.scanned && rows == 18 {
+        screen.push(explorer_clip("  $summary · ${s.space}", width))
+    } else {
+        screen.push(explorer_clip(disk, width))
+        if s.scanned { screen.push("\r\n  ${gb(s.items[0].bytes)} · $summary") }
+    }
+    screen.push("\r\n")
+    if rows > 19 || (rows == 19 && !s.scanned) { screen.push("\r\n") }
     for i in 0..s.items.len() {
         let item = s.items[i]
         let text = "${item.key}  ${item.title}"
-        if item.count > 0 { text.push("  ·  ${gb(item.bytes)}  (${item.count})") }
-        tui_row(mut screen, text, width, i == s.selected)
+        let badge = if pt { "SÓ LEITURA" } else { "READ-ONLY" }
+        let suffix = if s.scanned && item.count > 0 { "${gb(item.bytes)}  $badge" } else { badge.clone() }
+        screen.push(if i == s.selected { "\x1b[1m▶ " } else { "  " })
+        screen.push(text)
+        screen.push(std.text.repeat(" ", std.u64.saturating_sub(width, 2 + std.text.str_width(text) + std.text.str_width(suffix))))
+        screen.push(suffix)
+        screen.push("\x1b[0m\r\n")
     }
-    if s.busy {
-        screen.push(if s.pt { "Concluindo varredura anterior…" } else { "Finishing previous scan…" })
-    } else if s.scanned {
-        let count = s.full.findings.len()
-        let errors = s.full.errors.len()
-        let line = if s.pt { "$count itens · $errors erros · v relatório" } else { "$count findings · $errors errors · v report" }
-        screen.push(explorer_clip(line, width))
-    } else {
-        screen.push(if s.pt { "Somente leitura. Nenhum arquivo será removido." } else { "Read-only. No files will be removed." })
-    }
-    screen.push(if s.pt { "\r\n↑↓ mover · Enter abrir · q sair · ? ajuda" } else { "\r\n↑↓ move · Enter open · q quit · ? keys" })
+    let keys = if pt { "↑↓ mover · Enter abrir" } else { "↑↓ move · Enter open" }
+    if s.scanned { keys.push(if pt { " · v relatório" } else { " · v report" }) }
+    keys.push(if pt { " · q sair · ? ajuda" } else { " · q quit · ? keys" })
+    let status = if s.busy {
+        if pt { "Concluindo varredura anterior…" } else { "Finishing previous scan…" }
+    } else { tui_description(s.items[s.selected].category, pt) }
+    terminal_footer(mut screen, keys, status, width, rows)
 }
 
 priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
-    let total = s.report.errors.len() + s.report.findings.len()
+    let errors = s.report.errors.len()
+    let count = s.report.findings.len()
+    let total = errors + count
     let start = std.u64.saturating_sub(s.cursor + 1, page)
-    for i in start..std.num.min(start + page, total) {
-        let text = if i < s.report.errors.len() {
-            "! ${terminal_safe(s.report.errors[i])}"
-        } else {
-            let row = s.report.findings[i - s.report.errors.len()]
-            let path = row.path ?? ""
-            "${gb(row.size_bytes)}  ${terminal_safe(row.label)}  ${terminal_safe(path)}"
+    let bytes: u64 = 0
+    let largest: u64 = 0
+    let danger: u8 = 0
+    for row in s.report.findings {
+        bytes = std.u64.saturating_add(bytes, row.size_bytes)
+        largest = std.num.max(largest, row.size_bytes)
+        danger = std.num.max(danger, row.danger)
+    }
+    let status = if s.pt { "Resultado somente leitura" } else { "Read-only result" }
+    let title = if s.pt { " SOMENTE LEITURA · $count itens · ${gb(bytes)} · risco-$danger" } else { " READ-ONLY · $count finding(s) · ${gb(bytes)} · danger-$danger" }
+    if errors > 0 { title.push(if s.pt { " · $errors erros" } else { " · $errors failed" }) }
+    title.push(" ")
+    terminal_border(mut screen, title, width, false)
+    let chart = std.num.min(12, width - 48)
+    for i in start..(start + page) {
+        let line = ""
+        if i < errors {
+            line.push("! ${terminal_safe(s.report.errors[i])}")
+            if i == s.cursor { status = line.clone() }
+        } else if i < total {
+            let row = s.report.findings[i - errors]
+            line.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
+            line.push("  ")
+            line.push_pad_end(explorer_bar(row.size_bytes, largest, chart), chart, std.text.Char(32))
+            line.push("  ${terminal_safe(row.label)}")
+            if i == s.cursor && row.path is .Some(path) { status.push(" · ${terminal_safe(path)}") }
+        } else if total == 0 && i == 0 {
+            line.push(if s.pt { "Nada encontrado. Não há nada a aplicar." } else { "Nothing found. There is nothing to apply." })
         }
-        tui_row(mut screen, text, width, s.cursor == i)
+        terminal_row(mut screen, line, width, i < total && s.cursor == i)
     }
-    if total == 0 {
-        screen.push(if s.pt { "Nenhum item encontrado" } else { "No findings" })
-    } else {
-        let pos = s.cursor + 1
-        let hint = if s.pt { "Enter detalhes · r reler" } else { "Enter details · r rescan" }
-        screen.push("$pos/$total · $hint")
-    }
-    screen.push(if s.pt { "\r\n↑↓ mover · Esc/b voltar · ? ajuda · q sair" } else { "\r\n↑↓ move · Esc/b back · ? keys · q quit" })
+    let index = if total == 0 { "" } else { " ${s.cursor + 1}/$total " }
+    terminal_border(mut screen, index, width, true)
+    let keys = if s.pt { "Enter detalhes · r reler" } else { "Enter details · r rescan" }
+    if s.report.operation == "all" { keys.push(if s.pt { " · o categoria" } else { " · o category" }) }
+    keys.push(if s.pt { " · b voltar · q sair · ?" } else { " · b back · q quit · ?" })
+    terminal_footer(mut screen, keys, status, width, page + 5)
 }
 
 // Keep a whole grapheme in one row and make every byte of a long path reachable.
@@ -121,9 +212,16 @@ priv fn tui_details(s: TuiState, width: u64) -> Vec<str> {
     } else {
         let row = s.report.findings[s.cursor - s.report.errors.len()]
         tui_wrap(mut lines, terminal_safe(row.label), width)
-        if row.path is .Some(path) { tui_wrap(mut lines, terminal_safe(path), width) }
         let label = if s.pt { "risco" } else { "danger" }
-        lines.push("${gb(row.size_bytes)} · $label ${row.danger}")
+        let mode = if s.pt { "somente leitura" } else { "read-only" }
+        lines.push("${gb(row.size_bytes)} · $label-${row.danger} · $mode")
+        if row.project is .Some(project) { tui_wrap(mut lines, "project: ${terminal_safe(project)}", width) }
+        if row.path is .Some(path) { tui_wrap(mut lines, terminal_safe(path), width) }
+        if row.frees_at_least_bytes is .Some(size) {
+            let hint = if s.pt { "libera pelo menos" } else { "frees at least" }
+            lines.push("$hint ${gb(size)}")
+        }
+        if row.rebuild_cost is .Some(cost) { tui_wrap(mut lines, terminal_safe(cost), width) }
         tui_wrap(mut lines, terminal_safe(row.note), width)
         if row.rebuild_hint is .Some(hint) { tui_wrap(mut lines, terminal_safe(hint), width) }
     }
@@ -132,20 +230,14 @@ priv fn tui_details(s: TuiState, width: u64) -> Vec<str> {
 
 priv fn tui_draw(mut s: TuiState, cols: u64, rows: u64) -> str {
     let screen = "\x1b[H\x1b[2J"
-    if cols < 64 || rows < 18 {
-        screen.push(if s.pt { "Amplie para 64×18. q sair" } else { "devtrim — terminal too small\r\nNeed at least 64×18; current $cols×$rows.\r\nResize the terminal, or press q to quit." })
-        return screen
-    }
+    if cols < 64 || rows < 18 { return terminal_small(s.pt, cols, rows) }
     if s.help { screen.push(tui_help(s.pt)); return screen }
-    let width = cols - 1
-    let page = rows - 4
-    let mode = if s.pt { "SOMENTE LEITURA" } else { "READ-ONLY" }
-    let title = if s.view is .Menu { s.space.clone() } else { s.title.clone() }
-    screen.push("\x1b[1m")
-    screen.push(explorer_clip("devtrim  ·  $mode  ·  $title", width))
-    screen.push("\x1b[0m\r\n")
+    let width = std.num.min(cols - 1, 512)
+    let page = std.num.min(rows - 5, 256)
+    let title = if s.view is .Menu { "Menu" } else { s.title.clone() }
+    terminal_header(mut screen, title, width)
     match s.view {
-        .Menu => tui_home(mut screen, s, width)
+        .Menu => tui_home(mut screen, s, width, rows)
         .Scanning => {
             let name = if s.selected == 0 {
                 if s.pt { "tudo" } else { "everything" }

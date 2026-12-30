@@ -23,9 +23,13 @@ blood check --frozen
 blood lint --frozen
 blood build devtrim_cli.main "$mode" --frozen -o "$output/devtrim"
 python3 -B scripts/tests/blood.py "$output/devtrim"
+python3 -B scripts/tests/blood-apply.py "$output/devtrim"
 python3 -B scripts/tests/blood-status.py "$output/devtrim"
 python3 -B scripts/tests/blood-install.py "$output/devtrim"
 if [[ "$(uname -s)" == Darwin ]]; then
+  clang -Wall -Wextra -Werror scripts/tests/blood-trash.c blood/volume.c \
+    -framework Foundation -lobjc -o "$output/blood-trash-test"
+  "$output/blood-trash-test"
   blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
 fi
 printf 'Built and checked %s\n' "$output"

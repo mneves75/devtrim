@@ -1,0 +1,72 @@
+namespace devtrim
+
+// This is an independent veto, never authority to delete. The caller binds
+// the exact cache rule to HOME and rechecks the reviewed identity at the sink.
+priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } {
+    if !settings.cache_layout_verified || !std.path.is_abs(path) || !std.path.is_normalized(path) ||
+        protected_path(path, settings.protect).is_some() { return false }
+    let parent = std.path.parent(path) catch { std.NotFound {} => return false }
+    let name = std.path.file_name(path) catch { std.NotFound {} => return false }
+    let base = open_inventory_root(parent, false) catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let st = base.borrow().fstat() catch { std.os.Errno { .. } => return false }
+    let root = tagged_directory(dir, path) catch { std.os.Errno { .. } => return false }
+    if root.dev != std.sys.stat_dev(st) { return false }
+
+    // A measurement may already have exhausted dir's cursor. Open a fresh
+    // descriptor and require the same device, inode and change timestamp.
+    let fresh = base.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move fresh)
+    let buffer = std.bytes.Bytes.new()
+    let safe = cache_directory_safe(fresh, path, root, 0, mut buffer) catch {
+        std.os.Errno { .. } => return false
+    }
+    if !safe { return false }
+    let current = base.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
+    snapshot_identity(current) == root
+}
+
+priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIdentity,
+                             depth: u64, mut buffer: std.bytes.Bytes) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if tagged_directory(dir, path)? != expected { return false }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut buffer, mut errors)
+    if !errors.is_empty() { return false }
+    let head = false
+    let objects = false
+    let refs = false
+    for name in names {
+        let folded = project_fold(name)
+        if folded == ".git" || folded == "disk_space_keep" || folded.ends_with("-keypair.json") ||
+            folded.ends_with(".tfstate") || folded.ends_with(".tfstate.backup") { return false }
+        if folded == "head" { head = true }
+        if folded == "objects" { objects = true }
+        if folded == "refs" { refs = true }
+    }
+    if head && objects && refs { return false }
+
+    // protected_path checks overlap in both directions, including a
+    // configured descendant of the root. No symlink may redirect this walk.
+    for name in move names {
+        let child = std.path.join(path, name)
+        let before = project_stat(dir, name, child, expected.dev) catch { DirectoryError { .. } => return false }
+        let identity = snapshot_identity(before)
+        match std.sys.stat_meta(before).kind {
+            .Dir => {
+                let sub = inventory_child(dir, name, child, before, depth + 1) catch {
+                    DirectoryError { .. } => return false
+                }
+                defer std.os.DirFd.close_quiet(move sub)
+                if !cache_directory_safe(sub, child, identity, depth + 1, mut buffer)? { return false }
+                if snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
+            }
+            .File => {
+                if tagged_file(dir, name, expected.dev)? != identity { return false }
+            }
+            _ => return false
+        }
+    }
+    snapshot_identity(dir.borrow().fstat()?) == expected
+}

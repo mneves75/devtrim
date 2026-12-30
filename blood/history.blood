@@ -46,7 +46,7 @@ pub struct History {
     errors: Vec<str>
 }
 
-priv fn JournalRecord.valid(r: JournalRecord) -> bool {
+priv fn journal_record_valid(r: JournalRecord) -> bool {
     if r.id is .Some(id) {
         if id.is_empty() || id.len() > 128 { return false }
         for i in 0..id.len() {
@@ -69,7 +69,7 @@ priv fn JournalRecord.valid(r: JournalRecord) -> bool {
 }
 
 // Before IDs, attempts matched the exact tuple, including argv boundaries.
-priv fn JournalRecord.key(r: JournalRecord) -> str {
+priv fn journal_record_key(r: JournalRecord) -> str {
     if r.id is .Some(id) { return id.clone() }
     let op = std.json.encode(r.op)
     let target = std.json.encode(r.target)
@@ -101,7 +101,7 @@ priv fn HistoryScan.record(mut scan: HistoryScan, line: [u8]) {
             return
         }
     }
-    if !parser.at_end() || !r.valid() {
+    if !parser.at_end() || !journal_record_valid(r) {
         scan.malformed += 1
         return
     }
@@ -115,7 +115,7 @@ priv fn HistoryScan.record(mut scan: HistoryScan, line: [u8]) {
         }
         return
     }
-    let key = r.key()
+    let key = journal_record_key(r)
     let count = scan.pending.get_cloned(key) ?? 0
     if r.phase == "result" {
         scan.pending.insert(move key, count + 1)

@@ -73,6 +73,16 @@ priv fn rpc_result(id: str, result: str) -> str {
     "{\"id\":$id,\"jsonrpc\":\"2.0\",\"result\":$result}"
 }
 
+// Keep numeric IDs exact even above a floating-point representation's range.
+// An invalid object or array ID must never be reflected as a response ID.
+priv fn mcp_id(node: std.json.DocNode) -> str {
+    if node.as_str() is .Some(value) { return std.json.encode(value) }
+    if !node.is_number() { return "null" }
+    let token = std.bytes.Bytes.new()
+    token.push_bytes(node.raw_bytes())
+    token.to_str() catch { std.Malformed { .. } => "null" }
+}
+
 priv fn rpc_parse_error(text: str, bad: std.json.Bad) -> str {
     let bytes: [u8] = text
     let pos = bad.location(bytes)
@@ -204,15 +214,7 @@ priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, s
     }
     if tool == "scan" {
         if args.len() != supplied { return rpc_error(id, -32602, "unexpected scan arguments") }
-        let operation = if category == "all" { "scan" } else { category.clone() }
-        if category != "all" && category != "leftovers" {
-            if reviewed_plan(home, roots, category, settings) is .Ok(plan) {
-                return mcp_output(id, mcp_plan_payload(plan, tool), structured_only, false)
-            }
-        }
-        let scan = scan_with_settings(home, roots, category, operation, settings)
-        qualify_inventory(mut scan, home, roots, settings)
-        return mcp_output(id, std.json.encode(scan), structured_only, false)
+        return mcp_output(id, mcp_scan(home, roots, category, settings), structured_only, false)
     }
     let limit: u64 = 100
     let minimum: u64 = 0
@@ -283,7 +285,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         .Err(message) => return mcp_failure(id, "configuration error: $message")
     }
     config.probe_simulators = can_probe_simulators()
-    let previews: Vec<str> = ["plan", "free_plan", "apply", "overview", "scan", "list_findings"]
+    let previews: Vec<str> = ["plan", "free_plan", "apply", "overview", "scan", "list_findings", "explain_path"]
     if previews.contains(tool) {
         config.cache_layout_verified = cache_layout_clear(home)
     }
@@ -335,6 +337,13 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         if path.contains("\u{0}") { return mcp_failure(id, "explain_path does not accept NUL in `path`") }
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
         let doc = explain_report(home, projects, expand_home(path, home), config)
+        if doc.errors.is_empty() {
+            for i in 0..doc.findings.len() {
+                if review_item(home, projects, doc.findings[i], config) is .Some(item) {
+                    doc.findings[i] = item.finding.clone()
+                }
+            }
+        }
         return mcp_output(id, mcp_explanation(home, move doc), structured_only, false)
     }
     if tool == "disk" {
@@ -407,7 +416,7 @@ priv fn mcp_reply(text: str, home: str, roots: Vec<str>, structured_only: bool) 
         std.json.Bad { .. } => return rpc_error("null", -32603, "internal error")
     }
     let id_node = request.get("id") ?? empty.root()
-    let id = if request.get("id") is .Some { std.json.encode(id_node.to_value()) } else { "null" }
+    let id = mcp_id(id_node)
     let rpc = request.get("jsonrpc") ?? empty.root()
     let method_node = request.get("method") ?? empty.root()
     let method = method_node.as_str() ?? ""

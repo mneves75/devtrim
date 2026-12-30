@@ -6,10 +6,16 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.5 pairs a reviewed cache plan with an explicit digest,
+  the identity of each directory and a write-ahead journal. A missing result
+  blocks replay. The macOS CLI limits Trash requests to fixed cache roots.
+  The interactive interfaces and MCP remain read-only. Project previews
+  check manifests and dependency lockfiles. The terminal explorer now
+  measures in the background and supports navigation to the largest child.
 - Blood now previews selected caches with directory identities, ranks
   eligible items for a space goal and reports incomplete plans. MCP exposes
   12 tools including read-only previews. The terminal menu supports English
-  and Brazilian Portuguese. Cleanup remains disabled.
+  and Brazilian Portuguese.
 - [0.29.0-alpha.4 Blood workspace](docs/blood.md) with an inspection CLI, terminal explorer,
   MCP tools and a native Desktop inspector. The 0.28.0 Rust line remains the
   cleanup and release reference.
