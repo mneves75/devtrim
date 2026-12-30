@@ -157,8 +157,9 @@ jobs:
         run: scripts/ci/clean-checkout.sh
 
   arm64:
+    # Blood uses /usr/bin/git, which must support --no-lazy-fetch.
     name: arm64 release build
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Checkout

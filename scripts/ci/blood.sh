@@ -18,8 +18,8 @@ export HOME="$work/home"
 if [[ "${1:-build}" == build ]]; then
   # Project approval invokes the system Git with a clean environment.
   # The version on the runner's PATH can be a different installation.
-  /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/git --version
   if ! /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/git --no-lazy-fetch --version; then
+    /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/git --version
     echo 'Blood project reviews require /usr/bin/git with --no-lazy-fetch.' >&2
     exit 1
   fi
@@ -39,10 +39,16 @@ if [[ "${1:-build}" == build ]]; then
   ./init.sh release
   bash scripts/tests/blood-foundation.sh
 fi
+minimum_os=15.0
 for binary in target/blood/release/{devtrim,devtrim-desktop}; do
   file "$binary"
   lipo "$binary" -verify_arch arm64
-  otool -l "$binary" | grep -A 5 LC_BUILD_VERSION
+  actual="$(otool -l "$binary" | awk '$1 == "minos" {print $2}')"
+  if [[ "$actual" != "$minimum_os" ]]; then
+    echo "$binary requires macOS ${actual:-unknown}, expected $minimum_os" >&2
+    exit 1
+  fi
+  echo "$binary minimum macOS $actual"
 done
 
 # A separate name keeps the development build out of the stable CLI's path.
@@ -63,7 +69,7 @@ plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert CFBundleExecutable -string devtrim-desktop "$plist"
 plutil -insert CFBundleShortVersionString -string "${preview%%-*}" "$plist"
 plutil -insert CFBundleVersion -string "1" "$plist"
-plutil -insert LSMinimumSystemVersion -string 15.0 "$plist"
+plutil -insert LSMinimumSystemVersion -string "$minimum_os" "$plist"
 plutil -lint "$plist"
 codesign --force --sign - "$app"
 out="$PWD/target/blood/preview"

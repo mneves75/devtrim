@@ -82,7 +82,7 @@ COMMANDS = {
     ["rustup toolchain install", "cargo fetch --locked", "#{PLANTED} --shard ${{ matrix.shard }}/N"],
   ],
 }.freeze
-RUNNERS = { "portable" => "ubuntu-24.04", "verify" => "macos-15", "msrv" => "macos-15", "arm64" => "macos-15", "planted" => "macos-15" }.freeze
+RUNNERS = { "portable" => "ubuntu-24.04", "verify" => "macos-15", "msrv" => "macos-15", "arm64" => "macos-26", "planted" => "macos-15" }.freeze
 # The only steps that may carry a condition, by job, and all they may run.
 CONDITIONAL = {
   "msrv" => ["rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features"],
@@ -303,6 +303,7 @@ if ARGV == ["--plant"]
     ["gates", "    name: macOS checks\n", "    name: macOS checks\n    continue-on-error: true\n", "job verify suppresses failure"],
     ["gates", "    name: macOS checks\n", "    name: macOS checks\n    env:\n      A: b\n", "job verify sets env"],
     ["gates", "    name: macOS checks\n    runs-on: macos-15\n", "    name: macOS checks\n    runs-on: macos-26\n", "verify must run on macos-15"],
+    ["gates", "    name: arm64 release build\n    runs-on: macos-26\n", "    name: arm64 release build\n    runs-on: macos-15\n", "arm64 must run on macos-26"],
     ["gates", "          persist-credentials: false\n", "          persist-credentials: true\n", "keeps credentials"],
     ["gates", "          fetch-depth: 0\n", "          fetch-depth: 1\n", "full-history checkout"],
     ["gates", "          fetch-depth: 0\n", "          fetch-depth: 0\n          ref: main\n", "sets ref"],
