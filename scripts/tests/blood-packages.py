@@ -1,0 +1,204 @@
+"""Compare npm and Homebrew plans on macOS and exercise the fixture-only Trash sink."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMON = runpy.run_path(str(Path(__file__).with_name("blood-plan-parity.py")))["COMMON"]
+BREW = "Library/Caches/Homebrew"
+BLOOD_PATH = "/opt/homebrew/bin:/usr/bin:/bin"
+
+
+def environment(home, npm, path):
+    return dict(COMMON["environment"](home), PATH=path, NPM_CONFIG_CACHE=str(home / npm),
+                HOMEBREW_CACHE=str(home / BREW), GOMODCACHE=str(home / "go/pkg/mod"),
+                XDG_STATE_HOME=str(home / ".local/state"))
+
+
+def reference_tools(home):
+    tools = home / "reference"
+    tools.mkdir()
+    # Only shell builtins. No installed package manager may answer Rust's queries.
+    for name, query, pin in (("npm", "config get cache", "NPM_CONFIG_CACHE"),
+                             ("brew", "--cache", "HOMEBREW_CACHE")):
+        program = tools / name
+        program.write_text(f'#!/bin/sh\n[ "$PWD" = "$HOME" ] && [ "$*" = "{query}" ] || exit 2\n'
+                           f'printf "%s\\n" "${pin}"\n')
+        program.chmod(0o700)
+    return str(tools)
+
+
+def payload(path, size=8192):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(os.urandom(size))
+
+
+def seed(home, npm, *, split, ordered):
+    root = home / npm
+    brew = home / BREW
+    payload(root / "_cacache/content-v2/aa/data")
+    payload(root / "_npx/keep")
+    payload(brew / "downloads/data")
+    expected = [root / "_cacache"]
+    if split:
+        # Git evidence, not a filename suffix, protects this clone. The link
+        # must stay even though its destination is a regular download.
+        payload(brew / "source/.git/config")
+        payload(brew / "source/keep")
+        (brew / "leave").symlink_to("downloads/data")
+        payload(brew / "z.tar.gz")
+        payload(brew / "a bottle", 4096)
+        expected.extend([brew / "a bottle", brew / "downloads", brew / "z.tar.gz"])
+    else:
+        expected.append(brew)
+    if ordered:
+        payload(home / ".cache/gh/data", 4096)
+        payload(home / ".gradle/caches/modules-2/data", 32768)
+        expected.insert(0, home / ".cache/gh")
+        expected.append(home / ".gradle/caches")
+    return expected
+
+
+def preview(binary, home, env, expected, *, mcp=False):
+    before = COMMON["snapshot"](home)
+    argv = ["devtrim", "clean", "caches", "--json"]
+    data = b""
+    if mcp:
+        argv = ["devtrim", "mcp", "--structured-only"]
+        request = dict(id=1, jsonrpc="2.0", method="tools/call",
+                       params=dict(name="plan", arguments={"operation": "caches"}))
+        data = (json.dumps(request) + "\n").encode()
+    result = subprocess.run(argv, executable=binary, env=env, cwd=home,
+                            input=data, capture_output=True, timeout=45)
+    assert COMMON["snapshot"](home) == before, (binary.name, argv, "preview changed fixture")
+    assert result.stdout.endswith(b"\n") and result.stdout.count(b"\n") == 1, result
+    doc = json.loads(result.stdout)
+    if expected is None:
+        assert not mcp and result.returncode == 1 and doc["errors"], doc
+        assert "plan_digest" not in doc and not doc["applied"], doc
+        return
+    assert result.returncode == 0, result
+    if mcp:
+        assert doc["id"] == 1 and doc["jsonrpc"] == "2.0", doc
+        reply = doc["result"]
+        assert not reply["isError"] and reply["content"] == [], reply
+        doc = reply["structuredContent"]
+        assert doc["eligible_for_mcp_apply"] is False, doc
+    assert doc["operation"] == "caches" and not doc["errors"] and not doc.get("applied"), doc
+    assert [row["path"] for row in doc["findings"]] == list(map(str, expected)), doc
+    assert all(row["action"]["type"] == "trash" and row["size_bytes"] > 0 for row in doc["findings"])
+    digest = doc["plan_digest"]
+    assert len(digest) == 64 and len(bytes.fromhex(digest)) == 32
+    return digest, result.stdout, result.stderr
+
+
+def compare(binaries, home, npm, split):
+    expected = seed(home, npm, split=split, ordered=True)
+    reference = environment(home, npm, reference_tools(home))
+    candidate = environment(home, npm, BLOOD_PATH)
+    for mcp in (False, True):
+        rust = preview(binaries[0], home, reference, expected, mcp=mcp)
+        blood = preview(binaries[1], home, candidate, expected, mcp=mcp)
+        if rust != blood:
+            raise AssertionError((npm, split, mcp, "Rust", rust, "Blood", blood))
+        if mcp:
+            assert blood[0] == cli_digest, "CLI and MCP returned different cache digests"
+        else:
+            cli_digest = blood[0]
+
+    config = home / ".config/devtrim.toml"
+    config.parent.mkdir()
+    for protected in (f"{npm}/_cacache/content-v2", f"{BREW}/downloads/data"):
+        config.write_text(f'protect = ["~/{protected}"]\n')
+        preview(binaries[1], home, candidate, None)
+    config.write_text("")
+    hostile = home / "hostile"
+    hostile.mkdir()
+    for name in ("npm", "brew"):
+        tool = hostile / name
+        tool.write_text('#!/bin/sh\n: > "$HOME/unexpected-owner-call"\nexit 9\n')
+        tool.chmod(0o700)
+    preview(binaries[1], home, dict(candidate, PATH=f"{hostile}:{BLOOD_PATH}"), None)
+    assert not (home / "unexpected-owner-call").exists()
+
+
+def contents(target):
+    if target.name == "_cacache":
+        return (target / "content-v2/aa/data").read_bytes()
+    return (target / "data" if target.is_dir() else target).read_bytes()
+
+
+def guarded(home, work):
+    # The only executable passed --apply is rebuilt with the inode-bound
+    # fixture_rename substitution. Never fall back to either release binary.
+    harness = runpy.run_path(str(Path(__file__).with_name("blood-guarded.py")))
+    cli = harness["build"](home, work)
+    assert cli.resolve(strict=True) == work / "devtrim"
+    trash = home / ".Trash"
+    trash.mkdir(mode=0o700)
+    expected = seed(home, ".npm", split=True, ordered=False)
+    env = environment(home, ".npm", BLOOD_PATH)
+    digest, _, _ = preview(cli, home, env, expected)
+    retained = [home / ".npm/_npx", home / BREW / "source"]
+    before = [COMMON["snapshot"](folder) for folder in retained]
+    entries = [(target, target.stat().st_ino, contents(target)) for target in expected]
+    result = subprocess.run([cli, "clean", "caches", "--apply", "--expect-digest", digest, "-y", "--json"],
+                            cwd=home, env=env, capture_output=True, input=b"", timeout=45)
+    assert result.returncode == 0, result
+    doc = json.loads(result.stdout)
+    assert doc["applied"] and not doc["errors"] and doc["summary"]["items_touched"] == len(expected), doc
+    assert [(r["path"], r["status"]) for r in doc["results"]] == [(str(p), "ok") for p in expected]
+    assert [COMMON["snapshot"](folder) for folder in retained] == before
+    assert os.readlink(home / BREW / "leave") == "downloads/data"
+    assert {path.name for path in trash.iterdir()} == {path.name for path in expected}
+    journal = home / ".local/state/devtrim/journal.jsonl"
+    rows = [json.loads(line) for line in journal.read_bytes().splitlines()]
+    assert len(rows) == 2 * len(entries)
+    for i, (target, inode, data) in enumerate(entries):
+        moved = trash / target.name
+        assert not os.path.lexists(target) and moved.stat().st_ino == inode
+        assert contents(moved) == data
+        start, finish = rows[2 * i:2 * i + 2]
+        assert start["phase"] == "attempt" and finish["phase"] == "result"
+        assert start["id"] == finish["id"] and start["target"] == str(target)
+        assert start["identity"]["ino"] == inode and start["action"] == "trash"
+        assert finish["status"] == "ok" and "trash_entry_changed" in finish
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--candidate-sha256", required=True)
+    args = parser.parse_args()
+    if sys.platform != "darwin" or not __debug__:
+        parser.error("requires macOS and enabled assertions")
+    if shutil.which("go", path=BLOOD_PATH) == "/usr/bin/go":
+        parser.error("the fixture must not launch a system Go owner query")
+    binaries = [p.resolve(strict=True) for p in (args.reference, args.candidate)]
+    hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries]
+    manifest = json.loads((ROOT / "tests.json").read_bytes())
+    if hashes[0] == hashes[1] or hashes != [manifest["blood_candidate"]["rust_reference_sha256"],
+                                          args.candidate_sha256.lower()]:
+        parser.error("binary identity mismatch")
+    for npm in (".npm", ".cache/npm"):
+        for split in (False, True):
+            with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp:
+                compare(binaries, Path(tmp), npm, split)
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp, \
+            tempfile.TemporaryDirectory(prefix="devtrim-build-") as work:
+        guarded(Path(tmp), Path(work))
+    print(json.dumps(dict(sha256=hashes, previews=8, guarded_moves=4)))
+
+
+if __name__ == "__main__":
+    main()

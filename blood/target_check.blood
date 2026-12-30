@@ -3,12 +3,14 @@ namespace devtrim
 @derive(Copy, Eq)
 priv enum TargetScope {
     FixedCache, PnpmMetadata, ProjectArtifact, NodeModules, TaggedCache,
-    AgentCache, XcodeDirectory, UvCache, GradleCache, Installer, Toolchain
+    AgentCache, XcodeDirectory, UvCache, GradleCache, Installer, Toolchain,
+    NpmStore, BrewCache, BrewEntry
 }
 
 priv fn cache_scope(scope: Option<TargetScope>) -> bool {
     scope == .Some(.FixedCache) || scope == .Some(.UvCache) ||
-        scope == .Some(.PnpmMetadata) || scope == .Some(.GradleCache)
+        scope == .Some(.PnpmMetadata) || scope == .Some(.GradleCache) ||
+        scope == .Some(.NpmStore) || scope == .Some(.BrewCache) || scope == .Some(.BrewEntry)
 }
 
 priv fn target_scope_code(scope: TargetScope) -> i32 {
@@ -24,6 +26,9 @@ priv fn target_scope_code(scope: TargetScope) -> i32 {
         .GradleCache => 8
         .Installer => 9
         .Toolchain => 11
+        .NpmStore => 12
+        .BrewCache => 13
+        .BrewEntry => 14
     }
 }
 
@@ -62,6 +67,7 @@ priv fn target_scope(home: str, row: Finding) -> Option<TargetScope> {
         if extra_directory_scope(home, path) is .Some(scope) { return .Some(scope) }
     }
     if path == "$home/.cache/uv" { return .Some(.UvCache) }
+    if owner_cache_scope(home, path) is .Some(scope) { return .Some(scope) }
     if path == "$home/.gradle/caches" || path == "$home/.gradle/wrapper/dists" { return .Some(.GradleCache) }
     if static_cache_label(path[home.len() + 1..]).is_some() { return .Some(.FixedCache) }
     if review_pnpm(home, path, row.size_bytes) is .Some { return .Some(.PnpmMetadata) }
@@ -206,10 +212,11 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
         current.category = .None
         if std.json.encode(current) != std.json.encode(row) { return .None }
     } else {
-        settings.cache_layout_verified = cache_layout_clear(home) && known_gradle_layout(home)
+        write_cache_settings(home, mut settings)
         let candidate = match scope {
             .PnpmMetadata => review_pnpm(home, path, row.size_bytes)
             .GradleCache => review_gradle(home, path, row.size_bytes)
+            .NpmStore | .BrewCache | .BrewEntry => reviewed_owner_cache(home, path, row.size_bytes, settings)
             .FixedCache | .UvCache => cache_rule(home, path, row.size_bytes)
             _ => return .None
         }
@@ -217,7 +224,7 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
         preview_action(mut current, row.action.kind == "shred")
         current.category = .None
         settings.preview_shred = row.action.kind == "shred"
-        let policy = cache_policy(scope == .UvCache, settings.preview_shred)
+        let policy = cache_policy(scope == .UvCache, settings.preview_shred, owner_cache_scope(home, path).is_some())
         if std.json.encode(current) != std.json.encode(row) || !settings.cache_layout_verified ||
             !safe_output_tree(dir, path, settings, policy) ||
             cache_review_size(dir, path, expected.dev, home, settings, false) != .Some(row.size_bytes) { return .None }

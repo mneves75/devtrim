@@ -36,6 +36,12 @@ static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT,
 #define CHAIN_ALIAS CHAINS "/alias"
 #define GRADLE_CACHES ".gradle/caches"
 #define GRADLE_DISTS ".gradle/wrapper/dists"
+#define NPM_DEFAULT ".npm/_cacache"
+#define NPM_ALT ".cache/npm/_cacache"
+#define BREW_ROOT "Library/Caches/Homebrew"
+#define BREW_DIR BREW_ROOT "/downloads"
+#define BREW_FILE BREW_ROOT "/formula.json"
+#define BREW_CLONE BREW_ROOT "/formula--git"
 #define WHEEL_DIR "wheels-v8/url/db0124ea25475e1c/trimfixture"
 #define WHEEL WHEEL_DIR "/0.1-py3-none-any"
 #define ARCHIVE_LINK "../../../../archive-v0/j8aa3przpo3ow7oh1pt910pw"
@@ -53,6 +59,10 @@ static void fixture_cleanup(void) {
         // first if a failed assertion interrupted the parent replacement.
         unlinkat(home_fd, ".cache", 0);
         const char *files[] = {
+            ".npm/.git", ".cache/npm/DISK_SPACE_KEEP", NPM_DEFAULT "/content/link",
+            NPM_DEFAULT "/content/HEAD", NPM_DEFAULT "/content/.git",
+            "Library/Caches/.git", BREW_ROOT "/DISK_SPACE_KEEP", BREW_DIR "/nested/DISK_SPACE_KEEP",
+            BREW_CLONE "/.git", BREW_FILE, BREW_ROOT "/second", BREW_ROOT "/alias",
             ".cache/uv/" WHEEL, ".cache/uv/" WHEEL ".lock", ".cache/uv/link",
             ".cache/uv/" WHEEL_DIR "/.lock",
             ".cache/uv/sdists-v9/link", ".cache/uv/tag-saved",
@@ -79,6 +89,9 @@ static void fixture_cleanup(void) {
         for (size_t i = sizeof trash_only_dirs / sizeof *trash_only_dirs; i; --i)
             unlinkat(home_fd, trash_only_dirs[i - 1], AT_REMOVEDIR);
         const char *dirs[] = {
+            NPM_DEFAULT "/content/objects", NPM_DEFAULT "/content/refs", NPM_DEFAULT "/content/_npx",
+            NPM_DEFAULT "/content", NPM_DEFAULT, ".npm/_npx", ".npm", NPM_ALT, ".cache/npm",
+            BREW_CLONE "/.git", BREW_CLONE, BREW_DIR "/nested", BREW_DIR, BREW_ROOT,
             ".cache/uv/" WHEEL_DIR, ".cache/uv/wheels-v8/url/db0124ea25475e1c",
             ".cache/uv/wheels-v8/url", ".cache/uv/wheels-v8",
             GRADLE_DISTS "/gradle-9-all", GRADLE_DISTS "/gradle-9-bin", GRADLE_DISTS "/gradle-9-src",
@@ -207,7 +220,8 @@ static int count_dispatch(const char *path, char receipt[PATH_MAX], const struct
 static void check_scope(const char *relative, enum TrashAuthority authority, int checkout, unsigned allowed) {
     char path[PATH_MAX];
     fixture_path(path, relative);
-    int fd = openat(home_fd, relative, authority == INSTALLER ? dir_flags & ~O_DIRECTORY : dir_flags);
+    int fd = openat(home_fd, relative, (authority == INSTALLER || authority == BREW_ENTRY)
+                    ? dir_flags & ~O_DIRECTORY : dir_flags);
     struct stat plan;
     CHECK(fd >= 0 && fstat(fd, &plan) == 0);
     calls = 0;
@@ -391,15 +405,15 @@ static void check_uv(void) {
     CHECK(absent(home_fd, ".cache/uv") && !close(uv));
 }
 
-static void gradle_permanent(const char *relative, int status) {
+static void cache_permanent(const char *relative, enum TrashAuthority authority, int status) {
     char path[PATH_MAX];
     fixture_path(path, relative);
-    int fd = openat(home_fd, relative, dir_flags);
+    int fd = openat(home_fd, relative, authority == BREW_ENTRY ? dir_flags & ~O_DIRECTORY : dir_flags);
     struct stat st;
     CHECK(fd >= 0 && !fstat(fd, &st));
     int64_t secs = -1, nanos = -1;
     CHECK(move_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
-                       GRADLE_CACHE, -1, &secs, &nanos, PERMANENT, NULL) == status);
+                       authority, -1, &secs, &nanos, PERMANENT, NULL) == status);
     if (status == MOVE_OK) CHECK(absent(home_fd, relative));
     else CHECK(still_named(home_fd, relative, fd, &st));
     CHECK(!close(fd));
@@ -413,7 +427,7 @@ static void check_gradle(void) {
     check_scope(".cache/gh", GRADLE_CACHE, -1, 0);
     check_scope(".gradle/wrapper", GRADLE_CACHE, -1, 0);
     check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 0);
-    gradle_permanent(GRADLE_DISTS, MOVE_REFUSED);
+    cache_permanent(GRADLE_DISTS, GRADLE_CACHE, MOVE_REFUSED);
     create_proof(GRADLE_CACHES "/modules-2", "");
     check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 0);
     CHECK(!unlinkat(home_fd, GRADLE_CACHES "/modules-2", 0));
@@ -439,12 +453,98 @@ static void check_gradle(void) {
     for (size_t i = 0; i < sizeof markers / sizeof *markers; ++i) {
         create_proof(markers[i], "");
         check_scope(GRADLE_DISTS, GRADLE_CACHE, -1, 0);
-        gradle_permanent(GRADLE_DISTS, MOVE_REFUSED);
+        cache_permanent(GRADLE_DISTS, GRADLE_CACHE, MOVE_REFUSED);
         check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, i < 4 ? 0 : 1);
         CHECK(!unlinkat(home_fd, markers[i], 0));
     }
-    gradle_permanent(GRADLE_CACHES, MOVE_OK);
-    gradle_permanent(GRADLE_DISTS, MOVE_OK);
+    cache_permanent(GRADLE_CACHES, GRADLE_CACHE, MOVE_OK);
+    cache_permanent(GRADLE_DISTS, GRADLE_CACHE, MOVE_OK);
+}
+
+static void check_package_caches(void) {
+    const char *dirs[] = {
+        ".npm", ".npm/_npx", NPM_DEFAULT, NPM_DEFAULT "/content", ".cache/npm", NPM_ALT,
+        BREW_ROOT, BREW_DIR, BREW_DIR "/nested", BREW_CLONE
+    };
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i)
+        CHECK(!mkdirat(home_fd, dirs[i], 0700));
+    check_scope(".npm/_npx", NPM_STORE, -1, 0);
+    check_scope(NPM_DEFAULT, FIXED_CACHE, -1, 0);
+    check_scope(NPM_DEFAULT, NPM_STORE, -1, 1);
+    check_scope(NPM_ALT, NPM_STORE, -1, 1);
+    create_proof(".git", "");
+    check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
+    check_scope(BREW_ROOT, BREW_CACHE, -1, 0);
+    CHECK(!unlinkat(home_fd, ".git", 0));
+    create_proof(".npm/.git", "");
+    create_proof(".cache/npm/DISK_SPACE_KEEP", "");
+    check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
+    cache_permanent(NPM_ALT, NPM_STORE, MOVE_REFUSED);
+    CHECK(!unlinkat(home_fd, ".npm/.git", 0));
+    CHECK(!unlinkat(home_fd, ".cache/npm/DISK_SPACE_KEEP", 0));
+    CHECK(!mkdirat(home_fd, NPM_DEFAULT "/content/_npx", 0700));
+    check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
+    cache_permanent(NPM_DEFAULT, NPM_STORE, MOVE_REFUSED);
+    CHECK(!unlinkat(home_fd, NPM_DEFAULT "/content/_npx", AT_REMOVEDIR));
+    CHECK(!symlinkat("../../_npx", home_fd, NPM_DEFAULT "/content/link"));
+    check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
+    CHECK(!unlinkat(home_fd, NPM_DEFAULT "/content/link", 0));
+    create_proof(NPM_DEFAULT "/content/.git", "");
+    check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
+    CHECK(!unlinkat(home_fd, NPM_DEFAULT "/content/.git", 0));
+    create_proof(NPM_DEFAULT "/content/HEAD", "");
+    CHECK(!mkdirat(home_fd, NPM_DEFAULT "/content/refs", 0700));
+    CHECK(!mkdirat(home_fd, NPM_DEFAULT "/content/objects", 0700));
+    check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
+    cache_permanent(NPM_DEFAULT, NPM_STORE, MOVE_REFUSED);
+    CHECK(!unlinkat(home_fd, NPM_DEFAULT "/content/HEAD", 0));
+    cache_permanent(NPM_DEFAULT, NPM_STORE, MOVE_OK);
+    cache_permanent(NPM_ALT, NPM_STORE, MOVE_OK);
+    CHECK(!absent(home_fd, ".npm/_npx"));
+
+    create_proof(BREW_FILE, "{}");
+    check_scope(BREW_ROOT, FIXED_CACHE, -1, 0);
+    check_scope(BREW_ROOT, BREW_CACHE, -1, 1);
+    check_scope(BREW_DIR, BREW_ENTRY, -1, 0);
+    cache_permanent(BREW_FILE, BREW_ENTRY, MOVE_REFUSED);
+    CHECK(!symlinkat("../downloads", home_fd, BREW_CLONE "/.git"));
+    check_scope(BREW_DIR, BREW_ENTRY, -1, 0);
+    CHECK(!unlinkat(home_fd, BREW_CLONE "/.git", 0));
+    CHECK(!mkdirat(home_fd, BREW_CLONE "/.git", 0700));
+    check_scope(BREW_ROOT, BREW_CACHE, -1, 0);
+    cache_permanent(BREW_ROOT, BREW_CACHE, MOVE_REFUSED);
+    CHECK(!symlinkat("downloads", home_fd, BREW_ROOT "/alias"));
+    int redirect = openat(home_fd, BREW_DIR, dir_flags);
+    struct stat st;
+    CHECK(redirect >= 0 && !fstat(redirect, &st));
+    char alias[PATH_MAX];
+    fixture_path(alias, BREW_ROOT "/alias");
+    int64_t secs = -1, nanos = -1;
+    calls = 0;
+    CHECK(move_in_home(redirect, test_home, alias, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
+                       BREW_ENTRY, -1, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
+    CHECK(!calls && !close(redirect));
+    check_scope(BREW_CLONE, BREW_ENTRY, -1, 0);
+    check_scope(BREW_DIR "/nested", BREW_ENTRY, -1, 0);
+    check_scope(BREW_DIR, BREW_CACHE, -1, 0);
+    check_scope(BREW_DIR, BREW_ENTRY, -1, 1);
+    check_scope(BREW_FILE, BREW_ENTRY, -1, 1);
+    CHECK(!linkat(home_fd, BREW_FILE, home_fd, BREW_ROOT "/second", 0));
+    check_scope(BREW_FILE, BREW_ENTRY, -1, 0);
+    CHECK(!unlinkat(home_fd, BREW_ROOT "/second", 0));
+    const char *guards[] = {"Library/Caches/.git", BREW_ROOT "/DISK_SPACE_KEEP", BREW_DIR "/nested/DISK_SPACE_KEEP"};
+    for (size_t i = 0; i < sizeof guards / sizeof *guards; ++i) {
+        create_proof(guards[i], "");
+        check_scope(BREW_DIR, BREW_ENTRY, -1, 0);
+        cache_permanent(BREW_DIR, BREW_ENTRY, MOVE_REFUSED);
+        CHECK(!unlinkat(home_fd, guards[i], 0));
+    }
+    cache_permanent(BREW_FILE, BREW_ENTRY, MOVE_OK);
+    cache_permanent(BREW_DIR, BREW_ENTRY, MOVE_OK);
+    CHECK(!absent(home_fd, BREW_CLONE "/.git"));
+    CHECK(!unlinkat(home_fd, BREW_ROOT "/alias", 0));
+    CHECK(!unlinkat(home_fd, BREW_CLONE "/.git", AT_REMOVEDIR));
+    cache_permanent(BREW_ROOT, BREW_CACHE, MOVE_OK);
 }
 
 static void check_trash_only_scopes(void) {
@@ -638,6 +738,7 @@ int main(void) {
     check_uv();
     check_gradle();
     check_scopes();
+    check_package_caches();
     check_trash_only_scopes();
     check_toolchains();
     check_preflight();

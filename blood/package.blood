@@ -4,7 +4,7 @@ Package {
     caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process]
     deps: [Dep { name: "toml", source: .Blood, caps: [] }]
     ffi: Ffi {
-        symbols: ["devtrim_metadata_only", "devtrim_space", "devtrim_check_ownership", "devtrim_config_acl", "devtrim_plan_generation", "devtrim_history_open", "devtrim_history_read", "devtrim_history_close", "devtrim_build_busy", "devtrim_xcode_busy", "devtrim_gradle_busy", "devtrim_codex_mapped", "devtrim_account_home", "devtrim_journal_rotate", "devtrim_journal_open", "devtrim_journal_append", "devtrim_journal_close", "devtrim_trash_move", "devtrim_shred", "devtrim_permanent_preflight", "devtrim_uv_permanent_preflight", "devtrim_uv_trash_preflight", "devtrim_empty_entry"]
+        symbols: ["devtrim_metadata_only", "devtrim_space", "devtrim_check_ownership", "devtrim_homebrew_parent", "devtrim_config_acl", "devtrim_plan_generation", "devtrim_history_open", "devtrim_history_read", "devtrim_history_close", "devtrim_build_busy", "devtrim_xcode_busy", "devtrim_gradle_busy", "devtrim_codex_mapped", "devtrim_account_home", "devtrim_journal_rotate", "devtrim_journal_open", "devtrim_journal_append", "devtrim_journal_close", "devtrim_trash_move", "devtrim_shred", "devtrim_permanent_preflight", "devtrim_uv_permanent_preflight", "devtrim_uv_trash_preflight", "devtrim_empty_entry"]
         common: Link { c_sources: ["volume.c", "history.c", "build_process.c", "codex_release.c", "journal_write.c", "trash_move.c"] }
         macos: Link { frameworks: ["Foundation"], libs: ["objc"] }
     }

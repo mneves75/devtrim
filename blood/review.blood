@@ -80,6 +80,7 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
     if row.category is .Some("caches") {
         if !settings.cache_layout_verified { return .None }
         if path == "$home/go/pkg/mod" { return review_package_cache(home, path, row, settings) }
+        if owner_cache_scope(home, path).is_some() { return reviewed_owner_cache(home, path, row.size_bytes, settings) }
         if path.starts_with("$home/.gradle/") { return review_gradle(home, path, row.size_bytes) }
         if path.starts_with("$home/Library/Caches/pnpm/") { return review_pnpm(home, path, row.size_bytes) }
         return cache_rule(home, path, row.size_bytes)
@@ -105,6 +106,10 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
         return .None
     }
     let relative = path[home.len() + 1..].clone()
+    if row.category is .Some("caches") && owner_cache_scope(home, path) == .Some(.BrewEntry) &&
+        brew_entry_file(home, path) {
+        return review_brew_file(home, path, row, settings)
+    }
     if row.category is .Some("agents") && row.rebuild_cost == .Some("irreplaceable") {
         return review_agent_history(home, path, row, settings)
     }

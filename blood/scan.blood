@@ -239,8 +239,7 @@ priv fn local_inventory(home: str, roots: Vec<str>, category: str, operation: st
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" {
-        append_report(mut report, cache_report(home))
-        append_report(mut report, package_cache_report(home, settings))
+        append_report(mut report, cache_report(home, settings))
     }
     if category == "all" || category == "agents" { append_report(mut report, agent_report(home, settings)) }
     if category == "all" || category == "docker" { append_report(mut report, docker_report(home)) }

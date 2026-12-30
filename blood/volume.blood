@@ -14,6 +14,7 @@ pub shareable extern service Volume {
     fn plan_generation(fd: i32) -> i64 = "devtrim_plan_generation"
     fn metadata_only() -> i32 = "devtrim_metadata_only"
     fn check_ownership(fd: i32) -> i32 = "devtrim_check_ownership"
+    fn homebrew_parent(fd: i32) -> i32 = "devtrim_homebrew_parent"
     fn config_acl(fd: i32) -> i32 = "devtrim_config_acl"
     fn space(path: std.ffi.CStr, mut size: u64, mut blocks: u64, mut available: u64) -> i32 = "devtrim_space"
 }

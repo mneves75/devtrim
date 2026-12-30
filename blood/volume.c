@@ -29,6 +29,20 @@ int32_t devtrim_account_home(const char *home) {
 #endif
 }
 
+// Homebrew's shared directories on macOS are writable by the admin group.
+// Metadata discovery only. No helper is executed through such a directory.
+int32_t devtrim_homebrew_parent(int32_t fd) {
+#ifdef __APPLE__
+    struct stat st;
+    struct statfs fs;
+    return !fstat(fd, &st) && S_ISDIR(st.st_mode) && st.st_gid == 80 &&
+           !fstatfs(fd, &fs) && (fs.f_flags & MNT_LOCAL) && !(fs.f_flags & MNT_IGNORE_OWNERSHIP);
+#else
+    (void)fd;
+    return 0;
+#endif
+}
+
 // Darwin's inode generation is part of the v1 preview digest. Never reopen a path here.
 int64_t devtrim_plan_generation(int32_t fd) {
     struct stat st;

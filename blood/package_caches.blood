@@ -136,45 +136,46 @@ priv fn go_layout(home: str, settings: Settings) -> bool
     safe_cache_tree(dir, path, settings)
 }
 
-priv fn package_cache_report(home: str, settings: Settings) -> Report
+// No Go helper is executed through Homebrew's user-managed links. Only
+// an explicitly pinned, absent store can be omitted on that evidence.
+priv fn empty_homebrew_go_cache(home: str, program: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } {
+    settings.cache_layout_verified && settings.environment.go_module_cache == .Some("$home/go/pkg/mod") &&
+        homebrew_go_installation(program) && growth_sources_absent(home, ["go/pkg/mod"])
+}
+
+priv fn append_package_cache(mut report: Report, home: str, settings: Settings,
+                             name: str, relative: str, label: str)
     needs { std.os.Libc, Volume, std.sys.Process } {
-    let report = Report { operation: "caches", findings: [], errors: [] }
-    let owners: Vec<(str, str, str)> = [
-        ("npm", ".npm/_cacache", "npm package cache"),
-        ("brew", "Library/Caches/Homebrew", "homebrew downloads cache"),
-        ("go", "go/pkg/mod", "Go module cache")
-    ]
-    for (name, relative, label) in owners {
-        let program = match package_helper(settings.environment.cache_search_path, name) {
-            .Err(message) => { report.errors.push(message.clone()); continue }
-            .Ok(.None) => continue
-            .Ok(.Some(found)) => found.clone()
-        }
-        let verified = if name == "go" { go_owner(home, program, settings) }
-            else { pinned_package_owner(home, name, program, settings) }
-        if !verified { report.errors.push("Cannot verify $name cache location. Inventory only.") }
-        let path = std.path.join(home, relative)
-        let dir = inspect_home_dir(home, relative) catch {
-            e => {
-                if e.code != std.os.ENOENT { report.errors.push("cannot open cache $path (errno ${e.code})") }
-                continue
-            }
-        }
-        defer std.os.DirFd.close_quiet(move dir)
-        let st = dir.borrow().fstat() catch {
-            e => { report.errors.push("cannot inspect cache $path (errno ${e.code})"); continue }
-        }
-        if verified && name == "go" {
-            let safe = go_layout(home, settings) catch { std.os.Errno { .. } => false }
-            if !safe { report.errors.push("Cannot confirm the Go module cache layout. Inventory only.") }
-        }
-        let previous = report.findings.len()
-        measure_cache(mut report, dir, path, std.sys.stat_dev(st), label)
-        if verified && name != "go" && report.findings.len() != previous {
-            report.errors.push("Cannot review nonempty $name cache for cleanup. Inventory only.")
+    let program = match package_helper(settings.environment.cache_search_path, name) {
+        .Err(message) => { report.errors.push(message.clone()); return }
+        .Ok(.None) => return
+        .Ok(.Some(found)) => found.clone()
+    }
+    if name == "go" && empty_homebrew_go_cache(home, program, settings) { return }
+    let verified = if name == "go" { go_owner(home, program, settings) }
+        else { pinned_package_owner(home, name, program, settings) }
+    if !verified { report.errors.push("Cannot verify $name cache location. Inventory only.") }
+    let path = std.path.join(home, relative)
+    let dir = inspect_home_dir(home, relative) catch {
+        e => {
+            if e.code != std.os.ENOENT { report.errors.push("cannot open cache $path (errno ${e.code})") }
+            return
         }
     }
-    report
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => { report.errors.push("cannot inspect cache $path (errno ${e.code})"); return }
+    }
+    if verified && name == "go" {
+        let safe = go_layout(home, settings) catch { std.os.Errno { .. } => false }
+        if !safe { report.errors.push("Cannot confirm the Go module cache layout. Inventory only.") }
+    }
+    if verified && name == "brew" {
+        brew_inventory(mut report, home, dir, path, std.sys.stat_dev(st)) catch {
+            e => report.errors.push("cannot verify Homebrew entries in $path (errno ${e.code})")
+        }
+    } else { measure_cache(mut report, dir, path, std.sys.stat_dev(st), label) }
 }
 
 priv fn review_package_cache(home: str, path: str, row: Finding, settings: Settings) -> Option<Finding>

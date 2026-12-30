@@ -67,6 +67,14 @@ priv fn still_eligible(home: str, roots: Vec<str>, row: Finding, expected: PlanI
         let .Some(current) = checked_installer(home, row, expected, fd) else { return false }
         return current == checked
     }
+    if checked.scope == .BrewEntry {
+        let st = fd.fstat() catch { std.os.Errno { .. } => return false }
+        if std.sys.stat_meta(st).kind is .File {
+            let .Some(current) = checked_brew_file(home, row, expected, fd) else { return false }
+            return current == checked
+        }
+        if !(std.sys.stat_meta(st).kind is .Dir) { return false }
+    }
     let fresh = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
     defer std.os.DirFd.close_quiet(move fresh)
     let .Some(current) = checked_target(home, roots, row, expected, fresh) else { return false }
@@ -78,8 +86,20 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
     let path = item.path.clone()
-    if target_scope(home, row) == .Some(.Installer) {
+    let scope = target_scope(home, row)
+    if scope == .Some(.Installer) {
         move_installer(home, state, operation, row, expected, stop, mut item)?
+        return
+    }
+    if scope == .Some(.BrewEntry) && brew_entry_file(home, path) {
+        let fd = pin_brew_file(home, path) catch {
+            std.os.Errno { .. } => fail HistoryError { message: "cannot pin the reviewed Homebrew file: $path" }
+        }
+        defer std.os.close_quiet(move fd)
+        let .Some(checked) = checked_brew_file(home, row, expected, fd.borrow()) else {
+            fail HistoryError { message: "Homebrew cache file changed or protected; re-preview before applying: $path" }
+        }
+        send_reviewed(home, state, operation, roots, row, expected, fd.borrow(), checked, -1, stop, mut item)?
         return
     }
     let dir = inspect_home_dir(home, path[home.len() + 1..]) catch {
@@ -251,6 +271,10 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
             row.size_bytes > std.u64.MAX - bytes { return false }
         if scope == .Installer {
             if mode != .Trash || !installer_witness(home, row, identity) { return false }
+        } else if scope == .BrewEntry && brew_entry_file(home, path) {
+            let fd = pin_brew_file(home, path) catch { std.os.Errno { .. } => return false }
+            defer std.os.close_quiet(move fd)
+            if checked_brew_file(home, row, identity, fd.borrow()).is_none() { return false }
         } else if std.os.macos() {
             let dir = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
             defer std.os.DirFd.close_quiet(move dir)
