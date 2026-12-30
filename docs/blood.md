@@ -84,11 +84,14 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-On the Mac mini, alpha.8 and alpha.9 each matched all 46 populated cases and 102 of
-106 general cases. Exit status and stderr matched throughout. The raw
-comparison includes release identifiers in the manual and MCP initialization
-and live measurements in status JSON and growth. It does not establish
-coverage of every execution path.
+On the Mac mini, alpha.10 at `6f25d82` matched all 46 populated cases and
+102 of 106 general cases. All exits, stderr and required findings matched.
+The strict comparison exited 1. The generated manual has a valid date and
+wrapped source lines, and MCP reports the candidate version. A diagnostic
+repeat isolated differences in live disk and process readings in status
+JSON and current free bytes in growth JSON. The manual passed
+`mandoc -Tlint`. Its NAME through EXTRA sections matched after collapsing
+whitespace. These checks do not establish feature parity.
 
 On macOS, point `RUST_CLI` at the verified 0.28.0 executable. The harness
 checks its SHA-256 against `tests.json`. Set `CANDIDATE_SHA256` to the
@@ -110,8 +113,11 @@ fails the run, including changes in live measurements such as free bytes.
 The first harness covers selected CLI cases, MCP discovery and calls. The
 second exercises caches, installers, Xcode output and Swift toolchains. It
 compares individual and aggregate previews, free-space selections, exclusions and
-MCP dry runs. It compares growth totals and checks that starting a process in a tagged cache withholds
-the Blood plan until the process exits.
+MCP dry runs. It compares growth totals and exercises eight working-directory
+states. A process holding a deleted child of a targeted checkout still
+blocks the plan. A short kernel path outside it can identify an unrelated
+deleted tree. Blood conservatively refuses uncertain, possibly truncated
+names and live names whose inode no longer matches.
 
 On an M5, alpha.4 at `f5b3e54` matched 68 of 106 general cases and all
 seven additional previews. The version, advertised commands, terminal
@@ -151,13 +157,15 @@ samples. Elapsed time includes the `/usr/bin/time -l` wrapper.
 
 | Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
 | --- | ---: | ---: | ---: |
-| `clean caches` | 28.27 ms | 13.03 ms | 6,209,536 / 5,472,256 |
-| `scan` | 84.44 ms | 83.81 ms | 11,190,272 / 11,182,080 |
-| `free 1GiB` | 84.18 ms | 83.30 ms | 11,190,272 / 11,182,080 |
+| `clean caches` | 26.46 ms | 14.07 ms | 6,135,808 / 5,554,176 |
+| `scan` | 84.15 ms | 84.40 ms | 11,411,456 / 11,419,648 |
+| `free 1GiB` | 84.22 ms | 85.33 ms | 11,427,840 / 11,419,648 |
 
-On this fixture the cache preview was 2.17 times as fast and used 11.9%
-less peak memory. The sub-millisecond gaps for the other commands may be
-noise. No network traffic was measured. The fixture, platform and candidate
+On this fixture the alpha.10 cache preview was 1.88 times as fast and used
+9.5% less median peak memory. It counts allocated bytes while validating
+single-link files. Apply still measures separately. Scan and free were
+0.25 ms and 1.11 ms slower, respectively. No network traffic was measured.
+The fixture, platform and candidate
 hashes are recorded in [tests.json](../tests.json).
 
 ## Apple Silicon test archive
@@ -217,8 +225,10 @@ as `1.5GiB` and press Return to preview a plan. A zero or invalid target
 disables Preview. Command-comma shows the effective settings. To request
 a move, review an eligible full plan and explicitly confirm it. Desktop
 requires a matching native `devtrim` next to the executable, under a trusted
-directory hierarchy. It verifies the version and checks the reply against
-the ordered paths and byte count. Never retry a missing reply automatically.
+directory hierarchy. It binds the version, executable identity and preview
+roots and checks the reply against the ordered paths and byte count.
+An unknown outcome blocks further moves in that session, even if you
+dismiss the result. Check history and Trash before doing anything else.
 
 | Surface | Behavior in this build |
 | --- | --- |

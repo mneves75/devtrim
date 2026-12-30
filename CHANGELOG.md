@@ -6,6 +6,16 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.10 binds terminal consent to eight digits of the
+  reviewed digest. Paste, bulk input and resizing interrupt confirmation.
+  Desktop pins the companion executable, forwards the reviewed roots and
+  checks the returned paths and byte total. A lost reply disables further
+  apply requests for that session.
+- A build tool in a deleted, unrelated directory no longer blocks every
+  checkout on the Mac. Ambiguous names and replaced directories still
+  block approval. Strict cache previews count allocated bytes during
+  validation. Apply retains its separate measurement.
+
 - Blood 0.29.0-alpha.9 lets terminal users stop a reviewed batch between
   attempts with `x`. The Desktop integration now exercises the actual CLI
   resolver, stale digests and unknown outcomes in a disposable profile.

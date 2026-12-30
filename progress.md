@@ -1,5 +1,27 @@
 # Progress
 
+## Blood 0.29.0-alpha.10 (2026-12-30)
+
+- Verified source `6f25d82` on the Mac mini and Linux x86-64. See
+  `tests.json` for executable hashes, paired samples and check outcomes.
+  The Mac release suite passed, including eight Desktop scenes, a real
+  Desktop worker with a fixture CLI, stop between moves, lost receipt,
+  repeated MCP refusal, installation and rollback. Both Metal renders and
+  the extracted ad hoc signature passed. All five Linux suites passed.
+- Reproduced an unrelated deleted working directory blocking every apply.
+  Compared against Rust's kernel path rules, then checked eight cases.
+  A whole removed tree outside the selection can now be distinguished
+  from an active or removed child inside it. Replaced and possibly
+  truncated names still withhold the plan.
+- Matched 46/46 populated comparisons and 102/106 raw cases. All exit
+  codes, stderr and required findings matched. The raw check exits 1.
+  The remaining stdout differences were the generated manpage, MCP
+  version, live status JSON and free bytes in growth JSON.
+- Pinned everystate returned all 125 expected results across 19 models.
+  The cache preview took 14.07 ms versus 26.46 ms in Rust. Full scan and
+  goal selection were slightly slower. No production release or real
+  account Trash operation was performed.
+
 ## Blood 0.29.0-alpha.9 (2026-12-30)
 
 - The terminal accepts stop before or between reviewed attempts. A test

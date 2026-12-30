@@ -6,6 +6,132 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha10": {
+      "source": "6f25d8226e2883b2a386b58fb188c5a228a2bf40",
+      "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",
+      "platform": "Apple Silicon Mac mini, Blood 0.0.27, macOS 15 minimum",
+      "cli_sha256": "d152009f884fd3d9be920a24ea610a324908d81c6cefb5c324660619dfd4354e",
+      "desktop_sha256": "8433e42c7f5216dff703be81623ce36811215e129791a3f0b26c0232fd63383a",
+      "zip_sha256": "cf7e3e10b09be1b567f6ef34762037527e397983275b2c013f51abbcb4c71477",
+      "build": "Passed frozen check and lint, optimized CLI and Desktop, 8/8 scene checks, native worker, bilingual PTY, APFS harness, installer and rollback. Verified extracted ad hoc signature, sibling CLI and both 1600x1200 renders.",
+      "isolation": "Only the separate fixture build substituted the Trash call. No real account Trash, release, tag or default change.",
+      "receipt": "A lost receipt left the attempt pending. Another CLI plan and two opt-in MCP requests left the next inode and journal unchanged. The Desktop worker blocked reapproval after an unknown outcome.",
+      "stop": "Bilingual early stop and mid-batch stop preserved the second inode. Paste, bursts, resize and stale approval cancel review.",
+      "working_directory": {
+        "passed": 8,
+        "order": [
+          "idle",
+          "inside",
+          "deleted-inside",
+          "deleted-outside",
+          "deleted-tree",
+          "deleted-long",
+          "deleted-replaced",
+          "idle"
+        ],
+        "eligible": [
+          true,
+          false,
+          false,
+          true,
+          true,
+          false,
+          false,
+          true
+        ]
+      },
+      "models": {
+        "engine": "everystate 0.4.13 WASM",
+        "models": 19,
+        "configurations": 125,
+        "expected": 125,
+        "guarded_move_states": 32,
+        "scan_states": 2645,
+        "log_sha256": "b89e18b88061aea42c38fd90f97e18b5f6b05f390536eab94e996dcc4c48a6a1"
+      },
+      "linux": {
+        "mode": "Clang 23.1.5 -O0 x86-64, generic LLVM from same Blood sources",
+        "cli_sha256": "8e99e97ac8ab206dd2a3c43e7b07dd8d37b553d2d9eab940a4631c85e6cd0db7",
+        "verified": "102 LLVM shards, all six C inputs and archive checksum",
+        "archive_sha256": "092420389a3b9f261ae0c448cb6296caa59de26b6aba98cc20d7a934f398679f",
+        "passed": [
+          "blood.py",
+          "blood-interaction.py",
+          "blood-apply.py",
+          "blood-status.py",
+          "blood-install.py"
+        ]
+      },
+      "populated": {
+        "matched": 46,
+        "total": 46,
+        "report_sha256": "093bcdcb3dba32e8f6db7c9ff02e58abf8ceb6bb5d29f1e38a21cddd60a4092c"
+      },
+      "general": {
+        "matched": 102,
+        "total": 106,
+        "exit_mismatches": 0,
+        "stderr_mismatches": 0,
+        "missing_witnesses": 0,
+        "stdout_differences": [
+          "manpage",
+          "status --json",
+          "growth --json",
+          "mcp --structured-only"
+        ],
+        "report_sha256": "67aaeb9bf0f717d62aab76ab37987d4c462d25034e5c2dd9377be748d5e31267",
+        "raw_exit": 1
+      },
+      "diagnostics": "Separate comparison isolated current free space and live processes, MCP server version and generated manual formatting. mandoc -Tlint passed. NAME through EXTRA matched after folding whitespace. All 14 parser probes matched byte for byte.",
+      "performance": {
+        "report_sha256": "b5bbf4f6ad2cca2c43f6c7c4f2821e014fcf7f4e256f0cc689c85520d43b6ef6",
+        "order": [
+          "Rust 0.28.0",
+          "Blood 0.29.0-alpha.10"
+        ],
+        "network_bytes": null,
+        "paired_samples": 12,
+        "commands": {
+          "clean caches --json": {
+            "stdout_bytes": 449,
+            "median_ms": [
+              26.4615,
+              14.0655
+            ],
+            "median_peak_rss_bytes": [6135808, 5554176],
+            "samples_ms_rss": [
+              [[25.715,6193152],[27.417,6127616],[24.831,6127616],[25.868,6144000],[27.083,6160384],[25.758,6127616],[26.566,6160384],[26.203,6111232],[27.177,6111232],[26.357,6094848],[26.927,6160384],[27.145,6144000]],
+              [[14.495,5554176],[13.418,5554176],[14.177,5537792],[13.551,5554176],[14.247,5537792],[13.954,5537792],[14.308,5537792],[13.521,5570560],[14.412,5554176],[13.9,5554176],[14.318,5537792],[13.409,5570560]]
+            ]
+          },
+          "scan --json": {
+            "stdout_bytes": 366,
+            "median_ms": [
+              84.148,
+              84.4
+            ],
+            "median_peak_rss_bytes": [11411456, 11419648],
+            "samples_ms_rss": [
+              [[84.095,11370496],[84.273,11386880],[83.57,11419648],[88.037,11419648],[84.62,11370496],[84.657,11436032],[83.272,11370496],[84.201,11436032],[83.731,11419648],[83.661,11419648],[89.399,11403264],[84.03,11386880]],
+              [[84.185,11419648],[83.883,11419648],[84.615,11403264],[84.212,11386880],[83.822,11436032],[84.57,11370496],[85.037,11419648],[84.458,11419648],[85.013,11403264],[84.342,11386880],[84.784,11436032],[83.928,11419648]]
+            ]
+          },
+          "free 1GiB --json": {
+            "stdout_bytes": 447,
+            "median_ms": [
+              84.2185,
+              85.328
+            ],
+            "median_peak_rss_bytes": [11427840, 11419648],
+            "samples_ms_rss": [
+              [[83.787,11436032],[84.309,11436032],[83.973,11403264],[87.76,11419648],[87.561,11419648],[83.603,11452416],[84.182,11419648],[83.092,11485184],[84.567,11386880],[84.255,11452416],[83.97,11436032],[84.298,11386880]],
+              [[87.501,11386880],[85.979,11419648],[84.986,11419648],[85.039,11386880],[86.23,11403264],[84.686,11452416],[84.681,11468800],[90.584,11452416],[85.475,11386880],[85.181,11403264],[89.254,11485184],[85.175,11419648]]
+            ]
+          }
+        }
+      },
+      "production_ready": false
+    },
     "alpha9": {
       "base":"84f9198264b8a8b89f40f158f96b7597a6c6a057",
       "platform":"Mac mini, arm64, macOS 15.0 minimum, Blood 0.0.27",

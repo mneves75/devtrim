@@ -18,7 +18,10 @@ result. Exercise the receipt guard with the injected rename in the standalone
 APFS harness, never the account Trash. Keep the dispatch replacement in
 scripts/tests/blood-guarded.py confined to throwaway builds and pinned
 fixtures. Use BLOOD_TEST_INSTALL_PARENT on a private, ownership-enforcing
-volume to exercise the real Desktop sibling check. TUI cancellation can
+volume to exercise the real Desktop sibling check. Bind the executable
+identity and effective roots at review time. Validate the ordered receipt
+before showing success. Keep terminal confirmation specific to the digest
+and cancel it on bulk input, paste or resize. TUI cancellation can
 stop the next attempt only. Never discard a pending receipt or replay a
 move. Run scripts/tests/blood-apply.py with
 the exact CLI being evaluated. Keep activity and Git evidence in the project

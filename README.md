@@ -18,8 +18,10 @@ and save a sortable offline dashboard. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
 Desktop can preview a free-space goal, compare marked items and inspect
 effective settings. In the TUI, press `1` to watch all ten categories,
-then `v` to open the report or `/` in results to search. During a reviewed
-batch, press `x` to stop before the next attempt. Incomplete plans return an error.
+then `v` to open the report or `/` in results to search. For an eligible
+selection, press `a`, review every page and type the eight digits shown
+for that plan. Press `x` during a batch to stop before the next attempt.
+Incomplete plans return an error.
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.
