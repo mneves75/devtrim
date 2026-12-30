@@ -142,6 +142,14 @@ against directory entries with exact spelling. Group containers are excluded.
 The process check refuses a known running app or a failed probe. A successful
 probe does not prove the app will stay closed.
 
+The dashboard can inspect an external disk even if macOS ignores ownership
+on it. Save the report on a volume that enforces ownership, for example
+`devtrim dashboard /Volumes/External --output "$HOME/usage.html"`.
+On macOS the writer checks the pinned parent before inspection and the
+open file before writing. It refuses volumes with Apple's
+[`MNT_IGNORE_OWNERSHIP`](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/mount.h)
+flag because mode 0600 alone cannot protect the contents there.
+
 The dashboard writer checks the output size and closes the new report
 before returning. On macOS it does not force the entire device cache to
 stable storage. After a power loss, regenerate the report if necessary.

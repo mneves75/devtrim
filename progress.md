@@ -29,6 +29,17 @@
 - Public distribution stays at 0.28.0 pending full plans, APFS recovery,
   MCP and Desktop parity, signing and rollback evidence. See the
   [verification ledger](tests.json) and [release criteria](docs/blood.md#release-criteria).
+- Compared Rust 0.28.0 and the Blood alpha on the same M5 in a disposable
+  profile. The top-level keys and exit codes agreed for disk, history,
+  largest, analyze and an invalid disk threshold. Growth differed in exit
+  status and coverage. Running Rust with HOME on an ownership-ignoring
+  volume failed before dispatch. Its error envelope was not a valid
+  reference for a successful Blood response.
+- On two external APFS volumes macOS ignored ownership. At `17bb182` a
+  mode 0600 report could still be written there. Blood now checks both
+  output descriptors. The same export refused the unsafe destination with
+  no file created. Scanning the volume and exporting to a private directory
+  passed on both Macs.
 
 ## Blood 0.29.0-alpha.1 development (2026-12-30)
 

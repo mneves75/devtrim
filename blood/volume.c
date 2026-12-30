@@ -1,8 +1,21 @@
 #include <stdint.h>
 #include <sys/statvfs.h>
 #ifdef __APPLE__
+#include <sys/mount.h>
 #include <sys/resource.h>
 #endif
+
+// On a noowners mount every local user can appear to own the same 0600 file.
+int32_t devtrim_check_ownership(int32_t fd) {
+#ifdef __APPLE__
+    struct statfs volume;
+    if (fstatfs(fd, &volume) != 0 || (volume.f_flags & MNT_IGNORE_OWNERSHIP))
+        return -1;
+#else
+    (void)fd;
+#endif
+    return 0;
+}
 
 // Set the policy before any worker starts. Listing an evicted directory
 // could otherwise cause File Provider to download it.

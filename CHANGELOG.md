@@ -29,6 +29,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 
+- On macOS, Blood refuses to store a private dashboard on a volume that
+  ignores ownership. You can still inspect that disk and save the HTML
+  under your home folder.
 - Blood dashboard exports on macOS now check the size and close result
   without forcing a device-wide flush on external disks. A power loss may
   require regenerating the HTML report.

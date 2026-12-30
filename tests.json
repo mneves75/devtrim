@@ -11,15 +11,15 @@
       "installer_sha256": "6d1dfe5e8ea660874959d01e553d8fccdb731d3ac7b39975eceda36821900cf9",
       "macos_arm64": {
         "profile": "release",
-        "zip_sha256": "d66fd64d514ff332b3e3932503a817d70b76f6125aab0b087ace471c483c135a",
-        "cli_sha256": "938c68487a383439b7a9c186dabcacf7b74eb763348ad98964ae2b5395eef55c",
+        "zip_sha256": "d11266721cfa22a84d8abe863a3a0496d35ac14dd186ed357ccc9d6e95cccd86",
+        "cli_sha256": "4f9e38b358ffbb85b731c2cf77c346ce19846eb860565aa48a6099381efe5ab3",
         "desktop_before_bundle_signing_sha256": "0dca997031b7ef152fbb07caa05de085d5696797adce1c9682936f6487427c80",
         "desktop_in_zip_sha256": "d724789324485c4816521ac6b694468246530c554bdb707e18157a17188528ab"
       },
       "linux_x86_64": {
         "profile": "dev",
         "cpu": "generic",
-        "cli_sha256": "252118677901c152879a87152e58006e0c28beca4195fdc3022b8f5d51978177"
+        "cli_sha256": "31aa1ce5108b3b2e3acee30e279e7a4f8b845849188eae9260f919c0dc4fac0f"
       }
     },
     "production_ready": false,
@@ -224,6 +224,19 @@
         "expected": "CLI and MCP reject unsupported writes, metrics produce a score, selection and rollback preserve the prior command.",
         "result": "pass",
         "scope": "Native execution after compilation under emulation. Excluded an optimized build due to a compiler warning. No Linux Desktop or optimized build claim."
+      },
+      {
+        "name": "Dashboard ownership check on physical APFS volumes",
+        "result": "pass",
+        "command": "devtrim dashboard <fixture> --output <new-file.html> --json",
+        "expected": "Allow an inventory on a noowners disk. Require the destination volume to enforce ownership and refuse unsafe output before creating the file.",
+        "scope": "17bb182 created a mode 0600 file on a noowners volume. The corrected CLI returned 1 with an ownership diagnostic and no file on a physical M5. The CLI suite exercised refusal on two external APFS disks and successfully wrote private HTML on ownership-enforcing storage. Linux retained the positive, hostile input, link and existing-file checks."
+      },
+      {
+        "name": "Selected Rust and Blood CLI contract comparison",
+        "result": "partial",
+        "command": "Compare exit codes and top-level JSON keys for disk, history, growth, largest, analyze and an invalid disk threshold",
+        "scope": "M5 Rust 0.28.0 and Blood 17bb182 in an isolated profile on an ownership-enforcing volume. Five of six agreed. Rust growth returned 1 with an error, Blood returned 0 with category_note and omitted category analysis. No semantic parity claim."
       },
       {
         "name": "Final profile selection",

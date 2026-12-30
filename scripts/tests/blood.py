@@ -13,7 +13,7 @@ import tempfile
 import time
 
 
-def exercise(binary, home):
+def exercise(binary, home, output):
     env = {
         "HOME": str(home),
         "XDG_STATE_HOME": str(home / ".state"),
@@ -65,7 +65,16 @@ def exercise(binary, home):
     mapped.mkdir()
     name = '<img src=x onerror="bad"> & report'
     (mapped / name).write_bytes(os.urandom(8192))
-    snapshot = home / "report.html"
+    if sys.platform == "darwin":
+        mounts = subprocess.check_output(["/sbin/mount"], text=True, timeout=10)
+        for parent in home.parents:
+            if any(f" on {parent} (" in line and "noowners" in line.split(" (")[-1]
+                   for line in mounts.splitlines()):
+                blocked = home / "unprotected.html"
+                refused = report("dashboard", mapped, "--output", blocked, code=1)
+                assert "ownership" in refused["errors"][0] and not blocked.exists()
+                break
+    snapshot = output / "report.html"
     view = report("dashboard", mapped, "--output", snapshot, "--no-open")
     assert not view["opened"] and view["output_file"] == str(snapshot)
     assert view["inventory"]["children"][0]["path"] == str(mapped / name)
@@ -397,5 +406,9 @@ if __name__ == "__main__":
     # target, an excluded Screen Studio ancestor. Keep both out of the fixture.
     repo = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="devtrim-blood-", dir=repo) as folder:
-        exercise(binary, Path(folder).resolve())
+        # Input can live on a noowners drive. Always exercise successful
+        # private output as well, using only a small disposable HTML file.
+        reports = "/private/tmp" if sys.platform == "darwin" else repo
+        with tempfile.TemporaryDirectory(prefix="devtrim-html-", dir=reports) as output:
+            exercise(binary, Path(folder).resolve(), Path(output).resolve())
     print("Blood CLI contracts passed")

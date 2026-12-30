@@ -19,6 +19,10 @@ away from the MCP server, which can expose paths from journal entries.
 Only `snapshots` and `status` run external programs. Both use fixed absolute paths and arguments,
 a restricted environment and timeouts. The status report can include local
 process names. Treat those names, paths and journal fields as untrusted.
+The Blood dashboard creates a new HTML file with mode 0600. On macOS it
+checks ownership enforcement using the open output directory and file
+descriptors. Volumes mounted with `noowners` are valid inputs but cannot
+hold the private report. Keep the report in a directory you control.
 The FFI manifest allows native code in the engine and UI.
 Review those sources and package hashes before changing the lock. Do not
 substitute this build for the CLI used by the Rust release or Rune Desktop.

@@ -2,6 +2,7 @@ namespace devtrim
 
 pub extern service Volume {
     fn metadata_only() -> i32 = "devtrim_metadata_only"
+    fn check_ownership(fd: i32) -> i32 = "devtrim_check_ownership"
     fn space(path: std.ffi.CStr, mut size: u64, mut blocks: u64, mut available: u64) -> i32 = "devtrim_space"
 }
 

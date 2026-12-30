@@ -83,7 +83,7 @@ priv fn dashboard_path(path: str, home: str) -> Option<str> needs { std.sys.Fs }
 // Create a private report in the same pinned directory that was checked
 // before inspection. Never overwrite, follow a link, or unlink by name on error.
 priv fn save_dashboard(dir: std.os.DirFd, leaf: str, html: str)
-    needs { std.os.Libc } fails { std.os.Errno } {
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
     let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
     let fd = dir.open_at_bytes(leaf, flags, 0o600u32)?
     write_dashboard(fd, html) catch {
@@ -95,10 +95,11 @@ priv fn save_dashboard(dir: std.os.DirFd, leaf: str, html: str)
     std.os.close(move fd)?
 }
 
-priv fn write_dashboard(fd: std.os.Fd, html: str) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn write_dashboard(fd: std.os.Fd, html: str) needs { std.os.Libc, Volume } fails { std.os.Errno } {
     let st = fd.fstat()?
     let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
-    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_uid(st) != uid ||
+    if Volume.check_ownership(fd.borrow().raw_fd()) != 0 ||
+        !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_uid(st) != uid ||
         (std.sys.stat_mode(st) & 0o077u16) != 0 || std.sys.stat_nlink(st) != 1 {
         fail std.os.Errno { code: std.os.EACCES }
     }
@@ -132,6 +133,9 @@ priv fn dashboard(home: str, path: str, output: Option<str>, no_open: bool, json
         e => return error_report("dashboard", "cannot open output parent (errno ${e.code})", 1, json)?
     }
     defer std.os.DirFd.close_quiet(move dir)
+    if Volume.check_ownership(dir.raw_fd()) != 0 {
+        return error_report("dashboard", "cannot verify file ownership on the output volume. Save the report on a volume that enforces ownership.", 1, json)?
+    }
     let leaf = std.path.file_name(file) ?? ""
     let existing = project_marker(dir, leaf) catch {
         DirectoryError { message } => return error_report("dashboard", message, 1, json)?
