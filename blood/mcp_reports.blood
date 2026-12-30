@@ -1,0 +1,88 @@
+namespace devtrim
+
+// MCP exposes the effective cost even when the CLI omits an unset override.
+// Keep the precedence in sync with Finding::effective_rebuild_cost in src/report.rs.
+priv fn mcp_cost(row: Finding) -> str {
+    if row.rebuild_cost is .Some(cost) { return cost.clone() }
+    let note = std.text.ascii_lower_str(row.note)
+    if row.danger >= 7 || note.contains("not regenerable") || note.contains("does not come back") ||
+        note.contains("cannot be re-downloaded") || note.contains("crash logs") {
+        return "irreplaceable"
+    }
+    if note.contains("previous release") || note.contains("unavailable") || note.contains("installer") {
+        return "none"
+    }
+    if note.contains("rebuilt on next build") || note.contains("corroboration:") ||
+        note.contains("npm install") || note.contains("cargo build") {
+        return "rebuild"
+    }
+    "redownload"
+}
+
+@derive(std.Json)
+priv struct McpFinding {
+    action: Info
+    category: str
+    danger: u8
+    label: str
+    note: str
+    path: Option<str>
+    rebuild_cost: str
+    rebuild_hint: Option<str>
+    size_bytes: u64
+}
+
+@derive(std.Json)
+priv struct McpCategory {
+    actionable_bytes: u64 = 0
+    actionable_count: u64 = 0
+    category: str
+    total_findings: u64 = 0
+}
+
+priv fn mcp_overview(home: str, roots: Vec<str>) -> str needs { std.os.Libc, std.sys.Clock, Volume } {
+    let scan = collect_scan(home, roots, "all", "scan")
+    let disk = match free_space(home) {
+        .Ok(space) => "{\"available_bytes\":${space.available},\"total_bytes\":${space.total}}"
+        .Err(why) => {
+            scan.errors.push("volume space unavailable: $why")
+            "null"
+        }
+    }
+    // These are counts of authorized actions, not sums of the measured inventory.
+    let categories: Vec<McpCategory> = []
+    for name in inventory_categories() {
+        let section = McpCategory { category: name.clone() }
+        for row in scan.findings {
+            if (row.category ?? "") == name { section.total_findings += 1 }
+        }
+        categories.push(move section)
+    }
+    "{\"actionable_bytes\":0,\"by_rebuild_cost\":{},\"categories\":${std.json.encode(categories)},\"disk\":$disk,\"errors\":${std.json.encode(scan.errors)},\"operation\":\"overview\",\"top_findings\":[]}"
+}
+
+@derive(std.Json)
+priv struct McpOffer {
+    category: str
+    finding: Finding
+    relation: str
+}
+
+priv fn mcp_explanation(home: str, move doc: Explanation) -> str {
+    let offers: Vec<McpOffer> = []
+    for row in move doc.findings {
+        let .Some(target) = row.path else { continue }
+        let .Some(category) = row.category else { continue }
+        let .Some(label) = explain_relation(target, doc.path) else { continue }
+        let relation = match label {
+            "this path" => "exact"
+            "holds this path" => "holds"
+            "inside this path" => "inside"
+            _ => continue
+        }
+        offers.push(McpOffer { category: category.clone(), finding: move row, relation })
+    }
+    let reason = builtin_protection(doc.path, home)
+    let protection = "{\"builtin\":${doc.protected.builtin},\"builtin_reason\":${std.json.encode(reason)},\"config\":${std.json.encode(doc.protected.config)},\"project_keep\":${std.json.encode(doc.protected.project_keep)}}"
+    "{\"errors\":${std.json.encode(doc.errors)},\"offers\":${std.json.encode(offers)},\"operation\":\"explain\",\"path\":${std.json.encode(doc.path)},\"protected\":$protection}"
+}

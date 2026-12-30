@@ -13,7 +13,7 @@ import tempfile
 import time
 
 
-def exercise(binary, home, output):
+def exercise(binary, home, external):
     env = {
         "HOME": str(home),
         "XDG_STATE_HOME": str(home / ".state"),
@@ -52,7 +52,8 @@ def exercise(binary, home, output):
     size = artifact.stat().st_blocks * 512
     entries = report("analyze", build)["findings"]
     assert [row["path"] for row in entries] == [str(artifact), str(build / "second")]
-    assert [row["size_bytes"] for row in entries] == [size, 0]
+    # Each immediate child has an independent hard-link budget, as in 0.28.0.
+    assert [row["size_bytes"] for row in entries] == [size, size]
     assert all(row["action"] == {"type": "info"} for row in entries)
     assert not report("analyze", project / "link", code=1)["findings"]
     assert not report("analyze", project / "cycle" / "target", code=1)["findings"]
@@ -67,14 +68,14 @@ def exercise(binary, home, output):
     (mapped / name).write_bytes(os.urandom(8192))
     if sys.platform == "darwin":
         mounts = subprocess.check_output(["/sbin/mount"], text=True, timeout=10)
-        for parent in home.parents:
+        for parent in external.parents:
             if any(f" on {parent} (" in line and "noowners" in line.split(" (")[-1]
                    for line in mounts.splitlines()):
-                blocked = home / "unprotected.html"
+                blocked = external / "unprotected.html"
                 refused = report("dashboard", mapped, "--output", blocked, code=1)
                 assert "ownership" in refused["errors"][0] and not blocked.exists()
                 break
-    snapshot = output / "report.html"
+    snapshot = home / "report.html"
     view = report("dashboard", mapped, "--output", snapshot, "--no-open")
     assert not view["opened"] and view["output_file"] == str(snapshot)
     assert view["inventory"]["children"][0]["path"] == str(mapped / name)
@@ -94,7 +95,7 @@ def exercise(binary, home, output):
     tasks = report("optimize", "--task=fonts", "--task", "quicklook", "--task", "fonts")
     assert [row["label"] for row in tasks["findings"]] == ["user font caches", "QuickLook thumbnail cache"]
     assert not tasks["applied"] and all(row["action"] == {"type": "info"} for row in tasks["findings"])
-    assert not report("optimize", "--task=fonts", "--task=arbitrary", code=2)["findings"]
+    assert not report("optimize", "--task=fonts", "--task=arbitrary", code=1)["findings"]
     assert not report("optimize", "--task=fonts", "--apply", code=2)["findings"]
 
     cloud = home / "Library/Mobile Documents/com~apple~CloudDocs"
@@ -115,7 +116,8 @@ def exercise(binary, home, output):
 
     journal = home / ".state/devtrim/journal.jsonl"
     assert not report("history")["entries"] and not journal.parent.exists()
-    initial = report("growth")
+    initial = report("growth", code=1)
+    assert any("Category forecast unavailable" in error for error in initial["errors"])
     assert initial["sample_count"] == 0 and initial["baseline_ts"] is None
     assert initial["daily_burn_bytes"] is None and not journal.parent.exists()
     journal.parent.mkdir(parents=True)
@@ -128,13 +130,13 @@ def exercise(binary, home, output):
     rows = "".join(json.dumps(sample) + "\n" for sample in samples)
     snapshots.write_text(rows)
     snapshots.chmod(0o600)
-    trend = report("growth", "--since", "2")
+    trend = report("growth", "--since", "2", code=1)
     assert trend["baseline_ts"] == baseline and trend["since_days"] == 2 and not trend["recorded"]
     assert trend["free_delta_bytes"] == trend["current"]["free_bytes"] - capacity
     assert trend["daily_burn_bytes"] > 0
     assert snapshots.read_text() == rows
     snapshots.write_text(json.dumps(dict(samples[0], ts=now - 60)))
-    recent = report("growth")
+    recent = report("growth", code=1)
     assert recent["baseline_ts"] == now - 60 and recent["free_delta_bytes"] is not None
     assert recent["daily_burn_bytes"] is None and recent["days_until_full"] is None
     snapshots.write_text(rows + "{bad}\n")
@@ -153,6 +155,7 @@ def exercise(binary, home, output):
     (item / "value").write_bytes(os.urandom(8192))
     os.link(item / "value", item / "other")
     preview = report("trash-empty")
+    assert not report("trash-empty", "--only-devtrim")["findings"]
     assert not preview["applied"] and len(preview["findings"]) == 1
     row = preview["findings"][0]
     assert row["path"] == str(item) and row["action"] == {"type": "info"}
@@ -201,7 +204,10 @@ def exercise(binary, home, output):
     assert [v["id"] for v in replies] == list(range(len(requests)))
     assert replies[0]["result"]["serverInfo"]["name"] == "devtrim"
     tools = replies[1]["result"]["tools"]
-    assert {t["name"] for t in tools} == {"disk", "largest", "history", "snapshots", "scan", "list_findings"}
+    assert {t["name"] for t in tools} == {
+        "disk", "largest", "history", "snapshots", "scan", "list_findings",
+        "growth", "suggest", "explain_path", "overview",
+    }
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     for tool in tools:
         if tool["name"] in {"scan", "list_findings"}:
@@ -212,7 +218,8 @@ def exercise(binary, home, output):
     assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
     history = replies[3]["result"]
     assert not history["content"] and history["structuredContent"]["entries"] == [outcome]
-    for reply in replies[4:]:
+    assert replies[4]["result"]["structuredContent"]["entries"] == [outcome]
+    for reply in replies[5:]:
         assert "error" in reply or reply["result"]["isError"]
     os.link(journal, home / "alias")
     assert not report("history", code=1)["entries"]
@@ -229,12 +236,13 @@ def exercise(binary, home, output):
     assert [f["path"] for f in result["findings"]] == [str(deps)]
     assert result["findings"][0]["size_bytes"] == (deps / "data").stat().st_blocks * 512
     candidates = report("worktrees", "--root", projects, "--root", project)
-    assert [row["path"] for row in candidates["findings"]] == [str(project)]
+    assert [row["path"] for row in candidates["findings"]] == [str(project), None]
+    assert candidates["findings"][-1]["label"] == "not assessed"
     assert candidates["findings"][0]["action"] == {"type": "info"}
     bad_marker = outside / "untrusted"
     bad_marker.mkdir()
     (bad_marker / ".git").symlink_to(project / ".git")
-    assert not report("worktrees", "--root", bad_marker, code=1)["findings"]
+    assert report("worktrees", "--root", bad_marker, code=1)["findings"] == candidates["findings"][-1:]
     (project / "DISK_SPACE_KEEP").touch()
     withheld = report("clean", "node-modules", "--root", package)["findings"]
     assert len(withheld) == 1 and "DISK_SPACE_KEEP" in withheld[0]["note"]
@@ -266,6 +274,11 @@ def exercise(binary, home, output):
     config.write_text("protect = [")
     assert not report("suggest", "--root", unclassified, code=1)["findings"]
     assert not report("explain", protected, code=1)["findings"]
+    assert not report("disk", code=1)["findings"]
+    config.write_text('roots = ["~/other"]\n')
+    assert report("largest", "--top", "1")["findings"][0]["path"] == str(protected)
+    assert report("largest", "--root", projects)["findings"][0]["path"] == str(project)
+    config.write_text("")
 
     pnpm = home / "Library/Caches/pnpm/v10"
     for name in ("metadata", "store"):
@@ -342,10 +355,13 @@ def exercise(binary, home, output):
     assert caches["structuredContent"]["operation"] == "caches"
     assert not selected["isError"] and selected["structuredContent"]["total_matched"] == 1
     assert selected["structuredContent"]["findings"][0]["path"] == str(pnpm / "metadata")
-    assert partial_scan["isError"] and partial_scan["content"]
+    assert not partial_scan["isError"] and not partial_scan["content"]
     partial_rows = partial_scan["structuredContent"]
     assert partial_rows["errors"] and partial_rows["total_matched"] == 10
-    assert partial_rows["findings"] == rows[:2]
+    for row in partial_rows["findings"]:
+        assert row["rebuild_cost"] and "rebuild_hint" in row
+    assert [{k: v for k, v in r.items() if k not in {"rebuild_cost", "rebuild_hint"}}
+            for r in partial_rows["findings"]] == rows[:2]
 
     bundle_id = "org.example.DevtrimFixture"
     app = home / "Applications/DevtrimFixture.app"
@@ -391,7 +407,7 @@ def exercise(binary, home, output):
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
-                 ("growth", "--record"), ("trash-empty", "--only-devtrim"), ("trash-empty", "--apply"),
+                 ("growth", "--record"), ("trash-empty", "--apply"),
                  ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]
@@ -405,10 +421,10 @@ if __name__ == "__main__":
     # macOS temp lies in protected /private/var and the build lives under
     # target, an excluded Screen Studio ancestor. Keep both out of the fixture.
     repo = Path(__file__).resolve().parents[2]
-    with tempfile.TemporaryDirectory(prefix="devtrim-blood-", dir=repo) as folder:
-        # Input can live on a noowners drive. Always exercise successful
-        # private output as well, using only a small disposable HTML file.
-        reports = "/private/tmp" if sys.platform == "darwin" else repo
-        with tempfile.TemporaryDirectory(prefix="devtrim-html-", dir=reports) as output:
-            exercise(binary, Path(folder).resolve(), Path(output).resolve())
+    # The checkout may be on noowners storage. Config, journal and Trash
+    # require a private home. Keep a second directory on the original volume.
+    private = "/private/tmp" if sys.platform == "darwin" else repo
+    with tempfile.TemporaryDirectory(prefix="devtrim-blood-", dir=private) as folder:
+        with tempfile.TemporaryDirectory(prefix="devtrim-volume-", dir=repo) as external:
+            exercise(binary, Path(folder).resolve(), Path(external).resolve())
     print("Blood CLI contracts passed")

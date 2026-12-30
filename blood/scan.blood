@@ -1,7 +1,7 @@
 namespace devtrim
 
-priv fn inventory_categories() -> Vec<str> {
-    ["caches", "node-modules", "artifacts", "xcode", "simulators", "toolchains", "installers", "docker", "agents", "leftovers"]
+pub fn inventory_categories() -> Vec<str> {
+    ["caches", "node-modules", "artifacts", "simulators", "xcode", "docker", "toolchains", "installers", "agents", "leftovers"]
 }
 
 // Kept separate from action plans. An inventory does not check process liveness.
@@ -32,7 +32,7 @@ priv fn matches_source(source: Source, name: str) -> bool {
     }
 }
 
-priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, now: i64)
+priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, cutoff: i64)
     needs { std.os.Libc } {
     let dir = open_inventory_root(root, false) catch {
         e => {
@@ -63,15 +63,12 @@ priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, now: 
         let bytes = if source is .Installer {
             if !(kind is .File) { continue }
             let modified = std.sys.stat_mtime(st)
-            if modified.sec > now {
-                walk_error(mut walk, "future modification time at $path")
-                continue
-            }
-            if modified.sec > now - 30 * 86400 { continue }
+            if modified.sec > cutoff || (modified.sec == cutoff && modified.nsec > 0) { continue }
             let .Some(size) = disk_allocation(st) else {
                 walk_error(mut walk, "invalid allocation at $path")
                 continue
             }
+            if size == 0 { continue }
             size
         } else {
             if !(kind is .Dir) { continue }
@@ -97,7 +94,7 @@ priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, now: 
     }
 }
 
-priv fn developer_storage(home: str, category: str) -> Report needs { std.os.Libc, std.sys.Clock } {
+priv fn developer_storage(home: str, category: str, retain_days: u64) -> Report needs { std.os.Libc, std.sys.Clock } {
     let walk = Walk { mode: .Totals }
     let dev = "$home/Library/Developer"
     if category == "xcode" || category == "all" {
@@ -115,9 +112,9 @@ priv fn developer_storage(home: str, category: str) -> Report needs { std.os.Lib
         list_source(mut walk, "$dev/Toolchains", .Toolchain, "Swift toolchain", 0)
     }
     if category == "installers" || category == "all" {
-        let now = std.sys.Clock.wall().ns / 1000000000
+        let cutoff = std.sys.Clock.wall().ns / 1000000000 - retain_days.to_i64() * 86400
         for dir in ["Downloads", "Desktop"] {
-            list_source(mut walk, "$home/$dir", .Installer, "Installer aged 30 days or more", now)
+            list_source(mut walk, "$home/$dir", .Installer, "Installer aged $retain_days days or more", cutoff)
         }
     }
     Report { operation: category.clone(), findings: walk.findings, errors: walk.report.errors }
@@ -131,6 +128,9 @@ priv fn append_report(mut result: Report, move part: Report) {
 // Findings are already ordered by size and path. Never hide a withheld scope.
 priv fn print_scan(report: Report, all: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if report.findings.is_empty() && report.errors.is_empty() {
+        return print_report(report, false)?
+    }
     let text = "Disk inventory · report only\n"
     let groups = inventory_categories()
     groups.push("Not measured")
@@ -151,7 +151,6 @@ priv fn print_scan(report: Report, all: bool) -> u8
         }
         if shown < count { text.push("${count - shown} more · use scan --all for the full list\n") }
     }
-    if report.findings.is_empty() && report.errors.is_empty() { text.push("No findings.\n") }
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
     for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
     if report.errors.is_empty() { 0 } else { 1 }
@@ -163,12 +162,33 @@ priv fn scan(home: str, opts: Options) -> u8
     if category != "all" && opts.command != "purge" && !inventory_categories().contains(category) {
         return error_report(opts.command, "Unsupported category in the Blood inventory. Use --help.", 2, opts.json)?
     }
-    let report = collect_scan(home, opts.roots, category, opts.command)
+    let operation = if category == "all" { opts.command.clone() } else { category.clone() }
+    if !opts.json {
+        if opts.command != "scan" {
+            if category == "all" { std.sys.Stdio.eprintln("devtrim scanning all actionable categories…") }
+            else { std.sys.Stdio.eprintln("devtrim scanning '$operation'…") }
+        }
+        if category == "all" || category == "artifacts" || category == "node-modules" ||
+            category == "leftovers" || category == "purge" {
+            let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, opts.origin))}")
+        }
+    }
+    let report = scan_with_retention(home, opts.roots, category, operation, opts.retain_days)
     if opts.command == "scan" && !opts.json { return print_scan(report, opts.all)? }
+    if !opts.json && report.findings.is_empty() && report.errors.is_empty() {
+        if category == "all" { return output("✓ nothing actionable to clean\n")? }
+        return output("✓ nothing to clean in '$operation'\n")?
+    }
     print_report(report, opts.json)?
 }
 
-priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str) -> Report
+pub fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str) -> Report
+    needs { std.os.Libc, std.sys.Clock } {
+    scan_with_retention(home, roots, category, operation, 30)
+}
+
+priv fn scan_with_retention(home: str, roots: Vec<str>, category: str, operation: str, retain_days: u64) -> Report
     needs { std.os.Libc, std.sys.Clock } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" { append_report(mut report, cache_report(home)) }
@@ -181,7 +201,7 @@ priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str) 
             append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
         }
     }
-    append_report(mut report, developer_storage(home, category))
+    append_report(mut report, developer_storage(home, category, retain_days))
     report.findings.sort_by { a, b =>
         if a.size_bytes == b.size_bytes { (a.path ?? "").cmp(b.path ?? "") } else { b.size_bytes.cmp(a.size_bytes) }
     }

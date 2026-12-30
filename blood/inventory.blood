@@ -17,7 +17,7 @@ pub struct Inventory {
 priv struct LinkId { dev: u64, ino: u64 }
 
 @derive(Copy)
-priv enum InventoryMode { Analyze, Largest, Totals, Cloud { relative_start: u64 } }
+priv enum InventoryMode { Analyze, Dashboard, Largest, Totals, Cloud { relative_start: u64 } }
 
 priv struct Walk {
     mode: InventoryMode
@@ -149,7 +149,7 @@ priv fn Walk.measure(mut walk: Walk, dir: std.os.DirFd, path: str,
         let directory = kind is .Dir
         let show = match mode {
             .Largest => directory && depth < 2
-            .Analyze => depth == 0
+            .Analyze | .Dashboard => depth == 0
             .Totals | .Cloud(_) => false
         }
         if !directory && !show {
@@ -157,8 +157,12 @@ priv fn Walk.measure(mut walk: Walk, dir: std.os.DirFd, path: str,
             if depth == 0 && mode is .Largest { continue }
         }
         let before = walk.issue_count
-        let size = if std.sys.stat_dev(st) != device {
-            walk_error(mut walk, "skipped another device at $child")
+        let size = if mode is .Analyze && depth == 0 {
+            analyze_child(mut walk, dir, name, child, st, device, stop)
+        } else if std.sys.stat_dev(st) != device {
+            if !directory || !(mode is .Largest) {
+                walk_error(mut walk, "skipped another device at $child")
+            }
             0
         } else if directory {
             walk.descend(dir, name, child, st, depth + 1, stop)
@@ -184,6 +188,24 @@ priv fn Walk.measure(mut walk: Walk, dir: std.os.DirFd, path: str,
         }
     }
     total
+}
+
+// Each analyze row is a standalone measurement. A hard link in another
+// sibling belongs to both rows. Largest and dashboard share one budget.
+priv fn analyze_child(mut walk: Walk, dir: std.os.DirFd, name: str, path: str,
+                      st: std.sys.CStat, device: u64, stop: std.sync.Atomic<bool>) -> u64
+    needs { std.os.Libc } {
+    let bytes: u64 = 0
+    if std.sys.stat_dev(st) == device {
+        if std.sys.stat_meta(st).kind is .Dir {
+            let subtree = Walk { mode: .Totals, buffer: std.mem.replace(mut walk.buffer, std.bytes.Bytes.new()) }
+            bytes = subtree.descend(dir, name, path, st, 1, stop)
+            walk.buffer = move subtree.buffer
+            if subtree.issue_count == 0 { return bytes }
+        } else if disk_allocation(st) is .Some(size) { return size }
+    }
+    walk_error(mut walk, "size of $path is a lower bound: part of it was unreadable or on another device")
+    bytes
 }
 
 priv fn inventory_total(mut walk: Walk, dir: std.os.DirFd, path: str, device: u64) -> u64
@@ -253,11 +275,58 @@ pub fn inventory(roots: Vec<str>, largest: bool) -> Inventory needs { std.os.Lib
     inventory_until(roots, largest, stop)
 }
 
+priv fn analyze_root_error(root: str, code: i32) -> str needs { std.os.Libc } {
+    if code == std.os.ENOENT { return "cannot inspect $root: No such file or directory (os error $code)" }
+    if code == std.os.EACCES { return "cannot read $root: Permission denied (os error $code)" }
+    if code == std.os.ENOTDIR || code == std.os.ELOOP {
+        let parent = std.path.parent(root) catch { std.NotFound {} => "." }
+        let dir = open_inventory_root(parent, false) catch {
+            _ => return "cannot open inventory root $root (errno $code)"
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = dir.fstatat(std.path.file_name(root) ?? "", std.os.AT_SYMLINK_NOFOLLOW) catch {
+            _ => return "cannot inspect $root (errno $code)"
+        }
+        if std.sys.stat_meta(st).kind is .Symlink { return "refusing to explore through a symlink: $root" }
+        return "not a directory: $root"
+    }
+    "cannot open inventory root $root (errno $code)"
+}
+
+priv fn analyze_inventory(root: str) -> Inventory needs { std.os.Libc } {
+    let walk = Walk { mode: .Analyze }
+    let stop = std.sync.Atomic.new<bool>(false)
+    walk_root(mut walk, root, stop) catch {
+        e => walk_error(mut walk, analyze_root_error(root, e.code))
+    }
+    rank_inventory(mut walk.report.rows)
+    walk.report
+}
+
+// PathBuf compares by component, so a/b precedes a.b even though '/' > '.'.
+priv fn compare_paths(left: str, right: str) -> Ordering {
+    for i in 0..std.num.min(left.len(), right.len()) {
+        let a = left.byte(i)
+        let b = right.byte(i)
+        if a == b { continue }
+        if a == '/' { return .Less }
+        if b == '/' { return .Greater }
+        return a.cmp(b)
+    }
+    left.len().cmp(right.len())
+}
+
+priv fn rank_inventory(mut rows: Vec<Row>) {
+    rows.sort_by { a, b =>
+        if a.size_bytes == b.size_bytes { compare_paths(a.path, b.path) } else { b.size_bytes.cmp(a.size_bytes) }
+    }
+}
+
 // Once set, stop must remain set until the call returns. Discard incomplete measurements.
 pub fn inventory_until(roots: Vec<str>, largest: bool, stop: std.sync.Atomic<bool>) -> Inventory needs { std.os.Libc } {
-    let walk = Walk { mode: if largest { .Largest } else { .Analyze } }
+    let walk = Walk { mode: if largest { .Largest } else { .Dashboard } }
     let sorted = roots.clone()
-    sorted.sort()
+    sorted.sort_by { a, b => compare_paths(a, b) }
     let kept: Vec<str> = []
     for root in sorted {
         if stop.load(.Acquire) { break }
@@ -276,10 +345,9 @@ pub fn inventory_until(roots: Vec<str>, largest: bool, stop: std.sync.Atomic<boo
             e => walk_error(mut walk, "cannot open inventory root $root (errno ${e.code})")
         }
     }
-    if !stop.load(.Acquire) {
-        walk.report.rows.sort_by { a, b =>
-            if a.size_bytes == b.size_bytes { a.path.cmp(b.path) } else { b.size_bytes.cmp(a.size_bytes) }
-        }
+    if !stop.load(.Acquire) { rank_inventory(mut walk.report.rows) }
+    if largest && walk.issue_count != 0 {
+        walk.report.errors = ["skipped ${walk.issue_count} unreadable entries; totals are lower bounds"]
     }
     if stop.load(.Acquire) { return Inventory { rows: [], errors: ["inventory cancelled"] } }
     walk.report

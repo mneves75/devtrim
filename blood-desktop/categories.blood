@@ -1,0 +1,101 @@
+namespace devtrim_desktop
+
+priv fn category_label(name: str, pt: bool) -> str {
+    match name {
+        "all" => if pt { "Todas as categorias" } else { "All categories" }
+        "caches" => if pt { "Caches de ferramentas" } else { "Tool caches" }
+        "node-modules" => "node_modules"
+        "artifacts" => if pt { "Arquivos de compilação" } else { "Build artifacts" }
+        "xcode" => "Xcode"
+        "simulators" => if pt { "Simuladores" } else { "Simulators" }
+        "toolchains" => if pt { "Ferramentas Swift" } else { "Swift toolchains" }
+        "installers" => if pt { "Instaladores" } else { "Installers" }
+        "docker" => "Docker"
+        "agents" => if pt { "Agentes de IA" } else { "AI agents" }
+        "leftovers" => if pt { "Arquivos residuais" } else { "Leftovers" }
+        "icloud" => "iCloud Drive"
+        "growth" => if pt { "Crescimento" } else { "Growth" }
+        "history" => if pt { "Histórico" } else { "History" }
+        "status" => if pt { "Sistema" } else { "Vitals" }
+        _ => devtrim.terminal_safe(name)
+    }
+}
+
+priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bool, secondary: ui.StyleId) {
+    let pt = s.pt
+    if s.category.is_empty() {
+        v.text_box("scope-note", if pt { "Confira o uso de espaço nos projetos e na pasta pessoal. Nenhum arquivo será removido." }
+            else { "Inspect storage in your projects and home folder. No files will be removed." }, .Fill, .Hug, secondary)
+        ui.kit.button(mut v, "all", if pt { "Analisar todas as categorias" } else { "Scan all categories" },
+            ui.kit.ButtonStyle { kind: .Primary, fill: true, size: .Lg }, .Dark, .Category("all"))
+        return
+    }
+    v.row("toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let style = ui.kit.ButtonStyle { size: if compact { .Sm } else { .Md }, disabled: busy }
+        ui.kit.button(mut v, "back", if pt { "Voltar" } else { "Back" }, style, .Dark, .Section(false))
+        v.text_box("heading", category_label(s.category, pt), .Fill, .Hug, ui.StyleId.none())
+        v.describe_heading()
+        ui.kit.button(mut v, "refresh", if pt { "Atualizar" } else { "Refresh" }, style, .Dark, .Category(s.category.clone()))
+    }
+    if s.category == "history" {
+        let hint = if s.result.truncated {
+            if pt { "Últimos 100 registros · Há registros anteriores" } else { "Latest 100 entries · Older entries exist" }
+        } else if pt { "Operações anteriores · Horários em UTC" } else { "Previous operations · Times in UTC" }
+        v.text_box("history-scope", hint, .Fill, .Hug, secondary)
+        return
+    }
+    if s.category == "growth" || s.category == "status" { return }
+    let capacity = if s.result.volume is .Some(space) {
+        let free = devtrim.gb(space.available)
+        let total = devtrim.gb(space.total)
+        if pt { "Disco · $free livres de $total" } else { "Disk · $free free of $total" }
+    } else if busy {
+        if pt { "Medindo espaço livre…" } else { "Checking free space…" }
+    } else {
+        if pt { "Espaço livre indisponível" } else { "Free space unavailable" }
+    }
+    v.text_box("capacity", capacity, .Fill, .Hug, secondary)
+}
+
+priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.StyleId) {
+    let names = devtrim.inventory_categories()
+    let columns: u64 = if compact { 1 } else { 2 }
+    let style = ui.kit.ButtonStyle { fill: true, size: .Lg }
+    v.scroll("category-list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        v.row("reports", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, .Dark, .Category("growth"))
+            ui.kit.button(mut v, "history", category_label("history", s.pt), style, .Dark, .Category("history"))
+        }
+        ui.kit.button(mut v, "status", if s.pt { "Sistema e processos" } else { "Vitals and processes" },
+            style, .Dark, .Category("status"))
+        v.text("group", if s.pt { "Categorias" } else { "Categories" }, secondary)
+        v.describe_heading()
+        for i in 0..names.len() {
+            if i % columns != 0 { continue }
+            v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                for j in i..std.num.min(i + columns, names.len()) {
+                    ui.kit.button(mut v, "category$j", category_label(names[j], s.pt), style, .Dark, .Category(names[j].clone()))
+                }
+            }
+        }
+        ui.kit.divider_h(mut v, "cloud-divider", .Dark)
+        v.text_box("cloud-hint", if s.pt { "Consulta separada, sem baixar arquivos" }
+            else { "Separate inspection without downloading files" }, .Fill, .Hug, secondary)
+        ui.kit.button(mut v, "icloud", "iCloud Drive", style, .Dark, .Category("icloud"))
+    }
+}
+
+priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, secondary: ui.StyleId) {
+    v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
+        v.row("summary", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text_box("name", devtrim.terminal_safe(row.label), .Fill, .Hug, ui.StyleId.none())
+            v.text("size", devtrim.gb(row.size_bytes), ui.StyleId.none())
+        }
+        if row.path is .Some(path) {
+            v.text_box("path", devtrim.terminal_safe(path), .Fill, .Hug, secondary)
+        }
+        if !row.note.is_empty() {
+            v.text_box("note", devtrim.terminal_safe(row.note), .Fill, .Hug, secondary)
+        }
+    }
+}

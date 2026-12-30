@@ -48,12 +48,28 @@ priv fn free_inventory(mut doc: FreeReport, rows: Vec<Finding>) {
     }
 }
 
-priv fn free_report(home: str, size: str, roots: Vec<str>, json: bool) -> u8
+priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, retain_days: u64, json: bool) -> u8
     needs { std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
-    let .Some(target) = parse_size(size) else {
-        return error_report("free", "Expected a byte count such as 20GiB, 5GB or 500MB.", 2, json)?
+    let target = match parse_size_result(size) {
+        .Ok(bytes) => bytes
+        .Err(reason) => {
+            let detail = "invalid value '$size' for '<SIZE>': $reason"
+            let safe = if json { detail.clone() } else { terminal_safe(detail) }
+            let message = "error: $safe\n\nFor more information, try '--help'."
+            if json { return error_report("free", "$message\n", 2, true)? }
+            std.sys.Stdio.eprintln(message)
+            return 2
+        }
     }
-    let scan = collect_scan(home, roots, "all", "free")
+    if !json {
+        std.sys.Stdio.eprintln("devtrim planning least-regret cleanup for ${gb(target)}…")
+        std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}")
+    }
+    let scan = scan_with_retention(home, roots, "all", "free", retain_days)
+    if scan.findings.is_empty() && scan.errors.is_empty() {
+        if json { return print_report(scan, true)? }
+        return output("✓ nothing actionable to reclaim\n")?
+    }
     let doc = FreeReport { target_bytes: target, shortfall_bytes: target, errors: scan.errors }
     free_inventory(mut doc, scan.findings)
     if json {

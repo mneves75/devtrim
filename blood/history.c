@@ -14,7 +14,8 @@
 #include <unistd.h>
 
 enum { GENERATIONS = 4, LOCK_INDEX = GENERATIONS, SLOTS = GENERATIONS + 1 };
-enum { OK, BAD_DIRECTORY, NOT_REGULAR, LINKED, FOREIGN, OPEN_FAILED, LOCK_FAILED, CHANGED };
+enum { OK, BAD_DIRECTORY, NOT_REGULAR, LINKED, FOREIGN, OPEN_FAILED, LOCK_FAILED, CHANGED, UNVERIFIED_VOLUME };
+extern int32_t devtrim_check_ownership(int32_t fd);
 static const int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
 
 // Pin each component. Only absence is an empty journal.
@@ -76,6 +77,7 @@ static int open_leaf(int dir, const char *leaf, int32_t *fd, int lock,
     if (!S_ISREG(st.st_mode)) return NOT_REGULAR;
     if (st.st_nlink != 1) return LINKED;
     if (st.st_uid != geteuid()) return FOREIGN;
+    if (devtrim_check_ownership(*fd)) return UNVERIFIED_VOLUME;
     if (lock_until(*fd, lock, deadline) != OK) return LOCK_FAILED;
     if (size) {
         if (fstat(*fd, &st) || st.st_size < 0) return OPEN_FAILED;
@@ -98,6 +100,10 @@ int32_t devtrim_history_open(const char *path, int32_t *fds, size_t count,
     if (count != SLOTS || lengths != GENERATIONS) return BAD_DIRECTORY;
     int dir = open_directory(path);
     if (dir < 0) return errno == ENOENT ? OK : BAD_DIRECTORY;
+    if (devtrim_check_ownership(dir)) {
+        close(dir);
+        return UNVERIFIED_VOLUME;
+    }
     // Share one second across the history lock, all generations and any snapshot retries.
     struct timespec deadline;
     if (clock_gettime(CLOCK_MONOTONIC, &deadline)) {

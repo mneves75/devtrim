@@ -1,27 +1,28 @@
 namespace devtrim
 
-pub extern service Journal {
+// Each reader owns its descriptors and buffers and uses positional reads.
+pub shareable extern service Journal {
     fn open(path: std.ffi.CStr, mut fds: [i32], mut sizes: [u64], mut index: u64) -> i32 = "devtrim_history_open"
     fn read(fd: i32, offset: u64, mut bytes: [u8]) -> i32 = "devtrim_history_read"
     fn close(fds: [i32]) = "devtrim_history_close"
 }
 
-@derive(Copy, std.Json)
-priv struct TrashIdentity {
+@derive(Copy, Eq, Hash, std.Json)
+pub struct TrashIdentity {
     dev: u64
     ino: u64
     birth_secs: i64
     birth_nanos: i64
 }
 
-@derive(Copy, std.Json)
-priv struct EntryChanged {
+@derive(Copy, Eq, Hash, std.Json)
+pub struct EntryChanged {
     secs: i64
     nanos: i64
 }
 
 @derive(std.Json)
-priv struct JournalRecord {
+pub struct JournalRecord {
     @std.Json(omit_empty) id: Option<str>
     ts: u64
     phase: str
@@ -38,7 +39,7 @@ priv struct JournalRecord {
 }
 
 @derive(std.Json)
-priv struct History {
+pub struct History {
     operation: str = "history"
     entries: Vec<JournalRecord>
     truncated: bool
@@ -77,7 +78,15 @@ priv fn JournalRecord.key(r: JournalRecord) -> str {
     "[$op,${r.action},$target,$lossy,${r.size_bytes},$argv]"
 }
 
+@derive(Copy, Eq, Hash)
+priv struct TrashMove {
+    identity: TrashIdentity
+    changed: EntryChanged
+}
+
 priv struct HistoryScan {
+    complete: bool
+    moves: Set<TrashMove> = Set.new()
     entries: Vec<JournalRecord>
     pending: Map<str, u64>
     malformed: u64
@@ -96,6 +105,16 @@ priv fn HistoryScan.record(mut scan: HistoryScan, line: [u8]) {
         scan.malformed += 1
         return
     }
+    // A validated entry time implies a successful Trash result. Retain
+    // only its identity, never the paths or arguments of a complete audit.
+    if scan.complete {
+        if r.trash_entry_changed is .Some(changed) {
+            if r.identity is .Some(identity) {
+                let _ = scan.moves.insert(TrashMove { identity, changed })
+            }
+        }
+        return
+    }
     let key = r.key()
     let count = scan.pending.get_cloned(key) ?? 0
     if r.phase == "result" {
@@ -110,6 +129,8 @@ priv fn HistoryScan.record(mut scan: HistoryScan, line: [u8]) {
 }
 
 priv const RECORD_BYTES: u64 = 65536
+// Active journal and three generations, each allowing one record past rotation.
+priv const COMPLETE_BYTES: u64 = 4 * (10 * 1024 * 1024 + RECORD_BYTES + 1)
 
 priv fn HistoryScan.line(mut scan: HistoryScan, mut reversed: Vec<u8>) -> bool {
     reversed.reverse()
@@ -121,7 +142,7 @@ priv fn HistoryScan.line(mut scan: HistoryScan, mut reversed: Vec<u8>) -> bool {
     true
 }
 
-priv struct HistoryError { message: str }
+pub struct HistoryError { message: str }
 
 priv fn HistoryScan.generation(mut scan: HistoryScan, fd: i32, size: u64, path: str, limit: u64)
     needs { Journal } fails { HistoryError } {
@@ -165,24 +186,38 @@ priv fn journal_file(dir: str, index: u64) -> str {
 
 priv fn journal_failure(dir: str, index: u64, code: i32) -> str {
     let path = journal_file(dir, index)
+    let context = if index == 4 { "cannot open apply journal history lock" } else { "cannot read apply journal" }
     match code {
         1 => "cannot open apply journal directory: $dir"
-        2 => "journal path is not a regular file: $path"
-        3 => "journal path must have exactly one hard link: $path"
-        4 => "journal path is not owned by the current user: $path"
+        2 => "$context: $path: journal path is not a regular file"
+        3 => "$context: $path: journal path must have exactly one hard link"
+        4 => "$context: $path: journal path is not owned by the current user"
+        6 if index == 4 => "cannot lock apply journal history: $path"
         6 => "cannot lock apply journal: $path"
         7 => "apply journal changed while history opened a read-only snapshot"
-        _ => "cannot read apply journal: $path"
+        8 => "cannot verify apply journal ownership on this volume: $dir"
+        _ => "$context: $path"
     }
 }
 
-priv fn read_history(home: str, limit: u64) -> History needs { std.sys.Env, Journal } fails { HistoryError } {
+priv fn scan_journal(home: str, limit: u64, complete: bool) -> HistoryScan needs { std.sys.Env, Journal } fails { HistoryError } {
+    let root = journal_root(home)?
+    scan_journal_at(root, limit, complete)?
+}
+
+pub fn journal_root(home: str) -> str needs { std.sys.Env } fails { HistoryError } {
     let state = std.sys.Env.var_strict("XDG_STATE_HOME") catch {
         std.Malformed { .. } => fail HistoryError { message: "invalid XDG_STATE_HOME" }
     }
-    let root = match state {
+    match state {
         .Some(path) if std.path.is_abs(path) => path.clone()
         _ => "$home/.local/state"
+    }
+}
+
+priv fn scan_journal_at(root: str, limit: u64, complete: bool) -> HistoryScan needs { Journal } fails { HistoryError } {
+    if !std.path.is_abs(root) || root.split("/").contains("..") {
+        fail HistoryError { message: "journal path must not contain parent components" }
     }
     let dir = std.path.normalize("$root/devtrim")
     let fds: Vec<i32> = Vec.filled(5, -1)
@@ -197,17 +232,41 @@ priv fn read_history(home: str, limit: u64) -> History needs { std.sys.Env, Jour
     defer Journal.close(fds)
     if code != 0 { fail HistoryError { message: journal_failure(dir, index, code) } }
 
-    // Read one extra entry to distinguish a complete history from a cut list.
+    if complete {
+        let remaining = COMPLETE_BYTES
+        for size in sizes {
+            if size > remaining {
+                fail HistoryError { message: "complete apply journal history exceeds the bounded $COMPLETE_BYTES byte snapshot; nothing is offered" }
+            }
+            remaining -= size
+        }
+    }
     let scan = HistoryScan {
+        complete
         entries: []
         pending: Map.new()
         malformed: 0
-        remaining: (limit * 2 + 3) * (RECORD_BYTES + 1)
+        remaining: if complete { COMPLETE_BYTES } else { (limit * 2 + 3) * (RECORD_BYTES + 1) }
     }
     for i in 0..sizes.len() {
         if scan.entries.len() > limit { break }
         if fds[i] >= 0 { scan.generation(fds[i], sizes[i], journal_file(dir, i), limit)? }
     }
+    if complete && scan.malformed > 0 {
+        fail HistoryError { message: "complete apply journal history contains ${scan.malformed} malformed line(s); nothing is offered" }
+    }
+    scan
+}
+
+pub fn read_history(home: str, requested: u64) -> History needs { std.sys.Env, Journal } fails { HistoryError } {
+    let root = journal_root(home)?
+    read_history_at(root, requested)?
+}
+
+pub fn read_history_at(root: str, requested: u64) -> History needs { Journal } fails { HistoryError } {
+    // Read one extra entry to distinguish a complete history from a cut list.
+    let limit = std.num.clamp(requested, 1, 1000)
+    let scan = scan_journal_at(root, limit, false)?
     let errors: Vec<str> = []
     if scan.malformed > 0 { errors.push("skipped ${scan.malformed} malformed apply journal line(s)") }
     let truncated = scan.entries.len() > limit
@@ -220,7 +279,7 @@ priv fn two_digits(n: u64) -> str {
 }
 
 // Same civil-date calculation as iso_from_epoch_days, including large u64 timestamps.
-priv fn journal_time(ts: u64) -> str {
+pub fn journal_time(ts: u64) -> str {
     let days = ts / 86400 + 719468
     let d = days % 146097
     let y = (d - d / 1460 + d / 36524 - d / 146096) / 365
@@ -254,7 +313,7 @@ priv fn History.human(h: History) -> str {
 
 pub fn history(home: str, limit: u64, json: bool) -> u8
     needs { std.sys.Stdio, std.sys.Env, Journal } fails { std.sys.IoError } {
-    let h = read_history(home, std.num.clamp(limit, 1, 1000)) catch {
+    let h = read_history(home, limit) catch {
         HistoryError { message } => {
             if !json {
                 std.sys.Stdio.eprintln("error: ${terminal_safe(message)}")

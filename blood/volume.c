@@ -1,9 +1,49 @@
+#include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/statvfs.h>
 #ifdef __APPLE__
+#include <sys/acl.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#elif defined(__linux__)
+#include <sys/xattr.h>
 #endif
+
+// Query the pinned descriptor. Only deny-only ACLs are safe on macOS.
+int32_t devtrim_config_acl(int32_t fd) {
+#ifdef __APPLE__
+    acl_t acl;
+    do {
+        acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    } while (!acl && errno == EINTR);
+    if (!acl) return errno == ENOENT ? 0 : -1;
+
+    int result = -1;
+    acl_entry_t entry;
+    for (int pos = ACL_FIRST_ENTRY; ; pos = ACL_NEXT_ENTRY) {
+        if (acl_get_entry(acl, pos, &entry) != 0) {
+            // Darwin signals end of entries with EINVAL.
+            if (errno == EINVAL) result = 0;
+            break;
+        }
+        acl_tag_t tag;
+        if (acl_get_tag_type(entry, &tag) != 0) break;
+        if (tag != ACL_EXTENDED_DENY) {
+            result = 1;
+            break;
+        }
+    }
+    acl_free(acl);
+    return result;
+#elif defined(__linux__)
+    if (fgetxattr(fd, "system.posix_acl_access", NULL, 0) >= 0) return 1;
+    return errno == ENODATA || errno == ENOTSUP ? 0 : -1;
+#else
+    (void)fd;
+    return -1;
+#endif
+}
 
 // On a noowners mount every local user can appear to own the same 0600 file.
 int32_t devtrim_check_ownership(int32_t fd) {

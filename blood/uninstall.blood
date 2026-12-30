@@ -40,9 +40,15 @@ priv fn installed_bundle(home: str, app: str, mut errors: Vec<str>) -> Option<(s
         return .Some((path.clone(), identity))
     }
     if matches.is_empty() {
-        errors.push("no matching application bundle in /Applications or ~/Applications")
+        let roots = "/Applications or $home/Applications"
+        if exact { errors.push("$app is not an application bundle in $roots") }
+        else { errors.push("no application named `$app` in $roots") }
     } else {
-        errors.push("ambiguous application name, specify the exact bundle path")
+        let paths: Vec<str> = []
+        for pair in matches { paths.push(pair.0.clone()) }
+        paths.sort()
+        let listed = std.text.join(paths, ", ")
+        errors.push("`$app` is ambiguous; name the exact path: $listed")
     }
     .None
 }

@@ -65,23 +65,57 @@ priv fn explorer_clip(text: str, width: u64) -> str {
     "${text[0..offset]}…"
 }
 
+// Repeated addition keeps the eighth-cell ratio exact without overflowing
+// size * width. The chart has at most 24 cells, independent of tree size.
+priv fn explorer_bar(size: u64, largest: u64, width: u64) -> str {
+    if largest == 0 { return "" }
+    let eighths: u64 = 0
+    let remainder: u64 = 0
+    for _ in 0..(width * 8) {
+        if remainder >= largest - size {
+            remainder -= largest - size
+            eighths += 1
+        } else { remainder += size }
+    }
+    let blocks = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+    let bar = std.text.repeat("█", eighths / 8)
+    bar.push(blocks[eighths % 8])
+    bar
+}
+
+priv fn explorer_help(pt: bool) -> str {
+    let screen = "\x1b[H\x1b[2J\x1b[1m"
+    if pt {
+        screen.push("Atalhos\x1b[0m\n\n  ↑/↓, k/j      mover o cursor\n  PgUp/PgDn     mover uma página\n  g/G, Home/End primeira ou última entrada\n  Enter, →, l   abrir a pasta selecionada\n  Esc, ←, h, b  subir um nível\n  r             medir esta pasta novamente\n  ?             abrir ou fechar esta referência\n  q, Ctrl+C     sair\n\nSomente leitura. Esta tela nunca apaga arquivos.")
+    } else {
+        screen.push("Keys\x1b[0m\n\n  ↑/↓, k/j      move the cursor\n  PgUp/PgDn     move a page\n  g/G, Home/End first or last entry\n  Enter, →, l   open the selected directory\n  Esc, ←, h, b  go up one level\n  r             measure this directory again\n  ?             open or close this reference\n  q, Ctrl+C     quit\n\nRead-only. This screen never deletes anything.")
+    }
+    screen
+}
+
 priv fn explorer_screen(path: str, listing: Inventory, selected: u64, pt: bool,
-                        width: u64, page: u64) -> str {
+                        width: u64, page: u64, total: u64, partial: bool) -> str {
     let count = listing.rows.len()
     let pos = if count == 0 { 0 } else { selected + 1 }
-    let label = if pt { "somente leitura" } else { "read only" }
-    let screen = "\x1b[H\x1b[2J\x1b[1mdevtrim  $label  $pos/$count\x1b[0m\n"
-    screen.push(explorer_clip(terminal_safe(path), width))
+    let plus = if partial { "+" } else { "" }
+    let screen = "\x1b[H\x1b[2J\x1b[1m"
+    screen.push(explorer_clip("devtrim  analyze · ${terminal_safe(path)} · ${gb(total)}$plus", width))
+    screen.push("\x1b[0m\n")
+    let label = if pt { "Conteúdo" } else { "Contents" }
+    screen.push("$label  $pos/$count")
     screen.push("\n")
-    let start = selected / page * page
+    let start = std.num.max(selected + 1, page) - page
+    let largest = if count == 0 { 0 } else { listing.rows[0].size_bytes }
+    let chart = std.num.min(width - 39, 24)
     for i in start..std.num.min(count, start + page) {
         let row = listing.rows[i]
         let name = std.path.file_name(row.path) ?? row.path.clone()
         let suffix = if row.directory { "/" } else { "" }
-        let line = if i == selected { "> " } else { "  " }
-        line.push(if row.partial { "!" } else { " " })
-        line.push_pad_start(gb(row.size_bytes), 11, std.text.Char(32))
-        line.push("  ${terminal_safe(name)}$suffix")
+        let line = if i == selected { "▶ " } else { "  " }
+        line.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
+        line.push(if row.partial { "+ " } else { "  " })
+        line.push_pad_end(explorer_bar(row.size_bytes, largest, chart), chart, std.text.Char(32))
+        line.push(" ${terminal_safe(name)}$suffix")
         if i == selected { screen.push("\x1b[7m") }
         screen.push(explorer_clip(line, width))
         if i == selected { screen.push("\x1b[0m") }
@@ -93,20 +127,28 @@ priv fn explorer_screen(path: str, listing: Inventory, selected: u64, pt: bool,
     } else if count == 0 {
         screen.push(if pt { "Pasta vazia" } else { "Empty directory" })
     } else {
-        screen.push(if pt { "Espaço alocado em disco" } else { "Allocated disk space" })
+        screen.push(if pt { "Somente leitura. Esta tela nunca apaga arquivos." } else { "Read-only. This screen never deletes anything." })
     }
     screen.push(if pt {
-        "\n↑↓ mover  ↵ abrir  h voltar  r reler  q sair"
+        "\n↑↓ mover  Enter abrir  Esc voltar  r reler  q sair  ? teclas"
     } else {
-        "\n↑↓ move  ↵ open  h back  r refresh  q quit"
+        "\n↑↓ move  Enter open  Esc back  r rescan  q quit  ? keys"
     })
     screen
 }
 
 pub fn explore(root: str, pt: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, std.sys.Tty } fails { std.sys.IoError } {
+    // Match analyze's validation order, before taking over the terminal.
+    let dir = open_inventory_root(root, false) catch {
+        e => {
+            std.sys.Stdio.eprintln("error: ${terminal_safe(analyze_root_error(root, e.code))}")
+            return 1
+        }
+    }
+    std.os.DirFd.close_quiet(move dir)
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
-        std.sys.Stdio.eprintln(if pt { "O explorador exige um terminal interativo." } else { "The explorer requires an interactive terminal." })
-        return 2
+        std.sys.Stdio.eprintln("error: analyze requires an interactive terminal, or --json for automation")
+        return 1
     }
     let fd = std.os.from_raw(0)
     defer release_stdin(move fd)
@@ -114,15 +156,21 @@ pub fn explore(root: str, pt: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, st
     let path = root.clone()
     let history: Vec<str> = []
     let anchor = ""
-    let incomplete = false
+    let warnings: Vec<str> = []
+    let help = false
     loop {
         std.sys.Stdio.write_out(if pt { "\r\nMedindo…\n" } else { "\r\nMeasuring…\n" })?
-        let listing = inventory([path.clone()], false)
-        if !listing.errors.is_empty() { incomplete = true }
+        let listing = analyze_inventory(path)
+        for message in listing.errors {
+            if !warnings.contains(message) { warnings.push(message.clone()) }
+        }
         let count = listing.rows.len()
         let selected: u64 = 0
+        let total: u64 = 0
+        let partial = false
         for i in 0..count {
-            if listing.rows[i].partial { incomplete = true }
+            total = std.u64.saturating_add(total, listing.rows[i].size_bytes)
+            if listing.rows[i].partial { partial = true }
             if listing.rows[i].path == anchor { selected = i }
         }
         let last = std.num.max(count, 1) - 1
@@ -130,26 +178,34 @@ pub fn explore(root: str, pt: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, st
             let size = std.sys.Tty.winsize(fd)?
             let cols = if size.cols == 0 { 80 } else { size.cols.to_u64() }
             let rows = if size.rows == 0 { 24 } else { size.rows.to_u64() }
-            let small = cols < 46 || rows < 6
-            let page = std.num.max(rows, 6) - 5
+            let small = cols < 64 || rows < 18
+            let page = std.num.max(rows, 18) - 5
             if small {
-                std.sys.Stdio.write_out(if pt { "\x1b[H\x1b[2JAmplie para 46×6. q sair" } else { "\x1b[H\x1b[2JResize to 46×6. q quit" })?
+                std.sys.Stdio.write_out(if pt { "\x1b[H\x1b[2JAmplie para 64×18. q sair" } else { "\x1b[H\x1b[2Jdevtrim — terminal too small\nNeed at least 64×18; current ${cols}×${rows}.\nResize the terminal, or press q to quit." })?
+            } else if help {
+                std.sys.Stdio.write_out(explorer_help(pt))?
             } else {
-                std.sys.Stdio.write_out(explorer_screen(path, listing, selected, pt, cols - 1, page))?
+                std.sys.Stdio.write_out(explorer_screen(path, listing, selected, pt, cols - 1, page, total, partial))?
             }
             let key = read_key(mut input)?
+            if help && !small && key != "\x03" && key != "\x04" {
+                if key == "?" || key == "\x1b" || key == "q" { help = false }
+                continue
+            }
             if key == "q" || key == "\x03" || key == "\x04" {
                 std.sys.Stdio.write_out("\n")?
-                return if incomplete { 1 } else { 0 }
+                for warning in warnings { std.sys.Stdio.eprintln("warn ${terminal_safe(warning)}") }
+                return if warnings.is_empty() { 0 } else { 1 }
             }
             if small { continue }
             match key {
+                "?" => help = true
                 "j" | "\x1b[B" => selected = std.num.min(last, selected + 1)
                 "k" | "\x1b[A" => selected = std.num.max(selected, 1) - 1
-                "g" | "\x1b[H" => selected = 0
-                "G" | "\x1b[F" => selected = last
-                "\x1b[5~" => selected = std.num.max(selected, page) - page
-                "\x1b[6~" => selected = std.num.min(last, selected + page)
+                "g" | "\x1b[H" | "\x1bOH" | "\x1b[1~" | "\x1b[7~" => selected = 0
+                "G" | "\x1b[F" | "\x1bOF" | "\x1b[4~" | "\x1b[8~" => selected = last
+                "\x1b[5~" => selected = std.num.max(selected, 8) - 8
+                "\x1b[6~" => selected = std.num.min(last, selected + 8)
                 "\r" | "\n" | "l" | "\x1b[C" => {
                     if count > 0 && listing.rows[selected].directory {
                         history.push(move path)

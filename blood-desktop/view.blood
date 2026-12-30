@@ -12,14 +12,73 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let secondary = v.style(ui.Style { color: .Some(t.muted) })
     let warning = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFFD280, 1.0)) })
     v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.describe_locale(if pt { "pt-BR" } else { "en-US" })
+        if !busy {
+            v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, .Section(false))
+            v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, .Section(true))
+            if s.explorer && !s.history.is_empty() { v.key(.Escape, ui.Mods {}, .Back) }
+            if !s.category.is_empty() {
+                v.key(.Escape, ui.Mods {}, .Section(false))
+                v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Category(s.category.clone()))
+            }
+        }
         v.row("header", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             v.text("brand", "devtrim", title)
             v.describe_heading()
             v.space()
-            v.text("scope", if pt { "Somente leitura" } else { "Read only" }, secondary)
+            if !compact { v.text("scope", if pt { "Somente leitura" } else { "Read only" }, secondary) }
             ui.kit.button(mut v, "locale", if pt { "English" } else { "Português" },
                 ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Language)
         }
+        v.row("sections", ui.Box { gap: 8.0 }) { mut v =>
+            let tab = ui.kit.ButtonStyle { fill: true, disabled: busy }
+            ui.kit.button(mut v, "categories", if pt { "Visão geral" } else { "Overview" },
+                ui.kit.ButtonStyle { kind: if s.explorer { .Ghost } else { .Secondary }, ..tab }, .Dark, .Section(false))
+            if !busy { v.describe_radio(!s.explorer) }
+            ui.kit.button(mut v, "explorer", if pt { "Explorador" } else { "Explorer" },
+                ui.kit.ButtonStyle { kind: if s.explorer { .Secondary } else { .Ghost }, ..tab }, .Dark, .Section(true))
+            if !busy { v.describe_radio(s.explorer) }
+        }
+        if s.explorer {
+            explorer_controls(s, mut v, compact, busy, secondary)
+        } else {
+            category_controls(s, mut v, compact, busy, secondary)
+        }
+        match s.phase {
+            .Ready => {
+                if s.explorer {
+                    v.text_box("hint", if pt { "Digite ou cole um caminho e pressione Enter." }
+                        else { "Type or paste a folder path and press Enter." }, .Fill, .Hug, secondary)
+                } else {
+                    categories(s, mut v, compact, secondary)
+                }
+            }
+            .Busy => {
+                let message = if s.category == "history" {
+                    if pt { "Lendo o histórico…" } else { "Reading history…" }
+                } else if s.category == "status" {
+                    if pt { "Consultando o sistema…" } else { "Checking system vitals…" }
+                } else if pt { "Medindo o espaço em disco…" } else { "Measuring disk usage…" }
+                v.text_box("status", message, .Fill, .Hug, secondary)
+                v.describe_live_polite()
+            }
+            .Invalid => {
+                let hint = if !s.explorer {
+                    if pt { "A pasta pessoal não é válida." } else { "The home directory is invalid." }
+                } else if pt { "Use um caminho absoluto sem caracteres de controle." }
+                else { "Use an absolute path without control characters." }
+                v.text_box("invalid", hint, .Fill, .Hug, warning)
+                v.describe_live_polite()
+            }
+            .Unavailable => v.text_box("error", if pt { "Falha na análise. Reabra o aplicativo." }
+                else { "Scan failed. Reopen the app." }, .Fill, .Hug, warning)
+            .Results => results(s, mut v, secondary, warning, compact)
+        }
+    }
+}
+
+priv fn explorer_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bool, secondary: ui.StyleId) {
+        let pt = s.pt
         v.text("prompt", if pt { "Caminho absoluto da pasta" } else { "Full folder path" }, secondary)
         if busy {
             v.text_box("path", devtrim.terminal_safe(s.path), .Fill, .Fixed(34.0), ui.StyleId.none())
@@ -39,32 +98,44 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         ui.kit.divider_h(mut v, "line", .Dark)
-        match s.phase {
-            .Ready => v.text_box("hint", if pt { "Digite ou cole um caminho e pressione Enter." }
-                else { "Type or paste a folder path and press Enter." }, .Fill, .Hug, secondary)
-            .Busy => {
-                v.text("status", if pt { "Medindo o espaço em disco…" } else { "Measuring disk usage…" }, secondary)
-                v.describe_live_polite()
-            }
-            .Invalid => v.text_box("invalid", if pt { "Use um caminho absoluto sem caracteres de controle." }
-                else { "Use an absolute path without control characters." }, .Fill, .Hug, warning)
-            .Unavailable => v.text("error", if pt { "Falha na análise. Reabra o aplicativo." }
-                else { "Scan failed. Reopen the app." }, warning)
-            .Results => results(s, mut v, secondary, warning, compact)
-        }
-    }
 }
 
 priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: ui.StyleId, compact: bool) {
     let pt = s.pt
-    let errors = s.report.errors.len()
-    let count = s.report.rows.len()
-    let total = count + errors
-    if total == 0 {
-        v.text("empty", if pt { "Nenhum item encontrado." } else { "No items found." }, secondary)
+    let errors = s.result.report.errors.len()
+    if s.result.vitals is .Some(text) {
+        v.scroll("vitals", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if !s.result.complete {
+                v.text_box("partial", if pt { "Algumas medições estão indisponíveis." }
+                    else { "Some measurements are unavailable." }, .Fill, .Hug, warning)
+                v.describe_live_polite()
+            }
+            let lines = std.text.lines(text)
+            for i in 0..lines.len() {
+                v.text_box("metric$i", std.text.escape_term_hazards(lines[i]), .Fill, .Hug, ui.StyleId.none())
+            }
+        }
         return
     }
-    let heading = if s.largest {
+    if s.result.growth is .Some(trend) {
+        growth_view(trend, mut v, pt, secondary, warning)
+        return
+    }
+    let count = result_count(s)
+    let total = count + errors
+    if total == 0 {
+        let message = if s.category == "history" {
+            if pt { "Nenhuma operação registrada." } else { "No operations recorded." }
+        } else if pt { "Nenhum item encontrado." } else { "No items found." }
+        v.text_box("empty", message, .Fill, .Hug, secondary)
+        v.describe_live_polite()
+        return
+    }
+    let heading = if s.category == "history" {
+        if pt { "Registros" } else { "Entries" }
+    } else if !s.explorer || compact {
+        if pt { "Itens" } else { "Items" }
+    } else if s.largest {
         if pt { "Maiores pastas" } else { "Largest folders" }
     } else if pt { "Conteúdo da pasta" } else { "Folder contents" }
     v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -73,7 +144,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
         v.space()
         if errors > 0 {
             v.text("partial", if pt { "Parcial · $errors" } else { "Partial · $errors" }, warning)
-        } else {
+        } else if s.category != "history" && s.category != "icloud" {
             v.text("size", if pt { "Espaço em disco" } else { "On disk" }, secondary)
         }
     }
@@ -81,33 +152,43 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
     let card = v.style(ui.Style {
         bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 9.0, clip_children: true
     })
-    let link = v.style(ui.Style {
+    let link = ui.Style {
         color: .Some(ui.Color.from_rgb(0x8ECFFF, 1.0)), bg: .Some(t.surface)
         hover_bg: .Some(t.border), pressed_bg: .Some(t.border), radius: 5.0, text_align: .Some(.Left)
-    })
+    }
     let end = if total - s.offset > PAGE_SIZE { s.offset + PAGE_SIZE } else { total }
     v.scroll("rows-${s.revision}-${s.offset}", ui.Box { h: .Fill, style: card, pad: ui.Insets.all(10.0) }) { mut v =>
         for i in s.offset..end {
             if i != s.offset { ui.kit.divider_h(mut v, "line$i", .Dark) }
             if i < errors {
-                v.text_box("error$i", devtrim.terminal_safe(s.report.errors[i]), .Fill, .Hug, warning)
+                v.text_box("error$i", devtrim.terminal_safe(s.result.report.errors[i]), .Fill, .Hug, warning)
                 continue
             }
             let index = i - errors
-            let row = s.report.rows[index]
+            if s.category == "history" {
+                journal_entry(s.result.entries[index], mut v, i, pt, secondary, warning)
+                continue
+            }
+            if !s.explorer {
+                finding(s.result.findings[index], mut v, i, secondary)
+                continue
+            }
+            let row = s.result.report.rows[index]
             let name = if s.largest { row.path.clone() } else { std.path.file_name(row.path) ?? row.path.clone() }
             let label = devtrim.terminal_safe(name)
             let size = devtrim.gb(row.size_bytes)
             v.row_ix(i, ui.Box { align: .Center, gap: 10.0, min_h: 42.0 }) { mut v =>
                 if can_open(row) {
-                    v.button_box("open", "$label  ›", .Fill, .Fixed(34.0), link,
+                    let focus = v.scope_id().child("open")
+                    let style = v.style(ui.Style { focus_for: focus, ..link })
+                    v.button_box("open", "$label  ›", .Fill, .Fixed(34.0), style,
                         .Open { index, revision: s.revision })
-                    v.describe_click_label(if pt { "Abrir pasta" } else { "Open folder" })
+                    v.describe_click_label(if pt { "Abrir pasta $label" } else { "Open folder $label" })
                 } else {
                     v.text_box("name", label, .Fill, .Hug, ui.StyleId.none())
                 }
-                if !compact && count > 0 && s.report.rows[0].size_bytes > 0 {
-                    let fraction = row.size_bytes.to_f32() / s.report.rows[0].size_bytes.to_f32()
+                if !compact && count > 0 && s.result.report.rows[0].size_bytes > 0 {
+                    let fraction = row.size_bytes.to_f32() / s.result.report.rows[0].size_bytes.to_f32()
                     ui.kit.progress_bar(mut v, "bar", fraction, 105.0, .Dark)
                 }
                 if row.partial {
@@ -122,13 +203,13 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
         v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             if s.offset > 0 {
                 ui.kit.button(mut v, "prev", if pt { "Anterior" } else { "Previous" },
-                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page(s.offset - PAGE_SIZE))
+                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page { offset: s.offset - PAGE_SIZE, revision: s.revision })
             }
             v.space()
             v.text("range", "${s.offset + 1}–$end / $total", secondary)
             if end < total {
                 ui.kit.button(mut v, "next", if pt { "Próxima" } else { "Next" },
-                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page(end))
+                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page { offset: end, revision: s.revision })
             }
         }
     }

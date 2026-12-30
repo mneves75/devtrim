@@ -20,6 +20,18 @@ priv fn managed_library_path(path: str, home: str) -> bool {
     false
 }
 
+priv fn protected_system_root(folded: str) -> Option<str> {
+    for base in [
+        "/System", "/bin", "/sbin", "/usr", "/etc", "/var", "/private/etc",
+        "/private/var", "/Applications", "/Library", "/boot", "/dev", "/Volumes"
+    ] {
+        if suggest_under(folded, std.text.ascii_lower_str(base)) {
+            return .Some(base.clone())
+        }
+    }
+    .None
+}
+
 priv fn builtin_protection(path: str, home: str) -> Option<str> {
     let folded = std.text.ascii_lower_str(path)
     let user = std.text.ascii_lower_str(home)
@@ -27,13 +39,8 @@ priv fn builtin_protection(path: str, home: str) -> Option<str> {
         return .Some("the home folder and every folder above it are protected")
     }
     if folded == "$user/.trash" { return .Some("the Trash folder itself is protected") }
-    for base in [
-        "/System", "/bin", "/sbin", "/usr", "/etc", "/var", "/private/etc",
-        "/private/var", "/Applications", "/Library", "/boot", "/dev", "/Volumes"
-    ] {
-        if suggest_under(folded, std.text.ascii_lower_str(base)) {
-            return .Some("$base is a protected system folder")
-        }
+    if protected_system_root(folded) is .Some(base) {
+        return .Some("$base is a protected system folder")
     }
     for name in [".ssh", ".gnupg"] {
         if suggest_under(folded, "$user/$name") { return .Some("~/$name is protected") }
@@ -65,12 +72,9 @@ priv fn ScanCoverage.overlaps(coverage: ScanCoverage, path: str) -> bool {
     false
 }
 
-pub fn suggest(home: str, roots: Vec<str>, top: u64, json: bool) -> u8
-    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock }
-    fails { std.sys.IoError } {
+priv fn suggest_report(home: str, roots: Vec<str>, top: u64, protected: Vec<str>) -> Report
+    needs { std.os.Libc, std.sys.Clock } {
     let report = Report { operation: "suggest", findings: [], errors: [] }
-    let protected = configured_protection(home, mut report.errors)
-    if !report.errors.is_empty() { return print_report(report, json)? }
     let ranked = inventory(roots, true)
     let scan = collect_scan(home, roots, "all", "scan")
     for message in move ranked.errors { report.errors.push(move message) }
@@ -89,9 +93,16 @@ pub fn suggest(home: str, roots: Vec<str>, top: u64, json: bool) -> u8
             label: "unexplained large directory"
             path: .Some(row.path.clone())
             size_bytes: row.size_bytes
-            note: "report-only; large directory not covered by the Blood category inventory"
+            note: "report-only; large directory not covered by any devtrim cleanup category"
         })
         if report.findings.len() == limit { break }
     }
-    print_report(report, json)?
+    report
+}
+
+pub fn suggest(home: str, roots: Vec<str>, top: u64, protected: Vec<str>, origin: str, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError } {
+    if !json { std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}") }
+    print_report(suggest_report(home, roots, top, protected), json)?
 }

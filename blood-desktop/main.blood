@@ -1,6 +1,76 @@
 namespace devtrim_desktop
 
-priv struct Request { path: str, largest: bool }
+priv struct Request { path: str, largest: bool, category: str = "" }
+
+// std.sys.Env belongs to the main thread. Keep the worker's inputs immutable.
+priv struct Inputs { state_root: str, path: Option<str>, gradle_unset: bool }
+
+priv fn inputs(home: str) -> Inputs needs { std.sys.Env } {
+    let state_root = devtrim.journal_root(home) catch { devtrim.HistoryError { .. } => "" }
+    let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
+    let gradle = std.sys.Env.var_strict("GRADLE_USER_HOME") catch { std.Malformed { .. } => .Some("") }
+    Inputs { state_root, path, gradle_unset: gradle.is_none() }
+}
+
+priv struct Reply {
+    report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
+    findings: Vec<devtrim.Finding> = []
+    volume: Option<devtrim.FreeSpace> = .None
+    entries: Vec<devtrim.JournalRecord> = []
+    truncated: bool = false
+    growth: Option<devtrim.GrowthReport> = .None
+    vitals: Option<str> = .None
+    complete: bool = false
+}
+
+priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> Reply
+    needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal } {
+    if request.category.is_empty() {
+        return Reply { report: devtrim.inventory_until([request.path.clone()], request.largest, stop) }
+    }
+    if request.category == "status" {
+        let (text, complete) = devtrim.status_snapshot()
+        return Reply { vitals: .Some(text), complete }
+    }
+    if (request.category == "history" || request.category == "growth") && env.state_root.is_empty() {
+        return Reply { report: devtrim.Inventory { rows: [], errors: ["invalid XDG_STATE_HOME"] } }
+    }
+    if request.category == "history" {
+        let log = devtrim.read_history_at(env.state_root, 100) catch {
+            devtrim.HistoryError { message } => {
+                return Reply { report: devtrim.Inventory { rows: [], errors: [message.clone()] } }
+            }
+        }
+        return Reply {
+            report: devtrim.Inventory { rows: [], errors: log.errors }
+            entries: log.entries
+            truncated: log.truncated
+        }
+    }
+    if request.category == "growth" {
+        return match devtrim.growth_report_at(request.path, 7, env.state_root, env.path, env.gradle_unset) {
+            .Ok(trend) => Reply { growth: .Some(trend.clone()) }
+            .Err(reason) => Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+        }
+    }
+    let data = if request.category == "icloud" {
+        devtrim.icloud(request.path)
+    } else {
+        devtrim.collect_scan(request.path, [], request.category, "scan")
+    }
+    let volume: Option<devtrim.FreeSpace> = match devtrim.free_space(request.path) {
+        .Ok(space) => .Some(space)
+        .Err(reason) => {
+            data.errors.push(reason.clone())
+            .None
+        }
+    }
+    Reply {
+        report: devtrim.Inventory { rows: [], errors: data.errors }
+        findings: data.findings
+        volume
+    }
+}
 
 priv enum Msg {
     Language
@@ -9,7 +79,9 @@ priv enum Msg {
     Open { index: u64, revision: u64 }
     Back
     Poll
-    Page(u64)
+    Page { offset: u64, revision: u64 }
+    Section(bool)
+    Category(str)
 }
 
 @derive(Copy)
@@ -17,36 +89,38 @@ priv enum Phase { Ready, Busy, Results, Invalid, Unavailable }
 
 priv struct State {
     pt: bool
+    home: str
+    explorer: bool = false
+    category: str = ""
     path: str = ""
     history: Vec<Request> = []
     largest: bool = false
     phase: Phase = .Ready
     revision: u64 = 0
     offset: u64 = 0
-    report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
+    result: Reply = Reply {}
 }
 
-priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<devtrim.Inventory>,
-                  stop: std.sync.Atomic<bool>)
-    needs { std.os.Libc } {
+priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>,
+                  stop: std.sync.Atomic<bool>, env: Inputs)
+    needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal } {
     defer replies.close()
     loop {
         let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
         if stop.load(.Acquire) { break }
-        let roots: Vec<str> = [request.path.clone()]
-        let report = devtrim.inventory_until(roots, request.largest, stop)
+        let report = measure(request, stop, env)
         if stop.load(.Acquire) { break }
         if replies.try_send(move report) is .Err(_) { break }
     }
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
-               requests: std.sync.Channel<Request>, replies: std.sync.Channel<devtrim.Inventory>) {
+               requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) {
     if msg is .Language { s.pt = !s.pt; return }
     if s.phase is .Busy {
         if msg is .Poll {
             match replies.try_recv() {
-                .Ok(report) => { s.report = report.clone(); s.phase = .Results }
+                .Ok(report) => { s.result = report.clone(); s.phase = .Results }
                 .Err(.Empty) => cmds.after(std.time.millis(80), .Poll)
                 .Err(.Closed) => s.phase = .Unavailable
             }
@@ -56,13 +130,31 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
 
     match move msg {
         .Language | .Poll => return
-        .Page(offset) => {
-            if offset < s.report.rows.len() + s.report.errors.len() { s.offset = offset }
+        .Page { offset, revision } => {
+            let count = result_count(s)
+            if revision == s.revision && offset < count + s.result.report.errors.len() { s.offset = offset }
             return
         }
+        .Section(explorer) => {
+            if explorer && s.explorer { return }
+            s.explorer = explorer
+            s.revision += 1
+            s.offset = 0
+            s.category = ""
+            s.result = Reply {}
+            s.phase = .Ready
+            return
+        }
+        .Category(category) => {
+            if s.explorer { return }
+            s.category = move category
+        }
         .Path(text) => {
+            if !s.explorer { return }
             s.history.clear()
-            s.report = devtrim.Inventory { rows: [], errors: [] }
+            s.revision += 1
+            s.offset = 0
+            s.result = Reply {}
             if std.text.escape_term_hazards(text) != text {
                 s.phase = .Invalid
                 s.path = ""
@@ -73,29 +165,34 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             return
         }
         .Open { index, revision } => {
-            if revision != s.revision || index >= s.report.rows.len() { return }
-            let row = s.report.rows[index]
+            if !s.explorer || revision != s.revision || index >= s.result.report.rows.len() { return }
+            let row = s.result.report.rows[index]
             if !can_open(row) { return }
             s.history.push(Request { path: s.path.clone(), largest: s.largest })
             s.path = row.path.clone()
             s.largest = false
         }
         .Back => {
+            if !s.explorer { return }
             let previous = s.history.pop() catch { std.NotFound { .. } => return }
             s.path = previous.path.clone()
             s.largest = previous.largest
         }
-        .Scan(largest) => s.largest = largest
+        .Scan(largest) => {
+            if !s.explorer { return }
+            s.largest = largest
+        }
     }
 
     s.revision += 1
     s.offset = 0
-    s.report = devtrim.Inventory { rows: [], errors: [] }
-    if !std.path.is_abs(s.path) || std.text.escape_term_hazards(s.path) != s.path {
+    s.result = Reply {}
+    let path = if s.explorer { s.path.clone() } else { s.home.clone() }
+    if !std.path.is_abs(path) || (!s.explorer && path == "/") || std.text.escape_term_hazards(path) != path {
         s.phase = .Invalid
         return
     }
-    let request = Request { path: s.path.clone(), largest: s.largest }
+    let request = Request { path, largest: s.largest, category: s.category.clone() }
     if requests.try_send(move request) is .Err(_) {
         s.phase = .Unavailable
         return
@@ -104,26 +201,35 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
     cmds.after(std.time.millis(80), .Poll)
 }
 
+priv fn result_count(s: State) -> u64 {
+    if s.explorer { return s.result.report.rows.len() }
+    if s.category == "history" { return s.result.entries.len() }
+    s.result.findings.len()
+}
+
 priv fn can_open(row: devtrim.Row) -> bool {
     row.directory && !row.partial && std.text.escape_term_hazards(row.path) == row.path
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     provide { devtrim.Volume } {
         if devtrim.Volume.metadata_only() != 0 {
             std.sys.Stdio.eprintln("devtrim: cannot disable file downloads during inspection")
             return 1
         }
     }
-    let state = State { pt: devtrim.portuguese() }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let env = inputs(home)
+    let path = if std.text.escape_term_hazards(home) == home { home.clone() } else { "" }
+    let state = State { pt: devtrim.portuguese(), home, path }
     let requests = std.sync.Channel.new<Request>(1)
-    let replies = std.sync.Channel.new<devtrim.Inventory>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
     let stop = std.sync.Atomic.new<bool>(false)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
-    provide { std.os.Libc, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, std.tasks.PoolTasks, ui.WindowHost } {
         scope {
-            let worker = fork { scan_loop(requests, replies, stop) }
+            let worker = fork { scan_loop(requests, replies, stop, env) }
             let code = ui.app.run("devtrim", 800.0, 600.0, move state, draw,
                 { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds, requests, replies) })
             stop.store(true, .Release)

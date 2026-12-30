@@ -1,8 +1,35 @@
 namespace devtrim
 
-// Double literal backslashes first, so a control and its visible escape cannot coincide.
+// Preserve the Rust CLI's debug escapes for untrusted paths, including
+// backslashes. Keep decomposed Latin accents attached to their base.
 pub fn terminal_safe(text: str) -> str {
-    std.text.escape_term_hazards(text.replace("\\", "\\\\"))
+    let out = std.text.with_capacity(text.len())
+    let marks: u64 = 2
+    for ch in text.chars() {
+        let cp: u32 = ch
+        let accent = cp >= 0x300u32 && cp <= 0x36fu32 && cp != 0x34fu32
+        if accent && marks < 2 {
+            out.push_char(ch)
+            marks += 1
+            continue
+        }
+        marks = 2
+        if cp == 92 { out.push("\\\\") }
+        else if cp == 0 { out.push("\\0") }
+        else if cp == 9 { out.push("\\t") }
+        else if cp == 10 { out.push("\\n") }
+        else if cp == 13 { out.push("\\r") }
+        else if std.text.is_term_hazard(cp) || cp == 0xa0u32 || cp == 0xadu32 ||
+                (cp >= 0x80u32 && std.text.char_width(ch) == 0) {
+            out.push("\\u{")
+            std.text.push_hex_u64(mut out, cp.to_u64(), 1)
+            out.push("}")
+        } else {
+            out.push_char(ch)
+            marks = 0
+        }
+    }
+    out
 }
 
 priv fn scaled(bytes: u64, unit: u64, precision: u64) -> u64 {
@@ -24,12 +51,12 @@ pub fn gb(bytes: u64) -> str {
 }
 
 @derive(std.Json)
-priv struct Info {
+pub struct Info {
     @std.Json(rename: "type") kind: str = "info"
 }
 
 @derive(std.Json)
-priv struct Finding {
+pub struct Finding {
     @std.Json(omit_empty) category: Option<str> = .None
     label: str
     path: Option<str>
@@ -37,10 +64,12 @@ priv struct Finding {
     note: str
     danger: u8 = 1
     action: Info = Info {}
+    @std.Json(omit_empty) rebuild_cost: Option<str> = .None
+    @std.Json(omit_empty) rebuild_hint: Option<str> = .None
 }
 
 @derive(std.Json)
-priv struct Report {
+pub struct Report {
     operation: str
     applied: bool = false
     findings: Vec<Finding>
@@ -53,7 +82,7 @@ pub fn error_report(operation: str, message: str, code: u8, json: bool) -> u8
         let report = Report { operation: operation.clone(), findings: [], errors: [message.clone()] }
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
     } else {
-        std.sys.Stdio.eprintln("devtrim: ${terminal_safe(message)}")
+        std.sys.Stdio.eprintln("error: ${terminal_safe(message)}")
     }
     code
 }
@@ -67,7 +96,7 @@ priv fn inventory_note(largest: bool, partial: bool) -> str {
     "report-only; estimated allocated bytes"
 }
 
-pub fn inventory_json(operation: str, data: Inventory, top: u64) -> str {
+priv fn inventory_report(operation: str, data: Inventory, top: u64) -> Report {
     let findings: Vec<Finding> = []
     let largest = operation == "largest"
     for i in 0..std.num.min(top, data.rows.len()) {
@@ -80,30 +109,47 @@ pub fn inventory_json(operation: str, data: Inventory, top: u64) -> str {
             note: inventory_note(largest, row.partial || (largest && !data.errors.is_empty()))
         })
     }
-    std.json.encode(Report { operation: operation.clone(), findings, errors: data.errors.clone() })
+    Report { operation: operation.clone(), findings, errors: data.errors.clone() }
+}
+
+pub fn inventory_json(operation: str, data: Inventory, top: u64) -> str {
+    std.json.encode(inventory_report(operation, data, top))
 }
 
 priv fn print_inventory(operation: str, data: Inventory, top: u64, json: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if json {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe("${inventory_json(operation, data, top)}\n")?
-    } else {
-        let text = "Estimated allocated space · report only\n"
-        for i in 0..std.num.min(top, data.rows.len()) {
-            let row = data.rows[i]
-            let prefix = if row.partial { "at least " } else { "" }
-            text.push("$prefix${gb(row.size_bytes)}  ${terminal_safe(row.path)}\n")
-        }
-        if data.rows.is_empty() && data.errors.is_empty() { text.push("No directories found.\n") }
-        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
-        for message in data.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    print_report(inventory_report(operation, data, top), json)?
+}
+
+priv fn roots_note(home: str, roots: Vec<str>, origin: str) -> str {
+    let list = ""
+    for root in roots {
+        if !list.is_empty() { list.push(", ") }
+        if root == home { list.push("~") }
+        else if root.starts_with("$home/") {
+            list.push("~")
+            list.push(root[home.len()..root.len()])
+        } else { list.push(root) }
     }
-    if data.errors.is_empty() { 0 } else { 1 }
+    if origin == "flag" { return "scan roots: $list (from --root)" }
+    if origin == "config" { return "scan roots: $list (from `roots` in ~/.config/devtrim.toml; --root replaces them)" }
+    if roots.is_empty() {
+        return "scan roots: none; no default project folder exists (~/dev, ~/Developer, ~/Development, ~/Projects, ~/Code, ~/GitHub, ~/Repos, ~/Workspace, ~/www, ~/.codex/worktrees, ~/.t3/worktrees, ~/.local/share/opencode/worktree, ~/.windsurf/worktrees, ~/.cursor/worktrees); pass --root or set `roots` in ~/.config/devtrim.toml"
+    }
+    "scan roots: $list (default project folders; --root or `roots` in ~/.config/devtrim.toml replaces them)"
+}
+
+priv fn print_largest(home: str, roots: Vec<str>, origin: str, top: u64, json: bool) -> u8
+    needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    if !json { std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}") }
+    print_inventory("largest", inventory(roots, true), std.num.clamp(top, 1, 100), json)?
 }
 
 priv fn show_finding(mut text: str, row: Finding) {
-    if row.path is .Some(path) { text.push("${terminal_safe(path)}\n") }
-    text.push("${terminal_safe(row.label)}  ${gb(row.size_bytes)}\n  ${terminal_safe(row.note)}\n")
+    let path = row.path ?? "-"
+    text.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
+    text.push("  danger:${row.danger}  ${terminal_safe(row.label)}  ${terminal_safe(path)}\n")
+    text.push("           └─ ${terminal_safe(row.note)}; action: information only\n")
 }
 
 priv fn print_report(report: Report, json: bool) -> u8
@@ -111,11 +157,19 @@ priv fn print_report(report: Report, json: bool) -> u8
     if json {
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
     } else {
-        let text = "Report only · ${terminal_safe(report.operation)}\n"
-        for row in report.findings { show_finding(mut text, row) }
-        if report.findings.is_empty() && report.errors.is_empty() { text.push("No findings.\n") }
+        let text = ""
+        let total: u64 = 0
+        for row in report.findings {
+            show_finding(mut text, row)
+            total = std.u64.saturating_add(total, row.size_bytes)
+        }
+        if report.findings.is_empty() {
+            text.push("\n0 B actionable across 0 finding(s)\n")
+        } else {
+            text.push("\n${gb(total)} reported across ${report.findings.len()} finding(s); report only, nothing here is removed\n")
+        }
         let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
-        for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+        for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
     }
     if report.errors.is_empty() { 0 } else { 1 }
 }

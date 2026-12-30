@@ -1,4 +1,25 @@
 {
+  "blood_candidate": {
+    "version": "0.29.0-alpha.3",
+    "base": "4f2e310f80be3820d6fb22f9ecd59caf15a8b4e2",
+    "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
+    "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
+    "production_ready": false,
+    "installed": false,
+    "checks": [
+      {
+        "command": "python3 -B scripts/tests/blood.py <candidate>",
+        "scope": "Initial arm64 development build, synthetic HOME and external APFS output refusal",
+        "cli_sha256": "67099ee06dd074953ece281530100be09cdf4f017c7b746178a4bb338791da9e",
+        "result": "pass"
+      },
+      {
+        "command": "python3 -B scripts/tests/blood-parity.py <reference> <candidate>",
+        "expected": "Both streams and the exit status match in every exercised case.",
+        "result": "pending"
+      }
+    ]
+  },
   "blood_preview": {
     "version": "0.29.0-alpha.2",
     "compiler": "0.0.27",

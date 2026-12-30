@@ -1,5 +1,21 @@
 # Progress
 
+## Blood 0.29.0-alpha.3 compatibility (2026-12-30)
+
+- Pinned the Rust reference to release 0.28.0 at `a274a1f`. Verified the
+  reference executable on Apple Silicon and saved 70 command observations
+  in an isolated profile. The new comparison harness checks the exit code
+  and both raw output streams. Differences fail the check.
+- Expanded argument handling, configuration, category reports, history,
+  per-item hard-link accounting, project markers, MCP tools and Desktop
+  navigation. Added a read-only provenance filter for Trash and per-category
+  growth deltas where the inputs are known. This alpha does not apply plans.
+- The first integrated arm64 development CLI passed the updated black-box
+  suite. The workspace type check passed including Desktop. Completing a
+  type check does not prove interactive behavior or distribution readiness.
+- Keep the installed version separate from the development candidate.
+  Any unverified feature or unsafe write blocks promotion and the next rollout.
+
 ## Blood 0.29.0-alpha.2 user installation (2026-12-30)
 
 - Upgraded the workspace to Blood 0.0.27 and verified the 12 locked packages.

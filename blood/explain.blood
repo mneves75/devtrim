@@ -35,9 +35,9 @@ priv fn explain_markers(path: str) -> Option<str> needs { std.os.Libc } fails { 
             marker = .Some(std.path.join(prefix, "DISK_SPACE_KEEP"))
         }
         prefix = std.path.join(prefix, part)
-        let .Some(kind) = project_marker(dir, part)? else {
-            fail DirectoryError { message: "cannot find $prefix" }
-        }
+        // A future protected path has no descendants to inspect. Keep the
+        // closest existing ancestor's marker, as for a non-directory leaf.
+        let .Some(kind) = project_marker(dir, part)? else { return marker }
         if kind is .File && prefix == path { return marker }
         if !(kind is .Dir) {
             fail DirectoryError { message: "refusing a symlink, special file or non-directory ancestor at $prefix" }
@@ -66,15 +66,18 @@ priv fn explain_matches(row: Finding, subject: str) -> bool {
     explain_relation(target, subject).is_some()
 }
 
-priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str) -> str {
-    let text = "explain ${terminal_safe(doc.path)} · report only\n"
+priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str, origin: str) -> str {
+    let shown = terminal_safe(doc.path)
+    let text = "explain $shown\n"
     if builtin_protection(doc.path, home) is .Some(reason) {
-        text.push("  built-in protection: ${terminal_safe(reason)}\n")
+        text.push("  built-in protection: refuses it (${terminal_safe(reason)})\n")
     } else {
-        text.push("  No built-in protection matched the path spelling.\n")
+        text.push("  built-in protection: does not refuse it\n")
     }
     if doc.protected.config is .Some(entry) {
-        text.push("  configured protect: ${terminal_safe(entry)}\n")
+        text.push("  configured protect: refuses it (entry ${terminal_safe(entry)})\n")
+    } else {
+        text.push("  configured protect: no entry refuses it\n")
     }
     if doc.protected.project_keep is .Some(marker) {
         text.push("  project cleanup: kept by ${terminal_safe(marker)}\n")
@@ -83,43 +86,46 @@ priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str) -> str {
         let .Some(target) = row.path else { continue }
         let .Some(relation) = explain_relation(target, doc.path) else { continue }
         let category = row.category ?? "Not measured"
-        text.push("  ${terminal_safe(category)}: ${terminal_safe(target)} ($relation)\n")
-        text.push("    ${gb(row.size_bytes)} · ${terminal_safe(row.note)}\n")
+        text.push("  offered by ${terminal_safe(category)}: ${terminal_safe(target)} ($relation)\n")
+        text.push("    ${gb(row.size_bytes)} · information only · danger:${row.danger} · ${terminal_safe(row.note)}\n")
     }
     if doc.findings.is_empty() && doc.errors.is_empty() {
-        text.push("  No matching paths in the supported inventory categories.\n")
+        text.push("  no category offers $shown\n")
         for root in roots {
             if explain_relation(root, doc.path) is .Some { return text }
         }
-        text.push("  Outside every project scan root.\n")
+        text.push("  $shown is outside every scan root; ${terminal_safe(roots_note(home, roots, origin))}\n")
     }
     text
 }
 
-pub fn explain(home: str, roots: Vec<str>, path: str, json: bool) -> u8
-    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn explain_report(home: str, roots: Vec<str>, path: str, protected: Vec<str>) -> Explanation
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let doc = Explanation {
+        path: path.clone()
+        protected: ExplainProtection { builtin: true }
+    }
     if path.is_empty() || path.split("/").contains("..") {
-        return error_report("explain", "Expected a nonempty path without parent components.", 2, json)?
+        doc.errors.push("Expected a nonempty path without parent components.")
+        return doc
     }
     let absolute = if std.path.is_abs(path) { path.clone() } else {
         let cwd = std.sys.Fs.resolve(".") catch {
-            std.sys.IoError { .. } => return error_report("explain", "Cannot resolve current directory.", 1, json)?
+            std.sys.IoError { .. } => {
+                doc.errors.push("Cannot resolve current directory.")
+                return doc
+            }
         }
         std.path.join(cwd, path)
     }
     let subject = std.path.normalize(absolute)
-    let doc = Explanation {
-        path: subject.clone()
-        protected: ExplainProtection { builtin: builtin_protection(subject, home).is_some() }
-    }
-    let entries = configured_protection(home, mut doc.errors)
-    if doc.errors.is_empty() {
-        doc.protected.config = protected_path(subject, entries)
-        doc.protected.project_keep = explain_markers(subject) catch {
-            DirectoryError { message } => {
-                doc.errors.push(move message)
-                .None
-            }
+    doc.path = subject.clone()
+    doc.protected.builtin = builtin_protection(subject, home).is_some()
+    doc.protected.config = protected_path(subject, protected)
+    doc.protected.project_keep = explain_markers(subject) catch {
+        DirectoryError { message } => {
+            doc.errors.push("cannot tell whether DISK_SPACE_KEEP pauses $subject: $message")
+            .None
         }
     }
     if doc.errors.is_empty() {
@@ -129,10 +135,19 @@ pub fn explain(home: str, roots: Vec<str>, path: str, json: bool) -> u8
         }
         doc.errors = report.errors
     }
+    doc
+}
+
+pub fn explain(home: str, roots: Vec<str>, path: str, protected: Vec<str>, origin: str, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || path.split("/").contains("..") {
+        return error_report("explain", "Expected a nonempty path without parent components.", 2, json)?
+    }
+    let doc = explain_report(home, roots, path, protected)
     if json {
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
     } else {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe(explain_text(doc, roots, home))?
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(explain_text(doc, roots, home, origin))?
         for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
     }
     if doc.errors.is_empty() { 0 } else { 1 }

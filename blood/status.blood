@@ -508,6 +508,11 @@ priv fn status_text(report: StatusReport) -> str {
     text
 }
 
+pub fn status_snapshot() -> (str, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let report = collect_status()
+    (status_text(report), report.unavailable.is_empty())
+}
+
 pub fn status(json: bool) -> u8
     needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let report = collect_status()

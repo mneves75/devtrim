@@ -15,7 +15,7 @@ priv fn parse_snapshots(stdout: str) -> Report {
     let findings: Vec<Finding> = []
     for line in stdout.lines() {
         let label = line.trim()
-        if label.is_empty() || label == "Snapshots for disk /:" || label == "Snapshots for volume group containing disk /:" {
+        if label.is_empty() || label.starts_with("Snapshots for disk") || label == "Snapshots for volume group containing disk /:" {
             continue
         }
         if label.starts_with("Snapshots ") || label.ends_with(":") || label.contains(": ") {
@@ -46,21 +46,29 @@ pub fn snapshots() -> Report needs { std.sys.Process } {
         stderr: .Capture
         timeout_ns: 120_000_000_000
     }
-    let output = std.sys.Process.run_status(command) catch {
+    let output = std.sys.run_bytes(command, 268435456) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: No such file or directory (os error 2)")
         e => return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: $e")
     }
     if output.timed_out {
-        return snapshot_failure("tmutil listlocalsnapshots timed out")
+        return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: /usr/bin/tmutil timed out after 120s")
+    }
+    if output.truncated {
+        return snapshot_failure("tmutil listlocalsnapshots exceeded the output limit")
     }
     if !(output.status is .Code(0)) {
-        let message = "tmutil listlocalsnapshots failed with ${output.status}"
-        let detail = output.stderr.trim()
+        let status = match output.status {
+            .Code(code) => "exit status: $code"
+            .Signal(number) => "signal: $number"
+            .Unknown => "unknown"
+        }
+        let message = "tmutil listlocalsnapshots failed with $status"
+        let detail = std.text.from_utf8_lossy(output.stderr.view_of()).trim()
         if !detail.is_empty() { message.push(": $detail") }
         return snapshot_failure(move message)
     }
-    // run_status decodes lossily. A replacement character makes the original name uncertain.
-    if output.stdout.contains("\u{fffd}") {
-        return snapshot_failure("tmutil returned ambiguous UTF-8 output")
+    let text = std.bytes.to_str(output.stdout.view_of()) catch {
+        std.Malformed { .. } => return snapshot_failure("tmutil returned non-UTF-8 output")
     }
-    parse_snapshots(output.stdout)
+    parse_snapshots(text)
 }

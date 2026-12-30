@@ -1,0 +1,71 @@
+namespace devtrim_desktop
+
+priv fn journal_entry(entry: devtrim.JournalRecord, mut v: ui.View<Msg>, index: u64, pt: bool,
+                      secondary: ui.StyleId, warning: ui.StyleId) {
+    let subject = if entry.target is .Some(path) {
+        devtrim.terminal_safe(path)
+    } else if entry.argv is .Some(args) {
+        devtrim.terminal_safe(std.text.join(args, " "))
+    } else if pt { "Destino indisponível" } else { "Target unavailable" }
+    let state = if entry.status is .Some(status) {
+        devtrim.terminal_safe(status)
+    } else if pt { "Interrompida" } else { "Interrupted" }
+    let op = devtrim.terminal_safe(entry.op)
+    let action = devtrim.terminal_safe(entry.action)
+    let style = if entry.status.is_none() || entry.error.is_some() { warning } else { ui.StyleId.none() }
+    v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
+        v.text_box("date", "${devtrim.journal_time(entry.ts)} UTC · ${devtrim.gb(entry.size_bytes)}", .Fill, .Hug, secondary)
+        v.text_box("operation", "$op · $action · $state", .Fill, .Hug, style)
+        v.text_box("subject", subject, .Fill, .Hug, secondary)
+        if entry.error is .Some(message) {
+            v.text_box("failure", devtrim.terminal_safe(message), .Fill, .Hug, warning)
+        }
+    }
+}
+
+priv fn delta_text(value: i64) -> str {
+    let sign = if value > 0 { "+" } else if value < 0 { "-" } else { "" }
+    "$sign${devtrim.gb(std.i64.unsigned_abs(value))}"
+}
+
+priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
+                    secondary: ui.StyleId, warning: ui.StyleId) {
+    v.scroll("growth-report", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        let samples = trend.sample_count
+        v.text_box("period", if pt { "Período de 7 dias · Amostras: $samples" }
+            else { "7-day window · Samples: $samples" }, .Fill, .Hug, secondary)
+        v.describe_live_polite()
+        if trend.current.total_bytes > 0 {
+            let free = devtrim.gb(trend.current.free_bytes)
+            let total = devtrim.gb(trend.current.total_bytes)
+            v.text_box("space", if pt { "$free livres de $total" } else { "$free free of $total" }, .Fill, .Hug, ui.StyleId.none())
+        }
+        for i in 0..trend.errors.len() {
+            v.text_box("error$i", devtrim.terminal_safe(trend.errors[i]), .Fill, .Hug, warning)
+        }
+        if trend.free_delta_bytes is .Some(delta) {
+            let change = delta_text(delta)
+            v.text_box("delta", if pt { "Variação do espaço livre: $change" }
+                else { "Free space change: $change" }, .Fill, .Hug, ui.StyleId.none())
+        } else if trend.errors.is_empty() {
+            v.text_box("baseline", if pt { "Não há medição anterior para comparar." }
+                else { "No earlier measurement to compare." }, .Fill, .Hug, secondary)
+        }
+        if trend.days_until_full is .Some(days) {
+            let estimate = std.text.fmt_f64_fixed_ties_even(days, 1)
+            v.text_box("estimate", if pt { "Neste ritmo, o disco ficará cheio em cerca de $estimate dias." }
+                else { "At this rate, the disk will fill in about $estimate days." }, .Fill, .Hug, warning)
+        }
+        for i in 0..trend.categories.len() {
+            let item = trend.categories[i]
+            let label = category_label(item.category, pt)
+            let size = devtrim.gb(item.current_bytes)
+            let change = if item.delta_bytes is .Some(delta) { " (${delta_text(delta)})" } else { "" }
+            let alert = if item.anomaly {
+                if pt { " · Pico" } else { " · Spike" }
+            } else { "" }
+            ui.kit.divider_h(mut v, "divider$i", .Dark)
+            v.text_box("category$i", "$label · $size$change$alert", .Fill, .Hug, if item.anomaly { warning } else { ui.StyleId.none() })
+        }
+    }
+}
