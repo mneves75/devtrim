@@ -41,6 +41,7 @@ priv struct Reply {
     vitals: Option<str> = .None
     complete: bool = false
     selected: u64 = 0
+    reclaimable: u64 = 0
     preview: bool = false
     digest: Option<str> = .None
     cli: Option<devtrim.DesktopCli> = .None
@@ -153,10 +154,17 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         }
     }
     let selected: u64 = 0
+    let reclaimable: u64 = 0
     let preview = request.category == "free" || request.preview
     if preview {
         if !data.errors.is_empty() { data.findings.clear() }
         for row in data.findings { selected = std.u64.saturating_add(selected, row.size_bytes) }
+    } else if request.category == "all" && data.errors.is_empty() {
+        for row in data.findings {
+            if row.action.kind == "trash" || row.action.kind == "command" {
+                reclaimable = std.u64.saturating_add(reclaimable, row.size_bytes)
+            }
+        }
     }
     Reply {
         digest: if preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
@@ -166,6 +174,7 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         findings: data.findings
         volume
         selected
+        reclaimable
     }
 }
 
@@ -181,6 +190,10 @@ priv enum Msg {
     CancelPlan
     Language
     SetAppearance(Appearance)
+    SystemDark(bool)
+    MenuReady
+    Menu(MenuAction)
+    Quit
     Path(str)
     Filter(str)
     Mark { source: u64, revision: u64 }
@@ -200,7 +213,7 @@ priv enum Msg {
     Category(str)
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum Phase { Ready, Busy, Results, Invalid, Unavailable, Confirming, Applying, Finished }
 
 priv struct State {
@@ -273,6 +286,11 @@ priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) {
+    if msg is .SystemDark(dark) { s.system_dark = dark; return }
+    if msg is .Quit {
+        if !(s.phase is .Applying) { cmds.quit() }
+        return
+    }
     if msg is .Language {
         s.pt = !s.pt
         if !s.filter.is_empty() && s.review.position.is_none() {
@@ -368,6 +386,22 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
 
     let preview = false
     match move msg {
+        .SystemDark(_) | .MenuReady | .Quit => return
+        .Menu(action) => {
+            if menu_gated(s) { return }
+            match action {
+                .Overview | .Explorer => {
+                    reset_section(mut s, action is .Explorer)
+                    return
+                }
+                .Rescan | .Free20 | .Growth => {
+                    s.explorer = false
+                    s.category = if action is .Growth { "growth" } else if action is .Free20 { "free" } else { "all" }
+                    if action is .Free20 { s.goal = "20GiB" }
+                }
+                .Quit => { cmds.quit(); return }
+            }
+        }
         .Language | .Poll | .Acknowledge(_) | .ConfirmPlan(_) | .CancelPlan => return
         .SetAppearance(choice) => {
             if !s.explorer && s.category == "settings" && s.phase is .Results { s.appearance = choice }
@@ -469,16 +503,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             return
         }
         .Section(explorer) => {
-            if explorer && s.explorer { return }
-            s.explorer = explorer
-            s.revision += 1
-            s.offset = 0
-            s.category = ""
-            s.filter = ""
-            s.matches.clear()
-            s.review = Review {}
-            s.result = Reply {}
-            s.phase = .Ready
+            reset_section(mut s, explorer)
             return
         }
         .Category(category) => {
@@ -546,6 +571,19 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
     cmds.after(std.time.millis(80), .Poll)
 }
 
+priv fn reset_section(mut s: State, explorer: bool) {
+    if explorer && s.explorer { return }
+    s.explorer = explorer
+    s.revision += 1
+    s.offset = 0
+    s.category = ""
+    s.filter = ""
+    s.matches.clear()
+    s.review = Review {}
+    s.result = Reply {}
+    s.phase = .Ready
+}
+
 priv fn result_count(s: State) -> u64 {
     if s.explorer { return s.result.report.rows.len() }
     if s.category == "history" { return s.result.entries.len() }
@@ -583,25 +621,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let home = std.sys.Env.var("HOME") ?? ""
     let env = inputs(home)
     let path = if std.text.escape_term_hazards(home) == home { home.clone() } else { "" }
-    let dark = provide { DesktopHost } { system_dark() }
-    let state = State { pt: devtrim.portuguese(), home, path, system_dark: dark }
+    let state = State { pt: devtrim.portuguese(), home, path }
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
     let stop = std.sync.Atomic.new<bool>(false)
-    let applying = std.sync.Atomic.new<bool>(false)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
-    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, DesktopHost, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, DesktopHost, DesktopMenu, std.tasks.PoolTasks, ui.WindowHost } {
         scope {
             let worker = fork { scan_loop(requests, replies, stop, env) }
-            let code = ui.app.run("devtrim", 800.0, 600.0, move state, draw,
-                { mut s, move msg, mut cmds =>
-                    update(mut s, move msg, mut cmds, requests, replies)
-                    applying.store(s.phase is .Applying, .Release)
-                })
+            let code = run_window(mut state, requests, replies)
             // A confirmed request may still be queued. Drain it once even if
             // the window closes before the worker starts the child.
-            let pending = applying.load(.Acquire)
+            let pending = state.phase is .Applying
             if !pending { stop.store(true, .Release) }
             requests.close()
             // A blocked filesystem call cannot observe stop. Give the read-only

@@ -32,6 +32,8 @@ if [[ "$(uname -s)" == Darwin ]]; then
   clang -Wall -Wextra -Werror scripts/tests/blood-trash.c blood/volume.c \
     -framework Foundation -lobjc -o "$output/blood-trash-test"
   "$output/blood-trash-test"
+  clang -Wall -Wextra -Werror -fobjc-arc scripts/tests/blood-menu.m -framework AppKit -o "$output/blood-menu-test"
+  "$output/blood-menu-test" --headless-daemon
   python3 -B scripts/tests/blood-guarded.py
   python3 -B scripts/tests/blood-history-guard.py
   python3 -B scripts/tests/blood-codex-guard.py

@@ -1,6 +1,6 @@
 Package {
     name: "devtrim"
-    version: "0.29.0-alpha.12"
+    version: "0.29.0-alpha.13"
     caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process]
     deps: [Dep { name: "toml", source: .Blood, caps: [] }]
     ffi: Ffi {

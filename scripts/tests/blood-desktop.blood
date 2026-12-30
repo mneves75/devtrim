@@ -344,6 +344,67 @@ test "Desktop requires fresh full-plan consent and never resends after worker di
     }
 }
 
+test "Menu navigation issues previews only and stale commands cannot displace a confirmation or a receipt" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", path: "/fixture", pt: false }
+    let cmds = ui.Cmds.new<Msg>()
+    provide { DesktopMenu, ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_quit_policy(.Ask)
+        assert runner.next(mut state, { app, mut sh => window_shell(app, mut sh, -1) },
+            { _, app, mut v => draw(app, mut v) },
+            { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
+        assert runner.sh.fd_len() == 0
+        assert menu_message(99).is_none()
+        for code in [4i32, 1i32, 3i32, 5i32, 2i32] {
+            let .Some(action) = menu_message(code) else { assert false; return }
+            assert runner.send(mut state, ui.app.MAIN, move action,
+                { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
+            if code == 4 || code == 1 {
+                assert state.explorer == (code == 4) && requests.try_recv() is .Err(.Empty)
+                continue
+            }
+            let .Ok(job) = requests.try_recv() else { assert false; return }
+            assert job.approved.is_none() && job.path == state.home && menu_gated(state)
+            if code == 3 { assert job.category == "free" && job.target == 21474836480 }
+            if code == 5 { assert job.category == "growth" }
+            if code == 2 { assert job.category == "all" }
+            let reply = Reply { revision: job.revision, volume: .Some(devtrim.FreeSpace { available: 4096, total: 8192 }), reclaimable: 1024 }
+            assert replies.try_send(move reply) is .Ok(_)
+            update(mut state, .Poll, mut cmds, requests, replies)
+        }
+        let (title, summary) = menu_status(state)
+        assert title == "4 KB free" && summary.contains("1 KB reclaimable")
+        state.pt = true
+        state.result.report.errors.push("fixture")
+        let (failed_title, failed) = menu_status(state)
+        assert failed_title == "devtrim" && failed == "Análise incompleta"
+        let revision = state.revision
+        for phase in [Phase.Busy, Phase.Confirming, Phase.Applying, Phase.Finished] {
+            state.phase = phase
+            for code in [1i32, 2i32, 3i32, 4i32, 5i32, 6i32] {
+                let .Some(action) = menu_message(code) else { assert false; return }
+                assert runner.send(mut state, ui.app.MAIN, move action,
+                    { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
+                assert !runner.should_exit() && state.phase == phase && state.revision == revision
+                assert requests.try_recv() is .Err(.Empty)
+            }
+        }
+        state.phase = .Applying
+        assert runner.send(mut state, ui.app.MAIN, .Quit,
+            { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
+        assert !runner.should_exit()
+        state.phase = .Ready
+        assert runner.send(mut state, ui.app.MAIN, .Menu(.Quit),
+            { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
+        assert runner.should_exit()
+    }
+}
+
 test "Desktop settings display effective scope and reject stale data after refresh" {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)

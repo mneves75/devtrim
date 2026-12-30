@@ -2,10 +2,7 @@ namespace devtrim_desktop
 
 pub shareable extern service DesktopHost {
     fn executable(mut path: [u8]) -> i32 = "devtrim_desktop_executable"
-    fn system_dark() -> i32 = "devtrim_desktop_system_dark"
 }
-
-priv fn system_dark() -> bool needs { DesktopHost } { DesktopHost.system_dark() != 0 }
 
 priv enum Outcome { NotStarted, Refused(str), Unknown, Completed }
 
