@@ -1,7 +1,10 @@
 namespace devtrim
 
 @derive(Copy, Eq)
-priv enum TargetScope { FixedCache, PnpmMetadata, ProjectArtifact, NodeModules, TaggedCache }
+priv enum TargetScope {
+    FixedCache, PnpmMetadata, ProjectArtifact, NodeModules, TaggedCache,
+    AgentCache, XcodeDirectory, Installer
+}
 
 priv fn target_scope_code(scope: TargetScope) -> i32 {
     match scope {
@@ -10,6 +13,9 @@ priv fn target_scope_code(scope: TargetScope) -> i32 {
         .ProjectArtifact => 2
         .NodeModules => 3
         .TaggedCache => 4
+        .AgentCache => 5
+        .XcodeDirectory => 6
+        .Installer => 9
     }
 }
 
@@ -38,9 +44,85 @@ priv fn target_scope(home: str, row: Finding) -> Option<TargetScope> {
         if row.label == "stale CACHEDIR.TAG cache" { return .Some(.TaggedCache) }
         return .Some(.ProjectArtifact)
     }
-    if cache_rule(home, path, row.size_bytes) is .Some { return .Some(.FixedCache) }
+    if row.action.kind == "trash" {
+        if installer_path(home, path) { return .Some(.Installer) }
+        if extra_directory_scope(home, path) is .Some(scope) { return .Some(scope) }
+    }
+    if static_cache_label(path[home.len() + 1..]).is_some() { return .Some(.FixedCache) }
     if review_pnpm(home, path, row.size_bytes) is .Some { return .Some(.PnpmMetadata) }
     .None
+}
+
+// Configured Codex profiles and history remain read-only. A SwiftPM child
+// has an extra component, whose sibling checkout is proven by review_xcode.
+priv fn extra_directory_scope(home: str, path: str) -> Option<TargetScope> {
+    let prefix = "$home/Library/Developer/Xcode/"
+    if !path.starts_with(prefix) {
+        if path == "$home/.claude/cache" || path == "$home/.codex/cache" ||
+            path == "$home/.pi/web-search-cache" || path == "$home/.cache/opencode" {
+            return .Some(.AgentCache)
+        }
+        return .None
+    }
+    let suffix = path[prefix.len()..].clone()
+    let parts = suffix.split("/")
+    if parts.len() != 2 && parts.len() != 3 { return .None }
+    if parts[0] != "DerivedData" && (parts.len() != 2 || !xcode_devices().contains(parts[0])) {
+        return .None
+    }
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if part.is_empty() { return .None }
+        for j in 0..part.len() {
+            if part.byte(j) < 32 || part.byte(j) >= 127 { return .None }
+        }
+        match std.text.ascii_lower_str(part) {
+            "." | ".." | ".git" | ".trash" | "sourcepackages" | "archives" |
+            "disk_space_keep" | "node_modules" => return .None
+            _ => {}
+        }
+    }
+    .Some(.XcodeDirectory)
+}
+
+// When DerivedData is split, the retained siblings must still be real
+// checkout directories. A file or a link cannot stand in for one.
+priv fn swiftpm_neighbors(home: str, path: str, device: u64) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let prefix = "$home/Library/Developer/Xcode/DerivedData/"
+    if !path.starts_with(prefix) { return true }
+    let tail = path[prefix.len()..].clone()
+    if !tail.contains("/") { return true }
+    let parent = std.path.parent(path) catch { std.NotFound {} => return false }
+    let checkouts = "$parent/SourcePackages/checkouts"
+    let dir = inspect_home_dir(home, checkouts[home.len() + 1..])?
+    defer std.os.DirFd.close_quiet(move dir)
+    let before = tagged_directory(dir, checkouts)?
+    if before.dev != device { return false }
+    let names = xcode_names(dir, checkouts) catch { DirectoryError { .. } => return false }
+    if names.is_empty() { return false }
+    for name in names {
+        let child = dir.open_dir_at_nofollow(name)?
+        defer std.os.DirFd.close_quiet(move child)
+        let current = tagged_directory(child, "$checkouts/$name")?
+        if current.dev != device { return false }
+    }
+    tagged_directory(dir, checkouts)? == before
+}
+
+priv fn extra_directory_safe(home: str, dir: std.os.DirFd, path: str, scope: TargetScope, settings: Settings)
+    -> bool needs { std.os.Libc, Volume } {
+    if scope == .XcodeDirectory {
+        let source = project_marker(dir, "SourcePackages") catch { DirectoryError { .. } => return false }
+        if source.is_some() { return false }
+        let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return false }
+        let neighbors = swiftpm_neighbors(home, path, std.sys.stat_dev(st)) catch {
+            std.os.Errno { .. } => return false
+        }
+        if !neighbors { return false }
+    }
+    let policy: LinkPolicy = if scope == .AgentCache { .MoveAgentCache } else { .Strict }
+    safe_output_tree(dir, path, settings, policy)
 }
 
 // Reconstruct the inventory input from pinned evidence. review_project
@@ -96,7 +178,16 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
             project_review_size(dir, path, expected.dev) != .Some(row.size_bytes) { return .None }
         let .Some(id) = target_project(home, roots, root, path, row, dir, scope, settings) else { return .None }
         project = .Some(id)
+    } else if scope == .AgentCache || scope == .XcodeDirectory {
+        if !extra_directory_safe(home, dir, path, scope, settings) ||
+            project_review_size(dir, path, expected.dev) != .Some(row.size_bytes) { return .None }
+        let candidate = if scope == .AgentCache { review_agent_cache(home, path, row.size_bytes, settings) }
+            else { review_xcode(home, path, row, settings) }
+        let .Some(current) = candidate else { return .None }
+        current.category = .None
+        if std.json.encode(current) != std.json.encode(row) { return .None }
     } else {
+        if scope != .FixedCache && scope != .PnpmMetadata { return .None }
         settings.cache_layout_verified = cache_layout_clear(home) &&
             growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"])
         let candidate = if scope == .FixedCache { cache_rule(home, path, row.size_bytes) }

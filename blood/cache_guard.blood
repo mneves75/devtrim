@@ -8,7 +8,7 @@ priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> boo
 }
 
 @derive(Copy, Eq)
-priv enum LinkPolicy { Strict, MoveProject }
+priv enum LinkPolicy { Strict, MoveProject, MoveAgentCache }
 
 priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links: LinkPolicy) -> bool
     needs { std.os.Libc, Volume } {
@@ -76,7 +76,7 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
                 if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
                     snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
             }
-            .File if links == .MoveProject && std.sys.stat_nlink(before) > 1 => {
+            .File if links != .Strict && std.sys.stat_nlink(before) > 1 => {
                 if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
                     (std.sys.stat_mode(before) & 0o022u16) != 0 ||
                     snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }

@@ -6,6 +6,12 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.8 adds Trash moves for eligible old installers, local
+  agent caches and selected Xcode output. The installer must still be a
+  single-link regular file under Downloads or Desktop at dispatch. The app
+  bundle now includes its matching CLI. Isolated controls exercise successful
+  moves and a lost receipt without using the user's Trash.
+
 - Blood 0.29.0-alpha.7 shares reviewed Trash plans across the CLI, opt-in
   MCP server, terminal selection and Desktop. The CLI verifies project and
   pnpm evidence, supports permanent removal with a separate acknowledgment,

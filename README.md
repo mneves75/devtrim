@@ -11,7 +11,7 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.7 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.8 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save a sortable offline dashboard. The CLI and MCP preview supported
@@ -22,8 +22,9 @@ then `v` to open the report or `/` in results to search. Incomplete plans return
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.
-The macOS alpha supports reviewed actions on fixed caches, pnpm metadata
-and eligible project outputs. Its CLI also includes permanent operations
+The macOS alpha supports reviewed actions on fixed caches, pnpm metadata,
+eligible project outputs, old installers, selected Xcode output and agent
+caches. Its CLI also includes permanent operations
 and maintenance. Review the [execution limits](docs/blood.md#execution-and-recovery)
 before use. Keep Rust as the default during verification. The commands and Homebrew
 instructions below describe that release.

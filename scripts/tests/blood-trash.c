@@ -27,6 +27,14 @@ static struct stat original;
 static unsigned calls;
 static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT, WRONG_ITEM, VERIFIED } behavior;
 
+#define XCODE "Library/Developer/Xcode"
+#define BUILD_ROOT XCODE "/DerivedData/Example"
+static const char *const trash_only_dirs[] = {
+    ".claude", ".claude/cache", ".claude/projects", "Downloads", "Downloads/folder.pkg",
+    "Library/Developer", XCODE, XCODE "/iOS DeviceSupport", XCODE "/iOS DeviceSupport/18.1",
+    XCODE "/Archives", XCODE "/Archives/Example", XCODE "/DerivedData", BUILD_ROOT, BUILD_ROOT "/Build"
+};
+
 static void fixture_cleanup(void) {
     if (target_fd >= 0) close(target_fd);
     if (home_fd >= 0) {
@@ -34,6 +42,8 @@ static void fixture_cleanup(void) {
         // first if a failed assertion interrupted the parent replacement.
         unlinkat(home_fd, ".cache", 0);
         const char *files[] = {
+            ".claude/cache/DISK_SPACE_KEEP", "Downloads/tool.dmg", "Downloads/link.dmg",
+            "Downloads/review.txt",
             ".Trash/first", ".Trash/gh/caf\xc3\xa9",
             ".cache/gh/nested/link", ".cache/gh/nested/data", ".Trash/document",
             "sample/.git/HEAD", "sample/.git/config", "sample/.git/index",
@@ -42,6 +52,11 @@ static void fixture_cleanup(void) {
         };
         for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i)
             unlinkat(home_fd, files[i], 0);
+        unlinkat(home_fd, BUILD_ROOT "/SourcePackages/checkouts/example", AT_REMOVEDIR);
+        unlinkat(home_fd, BUILD_ROOT "/SourcePackages/checkouts", AT_REMOVEDIR);
+        unlinkat(home_fd, BUILD_ROOT "/SourcePackages", AT_REMOVEDIR);
+        for (size_t i = sizeof trash_only_dirs / sizeof *trash_only_dirs; i; --i)
+            unlinkat(home_fd, trash_only_dirs[i - 1], AT_REMOVEDIR);
         const char *dirs[] = {
             ".cache/gh/nested",
             "sample/.git", "sample/target", "sample/node_modules", "sample",
@@ -165,7 +180,7 @@ static int count_dispatch(const char *path, char receipt[PATH_MAX], const struct
 static void check_scope(const char *relative, enum TrashAuthority authority, int checkout, unsigned allowed) {
     char path[PATH_MAX];
     fixture_path(path, relative);
-    int fd = openat(home_fd, relative, dir_flags);
+    int fd = openat(home_fd, relative, authority == INSTALLER ? dir_flags & ~O_DIRECTORY : dir_flags);
     struct stat plan;
     CHECK(fd >= 0 && fstat(fd, &plan) == 0);
     calls = 0;
@@ -173,6 +188,9 @@ static void check_scope(const char *relative, enum TrashAuthority authority, int
     CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
                        authority, checkout, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
     CHECK(calls == allowed && secs == -1 && nanos == -1);
+    if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY || authority == INSTALLER))
+        CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
+                           authority, checkout, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
     CHECK(close(fd) == 0);
 }
 
@@ -180,6 +198,36 @@ static void create_proof(const char *relative, const char *content) {
     int fd = openat(home_fd, relative, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     CHECK(fd >= 0 && write(fd, content, strlen(content)) == (ssize_t)strlen(content));
     CHECK(close(fd) == 0);
+}
+
+static void check_trash_only_scopes(void) {
+    for (size_t i = 0; i < sizeof trash_only_dirs / sizeof *trash_only_dirs; ++i)
+        CHECK(!mkdirat(home_fd, trash_only_dirs[i], 0700));
+    check_scope(".claude/cache", AGENT_CACHE, -1, 1);
+    check_scope(".claude/cache", FIXED_CACHE, -1, 0);
+    check_scope(".claude/projects", AGENT_CACHE, -1, 0);
+    create_proof(".claude/cache/DISK_SPACE_KEEP", "paused");
+    check_scope(".claude/cache", AGENT_CACHE, -1, 0);
+
+    check_scope(XCODE "/iOS DeviceSupport/18.1", XCODE_DIRECTORY, -1, 1);
+    check_scope(XCODE "/Archives/Example", XCODE_DIRECTORY, -1, 0);
+    check_scope(BUILD_ROOT, XCODE_DIRECTORY, -1, 1);
+    check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 0);
+    CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages", 0700));
+    CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages/checkouts", 0700));
+    check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 0);
+    CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages/checkouts/example", 0700));
+    check_scope(BUILD_ROOT, XCODE_DIRECTORY, -1, 0);
+    check_scope(BUILD_ROOT "/SourcePackages", XCODE_DIRECTORY, -1, 0);
+    check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 1);
+
+    create_proof("Downloads/tool.dmg", "fixture");
+    create_proof("Downloads/review.txt", "keep");
+    check_scope("Downloads/tool.dmg", INSTALLER, -1, 1);
+    check_scope("Downloads/folder.pkg", INSTALLER, -1, 0);
+    check_scope("Downloads/review.txt", INSTALLER, -1, 0);
+    CHECK(!linkat(home_fd, "Downloads/tool.dmg", home_fd, "Downloads/link.dmg", 0));
+    check_scope("Downloads/tool.dmg", INSTALLER, -1, 0);
 }
 
 static void check_scopes(void) {
@@ -310,6 +358,7 @@ static void check_empty_entry(void) {
 int main(void) {
     fixture_setup();
     check_scopes();
+    check_trash_only_scopes();
     check_preflight();
     behavior = REFUSE;
     attempt(&original, MOVE_REFUSED, 1);

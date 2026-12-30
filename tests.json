@@ -1,11 +1,25 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.7",
+    "version": "0.29.0-alpha.8",
     "base": "22edf1e67f2db9aac6a1a7c3c2d47990d5ea2147",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha8": {
+      "base":"27be25f73e38960b7aecf3981dc1d0cd4614dcb0",
+      "integrated_from":"dc94589852a1d01f0104cb3cfe4f67bab59ea412",
+      "platform":"Mac mini, arm64, macOS 15.0 minimum, Blood 0.0.27",
+      "cli_sha256":"9acecf37ea56e18681232bc358f7e21b0299892008986fed79b2514ce9fad20e",
+      "desktop_sha256":"3243185c6d4b792b6e9b83ba7b48c68303725802bd678f722fa4e3e760faa28d",
+      "zip_sha256":"33aa79454bd567b7f29917b8e23d2df55958b239300d8c3658e99be1511fe3e4",
+      "local_release":"passed, 0 lint findings, 7/7 Desktop scene tests, isolated install and rollback",
+      "positive_control":"passed, injected local APFS rename, CLI MCP TUI and lost receipt; no live account operation",
+      "packaging":"passed, ad-hoc signatures, version and sibling comparison after extraction, 1600x1200 Metal in en_US and pt_BR from the ownership-enforcing volume",
+      "populated":{"matched":44,"total":44,"report_sha256":"1abd30f4a2a9cd767125dc6cb3dc9981a578a954ce8c4e0a27c6977f79221737"},
+      "general":{"matched":102,"total":106,"exit_mismatches":0,"stderr_mismatches":0,"missing_witnesses":0,"stdout_differences":["manpage","status --json","growth","MCP initialize"],"report_sha256":"7e3197a4c7fe20c58a72e43d6ad48f01d5f7de2fc45c7975552a7fa3afa37455"},
+      "production_ready":false
+    },
     "alpha7": {
       "base": "329117859653f7b57c764991ec4fd08b9cba2055",
       "platform": "Mac mini arm64, optimized Blood 0.0.27, macOS 15.0 minimum",

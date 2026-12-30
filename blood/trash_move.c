@@ -64,10 +64,11 @@ static int at_path(int fd, const char *expected) {
 }
 
 // Only ancestors strictly above the home may be root-owned or sticky.
-static int checked_dir(int fd, int above_home, struct stat *st) {
+static int checked_item(int fd, int above_home, int file, struct stat *st) {
     struct statfs fs;
     struct stat before;
-    if (fstat(fd, &before) || !S_ISDIR(before.st_mode) || fstatfs(fd, &fs) ||
+    if (fstat(fd, &before) || (file ? (!S_ISREG(before.st_mode) || before.st_nlink != 1)
+                                   : !S_ISDIR(before.st_mode)) || fstatfs(fd, &fs) ||
         !(fs.f_flags & MNT_LOCAL) || strcmp(fs.f_fstypename, "apfs") ||
         devtrim_check_ownership(fd) || devtrim_config_acl(fd) ||
         fstat(fd, st) || !unchanged(&before, st)) return 0;
@@ -75,11 +76,16 @@ static int checked_dir(int fd, int above_home, struct stat *st) {
     return !(st->st_mode & 0022) || (above_home && (st->st_mode & S_ISVTX));
 }
 
+static int checked_dir(int fd, int above_home, struct stat *st) {
+    return checked_item(fd, above_home, 0, st);
+}
+
 static const int dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
 
 // These discriminants are shared with the Blood dispatcher. A descriptor
 // for the reviewed checkout is mandatory only for project authorities.
 enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TAGGED_OUTPUT,
+                      AGENT_CACHE = 5, XCODE_DIRECTORY = 6, INSTALLER = 9,
                       TRASH_CHILD /* internal only, never accepted by move_in_home */ };
 
 static int pnpm_metadata(const char *relative) {
@@ -113,6 +119,108 @@ static int pnpm_metadata(const char *relative) {
 static int absent(int dir, const char *name) {
     struct stat st;
     return fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
+}
+
+static int installer(const char *relative) {
+    const char *name = strchr(relative, '/');
+    if (!name || (strncmp(relative, "Desktop/", 8) && strncmp(relative, "Downloads/", 10)) ||
+        strchr(++name, '/')) return 0;
+    const char *dot = strrchr(name, '.');
+    return dot && dot != name && (!strcasecmp(dot, ".dmg") || !strcasecmp(dot, ".pkg") ||
+        !strcasecmp(dot, ".mpkg") || !strcasecmp(dot, ".iso") || !strcasecmp(dot, ".xip"));
+}
+
+// Limit variable directory components to printable ASCII. This also
+// excludes full-casefold aliases of SourcePackages and node_modules.
+static int safe_component(const char *name, size_t n) {
+    if (!n || n > NAME_MAX || (n == 1 && *name == '.') ||
+        (n == 2 && !memcmp(name, "..", 2))) return 0;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)name[i] < 32 || (unsigned char)name[i] >= 127) return 0;
+    static const char *const denied[] = {".git", ".Trash", "SourcePackages", "Archives",
+                                        "DISK_SPACE_KEEP", "node_modules"};
+    for (size_t i = 0; i < sizeof denied / sizeof *denied; i++)
+        if (n == strlen(denied[i]) && !strncasecmp(name, denied[i], n)) return 0;
+    return 1;
+}
+
+// 1 = whole support tree, 2 = one child of a SwiftPM build folder.
+static int xcode_output(const char *relative) {
+    static const char base[] = "Library/Developer/Xcode/";
+    if (strncmp(relative, base, sizeof base - 1)) return 0;
+    const char *group = relative + sizeof base - 1;
+    int derived = !strncmp(group, "DerivedData/", 12);
+    if (!derived && strncmp(group, "iOS DeviceSupport/", 18) &&
+        strncmp(group, "watchOS DeviceSupport/", 22) && strncmp(group, "tvOS DeviceSupport/", 19) &&
+        strncmp(group, "visionOS DeviceSupport/", 23)) return 0;
+    const char *folder = strchr(group, '/') + 1;
+    const char *slash = strchr(folder, '/');
+    if (!slash) return safe_component(folder, strlen(folder));
+    if (!derived || !safe_component(folder, (size_t)(slash - folder)) ||
+        strchr(slash + 1, '/') || !safe_component(slash + 1, strlen(slash + 1))) return 0;
+    return 2;
+}
+
+static int checked_child(int parent, const char *name, dev_t device) {
+    int child = openat(parent, name, dir_flags);
+    if (child < 0) return -1;
+    struct stat st, named;
+    if (!checked_dir(child, 0, &st) || st.st_dev != device ||
+        fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&st, &named)) {
+        close(child);
+        return -1;
+    }
+    return child;
+}
+
+// A split target requires a sibling checkout tree right now. A plain
+// DerivedData directory cannot lend its authority to arbitrary children.
+static int swiftpm_sibling(int parent, dev_t device) {
+    if (!absent(parent, ".git") || !absent(parent, "DISK_SPACE_KEEP")) return 0;
+    int packages = checked_child(parent, "SourcePackages", device);
+    if (packages < 0) return 0;
+    int checkouts = checked_child(packages, "checkouts", device);
+    if (checkouts < 0) { close(packages); return 0; }
+    DIR *dir = fdopendir(checkouts);
+    if (!dir) { close(checkouts); close(packages); return 0; }
+    int found = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) found = 0; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        int checkout = checked_child(dirfd(dir), entry->d_name, device);
+        if (checkout < 0 || close(checkout)) { found = 0; break; }
+        found = 1;
+    }
+    struct stat held, named;
+    int ok = found && !fstat(dirfd(dir), &held) &&
+             !fstatat(packages, "checkouts", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&held, &named) &&
+             !fstat(packages, &held) &&
+             !fstatat(parent, "SourcePackages", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&held, &named);
+    if (closedir(dir)) ok = 0;
+    return !close(packages) && ok;
+}
+
+static int non_project_shape(enum TrashAuthority authority, const char *relative, int to_trash) {
+    switch (authority) {
+    case FIXED_CACHE: return fixed_cache(relative);
+    case PNPM_METADATA: return pnpm_metadata(relative);
+    case INSTALLER: return to_trash && installer(relative);
+    case XCODE_DIRECTORY: return to_trash && xcode_output(relative);
+    case AGENT_CACHE:
+        return to_trash && (!strcmp(relative, ".claude/cache") || !strcmp(relative, ".codex/cache") ||
+                            !strcmp(relative, ".pi/web-search-cache") || !strcmp(relative, ".cache/opencode"));
+    default: return 0;
+    }
+}
+
+static int directory_evidence(enum TrashAuthority authority, int fd, int parent,
+                              const char *relative, dev_t device) {
+    if (!absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP")) return 0;
+    if (authority != XCODE_DIRECTORY) return 1;
+    return absent(fd, "SourcePackages") &&
+           (xcode_output(relative) != 2 || swiftpm_sibling(parent, device));
 }
 
 static int marker(int dir, const char *name, dev_t dev) {
@@ -262,7 +370,7 @@ static int foundation_move(const char *path, char receipt[PATH_MAX], const struc
     id manager = send_id((id)objc_getClass("NSFileManager"), "defaultManager");
     id url = ((id (*)(id, SEL, const char *, BOOL, id))objc_msgSend)(
         (id)objc_getClass("NSURL"), sel_registerName("fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:"),
-        path, YES, nil);
+        path, S_ISDIR(expected->st_mode) ? YES : NO, nil);
     char source[PATH_MAX], foundation_home[PATH_MAX];
     struct stat named;
     // The account database and Foundation must agree on the home. A sandbox
@@ -497,11 +605,10 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     const char *last = strrchr(relative, '/');
     if (!last || last == relative || !last[1]) return MOVE_REFUSED;
     int project = authority == NAMED_OUTPUT || authority == NODE_MODULES || authority == TAGGED_OUTPUT;
-    if (!project && (checkout != -1 ||
-        !((authority == FIXED_CACHE && fixed_cache(relative)) ||
-          (authority == PNPM_METADATA && pnpm_metadata(relative))))) return MOVE_REFUSED;
+    if (!project && (checkout != -1 || !non_project_shape(authority, relative, disposition == TO_TRASH)))
+        return MOVE_REFUSED;
     struct stat expected, st, named;
-    if (!checked_dir(fd, 0, &expected) || (uint32_t)expected.st_dev != dev ||
+    if (!checked_item(fd, 0, authority == INSTALLER, &expected) || (uint32_t)expected.st_dev != dev ||
         expected.st_ino != ino || expected.st_gen != generation) return MOVE_REFUSED;
 
     int result = MOVE_REFUSED;
@@ -522,6 +629,8 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     int parent = walk_dirs(user, parent_path + n + 1, expected.st_dev, 0, project);
     if (trash < 0 || parent < 0 || fstat(trash, &st) || (st.st_mode & 0777) != 0700 ||
         (project && !verified_output(authority, checkout, parent, fd, leaf, expected.st_dev)) ||
+        (!project && authority != INSTALLER &&
+         !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
         !at_path(trash, trash_path) || !at_path(parent, parent_path) || !at_path(fd, path) ||
         fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named)) goto done;
 
@@ -551,7 +660,8 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT ||
         !at_path(trash, trash_path) || !at_path(fd, receipt) ||
         fstatat(trash, receipt + prefix + 1, &named, AT_SYMLINK_NOFOLLOW) ||
-        fstat(fd, &st) || !same_item(&expected, &st) || !unchanged(&st, &named)) goto done;
+        fstat(fd, &st) || !same_item(&expected, &st) || !unchanged(&st, &named) ||
+        (authority == INSTALLER && st.st_nlink != 1)) goto done;
     *changed_secs = st.st_ctimespec.tv_sec;
     *changed_nanos = st.st_ctimespec.tv_nsec;
     result = MOVE_OK;

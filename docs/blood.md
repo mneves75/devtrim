@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.7 is an experimental build.** The current release
+**0.29.0-alpha.8 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -52,6 +52,12 @@ checkout lets the tests check rejection of dashboard output on a volume
 mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
+
+On the Mac mini, 0.29.0-alpha.8 matched all 44 populated cases and 102 of
+106 general cases. Exit status and stderr matched throughout. The raw
+comparison includes release identifiers in the manual and MCP initialization
+and live measurements in status JSON and growth. It does not establish
+coverage of every execution path.
 
 On macOS, point `RUST_CLI` at the verified 0.28.0 executable. The harness
 checks its SHA-256 against `tests.json`. Set `CANDIDATE_SHA256` to the
@@ -129,6 +135,8 @@ Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
 for five days. Unpack that download and run `shasum -a 256 -c SHA256SUMS.txt`
 next to the inner zip before extracting it. The archive contains the
 `devtrim-blood` CLI, `devtrim Blood.app`, these instructions and the license.
+The signed bundle includes the same CLI beside the Desktop executable.
+Desktop checks the sibling's location and version before requesting a move.
 After extraction, run `./devtrim-blood --version` from its folder.
 
 The app has an ad hoc signature for testing. It has no Developer ID signature
@@ -216,7 +224,9 @@ previews exclude Swiftly-managed versions and targets of local installation
 links. An unresolved reference blocks the preview. Installer inventory covers direct, regular
 installer files under Downloads and Desktop aged at least the configured
 retention period, normally 30 days. Eligible installers produce a reviewed
-file identity for previews and free-space goals. They cannot be moved.
+file identity for previews and free-space goals. The Trash writer pins an
+installer without following links, checks its age and allocation again and
+rejects multiple links or changed identities.
 All ten category names are available in the CLI and the MCP filters.
 The three additional inventories have narrower coverage than Rust.
 
@@ -338,7 +348,8 @@ Review every path and size before passing its exact `plan_digest` to
 to no. An automation caller must also explicitly confirm with `-y`.
 Automation requires an explicit digest. Interactive users can review the
 plan in the same invocation. The CLI supports `clean`, `purge` and `free`
-for fixed caches, pnpm metadata and eligible project output. The whole
+for fixed caches, pnpm metadata and eligible project output. Selected
+agent caches, Xcode output and installers support only Trash moves. The whole
 selection must pass preflight. Unsupported targets, unverified owner
 layouts and state directories outside the home block execution.
 The published Rust CLI remains the supported way to clean.
@@ -361,7 +372,9 @@ up the complete history before any manual investigation. There is no
 automatic repair. Do not erase the journal to clear a failure.
 
 The Apple Silicon test suite replaces the final move with a local rename
-inside an isolated fixture. It also exercises the production CLI with a
+inside an isolated fixture. A throwaway build binds the fake destination
+to the fixture path, device and inode. The test covers completed operations
+and an intentionally missing receipt. It also exercises the production CLI with a
 temporary home that must fail the account check. Neither test proves an
 actual Foundation move. A separate GitHub-hosted macOS check runs Foundation
 against a disposable APFS volume. It cannot prove the full production

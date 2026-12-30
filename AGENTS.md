@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.7
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.8
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 Maintenance accepts only the closed task list. Never derive deletion authority
@@ -15,7 +15,9 @@ read-only by default. Its opt-in apply, TUI review and the Desktop sibling
 CLI may request only Trash moves. Require a reviewed plan, explicit consent,
 fresh checks before and after journaling, and matching identities. Never retry an unknown
 result. Exercise the receipt guard with the injected rename in the standalone
-APFS harness, never the account Trash. Run scripts/tests/blood-apply.py with
+APFS harness, never the account Trash. Keep the dispatch replacement in
+scripts/tests/blood-guarded.py confined to throwaway builds and pinned
+fixtures. Run scripts/tests/blood-apply.py with
 the exact CLI being evaluated. Keep activity and Git evidence in the project
 validator. Only the hosted Apple Silicon workflow runs the isolated Foundation
 probe. Keep it off personal Macs. Regenerate the embedded reference after

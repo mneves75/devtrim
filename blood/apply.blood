@@ -59,10 +59,14 @@ priv fn outside_cache(home: str, state: str, expected: PlanIdentity) -> bool nee
 // Consume exactly the ordered entries reviewed by the caller. A later
 // filesystem walk can veto a move, never substitute a different directory.
 priv fn still_eligible(home: str, roots: Vec<str>, row: Finding, expected: PlanIdentity,
-                       checked: CheckedTarget, state: str) -> bool
+                       checked: CheckedTarget, state: str, fd: std.os.BorrowedFd) -> bool
     needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let .Some(path) = row.path else { return false }
     if !outside_cache(home, state, expected) { return false }
+    if checked.scope == .Installer {
+        let .Some(current) = checked_installer(home, row, expected, fd) else { return false }
+        return current == checked
+    }
     let fresh = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
     defer std.os.DirFd.close_quiet(move fresh)
     let .Some(current) = checked_target(home, roots, row, expected, fresh) else { return false }
@@ -74,6 +78,10 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
     let path = item.path.clone()
+    if target_scope(home, row) == .Some(.Installer) {
+        move_installer(home, state, operation, row, expected, mut item)?
+        return
+    }
     let dir = inspect_home_dir(home, path[home.len() + 1..]) catch {
         std.os.Errno { .. } => fail HistoryError { message: "cannot pin the reviewed directory: $path" }
     }
@@ -89,15 +97,15 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
         if plan_identity(parent).ok() != checked.project || checked.project.is_none() {
             fail HistoryError { message: "project changed since review: $root" }
         }
-        send_reviewed(home, state, operation, roots, row, expected, dir, checked, parent.borrow().raw_fd(), mut item)?
+        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, parent.borrow().raw_fd(), mut item)?
     } else {
         if checked.project.is_some() { fail HistoryError { message: "missing reviewed project: $path" } }
-        send_reviewed(home, state, operation, roots, row, expected, dir, checked, -1, mut item)?
+        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, -1, mut item)?
     }
 }
 
 priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, row: Finding,
-                      expected: PlanIdentity, dir: std.os.DirFd, checked: CheckedTarget,
+                      expected: PlanIdentity, fd: std.os.BorrowedFd, checked: CheckedTarget,
                       parent_fd: i32, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
@@ -108,7 +116,7 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
     defer journal_close(ticket)
     // Reading the retained generations and syncing can take time. Recheck
     // the tree, protection settings and activity under the journal lock.
-    if !still_eligible(home, roots, row, expected, checked, ticket.dir) {
+    if !still_eligible(home, roots, row, expected, checked, ticket.dir, fd) {
         item.status = "error"
         item.error = .Some("target changed, protected or busy after journaling: $path")
         let _ = journal_finish(ticket, item.error, .None)?
@@ -124,10 +132,10 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
             std.Malformed { .. } => fail HistoryError { message: "invalid target path" }
         }
         if permanent {
-            TrashWriter.permanent(dir.borrow().raw_fd(), base, target, expected.dev, expected.ino,
+            TrashWriter.permanent(fd.raw_fd(), base, target, expected.dev, expected.ino,
                                   expected.generation, target_scope_code(checked.scope), parent_fd)
         } else {
-            TrashWriter.dispatch(dir.borrow().raw_fd(), base, target, expected.dev, expected.ino,
+            TrashWriter.dispatch(fd.raw_fd(), base, target, expected.dev, expected.ino,
                                  expected.generation, target_scope_code(checked.scope), parent_fd, mut seconds, mut nanos)
         }
     }
@@ -218,7 +226,9 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
             target_scope(home, row).is_none() || state == path || state.starts_with("$path/") ||
             path.starts_with("$state/") || !outside_cache(home, state, identity) ||
             row.size_bytes > std.u64.MAX - bytes { return false }
-        if std.os.macos() {
+        if target_scope(home, row) == .Some(.Installer) {
+            if mode != .Trash || !installer_witness(home, row, identity) { return false }
+        } else if std.os.macos() {
             let dir = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
             defer std.os.DirFd.close_quiet(move dir)
             if mode == .Permanent &&

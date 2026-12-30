@@ -23,7 +23,8 @@ priv fn whole_list(s: State) -> bool {
 }
 
 priv fn clean_scope(category: str) -> bool {
-    category == "all" || category == "caches" || category == "artifacts" || category == "node-modules"
+    category == "all" || category == "caches" || category == "artifacts" || category == "node-modules" ||
+        category == "agents" || category == "xcode" || category == "installers"
 }
 
 priv fn can_prepare(s: State) -> bool {

@@ -1,5 +1,20 @@
 # Progress
 
+## Blood 0.29.0-alpha.8 (2026-12-30)
+
+- Incorporated additional category checks and adapted the isolated positive
+  control from dc94589. The same Home and pinned inode are required by the
+  test dispatcher. The production binary contains no runtime override.
+  Checked CLI, MCP, terminal, missing receipt and no-retry behavior.
+- Apple Silicon release checks passed. The extracted ad-hoc signed app
+  included the matching CLI. Metal rendered both languages from a private
+  APFS location. Earlier, launching the alpha.7 bundle from an external
+  mount timed out in Launch Services while Metal initialized.
+- On the Mac mini, the final alpha.8 pair matched all 44 populated cases.
+  Of 106 general comparisons, 102 matched byte for byte. All exits and
+  stderr matched. The manual, MCP initialize, live status JSON and growth
+  differed. Raw measurements include all differences. See tests.json.
+
 ## Blood 0.29.0-alpha.7 (2026-12-30)
 
 - Integrated the 3291178 changes on the Blood branch. All three packages
