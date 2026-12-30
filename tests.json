@@ -14,7 +14,14 @@
       "zip_sha256":"5e28909e6ecc5f870e6929398b4c2b34d986a40680ca6a00cf349a34a4178f7a",
       "models":{"source":"48bf9189fcf7026c3bbb67e3db42154294ea0a8a","engine":"everystate 0.4.13 WASM","models":19,"expected_results":122,"configurations":122},
       "m5":"macOS 27.4 arm64, archive digest, codesign strict, sibling cmp and CLI --version. Render lanes timed out before starting.",
-      "linux":"Previous development compiler run for alpha.8 exited 143 under QEMU. No current Linux artifact verified.",
+      "linux":{
+        "architecture":"x86_64 Linux, Intel i7-2620M without AVX2",
+        "mode":"Blood 0.0.27 generic --dev --target linux-x64 --emit ir on Apple Silicon, clang 23.1.5 -O0 on Linux",
+        "cli_sha256":"9e7272c0c2357c34f6cc4c0a148f5dfbfea6a3c31d065adeccea284e398940de",
+        "verified_inputs":"Transferred archive SHA-256, 102 numbered LLVM IR files and 6 matching native sources",
+        "passed":["blood.py","blood-interaction.py","blood-apply.py","blood-status.py","blood-install.py"],
+        "limits":"Development build only. Mac-specific execution is unavailable. Earlier emulated alpha.8 build exited 143."
+      },
       "local_release":"passed, 0 lint findings, 7/7 Desktop scenes, CLI, bilingual PTY, status, APFS guards, isolated install and rollback",
       "stop":"passed before first attempt in en-US and pt-BR and between two items with one completed move and one untouched inode",
       "desktop_worker":"passed missing, redirected, wrong version and writable siblings, stale digest, guarded move, duplicate confirmation and unknown receipt",

@@ -23,8 +23,12 @@
   across 19 models. They cover message ordering and recovery after an
   interrupted move, not the behavior of the actual system Trash.
 - The M5 verified the archive hash, signature, CLI version and sibling bytes.
-  Metal rendering could not start within the host lock timeout. The earlier
-  Linux alpha.8 build under emulation exited 143. No Linux result is assumed.
+  Metal rendering could not start within the host lock timeout.
+- The emulated alpha.8 compiler exited 143 on the older Linux machine.
+  For alpha.9, emitted generic Linux x86-64 LLVM IR on the Mac, verified
+  the transfer and all native inputs and linked locally with Clang 23.1.5
+  at -O0. CLI, PTY, apply guards, status and installation/rollback all
+  passed natively on the non-AVX2 processor. This is a development build.
 
 ## Blood 0.29.0-alpha.8 (2026-12-30)
 

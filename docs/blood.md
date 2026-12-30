@@ -50,6 +50,32 @@ snapshots still need macOS. Use a Clang release outside the
 [known optimizer issue](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/compiler/drive_core/toolchain/link_toolchain.blood#L677-L688)
 for optimized Linux builds.
 
+For an older x86-64 test host, Blood can also emit
+[Linux LLVM IR](https://github.com/anomalyco/blood/blob/v0.0.27/docs/targets.md)
+on an Apple Silicon Mac. Start from a verified checkout with its pinned
+dependencies and use a fresh output directory on the build drive.
+
+```sh
+BLOOD_CPU=generic blood build devtrim_cli.main --dev --frozen \
+  --target linux-x64 --emit ir -o "$BUILD_DRIVE/linux-x64-ir"
+```
+
+Keep the manifest, all numbered LLVM files and the native sources together.
+Verify the archive digest across the transfer and compare each native source
+with the same revision. For a local development check, run the following in
+the extracted directory on Linux with a compatible Clang.
+
+```sh
+clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gnu \
+  ./[0-9]*.ll native/p0000/*.c -lm -o devtrim-blood
+./devtrim-blood --version
+```
+
+The five CLI, PTY, apply, status and installer suites passed on an Intel
+Core i7-2620M with Clang 23.1.5 using alpha.9 and this procedure.
+The unoptimized executable is for compatibility checks. It cannot validate
+the production optimizer, an Apple application bundle or a macOS Trash move.
+
 For a checkout on a mounted Mac disk, keep the compiler cache and build
 output there. The macOS CLI checks use a disposable home under `/private/tmp`
 for configuration, journal and Trash fixtures. A second fixture in the
