@@ -35,7 +35,7 @@ def main():
             destination = work / package
             destination.mkdir()
             for src in (ROOT / package).iterdir():
-                if src.suffix in (".blood", ".c", ".h"):
+                if src.suffix in (".blood", ".c", ".h", ".m"):
                     shutil.copyfile(src, destination / src.name)
         target = Path("blood-desktop/interaction_tests.blood")
         shutil.copyfile(Path(__file__).with_suffix(".blood"), work / target)

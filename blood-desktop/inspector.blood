@@ -49,7 +49,7 @@ priv fn source_index(s: State, position: u64) -> u64 {
     if s.filter.is_empty() && !s.review.only_marked { position } else { s.matches[position] }
 }
 
-priv fn review_controls(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId) {
+priv fn review_controls(s: State, mut v: ui.View<Msg>, p: Palette) {
     let pt = s.pt
     let count = s.review.count
     let label = if s.review.only_marked {
@@ -57,74 +57,74 @@ priv fn review_controls(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId) {
     } else if pt { "Ver marcados" } else { "Show marked" }
     let style = ui.kit.ButtonStyle { size: .Sm }
     v.row("review", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.text("count", if pt { "Marcados · $count" } else { "Marked · $count" }, secondary)
+        v.text("count", if pt { "Marcados · $count" } else { "Marked · $count" }, p.secondary)
         v.describe_live_polite()
         v.space()
-        ui.kit.button(mut v, "show", label, style, .Dark, .ShowMarked(!s.review.only_marked))
-        ui.kit.button(mut v, "reset", if pt { "Desmarcar" } else { "Clear marks" }, style, .Dark, .ClearMarks)
+        ui.kit.button(mut v, "show", label, style, p.kit, .ShowMarked(!s.review.only_marked))
+        ui.kit.button(mut v, "reset", if pt { "Desmarcar" } else { "Clear marks" }, style, p.kit, .ClearMarks)
     }
 }
 
-priv fn finding_row(s: State, mut v: ui.View<Msg>, position: u64, secondary: ui.StyleId, warning: ui.StyleId) {
+priv fn finding_row(s: State, mut v: ui.View<Msg>, position: u64, p: Palette) {
     let source = source_index(s, position)
     let check: ui.kit.CheckState = if s.review.marked[source] { .Checked } else { .Unchecked }
     v.col_ix(source, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 6.0) }) { mut v =>
-        finding(s.result.findings[source], mut v, source, s.pt, secondary, warning, false)
+        finding(s.result.findings[source], mut v, source, s.pt, p, false)
         v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.checkbox(mut v, "mark", if s.pt { "Marcar para comparar" } else { "Mark for comparison" },
-                check, .Mark { source, revision: s.revision }, .Dark)
+                check, .Mark { source, revision: s.revision }, p.kit)
             ui.kit.button(mut v, "details", if s.pt { "Detalhes" } else { "Details" },
-                ui.kit.ButtonStyle { size: .Sm }, .Dark, .Inspect { position, revision: s.revision })
+                ui.kit.ButtonStyle { size: .Sm }, p.kit, .Inspect { position, revision: s.revision })
         }
     }
 }
 
-priv fn inspector(s: State, mut v: ui.View<Msg>, position: u64, secondary: ui.StyleId, warning: ui.StyleId) {
+priv fn inspector(s: State, mut v: ui.View<Msg>, position: u64, p: Palette) {
     let pt = s.pt
     let count = result_count(s)
     let source = source_index(s, position)
     let row = s.result.findings[source]
     let style = ui.kit.ButtonStyle { size: .Sm }
     v.row("navigation", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        ui.kit.button(mut v, "list", if pt { "Lista" } else { "List" }, style, .Dark, .CloseInspector)
-        v.text("index", "${position + 1} / $count", secondary)
+        ui.kit.button(mut v, "list", if pt { "Lista" } else { "List" }, style, p.kit, .CloseInspector)
+        v.text("index", "${position + 1} / $count", p.secondary)
         v.describe_live_polite()
         v.space()
         if position > 0 {
             v.key(.Left, ui.Mods {}, .Inspect { position: position - 1, revision: s.revision })
-            ui.kit.button(mut v, "previous", if pt { "Anterior" } else { "Previous" }, style, .Dark,
+            ui.kit.button(mut v, "previous", if pt { "Anterior" } else { "Previous" }, style, p.kit,
                 .Inspect { position: position - 1, revision: s.revision })
         }
         if position + 1 < count {
             v.key(.Right, ui.Mods {}, .Inspect { position: position + 1, revision: s.revision })
-            ui.kit.button(mut v, "next", if pt { "Próximo" } else { "Next" }, style, .Dark,
+            ui.kit.button(mut v, "next", if pt { "Próximo" } else { "Next" }, style, p.kit,
                 .Inspect { position: position + 1, revision: s.revision })
         }
     }
     v.scroll("detail-${s.revision}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         if !s.result.report.errors.is_empty() {
             v.text_box("partial", if pt { "Análise parcial. Confira os erros na lista." }
-                else { "Partial scan. Review the errors in the list." }, .Fill, .Hug, warning)
+                else { "Partial scan. Review the errors in the list." }, .Fill, .Hug, p.warning)
         }
-        finding(row, mut v, source, pt, secondary, warning, true)
+        finding(row, mut v, source, pt, p, true)
         if row.path is .Some(path) && std.path.is_abs(path) {
             ui.kit.button(mut v, "explain", if pt { "Verificar proteções do caminho" } else { "Check path protections" },
-                ui.kit.ButtonStyle { fill: true }, .Dark, .Explain { revision: s.revision })
+                ui.kit.ButtonStyle { fill: true }, p.kit, .Explain { revision: s.revision })
             v.key(.Char { ch: 101u32 }, ui.Mods { cmd: true }, .Explain { revision: s.revision })
         }
         for i in 0..s.review.errors.len() {
-            v.text_box("error$i", devtrim.terminal_safe(s.review.errors[i]), .Fill, .Hug, warning)
+            v.text_box("error$i", devtrim.terminal_safe(s.review.errors[i]), .Fill, .Hug, p.warning)
         }
         if s.review.explanation is .Some(doc) {
-            protection_details(doc, mut v, pt, warning, secondary)
+            protection_details(doc, mut v, pt, p)
         }
         v.text_box("keys", if pt { "← → para navegar · Esc para voltar à lista" }
-            else { "← → to navigate · Esc to return to the list" }, .Fill, .Hug, secondary)
+            else { "← → to navigate · Esc to return to the list" }, .Fill, .Hug, p.secondary)
     }
 }
 
 priv fn protection_details(doc: devtrim.Explanation, mut v: ui.View<Msg>, pt: bool,
-                           warning: ui.StyleId, secondary: ui.StyleId) {
+                           p: Palette) {
     let guard = doc.protected
     let summary = if !doc.errors.is_empty() {
         if pt { "Verificação incompleta. Consulte os erros abaixo." } else { "Incomplete check. See the errors below." }
@@ -132,25 +132,25 @@ priv fn protection_details(doc: devtrim.Explanation, mut v: ui.View<Msg>, pt: bo
         if pt { "Caminho protegido" } else { "Protected path" }
     } else if pt { "Nenhuma proteção encontrada. A remoção ainda exige uma análise própria." }
     else { "No protection found. Removal still requires a separate review." }
-    v.text_box("protection", summary, .Fill, .Hug, if doc.errors.is_empty() { ui.StyleId.none() } else { warning })
+    v.text_box("protection", summary, .Fill, .Hug, if doc.errors.is_empty() { p.primary } else { p.warning })
     v.describe_live_polite()
     if guard.builtin {
-        v.text_box("builtin", if pt { "Proteção integrada do devtrim" } else { "Built-in devtrim protection" }, .Fill, .Hug, warning)
+        v.text_box("builtin", if pt { "Proteção integrada do devtrim" } else { "Built-in devtrim protection" }, .Fill, .Hug, p.warning)
     }
     if guard.config is .Some(rule) {
         let label = if pt { "Regra de configuração" } else { "Configuration rule" }
-        v.text_box("rule", "$label · ${devtrim.terminal_safe(rule)}", .Fill, .Hug, warning)
+        v.text_box("rule", "$label · ${devtrim.terminal_safe(rule)}", .Fill, .Hug, p.warning)
     }
     if guard.project_keep is .Some(marker) {
         let label = if pt { "Projeto pausado" } else { "Paused project" }
-        v.text_box("keep", "$label · ${devtrim.terminal_safe(marker)}", .Fill, .Hug, warning)
+        v.text_box("keep", "$label · ${devtrim.terminal_safe(marker)}", .Fill, .Hug, p.warning)
     }
     for i in 0..doc.errors.len() {
-        v.text_box("issue$i", devtrim.terminal_safe(doc.errors[i]), .Fill, .Hug, warning)
+        v.text_box("issue$i", devtrim.terminal_safe(doc.errors[i]), .Fill, .Hug, p.warning)
     }
     if doc.errors.is_empty() {
         let count = doc.findings.len()
         v.text_box("related", if pt { "Itens relacionados na nova análise · $count" }
-            else { "Related findings in the new scan · $count" }, .Fill, .Hug, secondary)
+            else { "Related findings in the new scan · $count" }, .Fill, .Hug, p.secondary)
     }
 }

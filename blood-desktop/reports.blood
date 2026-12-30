@@ -1,7 +1,7 @@
 namespace devtrim_desktop
 
 priv fn journal_entry(entry: devtrim.JournalRecord, mut v: ui.View<Msg>, index: u64, pt: bool,
-                      secondary: ui.StyleId, warning: ui.StyleId) {
+                      p: Palette) {
     let subject = if entry.target is .Some(path) {
         devtrim.terminal_safe(path)
     } else if entry.argv is .Some(args) {
@@ -16,13 +16,13 @@ priv fn journal_entry(entry: devtrim.JournalRecord, mut v: ui.View<Msg>, index: 
     }
     let op = devtrim.terminal_safe(entry.op)
     let action = devtrim.terminal_safe(entry.action)
-    let style = if entry.status.is_none() || entry.error.is_some() { warning } else { ui.StyleId.none() }
+    let style = if entry.status.is_none() || entry.error.is_some() { p.warning } else { p.primary }
     v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
-        v.text_box("date", "${devtrim.journal_time(entry.ts)} UTC · ${devtrim.gb(entry.size_bytes)}", .Fill, .Hug, secondary)
+        v.text_box("date", "${devtrim.journal_time(entry.ts)} UTC · ${devtrim.gb(entry.size_bytes)}", .Fill, .Hug, p.secondary)
         v.text_box("operation", "$op · $action · $state", .Fill, .Hug, style)
-        v.text_box("subject", subject, .Fill, .Hug, secondary)
+        v.text_box("subject", subject, .Fill, .Hug, p.secondary)
         if entry.error is .Some(message) {
-            v.text_box("failure", devtrim.terminal_safe(message), .Fill, .Hug, warning)
+            v.text_box("failure", devtrim.terminal_safe(message), .Fill, .Hug, p.warning)
         }
     }
 }
@@ -33,32 +33,32 @@ priv fn delta_text(value: i64) -> str {
 }
 
 priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
-                    secondary: ui.StyleId, warning: ui.StyleId) {
+                    p: Palette) {
     v.scroll("growth-report", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         let samples = trend.sample_count
         v.text_box("period", if pt { "Período de 7 dias · Amostras: $samples" }
-            else { "7-day window · Samples: $samples" }, .Fill, .Hug, secondary)
+            else { "7-day window · Samples: $samples" }, .Fill, .Hug, p.secondary)
         v.describe_live_polite()
         if trend.current.total_bytes > 0 {
             let free = devtrim.gb(trend.current.free_bytes)
             let total = devtrim.gb(trend.current.total_bytes)
-            v.text_box("space", if pt { "$free livres de $total" } else { "$free free of $total" }, .Fill, .Hug, ui.StyleId.none())
+            v.text_box("space", if pt { "$free livres de $total" } else { "$free free of $total" }, .Fill, .Hug, p.primary)
         }
         for i in 0..trend.errors.len() {
-            v.text_box("error$i", devtrim.terminal_safe(trend.errors[i]), .Fill, .Hug, warning)
+            v.text_box("error$i", devtrim.terminal_safe(trend.errors[i]), .Fill, .Hug, p.warning)
         }
         if trend.free_delta_bytes is .Some(delta) {
             let change = delta_text(delta)
             v.text_box("delta", if pt { "Variação do espaço livre: $change" }
-                else { "Free space change: $change" }, .Fill, .Hug, ui.StyleId.none())
+                else { "Free space change: $change" }, .Fill, .Hug, p.primary)
         } else if trend.errors.is_empty() {
             v.text_box("baseline", if pt { "Não há medição anterior para comparar." }
-                else { "No earlier measurement to compare." }, .Fill, .Hug, secondary)
+                else { "No earlier measurement to compare." }, .Fill, .Hug, p.secondary)
         }
         if trend.days_until_full is .Some(days) {
             let estimate = std.text.fmt_f64_fixed_ties_even(days, 1)
             v.text_box("estimate", if pt { "Neste ritmo, o disco ficará cheio em cerca de $estimate dias." }
-                else { "At this rate, the disk will fill in about $estimate days." }, .Fill, .Hug, warning)
+                else { "At this rate, the disk will fill in about $estimate days." }, .Fill, .Hug, p.warning)
         }
         let supported = devtrim.inventory_categories()
         for i in 0..trend.categories.len() {
@@ -69,12 +69,12 @@ priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
             let alert = if item.anomaly {
                 if pt { " · Pico" } else { " · Spike" }
             } else { "" }
-            ui.kit.divider_h(mut v, "divider$i", .Dark)
+            ui.kit.divider_h(mut v, "divider$i", p.kit)
             v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text_box("category", "$label · $size$change$alert", .Fill, .Hug, if item.anomaly { warning } else { ui.StyleId.none() })
+                v.text_box("category", "$label · $size$change$alert", .Fill, .Hug, if item.anomaly { p.warning } else { p.primary })
                 if supported.contains(item.category) {
                     ui.kit.button(mut v, "inspect", if pt { "Analisar agora" } else { "Scan now" },
-                        ui.kit.ButtonStyle { size: .Sm }, .Dark, .Category(item.category.clone()))
+                        ui.kit.ButtonStyle { size: .Sm }, p.kit, .Category(item.category.clone()))
                 }
             }
         }

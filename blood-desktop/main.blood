@@ -169,6 +169,9 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
     }
 }
 
+@derive(Copy, Eq)
+priv enum Appearance { System, Light, Dark }
+
 priv enum Msg {
     Prepare(u64)
     PreviewLargest(u64)
@@ -177,6 +180,7 @@ priv enum Msg {
     ConfirmPlan(u64)
     CancelPlan
     Language
+    SetAppearance(Appearance)
     Path(str)
     Filter(str)
     Mark { source: u64, revision: u64 }
@@ -202,6 +206,8 @@ priv enum Phase { Ready, Busy, Results, Invalid, Unavailable, Confirming, Applyi
 priv struct State {
     pt: bool
     home: str
+    appearance: Appearance = .System
+    system_dark: bool = true
     explorer: bool = false
     category: str = ""
     path: str = ""
@@ -217,6 +223,14 @@ priv struct State {
     outcome_unknown: bool = false
     goal: str = "10GiB"
     result: Reply = Reply {}
+}
+
+priv fn is_dark(s: State) -> bool {
+    match s.appearance {
+        .System => s.system_dark
+        .Light => false
+        .Dark => true
+    }
 }
 
 priv fn filter_findings(mut s: State) {
@@ -355,6 +369,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
     let preview = false
     match move msg {
         .Language | .Poll | .Acknowledge(_) | .ConfirmPlan(_) | .CancelPlan => return
+        .SetAppearance(choice) => {
+            if !s.explorer && s.category == "settings" && s.phase is .Results { s.appearance = choice }
+            return
+        }
         .Prepare(revision) => {
             if revision != s.revision || !can_prepare(s) { return }
             preview = true
@@ -565,7 +583,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let home = std.sys.Env.var("HOME") ?? ""
     let env = inputs(home)
     let path = if std.text.escape_term_hazards(home) == home { home.clone() } else { "" }
-    let state = State { pt: devtrim.portuguese(), home, path }
+    let dark = provide { DesktopHost } { system_dark() }
+    let state = State { pt: devtrim.portuguese(), home, path, system_dark: dark }
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
     let stop = std.sync.Atomic.new<bool>(false)

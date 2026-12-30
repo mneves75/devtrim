@@ -25,7 +25,7 @@ def build(home, work, *, prepare=None):
         dest = work / name
         dest.mkdir()
         for source in (ROOT / name).iterdir():
-            if source.suffix in (".blood", ".c", ".h"):
+            if source.suffix in (".blood", ".c", ".h", ".m"):
                 shutil.copyfile(source, dest / source.name)
 
     # Scope the two substitutions to the public Trash move in this copy.

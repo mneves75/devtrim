@@ -4,6 +4,8 @@
 #include <libproc.h>
 #include <string.h>
 #include <unistd.h>
+#else
+int32_t devtrim_desktop_system_dark(void) { return 1; }
 #endif
 
 // argv[0] and the current working directory are caller-controlled.
