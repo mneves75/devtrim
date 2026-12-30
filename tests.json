@@ -103,6 +103,11 @@
         "peak_lcp_ms": 1672
       },
       {
+        "name": "Scoped MCP inventory and filtered findings",
+        "result": "pass",
+        "scope": "Linux CLI. A broken project root leaves the cache query complete and marks the artifacts response partial. Two returned rows out of ten matches, unknown categories and client roots rejected. Six tools advertised."
+      },
+      {
         "name": "macOS Apple Silicon build and native UI verification",
         "result": "pending"
       },

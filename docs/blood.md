@@ -58,7 +58,7 @@ If macOS blocks the download, use the source build above. Leave Gatekeeper enabl
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
-| `mcp` | Stdio only. `disk`, `largest`, `history` and `snapshots` have closed argument schemas. History accepts limits of 1 through 200. Explicit roots and writes are unavailable to clients. |
+| `mcp` | Stdio only. `disk`, `largest`, `history`, `snapshots`, `scan` and `list_findings` have closed argument schemas. History accepts limits of 1 through 200. Explicit roots and writes are unavailable to clients. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
 | Desktop | Blood UI in English or Brazilian Portuguese. Enter an absolute directory and request a scan. Results arrive from a worker. |
 
@@ -77,6 +77,12 @@ The aggregate rows can overlap. Do not sum the results to predict free space.
 quit. The terminal reports a partial sample even when the rows do not fit.
 Use `status --json` for automation. Combining JSON and watch mode exits with
 status 2.
+
+MCP `scan` and `list_findings` inspect only the requested category when
+one is supplied. Use `min_bytes`, `max_danger`, `query` and `limit` to narrow
+the list. `total_matched` counts matches before the limit. When a scan is
+incomplete, the response carries `isError`, details and any measurements
+that succeeded. This preview cannot assess rebuild costs or issue plan digests.
 
 Use `--root` to set project roots explicitly. The default discovery list
 does not use config overrides. Protection matching checks whole path components

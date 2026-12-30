@@ -94,6 +94,9 @@ def exercise(binary, home):
         ("tools/call", {"name": "largest", "arguments": {"top": 1}}),
         ("tools/call", {"name": "history", "arguments": {"limit": 1}}),
         ("tools/call", {"name": "history", "arguments": {"limit": 999}}),
+        ("tools/call", {"name": "scan", "arguments": {"category": "unknown"}}),
+        ("tools/call", {"name": "list_findings", "arguments": {"min_bytes": -1}}),
+        ("tools/call", {"name": "list_findings", "arguments": {"root": str(outside)}}),
         ("tools/call", {"name": "snapshots", "arguments": {"root": "/"}}),
         ("tools/call", {"name": "largest", "arguments": {"root": str(outside)}}),
         ("tools/call", {"name": "apply", "arguments": {}}),
@@ -106,7 +109,7 @@ def exercise(binary, home):
     assert [v["id"] for v in replies] == list(range(len(requests)))
     assert replies[0]["result"]["serverInfo"]["name"] == "devtrim"
     tools = replies[1]["result"]["tools"]
-    assert {t["name"] for t in tools} == {"disk", "largest", "history", "snapshots"}
+    assert {t["name"] for t in tools} == {"disk", "largest", "history", "snapshots", "scan", "list_findings"}
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     result = replies[2]["result"]
     assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
@@ -164,7 +167,7 @@ def exercise(binary, home):
     assert all(row["action"] == {"type": "info"} for row in scan["findings"])
     assert not scan["applied"] and "plan_digest" not in scan
 
-    summary = home / "summary"
+    summary = home / "Code"
     (summary / ".git").mkdir(parents=True)
     for i in range(10):
         crate = summary / f"crate-{i}"
@@ -178,6 +181,28 @@ def exercise(binary, home):
     assert expanded.count(b"target artifacts") == 10
     rows = report("scan", "--root", summary)["findings"]
     assert sum(row["category"] == "artifacts" for row in rows) == 10
+
+    # A broken project root must not spoil a cache-only MCP query.
+    (home / "Projects").symlink_to(outside)
+    calls = [
+        ("scan", {"category": "caches"}),
+        ("list_findings", {"category": "caches", "query": "PNPM", "min_bytes": 1}),
+        ("list_findings", {"category": "artifacts", "query": "crate-", "limit": 2}),
+    ]
+    frames = "".join(
+        json.dumps(dict(jsonrpc="2.0", method="tools/call", params=dict(name=name, arguments=args), id=i)) + "\n"
+        for i, (name, args) in enumerate(calls)
+    )
+    replies = [json.loads(line)["result"] for line in run("mcp", "--structured-only", data=frames.encode()).splitlines()]
+    caches, selected, partial_scan = replies
+    assert not caches["isError"] and not caches["content"]
+    assert caches["structuredContent"]["operation"] == "caches"
+    assert not selected["isError"] and selected["structuredContent"]["total_matched"] == 1
+    assert selected["structuredContent"]["findings"][0]["path"] == str(pnpm / "metadata")
+    assert partial_scan["isError"] and partial_scan["content"]
+    partial_rows = partial_scan["structuredContent"]
+    assert partial_rows["errors"] and partial_rows["total_matched"] == 10
+    assert partial_rows["findings"] == rows[:2]
 
     bundle = outside / "work.screenstudio"
     bundle.mkdir()

@@ -12,7 +12,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - The Blood CLI supports live and single-sample macOS status, compact or expanded scan
   results, application storage inspection and read-only journal history.
 - Added `suggest` and `explain` with TOML protection checks, plus read-only
-  `history` and `snapshots` MCP tools. The Apple Silicon job packages the
+  `history`, `snapshots`, `scan` and `list_findings` MCP tools. The Apple Silicon job packages the
   experimental executables separately for testing.
 
 ### Fixed

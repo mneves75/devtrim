@@ -45,6 +45,10 @@
   moved the fixture out of the build tree and verified both a valid bundle
   and the refusal with the same binary. The merged site's 24 local Chromium
   loads had zero shifts. Four of eight profiles missed the one-second limit.
+- MCP `scan` and `list_findings` now use the same category selection as the
+  CLI. A synthetic inaccessible project root affected the artifact report
+  while the cache-only query still succeeded. A limit of two preserved the
+  total of ten matches. All six advertised tools remain read-only.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

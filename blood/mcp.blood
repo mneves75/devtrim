@@ -83,7 +83,11 @@ priv fn mcp_tools() -> str {
     let files = "{\"name\":\"largest\",\"description\":\"Measure the largest directories in the first two levels of the default project roots.\",\"inputSchema\":$largest_schema,\"annotations\":$annotations}"
     let journal = "{\"name\":\"history\",\"description\":\"Read recent apply entries from devtrim's write-ahead journal (read-only).\",\"inputSchema\":$history_schema,\"annotations\":$annotations}"
     let local_snapshots = "{\"name\":\"snapshots\",\"description\":\"List local APFS / Time Machine snapshots with owner attribution (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
-    "{\"tools\":[$space,$files,$journal,$local_snapshots]}"
+    let category = r#"{"type":"string","enum":["caches","node-modules","artifacts","simulators","xcode","toolchains","installers"]}"#
+    let filters = r#""min_bytes":{"type":"integer","minimum":0},"max_danger":{"type":"integer","minimum":1,"maximum":10},"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200,"default":100}"#
+    let scan = "{\"name\":\"scan\",\"description\":\"Inspect supported categories without creating a cleanup plan.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category},\"additionalProperties\":false},\"annotations\":$annotations}"
+    let listed = "{\"name\":\"list_findings\",\"description\":\"Filter fresh inventory by category, size, danger or text. Information only.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category,$filters},\"additionalProperties\":false},\"annotations\":$annotations}"
+    "{\"tools\":[$space,$files,$journal,$local_snapshots,$scan,$listed]}"
 }
 
 priv fn mcp_failure(id: str, message: str) -> str {
@@ -97,12 +101,74 @@ priv fn mcp_output(id: str, payload: str, structured_only: bool, failed: bool) -
     rpc_result(id, "{\"isError\":$failed,\"content\":$content,\"structuredContent\":$payload}")
 }
 
+priv fn mcp_inventory(id: str, home: str, structured_only: bool, tool: str, args: std.json.DocNode) -> str
+    needs { std.os.Libc, std.sys.Clock } {
+    let supplied: u64 = 0
+    let category = "all"
+    if args.get("category") is .Some(value) {
+        supplied += 1
+        category = value.as_str() ?? ""
+        match category {
+            "caches" | "node-modules" | "artifacts" | "simulators" | "xcode" | "toolchains" | "installers" => ()
+            _ => return rpc_error(id, -32602, "unsupported inventory category")
+        }
+    }
+    if tool == "scan" {
+        if args.len() != supplied { return rpc_error(id, -32602, "unexpected scan arguments") }
+        let operation = if category == "all" { "scan" } else { category.clone() }
+        let scan = collect_scan(home, [], category, operation)
+        return mcp_output(id, std.json.encode(scan), structured_only, !scan.errors.is_empty())
+    }
+    let limit: u64 = 100
+    let minimum: u64 = 0
+    let danger: u64 = 10
+    let query = ""
+    if args.get("limit") is .Some(value) {
+        supplied += 1
+        limit = value.as_u64() ?? 0
+        if limit < 1 || limit > 200 { return rpc_error(id, -32602, "expected limit between 1 and 200") }
+    }
+    if args.get("min_bytes") is .Some(value) {
+        supplied += 1
+        let .Some(bytes) = value.as_u64() else { return rpc_error(id, -32602, "expected nonnegative min_bytes") }
+        minimum = bytes
+    }
+    if args.get("max_danger") is .Some(value) {
+        supplied += 1
+        danger = value.as_u64() ?? 0
+        if danger < 1 || danger > 10 { return rpc_error(id, -32602, "expected max_danger between 1 and 10") }
+    }
+    if args.get("query") is .Some(value) {
+        supplied += 1
+        let .Some(text) = value.as_str() else { return rpc_error(id, -32602, "expected a string query") }
+        query = std.text.ascii_lower_str(text)
+    }
+    if args.len() != supplied { return rpc_error(id, -32602, "unexpected list_findings arguments") }
+    // Scope discovery itself. An unreadable unrelated tree must not affect this response.
+    let scan = collect_scan(home, [], category, tool)
+    let matches: Vec<Finding> = []
+    let count: u64 = 0
+    for row in move scan.findings {
+        if row.size_bytes < minimum || row.danger.to_u64() > danger { continue }
+        if !query.is_empty() {
+            let path = row.path ?? ""
+            let searchable = std.text.ascii_lower_str("${row.label} $path ${row.note}")
+            if !searchable.contains(query) { continue }
+        }
+        count += 1
+        if matches.len() < limit { matches.push(move row) }
+    }
+    let payload = "{\"operation\":\"list_findings\",\"total_matched\":$count,\"findings\":${std.json.encode(matches)},\"errors\":${std.json.encode(scan.errors)}}"
+    mcp_output(id, payload, structured_only, !scan.errors.is_empty())
+}
+
 priv fn mcp_call(id: str, home: str, structured_only: bool, params: std.json.DocNode, empty: std.json.DocNode) -> str
-    needs { std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process } {
+    needs { std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process, std.sys.Clock } {
     let name = params.get("name") ?? empty
     let .Some(tool) = name.as_str() else { return rpc_error(id, -32602, "tools/call requires a string name") }
     let args = params.get("arguments") ?? empty
     if !args.is_object() { return rpc_error(id, -32602, "arguments must be an object") }
+    if tool == "scan" || tool == "list_findings" { return mcp_inventory(id, home, structured_only, tool, args) }
     if tool == "disk" {
         let threshold: Option<u64> = .None
         if args.len() > 0 {
@@ -156,7 +222,7 @@ priv fn mcp_call(id: str, home: str, structured_only: bool, params: std.json.Doc
 }
 
 priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str
-    needs { std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process } {
+    needs { std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process, std.sys.Clock } {
     let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
         std.json.Bad { .. } => return rpc_error("null", -32700, "parse error")
     }
@@ -182,7 +248,7 @@ priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str
             let requested = params.get("protocolVersion") ?? empty.root()
             let version = if (requested.as_str() ?? "") == "2025-03-26" { "2025-03-26" } else { "2024-11-05" }
             let info = "{\"name\":\"devtrim\",\"version\":${std.json.encode(VERSION)}}"
-            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$info,\"instructions\":\"Read-only. Use disk for volume space, largest for project usage, history for recent applies and snapshots for local APFS snapshots.\"}")
+            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$info,\"instructions\":\"Read-only. Use scan or list_findings for inventory, disk for volume space, largest for project usage, history for recent applies and snapshots for local APFS snapshots. Rows grant no cleanup authority.\"}")
         }
         "ping" => rpc_result(id, "{}")
         "tools/list" => rpc_result(id, mcp_tools())
@@ -192,7 +258,7 @@ priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str
 }
 
 pub fn mcp(home: str, structured_only: bool) -> u8
-    needs { std.sys.Stdio, std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let input = std.bytes.Bytes.new()
     loop {
         let .Some(text) = mcp_message(mut input)? else { return 0 }
