@@ -11,7 +11,7 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.13 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.14 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save a sortable offline dashboard. The CLI and MCP preview supported
@@ -35,8 +35,11 @@ archives and verified older standalone releases to Trash. Session history
 cannot be regenerated. It checks for active uv and Gradle users before cleanup. It can
 also move an unreferenced Swift toolchain to Trash while keeping versions
 managed by Swiftly. The CLI can also review unavailable simulator devices
-and selected Docker storage on a verified local endpoint. These actions
+and selected Docker storage on a verified local endpoint, including
+running Buildx container builders. A worker change cancels the prune. These actions
 are irreversible. MCP, Desktop and the TUI can request only Trash moves.
+Desktop Growth shows local snapshots and uncategorized folders. After a
+verified move, Desktop shows the item count and estimated size in Trash.
 Review the [execution limits](docs/blood.md#execution-and-recovery)
 before use. Keep Rust as the default during verification. The commands and Homebrew
 instructions below describe that release.

@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.13 is an experimental build.** The current release
+**0.29.0-alpha.14 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -133,8 +133,13 @@ exercise the plan, approval and journal without contacting a device or daemon.
 The Docker control binds a private Unix socket and uses a synthetic Mach-O
 header, fixture owner and private paths. It exercises the native socket
 check and refuses a regular file, symlink and writable parents. It does
-not validate Docker Desktop's real installation layout. The paired runs
-matched 24 package previews and six recorded CLI and MCP command previews.
+not validate Docker Desktop's real installation layout. The Buildx recorder
+checks a named context, a redirected socket, repeated or conflicting rows,
+worker changes during measurement and two different receipt failures.
+The general comparison keeps system simulator tools off the scan path.
+Its two snapshot queries compare denied access under the macOS sandbox.
+A disposable Desktop build uses a synthetic Time Machine response to
+exercise successful parsing without querying the host.
 
 This local comparison runs each pair of commands in a disposable home.
 It compares exit status and the bytes of stdout and stderr, checks JSON
@@ -258,7 +263,11 @@ press Return. The terminal checks the exact selection again. Press
 `x` during execution to stop before the next attempt. The current
 attempt finishes and retains its receipt. The result distinguishes
 completed items from those never attempted. Quit is unavailable during
-execution. Review a fresh plan before continuing.
+execution. After a voluntary stop with confirmed receipts, press `r` for
+a fresh scan, then `a` to review again. Nothing resumes automatically.
+The menu keeps measurements for unaffected categories. Refresh stale
+categories or press `1` before opening the combined report again.
+Trash measurement runs in the background so `q` remains available.
 
 The macOS status menu raises the current window, requests a fresh scan,
 previews a 20 GiB goal or opens Explorer or Growth. It can quit the app
@@ -275,6 +284,11 @@ lists and marked subsets cannot serve as approval for the whole plan.
 
 On Desktop, a complete overview can suggest the largest category eligible
 for Trash. Preview opens a fresh review and requires separate confirmation.
+The inspector can also request a new preview of the entire category.
+Growth shows local snapshots that may retain blocks, and up to eight
+uncategorized folders. If coverage is incomplete it withholds the folder
+list. A verified move shows the category, item count and estimated size
+in Trash. Those items still occupy storage and remain recoverable in Finder.
 Choose a category with Tab and Return or enter a target such
 as `1.5GiB` and press Return to preview a plan. A zero or invalid target
 disables Preview. Command-comma shows the effective settings. To request
@@ -344,11 +358,25 @@ The three additional inventories have narrower coverage than Rust.
   `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock` without context or
   configuration overrides. Strict ownership checks may exclude installations
   with shared writable parents. The CLI can prune unused images, including
-  local builds, and unused builder cache. Containers, volumes and separate
-  Buildx builders stay outside this command set. A change to the socket
-  identity or estimate cancels that action. Docker determines the eligible
+  local builds, and unused builder cache. Containers and volumes stay
+  outside this command set. A change to the socket identity or estimate
+  cancels that action. Docker determines the eligible
   objects at execution time. Estimated bytes inside the VM may not become
   free space on the host.
+- For [Buildx](https://docs.docker.com/reference/cli/docker/buildx/ls/),
+  all nodes of a static `docker-container` builder must be running on
+  that socket and report worker IDs. A named context must resolve to the
+  pinned socket. The first eligible alias in name order wins unless a
+  current alias is selected. The
+  [usage estimate](https://docs.docker.com/reference/cli/docker/buildx/du/)
+  counts each worker set once. Every query uses a separate private
+  configuration containing verified names and socket endpoints. The CLI
+  checks the worker IDs after journaling and again after measurement.
+  [Prune](https://docs.docker.com/reference/cli/docker/buildx/prune/)
+  receives only the reviewed builder. The daemon can still change after
+  the final observation. Remote builders, arbitrary plugins and alternate
+  config directories are unsupported. If temporary files cannot be removed,
+  the batch stops and reports that separately from the journaled outcome.
 - `clean agents` previews selected Claude Code, Codex, Pi and OpenCode caches.
   Session history is irreplaceable. The inventory measures metadata, including
   the newest file timestamp, without reading transcripts. History with
