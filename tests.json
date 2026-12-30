@@ -1,6 +1,6 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.9",
+    "version": "0.29.0-alpha.10",
     "base": "22edf1e67f2db9aac6a1a7c3c2d47990d5ea2147",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",

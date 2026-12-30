@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.9 is an experimental build.** The current release
+**0.29.0-alpha.10 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it

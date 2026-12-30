@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.9"
+pub const VERSION: str = "0.29.0-alpha.10"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
