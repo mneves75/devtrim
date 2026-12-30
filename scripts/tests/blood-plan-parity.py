@@ -9,6 +9,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 
 COMMON = runpy.run_path(str(Path(__file__).with_name("blood-parity.py")))
 
@@ -72,6 +73,25 @@ def check_liveness(binary, home):
     return states
 
 
+def compare_growth(binaries, home):
+    """Compare both representations without masking errors or zero coverage."""
+    original = COMMON["snapshot"](home)
+    forecasts = []
+    for binary in binaries:
+        result = subprocess.run([binary, "growth", "--json"], cwd=home,
+                                env=COMMON["environment"](home), capture_output=True, timeout=45)
+        if result.returncode or COMMON["snapshot"](home) != original:
+            raise AssertionError("growth failed or changed its inputs")
+        value = json.loads(result.stdout)
+        if value["errors"] or value["recorded"]:
+            raise AssertionError("expected a complete read-only forecast")
+        forecasts.append((value["current"]["categories"], value["categories"]))
+    totals, _ = forecasts[0]
+    if forecasts[0] != forecasts[1] or not totals["caches"] or not totals["installers"]:
+        raise AssertionError(f"growth category mismatch: {forecasts}")
+    return totals
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -108,12 +128,27 @@ def main():
             ("mcp --structured-only", ("apply", {"operation": "caches", "dry_run": True}), declared),
         ]
         results = [compare(binaries, home, *case) for case in cases]
+        downloads = home / "Downloads"
+        downloads.mkdir()
+        installer = downloads / "Release.DmG"
+        installer.write_bytes(os.urandom(8192))
+        old = time.time() - 41 * 86400
+        os.utime(installer, (old, old))
+        (downloads / "current.pkg").write_bytes(os.urandom(4096))
+        (downloads / "alias.iso").symlink_to(installer)
+        for command, request in (
+            ("clean installers --json", None),
+            ("free 1 --json", None),
+            ("mcp --structured-only", ("plan", {"operation": "installers"})),
+        ):
+            results.append(compare(binaries, home, command, request, [str(installer)]))
+        totals = compare_growth(binaries, home)
     passed = sum(not result["different"] for result in results)
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         states = check_liveness(binaries[1], Path(tmp))
-    print(json.dumps(dict(sha256=hashes, cases=results, matched=passed, total=len(cases),
-                          candidate_liveness=states)))
-    return int(passed != len(cases))
+    print(json.dumps(dict(sha256=hashes, cases=results, matched=passed, total=len(results),
+                          candidate_liveness=states, growth_bytes=totals)))
+    return int(passed != len(results))
 
 
 if __name__ == "__main__":

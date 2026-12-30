@@ -14,6 +14,7 @@ priv fn category_label(name: str, pt: bool) -> str {
         "agents" => if pt { "Agentes de IA" } else { "AI agents" }
         "leftovers" => if pt { "Arquivos residuais" } else { "Leftovers" }
         "icloud" => "iCloud Drive"
+        "free" => if pt { "Prévia de liberação de espaço" } else { "Free space preview" }
         "growth" => if pt { "Crescimento" } else { "Growth" }
         "history" => if pt { "Histórico" } else { "History" }
         "status" => if pt { "Sistema" } else { "Vitals" }
@@ -45,6 +46,24 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
         return
     }
     if s.category == "growth" || s.category == "status" { return }
+    if s.category == "free" {
+        let goal = devtrim.terminal_safe(s.goal)
+        let summary = if busy {
+            if pt { "Meta de $goal · Verificando os itens…" } else { "Goal $goal · Checking items…" }
+        } else if !s.result.report.errors.is_empty() || !(s.phase is .Results) {
+            if pt { "Meta de $goal · Prévia indisponível" } else { "Goal $goal · Preview unavailable" }
+        } else {
+            let target = devtrim.parse_size(s.goal) ?? 0
+            let selected = devtrim.gb(s.result.selected)
+            let gap = devtrim.gb(std.u64.saturating_sub(target, s.result.selected))
+            if pt { "Meta de $goal · Seleção de $selected · Faltam $gap" }
+            else { "Goal $goal · Selected $selected · Shortfall $gap" }
+        }
+        v.text_box("goal-summary", summary, .Fill, .Hug, ui.StyleId.none())
+        v.text_box("preview", if pt { "Somente prévia. A seleção não garante espaço livre." }
+            else { "Preview only. Selected sizes do not guarantee space reclaimed." }, .Fill, .Hug, secondary)
+        return
+    }
     let capacity = if s.result.volume is .Some(space) {
         let free = devtrim.gb(space.available)
         let total = devtrim.gb(space.total)
@@ -55,6 +74,10 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
         if pt { "Espaço livre indisponível" } else { "Free space unavailable" }
     }
     v.text_box("capacity", capacity, .Fill, .Hug, secondary)
+    if s.result.volume is .Some(space) {
+        let used = (space.total - space.available).to_f32() / space.total.to_f32()
+        ui.kit.progress_bar(mut v, "usage", used, 0.0, .Dark)
+    }
 }
 
 priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.StyleId) {
@@ -62,6 +85,22 @@ priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.S
     let columns: u64 = if compact { 1 } else { 2 }
     let style = ui.kit.ButtonStyle { fill: true, size: if compact { .Lg } else { .Md } }
     v.scroll("category-list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        let valid = (devtrim.parse_size(s.goal) ?? 0) > 0
+        v.text_box("goal-label", if s.pt { "Quanto espaço deseja liberar? Apenas prévia." }
+            else { "How much space do you want to free? Preview only." }, .Fill, .Hug, secondary)
+        v.row("goal-controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field("goal", if s.pt { "Meta de espaço" } else { "Space goal" }, s.goal, ui.FieldSpec {},
+                { move text => Msg.Goal(move text) })
+            if valid { v.on_key(.Enter, ui.Mods {}, .Category("free")) }
+            ui.kit.button(mut v, "preview", if s.pt { "Ver prévia" } else { "Preview" },
+                ui.kit.ButtonStyle { disabled: !valid }, .Dark, .Category("free"))
+        }
+        if !valid {
+            v.text_box("goal-error", if s.pt { "Digite um valor positivo, como 500MiB ou 10GiB." }
+                else { "Enter a positive size such as 500MiB or 10GiB." }, .Fill, .Hug, secondary)
+            v.describe_live_polite()
+        }
+        ui.kit.divider_h(mut v, "reports-divider", .Dark)
         v.row("reports", ui.Box { gap: 8.0 }) { mut v =>
             ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, .Dark, .Category("growth"))
             ui.kit.button(mut v, "history", category_label("history", s.pt), style, .Dark, .Category("history"))
@@ -85,14 +124,44 @@ priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.S
     }
 }
 
-priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, secondary: ui.StyleId) {
+priv fn rebuild_label(cost: str, pt: bool) -> str {
+    match cost {
+        "none" => if pt { "Sem reconstrução" } else { "No rebuild" }
+        "redownload" => if pt { "Baixar novamente" } else { "Re-download" }
+        "rebuild" => if pt { "Reconstruir" } else { "Rebuild" }
+        "irreplaceable" => if pt { "Insubstituível" } else { "Irreplaceable" }
+        _ => devtrim.terminal_safe(cost)
+    }
+}
+
+priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
+                secondary: ui.StyleId, warning: ui.StyleId) {
     v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
+        if row.category is .Some(name) {
+            v.text_box("category", category_label(name, pt), .Fill, .Hug, secondary)
+        }
         v.row("summary", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.text_box("name", devtrim.terminal_safe(row.label), .Fill, .Hug, ui.StyleId.none())
-            v.text("size", devtrim.gb(row.size_bytes), ui.StyleId.none())
+            let missing = row.category.is_none() && row.size_bytes == 0
+            let label = if pt && row.label == "Not measured" { "Sem medição" } else { devtrim.terminal_safe(row.label) }
+            v.text_box("name", label, .Fill, .Hug, if missing { warning } else { ui.StyleId.none() })
+            v.text("size", if missing { "—" } else { devtrim.gb(row.size_bytes) }, ui.StyleId.none())
         }
         if row.path is .Some(path) {
             v.text_box("path", devtrim.terminal_safe(path), .Fill, .Hug, secondary)
+        }
+        if row.project is .Some(path) {
+            let label = if pt { "Projeto" } else { "Project" }
+            v.text_box("project", "$label · ${devtrim.terminal_safe(path)}", .Fill, .Hug, secondary)
+        }
+        if row.action.kind == "trash" {
+            let risk = if pt { "Risco" } else { "Danger" }
+            let cost = rebuild_label(devtrim.rebuild_cost(row), pt)
+            let preview = if pt { "Prévia da Lixeira" } else { "Trash preview" }
+            v.text_box("review", "$preview · $risk ${row.danger}/10 · $cost", .Fill, .Hug,
+                if row.danger >= 4 { warning } else { ui.StyleId.none() })
+        }
+        if row.rebuild_hint is .Some(hint) {
+            v.text_box("rebuild", devtrim.terminal_safe(hint), .Fill, .Hug, secondary)
         }
         if !row.note.is_empty() {
             v.text_box("note", devtrim.terminal_safe(row.note), .Fill, .Hug, secondary)

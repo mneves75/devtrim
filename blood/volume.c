@@ -14,7 +14,7 @@
 // Darwin's inode generation is part of the v1 preview digest. Never reopen a path here.
 int64_t devtrim_plan_generation(int32_t fd) {
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+    if (fstat(fd, &st) != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) return -1;
 #ifdef __APPLE__
     return st.st_gen;
 #else

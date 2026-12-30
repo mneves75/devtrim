@@ -1,5 +1,8 @@
 namespace devtrim
 
+priv const SHELLS: str = "bash zsh fish"
+priv const TASKS: str = "quicklook fonts launch-services"
+
 priv const COMMANDS: str = "scan clean purge free trash-empty explain history tui analyze largest suggest growth snapshots status disk dashboard worktrees app-storage icloud uninstall optimize completions manpage mcp skill"
 
 priv fn output(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -19,9 +22,9 @@ priv fn command_description(cmd: str) -> str {
         "tui" => "Open the interactive terminal interface"
         "analyze" => "Explore disk usage interactively, largest first; never deletes anything"
         "largest" => "Show the largest directories one and two levels below scan roots"
-        "suggest" => "Find large directories outside the inventory (report-only)"
+        "suggest" => "Find large directories under scan roots not covered by any cleanup category (report-only)"
         "growth" => "Show changes in free space and estimated days until full"
-        "snapshots" => "List local APFS / Time Machine snapshots (report-only)"
+        "snapshots" => "List local APFS / Time Machine snapshots with owner attribution (report-only)"
         "status" => "Read-only machine vitals: load, memory, disk, battery, thermals, processes"
         "disk" => "Show free space on the home folder's volume (report-only)"
         "dashboard" => "Create a private, offline HTML disk inventory"
@@ -39,23 +42,35 @@ priv fn command_description(cmd: str) -> str {
     }
 }
 
-priv fn usage(cmd: str) -> str {
-    if cmd.is_empty() { return "devtrim [OPTIONS] [COMMAND]" }
-    let suffix = match cmd {
-        "clean" => " [TARGET]"
-        "free" => " <SIZE>"
-        "analyze" | "dashboard" => " [PATH]"
-        "explain" => " <PATH>"
-        "uninstall" => " <APP>"
-        "completions" => " <SHELL>"
+priv fn operand_label(cmd: str) -> str {
+    match cmd {
+        "clean" => "[TARGET]"
+        "free" => "<SIZE>"
+        "analyze" | "dashboard" => "[PATH]"
+        "explain" => "<PATH>"
+        "uninstall" => "<APP>"
+        "completions" => "<SHELL>"
+        "help" => "[COMMAND]..."
         _ => ""
     }
-    "devtrim $cmd [OPTIONS]$suffix"
+}
+
+priv fn usage(cmd: str) -> str {
+    if cmd.is_empty() { return "devtrim [OPTIONS] [COMMAND]" }
+    if cmd == "help" { return "devtrim help [COMMAND]..." }
+    let label = operand_label(cmd)
+    if label.is_empty() { return "devtrim $cmd [OPTIONS]" }
+    "devtrim $cmd [OPTIONS] $label"
 }
 
 priv fn argument_help(cmd: str) -> str {
     match cmd {
-        "clean" => "  [TARGET]  all (default) | caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | leftovers [possible values: all, caches, node-modules, artifacts, simulators, xcode, docker, toolchains, installers, agents, leftovers]"
+        "clean" => {
+            let names = inventory_categories()
+            let categories = std.text.join(names, " | ")
+            let choices = std.text.join(names, ", ")
+            "  [TARGET]  all (default) | $categories [possible values: all, $choices]"
+        }
         "free" => "  <SIZE>  Target space to reclaim (e.g. 20GiB, 5GB, 500MB)"
         "explain" => "  <PATH>  Path to explain, relative to the current directory; its last component is not followed"
         "analyze" => "  [PATH]  Directory to start from (default: your home directory)"
@@ -76,7 +91,7 @@ priv fn option_help(cmd: str) -> str {
             text.push("  -y, --yes                     Confirm the reviewed cache plan\n")
             text.push("      --yolo                    Skip prompts for eligible reviewed caches\n")
         }
-        "trash-empty" => text.push("      --only-devtrim            List only items devtrim itself moved to the Trash, recognized by its journal\n")
+        "trash-empty" => text.push("      --only-devtrim            List only items devtrim itself moved to the Trash, recognized by its journal; preview-only, so it refuses --apply\n")
         "history" => text.push("      --limit <LIMIT>           Maximum entries to show (default 20, clamped to 1..=1000)\n")
         "largest" => text.push("      --top <TOP>               Number of entries to show (clamped 1..=100)\n")
         "suggest" => text.push("      --top <TOP>               Maximum entries to show (default: 15, clamped to 1..=100)\n")
@@ -94,10 +109,7 @@ priv fn option_help(cmd: str) -> str {
         "mcp" => text.push("      --structured-only         Omit the duplicate JSON text on successful calls. Requires a client that reads structuredContent. Errors still include text\n")
         _ => ()
     }
-    match cmd {
-        "mcp" | "skill" | "completions" | "manpage" | "tui" => ()
-        _ => text.push("      --json                    Emit one machine-readable JSON document\n")
-    }
+    if accepts_json(cmd) { text.push("      --json                    Emit one machine-readable JSON document\n") }
     text.push("      --root <ROOTS>            Replace configured/default scan roots\n")
     text.push("  -h, --help                    Print help\n")
     if cmd.is_empty() { text.push("  -V, --version                 Print version\n") }
@@ -124,7 +136,7 @@ priv fn examples() -> str {
     let text = "Examples:\n"
     text.push("  devtrim                           open the interactive interface\n")
     text.push("  devtrim scan                      preview every category; nothing changes\n")
-    text.push("  devtrim clean                     inspect every category; nothing changes\n")
+    text.push("  devtrim clean                     preview every actionable category; nothing changes\n")
     text.push("  devtrim clean caches              preview one category\n")
     text.push("  devtrim clean caches --json       review fixed caches and their plan digest\n")
     text.push("  devtrim explain ~/Library/Caches  why a path is or is not offered\n")
@@ -135,8 +147,12 @@ priv fn examples() -> str {
 }
 
 priv fn command_help(cmd: str) -> str {
-    if cmd.is_empty() || cmd == "help" { return help() }
+    if cmd.is_empty() { return help() }
     let text = "${command_description(cmd)}\n\nUsage: ${usage(cmd)}\n\n"
+    if cmd == "help" {
+        text.push("Arguments:\n  [COMMAND]...  Print help for the subcommand(s)\n")
+        return text
+    }
     let args = argument_help(cmd)
     if !args.is_empty() { text.push("Arguments:\n$args\n\n") }
     text.push(option_help(cmd))
@@ -163,28 +179,178 @@ priv fn manpage() -> str {
     text
 }
 
+priv fn completion_words(cmd: str) -> str {
+    match cmd {
+        "clean" => {
+            let categories = std.text.join(inventory_categories(), " ")
+            "all $categories"
+        }
+        "completions" => SHELLS
+        _ => ""
+    }
+}
+
+priv fn accepts_json(cmd: str) -> bool {
+    match cmd {
+        "mcp" | "skill" | "completions" | "manpage" | "tui" | "help" => false
+        _ => true
+    }
+}
+
+priv fn bash_completions() -> str {
+    let text = r#"_devtrim() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" cmd='' arg='' value='' word i literal=''
+    local flags='-h --help --root' choices='' files='' entry
+    COMPREPLY=()
+    for ((i=1; i<COMP_CWORD; i++)); do
+        word=${COMP_WORDS[i]}
+        if [[ $value ]]; then value=''; continue; fi
+        if [[ -z $literal ]]; then
+            case $word in
+                --) literal=1; continue ;;
+                --root|--output|--task|--limit|--top|--since|--warn-below|--expect-digest) value=$word; continue ;;
+                -*) continue ;;
+            esac
+        fi
+        if [[ -z $cmd ]]; then cmd=$word; else arg=$word; fi
+    done
+    case $value in
+        --root) files=directory ;;
+        --output) files=file ;;
+        --task) choices='TASK_WORDS' ;;
+        ?*) return 0 ;;
+    esac
+    if [[ -z $value ]]; then
+        case $cmd in
+"#
+    text = text.replace("TASK_WORDS", TASKS)
+    text.push("            '') flags+=' -V --version --json'; choices='$COMMANDS help' ;;\n")
+    for cmd in COMMANDS.split(" ") {
+        let flags = std.text.join(local_flags(cmd), " ")
+        if accepts_json(cmd) { flags.push(" --json") }
+        let words = completion_words(cmd)
+        text.push("            $cmd) flags+=' $flags'; choices='$words' ;;\n")
+    }
+    text.push("            help) flags=''; choices='$COMMANDS help' ;;\n")
+    text.push(r#"        esac
+        if [[ $arg ]]; then choices=''; fi
+        if [[ $cmd == clean && $arg == caches ]]; then
+            flags+=' --apply --expect-digest -y --yes --yolo'
+        fi
+        if [[ -z $literal ]]; then choices+=" $flags"; fi
+        if [[ -z $arg && $cur != -* ]]; then
+            case $cmd in
+                analyze|dashboard) files=directory ;;
+                explain|uninstall) files=file ;;
+            esac
+        fi
+    fi
+    COMPREPLY=( $(compgen -W "$choices" -- "$cur") )
+    if [[ $files ]]; then
+        while IFS= read -r entry; do COMPREPLY+=("$entry"); done < <(compgen -A "$files" -- "$cur")
+        compopt -o filenames 2>/dev/null || true
+    fi
+}
+complete -F _devtrim devtrim
+"#)
+    text
+}
+
+priv fn zsh_completions() -> str {
+    let text = r#"#compdef devtrim
+local context state state_descr line
+typeset -A opt_args
+local -a common
+common=('-h[Print help]' '--help[Print help]' '*--root=[Scan root]:directory:_directories')
+_arguments -C "${common[@]}" '-V[Print version]' '--version[Print version]' '--json[Emit JSON]' \
+"#
+    text.push("    '1:command:($COMMANDS help)' '*::argument:->args' && return\n")
+    text.push(r#"[[ $state == args ]] || return
+words=("$line[1]" "${words[@]}")
+(( CURRENT += 1 ))
+case $words[1] in
+    clean)
+        if (( ${words[(I)caches]} )); then
+            common+=('--apply' '--expect-digest=:digest:' '-y' '--yes' '--yolo')
+        fi ;;
+esac
+case $words[1] in
+"#)
+    for cmd in COMMANDS.split(" ") {
+        text.push("    $cmd) _arguments ")
+        text.push(r#""${common[@]}""#)
+        if accepts_json(cmd) { text.push(" '--json[Emit JSON]'") }
+        for flag in local_flags(cmd) {
+            match flag {
+                "--task" => text.push(" '*--task=:task:($TASKS)'")
+                "--output" => text.push(" '--output=:file:_files'")
+                _ if option_label(flag) != flag => text.push(" '$flag=:value:'")
+                _ => text.push(" '$flag'")
+            }
+        }
+        let words = completion_words(cmd)
+        if !words.is_empty() { text.push(" '1:argument:($words)'") }
+        match cmd {
+            "analyze" | "dashboard" => text.push(" '1:directory:_directories'")
+            "explain" | "uninstall" => text.push(" '1:path:_files'")
+            _ => ()
+        }
+        text.push(" ;;\n")
+    }
+    text.push("    help) _arguments '1:command:($COMMANDS help)' ;;\nesac\n")
+    text
+}
+
 priv fn fish_completions() -> str {
-    let text = "complete -c devtrim -s h -l help -d 'Print help'\n"
-    text.push("complete -c devtrim -s V -l version -d 'Print version'\n")
-    text.push("complete -c devtrim -l json -d 'Emit one machine-readable JSON document'\n")
-    text.push("complete -c devtrim -l root -r -a '(__fish_complete_directories)'\n")
-    text.push("complete -c devtrim -n '__fish_use_subcommand' -f -a '$COMMANDS help'\n")
-    let prefix = "complete -c devtrim -n '__fish_seen_subcommand_from"
-    let categories = std.text.join(inventory_categories(), " ")
-    text.push("$prefix clean' -f -a 'all $categories'\n")
-    text.push("$prefix completions' -f -a 'bash zsh fish'\n")
-    text.push("$prefix scan' -l all\n")
-    text.push("$prefix status' -l watch\n")
-    text.push("$prefix history' -l limit -x\n")
-    text.push("$prefix largest suggest' -l top -x\n")
-    text.push("$prefix disk' -l warn-below -x\n")
-    text.push("$prefix growth' -l since -x\n")
-    text.push("$prefix growth' -l record\n")
-    text.push("$prefix optimize' -l task -x -a 'quicklook fonts launch-services'\n")
-    text.push("$prefix trash-empty' -l only-devtrim\n")
-    text.push("$prefix dashboard' -l no-open\n")
-    text.push("$prefix dashboard' -l output -r\n")
-    text.push("$prefix mcp' -l structured-only\n")
+    let text = r#"function __devtrim_at
+    set -l expected $argv
+    set -l words (commandline -opc)
+    set -e words[1]
+    argparse -s 'root=+' 'json' 'h/help' 'V/version' -- $words 2>/dev/null; or return 1
+    if not set -q expected[1]
+        not set -q argv[1]
+        return
+    end
+    test "$argv[1]" = "$expected[1]"; or return 1
+    if set -q expected[2]
+        set -e argv[1]
+        argparse 'root=+' 'json' 'apply' 'expect-digest=' 'y/yes' 'yolo' -- $argv 2>/dev/null; or return 1
+        test "$argv[1]" = "$expected[2]"
+    end
+end
+complete -c devtrim -f
+complete -c devtrim -s h -l help -d 'Print help'
+complete -c devtrim -l root -x -a '(__fish_complete_directories)'
+complete -c devtrim -n __devtrim_at -s V -l version -d 'Print version'
+complete -c devtrim -n __devtrim_at -l json
+complete -c devtrim -n '__devtrim_at clean caches' -l apply
+complete -c devtrim -n '__devtrim_at clean caches' -l expect-digest -x
+complete -c devtrim -n '__devtrim_at clean caches' -s y -l yes
+complete -c devtrim -n '__devtrim_at clean caches' -l yolo
+"#
+    text.push("complete -c devtrim -n __devtrim_at -a '$COMMANDS help'\n")
+    text.push("complete -c devtrim -n '__devtrim_at help' -a '$COMMANDS help'\n")
+    for cmd in COMMANDS.split(" ") {
+        let prefix = "complete -c devtrim -n '__devtrim_at $cmd'"
+        if accepts_json(cmd) { text.push("$prefix -l json\n") }
+        for flag in local_flags(cmd) {
+            let name = flag[2..flag.len()]
+            let extra = match flag {
+                "--task" => " -x -a '$TASKS'"
+                "--output" => " -r -F"
+                _ if option_label(flag) != flag => " -x"
+                _ => ""
+            }
+            text.push("$prefix -l $name$extra\n")
+        }
+        let words = completion_words(cmd)
+        if !words.is_empty() { text.push("complete -c devtrim -n '__devtrim_at $cmd \"\"' -a '$words'\n") }
+        match cmd {
+            "analyze" | "dashboard" => text.push("$prefix -a '(__fish_complete_directories)'\n")
+            "explain" | "uninstall" => text.push("$prefix -F\n")
+            _ => ()
+        }
+    }
     text
 }
 
@@ -196,8 +362,8 @@ priv fn reference(cmd: str, operand: Option<str>) -> u8 needs { std.sys.Stdio } 
         return output(manpage())?
     }
     match operand ?? "" {
-        "bash" => output("complete -o default -W '$COMMANDS help --help --version --json --root' devtrim\n")?
-        "zsh" => output("#compdef devtrim\n_arguments '-h[Print help]' '--help[Print help]' '--version[Print version]' '--json[Emit JSON]' '*--root[Scan root]:directory:_files -/' '1:command:($COMMANDS help)' '*:argument:_files'\n")?
+        "bash" => output(bash_completions())?
+        "zsh" => output(zsh_completions())?
         "fish" => output(fish_completions())?
         _ => error_report(cmd, "expected bash, zsh or fish", 2, false)?
     }

@@ -17,8 +17,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, .Section(false))
             v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, .Section(true))
             if s.explorer && !s.history.is_empty() { v.key(.Escape, ui.Mods {}, .Back) }
+            if s.explorer { v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Scan(s.largest)) }
             if !s.category.is_empty() {
-                v.key(.Escape, ui.Mods {}, .Section(false))
+                if s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Section(false)) }
+                else { v.key(.Escape, ui.Mods {}, .Filter("")) }
                 v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Category(s.category.clone()))
             }
         }
@@ -59,8 +61,11 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 } else if s.category == "status" {
                     if pt { "Consultando o sistema…" } else { "Checking system vitals…" }
                 } else if pt { "Medindo o espaço em disco…" } else { "Measuring disk usage…" }
-                v.text_box("status", message, .Fill, .Hug, secondary)
-                v.describe_live_polite()
+                v.row("activity", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    ui.kit.spinner(mut v, "spinner", 16.0, t.muted)
+                    v.text_box("status", message, .Fill, .Hug, secondary)
+                    v.describe_live_polite()
+                }
             }
             .Invalid => {
                 let hint = if !s.explorer {
@@ -123,8 +128,22 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
     }
     let count = result_count(s)
     let total = count + errors
+    if !s.result.findings.is_empty() {
+        v.row("search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("filter-label", if pt { "Filtrar" } else { "Filter" }, secondary)
+            v.field("filter", if pt { "Filtrar por categoria, nome, caminho ou dica" }
+                else { "Filter by category, label, path or rebuild hint" }, s.filter, ui.FieldSpec {},
+                { move text => Msg.Filter(move text) })
+            if !s.filter.is_empty() {
+                ui.kit.button(mut v, "clear", if pt { "Limpar" } else { "Clear" },
+                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Filter(""))
+            }
+        }
+    }
     if total == 0 {
-        let message = if s.category == "history" {
+        let message = if !s.filter.is_empty() {
+            if pt { "Nenhum item corresponde ao filtro." } else { "No matching items." }
+        } else if s.category == "history" {
             if pt { "Nenhuma operação registrada." } else { "No operations recorded." }
         } else if pt { "Nenhum item encontrado." } else { "No items found." }
         v.text_box("empty", message, .Fill, .Hug, secondary)
@@ -139,12 +158,15 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
         if pt { "Maiores pastas" } else { "Largest folders" }
     } else if pt { "Conteúdo da pasta" } else { "Folder contents" }
     v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.text("count", "$heading · $count", ui.StyleId.none())
+        let amount = if s.filter.is_empty() { "$count" } else { "$count / ${s.result.findings.len()}" }
+        v.text("count", "$heading · $amount", ui.StyleId.none())
         v.describe_live_polite()
         v.space()
         if errors > 0 {
             v.text("partial", if pt { "Parcial · $errors" } else { "Partial · $errors" }, warning)
-        } else if s.category != "history" && s.category != "icloud" {
+        } else if s.category == "icloud" {
+            v.text("size", if pt { "Tamanho lógico" } else { "Logical size" }, secondary)
+        } else if s.category != "history" {
             v.text("size", if pt { "Espaço em disco" } else { "On disk" }, secondary)
         }
     }
@@ -170,7 +192,8 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
                 continue
             }
             if !s.explorer {
-                finding(s.result.findings[index], mut v, i, secondary)
+                let source = if s.filter.is_empty() { index } else { s.matches[index] }
+                finding(s.result.findings[source], mut v, i, pt, secondary, warning)
                 continue
             }
             let row = s.result.report.rows[index]
@@ -191,8 +214,8 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
                     let fraction = row.size_bytes.to_f32() / s.result.report.rows[0].size_bytes.to_f32()
                     ui.kit.progress_bar(mut v, "bar", fraction, 105.0, .Dark)
                 }
-                if row.partial {
-                    v.text("size", if pt { "$size · parcial" } else { "$size · partial" }, warning)
+                if row.partial || (s.largest && errors > 0) {
+                    v.text("size", "≥ $size", warning)
                 } else {
                     v.text("size", size, ui.StyleId.none())
                 }

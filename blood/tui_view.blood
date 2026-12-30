@@ -29,9 +29,9 @@ priv fn tui_menu(pt: bool) -> Vec<TuiItem> {
 
 priv fn tui_help(pt: bool) -> str {
     if pt {
-        return "Atalhos · Navegar\r\n\r\n  ↑/↓, k/j     navegar listas e rolar saída\r\n  PgUp/PgDn    mover uma página; g/G início ou fim\r\n  Enter, o, v  abrir; o categoria, v relatório\r\n  b, Esc, ?    voltar; Esc sai do menu; ? ajuda\r\n  q, Ctrl+C    sair\r\n  r            reescanear ou tentar de novo\r\n\r\nSomente leitura. Nenhum arquivo será removido."
+        return "Atalhos · Navegar\r\n\r\n  ↑/↓, k/j     navegar listas e rolar saída\r\n  PgUp/PgDn    mover uma página; g/G início ou fim\r\n  Enter, o, v  abrir; o categoria, v relatório\r\n  b, Esc, ?    voltar; Esc sai do menu; ? ajuda\r\n  q, Ctrl+C    sair\r\n  r            reescanear ou tentar de novo\r\n  Espaço, A    alternar item ou todos na categoria\r\n  [x] / [ ]    incluído ou não no total da seleção\r\n\r\nSomente leitura. Nenhum arquivo será removido."
     }
-    "Keys · Navigate\r\n\r\n  ↑/↓, k/j     navigate lists and scroll output\r\n  PgUp/PgDn    move a page; g/G the first or last row\r\n  Enter, o, v  open; o a scan's category, v its report\r\n  b, Esc, ?    back; Esc quits the menu; ? this reference\r\n  q, Ctrl+C    quit\r\n  r            rescan, or retry after a failure\r\n\r\nRead-only. No files will be removed."
+    "Keys · Navigate\r\n\r\n  ↑/↓, k/j     navigate lists and scroll output\r\n  PgUp/PgDn    move a page; g/G the first or last row\r\n  Enter, o, v  open; o a scan's category, v its report\r\n  b, Esc, ?    back; Esc quits the menu; ? this reference\r\n  q, Ctrl+C    quit\r\n  r            rescan, or retry after a failure\r\n  Space, A     toggle one or all in a category\r\n  [x] / [ ]    included in or excluded from the total\r\n\r\nRead-only. No files will be removed."
 }
 
 priv fn tui_space(home: str, pt: bool) -> str needs { Volume } {
@@ -139,7 +139,8 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
     keys.push(if pt { " · q sair · ? ajuda" } else { " · q quit · ? keys" })
     let status = if s.busy {
         if pt { "Concluindo varredura anterior…" } else { "Finishing previous scan…" }
-    } else { tui_description(s.items[s.selected].category, pt) }
+    } else if !s.notice.is_empty() { s.notice.clone() }
+    else { tui_description(s.items[s.selected].category, pt) }
     terminal_footer(mut screen, keys, status, width, rows)
 }
 
@@ -151,7 +152,16 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
     let bytes: u64 = 0
     let largest: u64 = 0
     let danger: u8 = 0
-    for row in s.report.findings {
+    let selected: u64 = 0
+    let selected_bytes: u64 = 0
+    let selected_danger: u8 = 0
+    for i in 0..count {
+        let row = s.report.findings[i]
+        if s.marked[i] {
+            selected += 1
+            selected_bytes = std.u64.saturating_add(selected_bytes, row.size_bytes)
+            selected_danger = std.num.max(selected_danger, row.danger)
+        }
         bytes = std.u64.saturating_add(bytes, row.size_bytes)
         largest = std.num.max(largest, row.size_bytes)
         danger = std.num.max(danger, row.danger)
@@ -169,6 +179,11 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
             if i == s.cursor { status = line.clone() }
         } else if i < total {
             let row = s.report.findings[i - errors]
+            if s.choices > 0 {
+                if s.marked[i - errors] { line.push("[x] ") }
+                else if row.action.kind == "trash" { line.push("[ ] ") }
+                else { line.push("    ") }
+            }
             line.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
             line.push("  ")
             line.push_pad_end(explorer_bar(row.size_bytes, largest, chart), chart, std.text.Char(32))
@@ -180,10 +195,22 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
         terminal_row(mut screen, line, width, i < total && s.cursor == i)
     }
     let index = if total == 0 { "" } else { " ${s.cursor + 1}/$total " }
+    if s.choices > 0 {
+        let label = if s.pt { "Seleção" } else { "Selected" }
+        index.push("· $label $selected/${s.choices} · ${gb(selected_bytes)} ")
+        if selected > 0 {
+            index.push(if s.pt { "· risco-$selected_danger " } else { "· danger-$selected_danger " })
+        }
+    }
     terminal_border(mut screen, index, width, true)
     let keys = if s.pt { "Enter detalhes · r reler" } else { "Enter details · r rescan" }
     if s.report.operation == "all" { keys.push(if s.pt { " · o categoria" } else { " · o category" }) }
     keys.push(if s.pt { " · b voltar · q sair · ?" } else { " · b back · q quit · ?" })
+    if s.choices > 0 {
+        keys = if s.pt { "Espaço item · A todos · Enter detalhes · r reler · b voltar · ?" }
+               else { "Space item · A all · Enter details · r rescan · b back · ?" }
+    }
+    if !s.notice.is_empty() { status = s.notice.clone() }
     terminal_footer(mut screen, keys, status, width, page + 5)
 }
 
@@ -215,7 +242,21 @@ priv fn tui_details(s: TuiState, width: u64) -> Vec<str> {
         let label = if s.pt { "risco" } else { "danger" }
         let mode = if s.pt { "somente leitura" } else { "read-only" }
         lines.push("${gb(row.size_bytes)} · $label-${row.danger} · $mode")
-        if row.project is .Some(project) { tui_wrap(mut lines, "project: ${terminal_safe(project)}", width) }
+        if row.category is .Some(category) {
+            let field = if s.pt { "Categoria" } else { "Category" }
+            tui_wrap(mut lines, "$field: ${terminal_safe(category)}", width)
+        }
+        if s.choices > 0 && row.action.kind == "trash" {
+            if s.marked[s.cursor] {
+                lines.push(if s.pt { "[x] Incluído na seleção" } else { "[x] Included in selection" })
+            } else {
+                lines.push(if s.pt { "[ ] Fora da seleção" } else { "[ ] Excluded from selection" })
+            }
+        }
+        if row.project is .Some(project) {
+            let field = if s.pt { "Projeto" } else { "Project" }
+            tui_wrap(mut lines, "$field: ${terminal_safe(project)}", width)
+        }
         if row.path is .Some(path) { tui_wrap(mut lines, terminal_safe(path), width) }
         if row.frees_at_least_bytes is .Some(size) {
             let hint = if s.pt { "libera pelo menos" } else { "frees at least" }

@@ -7,9 +7,13 @@ priv fn journal_entry(entry: devtrim.JournalRecord, mut v: ui.View<Msg>, index: 
     } else if entry.argv is .Some(args) {
         devtrim.terminal_safe(std.text.join(args, " "))
     } else if pt { "Destino indisponível" } else { "Target unavailable" }
-    let state = if entry.status is .Some(status) {
-        devtrim.terminal_safe(status)
-    } else if pt { "Interrompida" } else { "Interrupted" }
+    let state = match entry.status {
+        .Some("ok") => if pt { "Concluída" } else { "Completed" }
+        .Some("error") => if pt { "Falhou" } else { "Failed" }
+        .Some(status) => devtrim.terminal_safe(status)
+        .None => if pt { "Resultado desconhecido · Não repita a operação" }
+            else { "Outcome unknown · Do not retry" }
+    }
     let op = devtrim.terminal_safe(entry.op)
     let action = devtrim.terminal_safe(entry.action)
     let style = if entry.status.is_none() || entry.error.is_some() { warning } else { ui.StyleId.none() }

@@ -6,6 +6,20 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "parity_work": {
+      "base": "fe01515520c24fa314db4a5d4cbe2299f386b669",
+      "status": "in_progress",
+      "platform": "mac-mini, macOS arm64, Blood 0.0.27",
+      "development_cli_sha256": "dd29938438d2c1ce0eb921f09960c2553c3ebbe8afb9efcc80197a80d6e2cabe",
+      "checks": [
+        {"command":"blood check --frozen && blood lint --frozen","expected":"No diagnostics","actual":"Passed with zero lint findings"},
+        {"command":"python3 -B scripts/tests/blood.py ./cli","expected":"Isolated CLI contracts, concurrent snapshots and negative controls","actual":"Passed after fixing the directory timestamp race"},
+        {"command":"python3 -B scripts/tests/blood-plan-parity.py ../rust-028 ./cli --candidate-sha256 <development_cli_sha256>","expected":"Identical exit, stdout, stderr, digest and growth categories","actual":"10/10 plans, 86016 cache and 8192 installer bytes, idle/busy/idle passed"},
+        {"command":"growth --record --json, six concurrent batches of eight in one private profile","expected":"48 successful writers and exactly 48 distinct counts","actual":"Passed"},
+        {"command":"tui in en-US and pt-BR PTYs","expected":"Space excludes, Enter shows excluded, A selects, a cannot apply","actual":"Passed, payload unchanged"},
+        {"command":"worktrees --root <fixture> --json","expected":"Reciprocal branch and lock, reject redirected gitdir","actual":"Passed with real Git worktree pair"}
+      ]
+    },
     "cache_operations": {
       "base": "aa32232b2032f1aef0e0b2199e3a4f098589b31e",
       "platform": "Apple Silicon Mac mini",

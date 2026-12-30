@@ -1,5 +1,27 @@
 # Progress
 
+## Blood parity with Rust 0.28.0 (2026-12-30)
+
+- Started from `815a636`, then fast-forwarded the evidence files to
+  `fe01515`. The owner confirmed the released Rust CLI, TUI, MCP and
+  Desktop as the reference. The TypeScript files generate video.
+- On the Mac mini the released Rust CLI and Blood agreed on 10 populated
+  plans, including mixed-case installers, selection order, hashes and MCP
+  dry runs. The paired growth fixture measured 86,016 cache bytes and
+  8,192 installer bytes on both sides. With a late keep marker no new
+  sample was published.
+- An overlapping writer changed directory ctime during preflight. The
+  writer now rechecks the pinned directory and computes the forecast from
+  the validated history under lock. Six batches of eight concurrent writers
+  produced 48 different counts and retained all 48 samples on APFS.
+- Both terminal locales passed selection, details and return navigation.
+  A real Git checkout pair was confirmed. A redirected reverse pointer
+  failed closed. Chromium showed no initial shifts at 390 and 1280 px.
+  Sorting, filtering and expanding report rows moved content on request.
+- The intermediate optimized CLI still matched 71 of 106 raw cases. The
+  desktop rendered in both languages. Full UI automation, full execution
+  parity and a production release are outstanding.
+
 ## Blood cache operations and recovery (2026-12-30)
 
 - Resumed at `aa32232` with `d60f725` included. The Mac mini compiled the

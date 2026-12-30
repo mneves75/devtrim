@@ -1,0 +1,52 @@
+namespace devtrim
+
+// Whole days since modification. Subtract seconds first so old timestamps
+// don't overflow when converted to nanoseconds.
+priv fn installer_age(st: std.sys.CStat, retain_days: u64) -> Option<u64> needs { std.sys.Clock } {
+    let modified = std.sys.stat_mtime(st)
+    let now = std.sys.Clock.wall().ns
+    let seconds = now / 1000000000
+    if now <= 0 || modified.sec > seconds { return .None }
+    let elapsed = std.i64.saturating_sub(seconds, modified.sec)
+    if modified.nsec > now % 1000000000 { elapsed -= 1 }
+    if elapsed < 0 { return .None }
+    let days = elapsed.to_u64() / 86400
+    if days < retain_days { .None } else { .Some(days) }
+}
+
+// Evidence for a read-only plan only. A pathname or a regular file descriptor
+// cannot be passed to the cache mover.
+priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain_days: u64)
+    -> Option<ReviewItem> needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
+    let parts = relative.split("/")
+    if parts.len() != 2 || (parts[0] != "Downloads" && parts[0] != "Desktop") ||
+        !matches_source(.Installer, parts[1]) { return .None }
+    let base = inspect_home_dir(home, parts[0])?
+    defer std.os.DirFd.close_quiet(move base)
+    let dev = std.sys.stat_dev(base.borrow().fstat()?)
+    let original = tagged_file(base, parts[1], dev)?
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = base.open_at_bytes(parts[1], flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if !(std.sys.stat_meta(st).kind is .File) || snapshot_identity(st) != original ||
+        disk_allocation(st) != .Some(bytes) { return .None }
+    let .Some(days) = installer_age(st, retain_days) else { return .None }
+    if config_permission_error(fd.borrow(), st, "installer", path, false)?.is_some() { return .None }
+    let generation = Volume.plan_generation(fd.borrow().raw_fd())
+    if generation < 0 || generation > 4294967295i64 { return .None }
+    let again = inspect_home_dir(home, parts[0])?
+    defer std.os.DirFd.close_quiet(move again)
+    if tagged_file(again, parts[1], dev)? != original || snapshot_identity(fd.fstat()?) != original { return .None }
+    let identity = PlanIdentity { dev, ino: original.ino, generation: generation.to_u64().to_u32() }
+    let finding = Finding {
+        category: .Some("installers")
+        path: .Some(path.clone())
+        label: "installer archive: ${parts[1]}"
+        size_bytes: bytes
+        note: "untouched for $days days; installers do not re-download automatically, re-obtain from the vendor if needed"
+        danger: review_danger(3, bytes)
+        action: Info { kind: "trash" }
+    }
+    .Some(ReviewItem { identity, finding: move finding })
+}

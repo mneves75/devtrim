@@ -6,6 +6,12 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood previews aged installers and includes verified cache and installer
+  bytes in growth reports. Worktree reports check reciprocal Git metadata.
+  Desktop previews a free-space goal and filters results. The terminal
+  supports read-only selection, and offline reports support sorting and
+  filtering. Snapshot writers compute their history under the lock.
+
 - Blood 0.29.0-alpha.5 pairs a reviewed cache plan with an explicit digest,
   the identity of each directory and a write-ahead journal. A missing result
   blocks replay. The macOS CLI limits Trash requests to fixed cache roots.

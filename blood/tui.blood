@@ -19,28 +19,68 @@ priv struct TuiState {
     elapsed: u64 = 0
     help: bool = false
     incomplete: bool = false
+    notice: str = ""
+    marked: Vec<bool> = []
+    choices: u64 = 0
     report: Report = Report { operation: "", findings: [], errors: [] }
     full: Report = Report { operation: "", findings: [], errors: [] }
 }
 
 priv fn tui_scan(home: str, opts: Options, category: str) -> Report
-    needs { std.os.Libc, std.sys.Clock, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     if category == "icloud" { return icloud(home) }
-    let settings = opts.settings.clone()
-    if settings.probe_simulators && (category == "all" || category == "simulators") {
-        let inventory = simulator_inventory(home, settings.protect)
-        settings.simulators = .Some(move inventory.report)
+    let settings = worker_settings(home, category, opts.settings)
+    let scan = scan_with_settings(home, opts.roots, category, category, settings)
+    if category == "caches" || category == "installers" || category == "purge" ||
+       category == "artifacts" || category == "node-modules" {
+        qualify_inventory(mut scan, home, opts.roots, settings)
     }
-    scan_with_settings(home, opts.roots, category, category, settings)
+    scan
 }
 
 priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, replies: std.sync.Channel<Report>)
-    needs { std.os.Libc, std.sys.Clock, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     defer replies.close()
     loop {
         let category = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
         let report = tui_scan(home, opts, category)
         if replies.try_send(move report) is .Err(_) { break }
+    }
+}
+
+// Marks belong to one report and only affect the displayed totals.
+priv fn tui_show(mut s: TuiState, move report: Report) {
+    s.marked = []
+    s.choices = 0
+    for row in report.findings {
+        let candidate = report.errors.is_empty() && report.operation != "all" && row.action.kind == "trash"
+        s.marked.push(candidate)
+        if candidate { s.choices += 1 }
+    }
+    s.report = move report
+    s.cursor = 0
+    s.view = .Results
+}
+
+priv fn tui_toggle(mut s: TuiState, all: bool) {
+    if s.report.operation == "all" {
+        s.notice = if s.pt { "Use o para revisar a categoria." } else { "Press o to review the category." }
+    } else if !s.report.errors.is_empty() {
+        s.notice = if s.pt { "Resultado parcial. Use r para tentar de novo." } else { "Incomplete report. Press r to retry." }
+    } else if s.choices == 0 {
+        s.notice = if s.pt { "Nenhum item disponível para seleção." } else { "No items available for selection." }
+    } else if all {
+        let mark_all = for i in 0..s.marked.len() {
+            if s.report.findings[i].action.kind == "trash" && !s.marked[i] { break true }
+        } else { false }
+        for i in 0..s.marked.len() {
+            if s.report.findings[i].action.kind == "trash" { s.marked[i] = mark_all }
+        }
+    } else if s.report.findings[s.cursor].action.kind == "trash" {
+        let next = !s.marked[s.cursor]
+        s.marked[s.cursor] = next
+    } else {
+        s.notice = if s.pt { "Linha informativa. Não é possível selecioná-la." } else { "Informational row. It cannot be selected." }
     }
 }
 
@@ -50,8 +90,7 @@ priv fn tui_receive(mut s: TuiState, move report: Report) {
     if !report.errors.is_empty() { s.incomplete = true }
     s.cursor = 0
     if s.selected != 0 {
-        s.report = move report
-        s.view = .Results
+        tui_show(mut s, move report)
         return
     }
     s.scanned = true
@@ -93,16 +132,20 @@ priv fn tui_move(key: str, current: u64, last: u64, page: u64) -> u64 {
 // Only a menu selection or a rescan can request work. Paths and display
 // strings never become commands, even when an input burst spans several keys.
 priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
+    s.notice = ""
     let enter = key == "\r" || key == "\n"
     let back = key == "b" || key == "\x1b"
     match s.view {
         .Menu => {
             if s.busy { return false }
-            if key == "v" && s.scanned {
-                s.report = s.full.clone()
-                s.cursor = 0
+            if key == "v" {
+                if !s.scanned {
+                    s.notice = if s.pt { "Use 1 para escanear tudo primeiro." } else { "No scan yet. Press 1 to scan everything." }
+                    return false
+                }
+                let report = s.full.clone()
                 s.title = s.items[0].title.clone()
-                s.view = .Results
+                tui_show(mut s, move report)
                 return false
             }
             for i in 0..s.items.len() {
@@ -119,14 +162,21 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
             let total = s.report.errors.len() + s.report.findings.len()
             if back {
                 s.view = .Menu
+            } else if key == " " || key == "A" {
+                tui_toggle(mut s, key == "A")
+            } else if key == "a" || key == "s" {
+                s.notice = if s.pt { "Somente leitura. Nenhum arquivo será removido." } else { "Read-only. No files will be removed." }
             } else if key == "r" {
                 if s.report.operation == "all" { s.selected = 0 }
                 return true
-            } else if key == "o" && s.report.operation == "all" && s.cursor >= s.report.errors.len() && s.cursor < total {
-                let category = s.report.findings[s.cursor - s.report.errors.len()].category ?? ""
-                for i in 1..s.items.len() {
-                    if s.items[i].category == category { s.selected = i; return true }
+            } else if key == "o" && s.report.operation == "all" {
+                if s.cursor >= s.report.errors.len() && s.cursor < total {
+                    let category = s.report.findings[s.cursor - s.report.errors.len()].category ?? ""
+                    for i in 1..s.items.len() {
+                        if s.items[i].category == category { s.selected = i; return true }
+                    }
                 }
+                s.notice = if s.pt { "Esta linha não tem categoria." } else { "This row has no category." }
             } else if enter && total > 0 {
                 s.view = .Detail
                 s.scroll = 0
@@ -229,8 +279,9 @@ priv fn tui(home: str, opts: Options, pt: bool) -> u8
     let replies = std.sync.Channel.new<Report>(1)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
+    let config = Options { roots: opts.roots.clone(), settings: desktop_settings(home, opts.settings) }
     scope {
-        let worker = fork { tui_worker(home, opts, requests, replies) }
+        let worker = fork { tui_worker(home, config, requests, replies) }
         let outcome = try tui_terminal(home, opts, pt, requests, replies)
         requests.close()
         // Raw mode has already been restored. A blocked filesystem call

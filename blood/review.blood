@@ -68,6 +68,11 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
         return .None
     }
     let relative = path[home.len() + 1..].clone()
+    if row.category is .Some("installers") {
+        return review_installer(home, relative, path, row.size_bytes, settings.retain_days) catch {
+            std.os.Errno { .. } => .None
+        }
+    }
     let dir = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
@@ -113,7 +118,7 @@ priv fn review_danger(base: u8, bytes: u64) -> u8 {
 }
 
 priv fn review_cost(row: Finding) -> u8 {
-    match mcp_cost(row) {
+    match rebuild_cost(row) {
         "none" => 0
         "redownload" => 1
         "rebuild" => 2

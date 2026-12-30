@@ -2,7 +2,7 @@ namespace devtrim
 
 // MCP exposes the effective cost even when the CLI omits an unset override.
 // Keep the precedence in sync with Finding::effective_rebuild_cost in src/report.rs.
-priv fn mcp_cost(row: Finding) -> str {
+pub fn rebuild_cost(row: Finding) -> str {
     if row.rebuild_cost is .Some(cost) { return cost.clone() }
     let note = std.text.ascii_lower_str(row.note)
     if row.danger >= 7 || note.contains("not regenerable") || note.contains("does not come back") ||
@@ -86,7 +86,7 @@ priv fn mcp_overview(home: str, roots: Vec<str>, settings: Settings) -> str need
         }
         if !actionable { continue }
         total = std.u64.saturating_add(total, row.size_bytes)
-        let cost = mcp_cost(row)
+        let cost = rebuild_cost(row)
         let prior = costs.get_cloned(cost) ?? 0
         costs.insert(cost.clone(), std.u64.saturating_add(prior, row.size_bytes))
         if top.len() < 20 { top.push(mcp_finding(move row, cost, false)) }

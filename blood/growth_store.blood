@@ -6,13 +6,9 @@ namespace devtrim
 priv struct SnapshotLine { ts: u64, start: u64, end: u64 }
 priv struct SnapshotIndex { collect: bool, lines: Vec<SnapshotLine> = [] }
 
-priv fn snapshot_records(data: [u8], path: str, current: GrowthSnapshot) -> Result<std.bytes.Bytes, str> {
+priv fn snapshot_records(data: [u8], path: str, mut report: GrowthReport) -> Result<std.bytes.Bytes, str> {
     let index = SnapshotIndex { collect: true }
-    let check = GrowthReport {
-        since_days: 1
-        current: GrowthSnapshot { ts: current.ts, free_bytes: 0, total_bytes: 0, categories: Map.new() }
-    }
-    if scan_snapshots(mut check, data, path, mut index) is .Some(reason) { return .Err(reason.clone()) }
+    if scan_snapshots(mut report, data, path, mut index) is .Some(reason) { return .Err(reason.clone()) }
     index.lines.sort_by { a, b =>
         if a.ts == b.ts { a.start.cmp(b.start) } else { a.ts.cmp(b.ts) }
     }
@@ -23,7 +19,7 @@ priv fn snapshot_records(data: [u8], path: str, current: GrowthSnapshot) -> Resu
         bytes.push_bytes(data[line.start..line.end])
         bytes.push_byte('\n')
     }
-    bytes.push_str(std.json.encode(current))
+    bytes.push_str(std.json.encode(report.current))
     bytes.push_byte('\n')
     if bytes.len() > 4194304 { return .Err("snapshot file $path exceeds 4194304 byte safety cap") }
     .Ok(move bytes)
@@ -136,7 +132,7 @@ priv fn stage_snapshot(dir: std.os.DirFd, path: str, data: [u8]) -> SnapshotIden
     checked_snapshot_file(fd, path, true)?
 }
 
-priv fn append_growth(dir: std.os.DirFd, path: str, current: GrowthSnapshot) -> Option<str>
+priv fn append_growth(dir: std.os.DirFd, path: str, mut report: GrowthReport) -> Option<str>
     needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
     let lock_name = "snapshots.lock"
     let file_name = "snapshots.jsonl"
@@ -150,7 +146,7 @@ priv fn append_growth(dir: std.os.DirFd, path: str, current: GrowthSnapshot) -> 
     if snapshot_entry(dir, lock_name)? != .Some(locked) { return .Some("snapshot lock changed: $path/$lock_name") }
     let before = snapshot_entry(dir, file_name)?
     let input = snapshot_input(dir, "$path/$file_name", before)?
-    let bytes = match snapshot_records(input.view_of(), "$path/$file_name", current) {
+    let bytes = match snapshot_records(input.view_of(), "$path/$file_name", mut report) {
         .Err(reason) => return .Some(reason.clone())
         .Ok(value) => value
     }
@@ -172,7 +168,25 @@ priv fn append_growth(dir: std.os.DirFd, path: str, current: GrowthSnapshot) -> 
     .None
 }
 
-priv fn store_growth(path: str, current: GrowthSnapshot) -> Option<str>
+// Creating a lock or publishing a sample changes the parent directory's
+// ctime. Repeat the full read-only check on the same pinned descriptor if
+// it changed concurrently. Under the lock the final check remains strict.
+priv fn snapshot_preflight(dir: std.os.DirFd, path: str, ancestor: bool) -> Option<str>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let .Some(uid) = std.os.current_euid() else { return .Some("cannot determine effective UID") }
+    let what = if ancestor { "state ancestor" } else { "state dir" }
+    for attempt in 0..4 {
+        let st = dir.borrow().fstat()?
+        if !ancestor && std.sys.stat_uid(st) != uid { return .Some("refusing foreign state dir $path") }
+        let issue = config_permission_error(dir.borrow(), st, what, path, ancestor)?
+        if issue.is_none() || attempt == 3 || snapshot_identity(st) == snapshot_identity(dir.borrow().fstat()?) {
+            return issue
+        }
+    }
+    .Some("unstable state directory: $path")
+}
+
+priv fn store_growth(path: str, mut report: GrowthReport) -> Option<str>
     needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
     if !std.path.is_abs(path) || path.split("/").contains("..") { return .Some("refusing non-normal state directory path $path") }
     let dir = std.os.DirFd.open_dir_nofollow("/")?
@@ -180,8 +194,7 @@ priv fn store_growth(path: str, current: GrowthSnapshot) -> Option<str>
     let walked = "/"
     for part in path.split("/") {
         if part == "" || part == "." { continue }
-        let st = dir.borrow().fstat()?
-        let issue = config_permission_error(dir.borrow(), st, "state ancestor", walked, true)?
+        let issue = snapshot_preflight(dir, walked, true)?
         if issue.is_some() { return issue }
         let child = dir.open_dir_at_nofollow(part) catch {
             e => {
@@ -196,12 +209,9 @@ priv fn store_growth(path: str, current: GrowthSnapshot) -> Option<str>
         std.os.DirFd.close_quiet(move old)
         walked = std.path.join(walked, part)
     }
-    let st = dir.borrow().fstat()?
-    let .Some(uid) = std.os.current_euid() else { return .Some("cannot determine effective UID") }
-    if std.sys.stat_uid(st) != uid { return .Some("refusing foreign state dir $path") }
-    let issue = config_permission_error(dir.borrow(), st, "state dir", path, false)?
+    let issue = snapshot_preflight(dir, path, false)?
     if issue.is_some() { return issue }
-    append_growth(dir, path, current)?
+    append_growth(dir, path, mut report)?
 }
 
 priv fn record_growth(mut report: GrowthReport, root: str) needs { std.os.Libc, std.sys.Clock, Volume } {
@@ -210,7 +220,7 @@ priv fn record_growth(mut report: GrowthReport, root: str) needs { std.os.Libc, 
         report.errors.push("refused to record incomplete growth snapshot because volume or category probes reported errors")
         return
     }
-    let issue = store_growth("$root/devtrim", report.current) catch {
+    let issue = store_growth("$root/devtrim", mut report) catch {
         e => { report.errors.push("cannot safely record $root/devtrim/snapshots.jsonl (errno ${e.code})"); return }
     }
     if issue is .Some(reason) { report.errors.push(reason.clone()); return }

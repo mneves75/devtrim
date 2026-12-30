@@ -54,9 +54,12 @@ def exercise(binary, home, external):
     writers = [subprocess.Popen([binary, "growth", "--record", "--json"], cwd=home,
                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                for _ in range(3)]
+    counts = []
     for process in writers:
         out, err = process.communicate(timeout=20)
         assert process.returncode == 0 and json.loads(out)["recorded"], (out, err)
+        counts.append(json.loads(out)["sample_count"])
+    assert sorted(counts) == [2, 3, 4], counts
     assert report("growth")["sample_count"] == 4
     history.write_text("".join(json.dumps(dict(first["current"], ts=i)) + "\n" for i in range(720)))
     recorded = report("growth", "--record")
@@ -107,6 +110,22 @@ def exercise(binary, home, external):
     env["XDG_STATE_HOME"] = str(alias_dir)
     assert not report("growth", "--record", code=1)["recorded"]
     assert history.read_bytes() == saved
+    # A late veto leaves the last complete snapshot intact, even if the
+    # inventory can still measure the file.
+    env["XDG_STATE_HOME"] = str(home / "measured")
+    cache = home / ".cache/gh"
+    cache.mkdir(parents=True)
+    data = cache / "artifact"
+    data.write_bytes(os.urandom(8192))
+    saved_report = report("growth", "--record")
+    assert saved_report["recorded"] and saved_report["current"]["categories"]["caches"] == data.stat().st_blocks * 512
+    measured = home / "measured/devtrim/snapshots.jsonl"
+    sample = measured.read_bytes()
+    (cache / "DISK_SPACE_KEEP").touch()
+    withheld = report("growth", "--record", code=1)
+    assert not withheld["recorded"] and "caches" not in withheld["current"]["categories"]
+    assert measured.read_bytes() == sample
+    cache.rename(home / "held-cache")
     env = original
 
     projects = home / "dev"
@@ -387,7 +406,9 @@ def exercise(binary, home, external):
     os.utime(installer, (modified, modified))
     for days, expected in ((45, []), (14, [str(installer)])):
         config.write_text(f"retain_days = {days}\n")
-        assert [r["path"] for r in report("clean", "installers", code=int(bool(expected)))["findings"]] == expected
+        plan = report("clean", "installers")
+        assert [r["path"] for r in plan["findings"]] == expected
+        assert ("plan_digest" in plan) == bool(expected)
         query = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                  "params": {"name": "scan", "arguments": {"category": "installers"}}}
         response = run("mcp", "--structured-only", data=json.dumps(query).encode() + b"\n")

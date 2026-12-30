@@ -174,7 +174,7 @@ priv fn explorer_follow(path: str, device: u64, stop: std.sync.Atomic<bool>) -> 
 
 priv fn explorer_worker(home: str, opts: Options, device: u64, stop: std.sync.Atomic<bool>,
                         requests: std.sync.Channel<ExplorerRequest>, replies: std.sync.Channel<ExplorerReply>)
-    needs { std.os.Libc, std.sys.Clock, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     defer replies.close()
     loop {
         let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
@@ -438,7 +438,7 @@ priv fn explorer_terminal(mut s: ExplorerState, home: str, settings: Settings,
 }
 
 priv fn explore(root: str, pt: bool, home: str, opts: Options) -> u8
-    needs { std.sys.Stdio, std.os.Libc, std.sys.Tty, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    needs { std.sys.Stdio, std.os.Libc, std.sys.Tty, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Volume }
     fails { std.sys.IoError } {
     let dir = open_inventory_root(root, false) catch {
         e => {

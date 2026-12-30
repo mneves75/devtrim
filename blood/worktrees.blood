@@ -2,45 +2,69 @@ namespace devtrim
 
 priv const WORKTREES_NOT_ASSESSED: str = "not assessed: ignored files, submodule changes, open files by other users, or whether work is still wanted. `git worktree remove <path>` runs the repository's configured programs: use it only in a repository you trust, after your own review"
 
-// A gitfile is a discovery hint only. Never read it or resolve its target.
-priv fn worktree_candidate(mut walk: Walk, dir: std.os.DirFd, path: str, device: u64)
-    needs { std.os.Libc } fails { DirectoryError } {
-    let marker = std.path.join(path, ".git")
-    let st = project_stat(dir, ".git", marker, device)?
-    if !(std.sys.stat_meta(st).kind is .File) {
-        fail DirectoryError { message: "Git marker changed at $marker" }
+priv fn worktree_candidate(mut walk: Walk, mut index: WorktreeIndex, candidate: WorktreeCandidate)
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let path = candidate.path.clone()
+    let device = candidate.identity.dev
+    let dir = open_inventory_root(path, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if tagged_directory(dir, path)? != candidate.identity { fail std.os.Errno { code: std.os.EINVAL } }
+    let st = tagged_file(dir, ".git", device)?
+    let line = worktree_line(dir, ".git", device)?
+    let target = std.text.strip_prefix(line, "gitdir: ") ?? ""
+    let slot = index.registrations.get_cloned(target)
+    let label = "Possible linked worktree"
+    let note = "A regular .git file can also indicate a submodule or separate Git directory. Linkage, branch, ownership, activity and removal eligibility are unknown."
+    if slot is .Some(i) {
+        note = worktree_description(index.entries[i], "$path/.git")?
+        note.push("; activity, uncommitted changes and removal eligibility are unknown")
+        label = "linked worktree"
+    } else if target.contains("/.git/modules/") || target.starts_with(".git/modules/") {
+        label = "Possible submodule"
+        note = "The gitfile names a modules directory. Submodule membership has not been verified."
     }
     // Each row reports the allocation of this checkout independently.
     walk.links = Set.new()
     let before = walk.issue_count
     let size = inventory_total(mut walk, dir, path, device)
-    let after = project_stat(dir, ".git", marker, device)?
-    let start = std.sys.stat_ctime(st)
-    let end = std.sys.stat_ctime(after)
-    if !(std.sys.stat_meta(after).kind is .File) || std.sys.stat_ino(st) != std.sys.stat_ino(after) ||
-        start.sec != end.sec || start.nsec != end.nsec {
-        fail DirectoryError { message: "Git marker changed while measuring $path" }
+    if tagged_file(dir, ".git", device)? != st || tagged_directory(dir, path)? != candidate.identity {
+        fail std.os.Errno { code: std.os.EINVAL }
     }
-    let note = "A regular .git file can also indicate a submodule or separate Git directory. Linkage, branch, ownership, activity and removal eligibility are unknown."
+    if slot is .Some(i) {
+        let main = index.entries[i].main.clone()
+        if index.reported.insert(main.clone()) {
+            walk.findings.push(Finding {
+                label: "main worktree"
+                path: .Some(move main)
+                size_bytes: 0
+                note: "the repository itself; not measured"
+            })
+        }
+    }
     walk.findings.push(Finding {
-        label: "Possible linked worktree"
-        path: .Some(path.clone())
+        label: move label
+        path: .Some(move path)
         size_bytes: size
         note: if walk.issue_count == before { note } else { "Partial measurement, lower bound only. $note" }
     })
 }
 
 // Match repository discovery: stop at the first Git marker on each branch.
-priv fn discover_worktrees(mut walk: Walk, mut seen: Set<LinkId>, dir: std.os.DirFd, path: str, device: u64, depth: u64)
-    needs { std.os.Libc } fails { DirectoryError } {
+priv fn discover_worktrees(mut walk: Walk, mut index: WorktreeIndex, dir: std.os.DirFd, path: str, device: u64, depth: u64)
+    needs { std.os.Libc, Volume } fails { DirectoryError } {
     if project_marker(dir, ".git")? is .Some(kind) {
-        if kind is .Dir { return }
+        if kind is .Dir {
+            index_worktrees(mut index, mut walk, dir, path, device) catch {
+                e => fail DirectoryError { message: "cannot inspect worktree registry at $path (errno ${e.code})" }
+            }
+            return
+        }
         if kind is .File {
             let here = dir.borrow().fstat() catch {
                 e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
             }
-            if !seen.insert(LinkId { dev: device, ino: std.sys.stat_ino(here) }) { return }
-            worktree_candidate(mut walk, dir, path, device)?
+            if !index.seen.insert(LinkId { dev: device, ino: std.sys.stat_ino(here) }) { return }
+            index.candidates.push(WorktreeCandidate { path: path.clone(), identity: snapshot_identity(here) })
             return
         }
         fail DirectoryError { message: "refusing symlink or special file as Git marker under $path" }
@@ -65,14 +89,14 @@ priv fn discover_worktrees(mut walk: Walk, mut seen: Set<LinkId>, dir: std.os.Di
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
         defer std.os.DirFd.close_quiet(move opened)
-        discover_worktrees(mut walk, mut seen, opened, child, device, depth + 1) catch {
+        discover_worktrees(mut walk, mut index, opened, child, device, depth + 1) catch {
             DirectoryError { message } => walk_error(mut walk, "$child: $message")
         }
     }
 }
 
-priv fn worktree_root(mut walk: Walk, root: str, mut visited: Set<LinkId>)
-    needs { std.os.Libc } fails { DirectoryError } {
+priv fn worktree_root(mut walk: Walk, root: str, mut index: WorktreeIndex)
+    needs { std.os.Libc, Volume } fails { DirectoryError } {
     if !std.path.is_abs(root) || root == "/" || !std.path.is_normalized(root) {
         fail DirectoryError { message: "expected a normalized absolute project directory" }
     }
@@ -93,26 +117,32 @@ priv fn worktree_root(mut walk: Walk, root: str, mut visited: Set<LinkId>)
         e => fail DirectoryError { message: "cannot inspect root (errno ${e.code})" }
     }
     let device = std.sys.stat_dev(st)
-    discover_worktrees(mut walk, mut visited, dir, root, device, 0)?
+    discover_worktrees(mut walk, mut index, dir, root, device, 0)?
 }
 
-priv fn worktree_report(roots: Vec<str>) -> Report needs { std.os.Libc } {
+priv fn worktree_report(roots: Vec<str>) -> Report needs { std.os.Libc, Volume } {
     let walk = Walk { mode: .Totals }
     let sorted = roots.clone()
     sorted.sort()
     sorted.dedup()
     // Discovery stops at Git boundaries. An explicit nested root may still add a checkout.
-    let visited: Set<LinkId> = Set.new()
+    let index = WorktreeIndex {}
     for root in sorted {
-        worktree_root(mut walk, root, mut visited) catch {
+        worktree_root(mut walk, root, mut index) catch {
             DirectoryError { message } => walk_error(mut walk, "$root: $message")
+        }
+    }
+    let candidates = std.mem.replace(mut index.candidates, [])
+    for candidate in candidates {
+        worktree_candidate(mut walk, mut index, candidate) catch {
+            e => walk_error(mut walk, "cannot verify worktree metadata at ${candidate.path} (errno ${e.code})")
         }
     }
     Report { operation: "worktrees", findings: walk.findings, errors: walk.report.errors }
 }
 
 priv fn print_worktrees(home: str, roots: Vec<str>, origin: str, json: bool) -> u8
-    needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.os.Libc, Volume } fails { std.sys.IoError } {
     if !json { std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}") }
     let report = worktree_report(roots)
     if json {
@@ -125,7 +155,7 @@ priv fn print_worktrees(home: str, roots: Vec<str>, origin: str, json: bool) -> 
         return print_report(report, true)?
     }
     let text = ""
-    if report.findings.is_empty() { text.push("no linked worktrees under the scan roots\n") }
+    if report.findings.is_empty() && report.errors.is_empty() { text.push("no linked checkout discovered under the scan roots\n") }
     for row in report.findings { show_finding(mut text, row) }
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
     std.sys.Stdio.eprintln("info $WORKTREES_NOT_ASSESSED")

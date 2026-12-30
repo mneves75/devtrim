@@ -263,7 +263,7 @@ priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, s
             if !searchable.contains(query) { continue }
         }
         if row.category is .None { continue }
-        let effective = mcp_cost(row)
+        let effective = rebuild_cost(row)
         if !cost.is_empty() && cost != effective { continue }
         count += 1
         if matches.len() >= limit { continue }

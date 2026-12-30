@@ -1,0 +1,50 @@
+namespace devtrim
+
+// Environment access is confined to the window thread. The worker must
+// check the filesystem again on each request, including repeated previews.
+pub fn desktop_settings(home: str, settings: Settings) -> Settings needs { std.sys.Env } {
+    let result = settings.clone()
+    result.cache_search_path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
+    result.cache_layout_verified = cache_environment_clear(home)
+    result.probe_simulators = can_probe_simulators()
+    result
+}
+
+priv fn worker_settings(home: str, category: str, settings: Settings) -> Settings
+    needs { std.os.Libc, std.sys.Process } {
+    let config = settings.clone()
+    if category == "all" || category == "caches" {
+        config.cache_layout_verified = settings.cache_layout_verified && cache_locations_clear(home, settings.cache_search_path)
+    }
+    if config.probe_simulators && config.simulators.is_none() && (category == "all" || category == "simulators") {
+        config.simulators = .Some(simulator_inventory(home, config.protect).report)
+    }
+    config
+}
+
+pub fn desktop_inventory(home: str, roots: Vec<str>, category: str, settings: Settings) -> Report
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let config = worker_settings(home, category, settings)
+    let scan = scan_with_settings(home, roots, category, "scan", config)
+    qualify_inventory(mut scan, home, roots, config)
+    scan
+}
+
+pub fn desktop_preview(home: str, roots: Vec<str>, target: u64, settings: Settings) -> Report
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let config = worker_settings(home, "all", settings)
+    let scan = collect_scan(home, roots, "all", "free", config)
+    let result = Report { operation: "free", findings: [], errors: [] }
+    if !scan.errors.is_empty() {
+        result.errors = move scan.errors
+        return result
+    }
+    match review_scan(scan, home, roots, config, .Some(target)) {
+        .Ok(plan) => {
+            if !plan.findings.is_empty() { result.plan_digest = .Some(move plan.plan_digest) }
+            result.findings = move plan.findings
+        }
+        .Err(message) => result.errors.push(move message)
+    }
+    result
+}

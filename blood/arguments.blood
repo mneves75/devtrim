@@ -28,6 +28,37 @@ priv struct Options {
     json: bool = false
 }
 
+priv fn local_flags(cmd: str) -> Vec<str> {
+    match cmd {
+        "scan" => ["--all"]
+        "status" => ["--watch"]
+        "growth" => ["--since", "--record"]
+        "dashboard" => ["--output", "--no-open"]
+        "mcp" => ["--structured-only"]
+        "trash-empty" => ["--only-devtrim"]
+        "optimize" => ["--task"]
+        "history" => ["--limit"]
+        "largest" | "suggest" => ["--top"]
+        "disk" => ["--warn-below"]
+        _ => []
+    }
+}
+
+priv fn option_label(flag: str) -> str {
+    match flag {
+        "--root" => "--root <ROOTS>"
+        "--task" => "--task <TASKS>"
+        "--top" => "--top <TOP>"
+        "--limit" => "--limit <LIMIT>"
+        "--since" => "--since <SINCE>"
+        "--warn-below" => "--warn-below <SIZE>"
+        "--output" => "--output <OUTPUT>"
+        "--expect-digest" => "--expect-digest <SHA256>"
+        "-y" => "--yes"
+        _ => flag.clone()
+    }
+}
+
 priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
     if value.is_empty() && flag != "--warn-below" { return false }
     match flag {
@@ -64,41 +95,60 @@ priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
 
 priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     let literal = false
-    let json_seen = false
+    let seen: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
         i += 1
         if !literal && arg == "--" {
-            if opts.command.is_empty() { return .Some("unexpected argument '--' found") }
             literal = true
             continue
         }
-        if !literal && arg.starts_with("-") {
+        let negative_size = opts.command == "free" && opts.operand.is_none() &&
+            arg.starts_with("-") && arg.len() > 1 && std.text.is_ascii_digit(arg.byte(1))
+        if !literal && arg.starts_with("-") && arg != "-" && !negative_size {
+            let end = arg.find("=") ?? arg.len()
+            let flag = arg[0..end].clone()
+            let label = option_label(flag)
+            if flag != "--task" && flag != "--root" {
+                if seen.contains(label) { return .Some("the argument '$label' cannot be used multiple times") }
+                seen.push(label.clone())
+            }
+            match flag {
+                "-h" | "--help" | "-V" | "--version" | "--json" | "--root" => ()
+                "--apply" | "-y" | "--yes" | "--yolo" | "--shred" | "--expect-digest" | "--allow-apply" => ()
+                _ if !local_flags(opts.command).contains(flag) => return .Some("unexpected argument '$flag' found")
+                _ => ()
+            }
             match arg {
                 "--help" | "-h" => { opts.display = "help"; return .None }
                 "--version" | "-V" if opts.command.is_empty() => { opts.display = "version"; return .None }
-                "--json" if !json_seen => { json_seen = true; continue }
-                "--all" if !opts.all => { opts.all = true; continue }
-                "--watch" if !opts.watch => { opts.watch = true; continue }
-                "--record" if opts.command == "growth" && !opts.record => { opts.record = true; continue }
-                "--no-open" if !opts.no_open => { opts.no_open = true; continue }
-                "--structured-only" if !opts.structured_only => { opts.structured_only = true; continue }
-                "--only-devtrim" if !opts.only_devtrim => { opts.only_devtrim = true; continue }
+                "--json" => continue
+                "--all" => { opts.all = true; continue }
+                "--watch" => { opts.watch = true; continue }
+                "--record" => { opts.record = true; continue }
+                "--no-open" => { opts.no_open = true; continue }
+                "--structured-only" => { opts.structured_only = true; continue }
+                "--only-devtrim" => { opts.only_devtrim = true; continue }
                 "--apply" if !opts.apply => { opts.apply = true; continue }
                 "-y" | "--yes" if !opts.yes => { opts.yes = true; continue }
                 "--yolo" if !opts.yolo => { opts.yolo = true; continue }
                 "--shred" if !opts.shred => { opts.shred = true; continue }
                 _ => ()
             }
-            let end = arg.find("=") ?? arg.len()
-            let flag = arg[0..end]
             match flag {
                 "--root" | "--task" | "--top" | "--limit" | "--since" | "--warn-below" | "--output" | "--expect-digest" => {
                     let value = if end < arg.len() {
                         arg[end + 1..arg.len()].clone()
                     } else {
-                        if i == args.len() || (flag != "--warn-below" && args[i].starts_with("-")) { return .Some("missing value for $flag") }
+                        if i == args.len() { return .Some("a value is required for '$label' but none was supplied") }
+                        if flag != "--warn-below" && args[i].starts_with("-") && args[i] != "-" {
+                            let next = args[i]
+                            if next.len() > 1 && std.text.is_ascii_digit(next.byte(1)) {
+                                return .Some("unexpected argument '$next' found")
+                            }
+                            return .Some("a value is required for '$label' but none was supplied")
+                        }
                         i += 1
                         args[i - 1].clone()
                     }
@@ -108,7 +158,14 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                             if !std.text.is_ascii_hexdigit(value.byte(j)) { return .Some("invalid value for --expect-digest") }
                         }
                         opts.digest = .Some(value.clone())
-                    } else if !assign_value(mut opts, flag, value) { return .Some("invalid or duplicate value for $flag") }
+                    } else if !assign_value(mut opts, flag, value) {
+                        if value.is_empty() { return .Some("a value is required for '$label' but none was supplied") }
+                        let reason = "number too large to fit in target type"
+                        for j in 0..value.len() {
+                            if !std.text.is_ascii_digit(value.byte(j)) { reason = "invalid digit found in string"; break }
+                        }
+                        return .Some("invalid value '$value' for '$label': $reason")
+                    }
                     continue
                 }
                 "--allow-apply" =>
@@ -118,15 +175,16 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
         }
         if arg.is_empty() { return .Some("empty argument") }
         if opts.command.is_empty() {
+            if literal { return .Some("unexpected argument '$arg' found") }
             if arg != "help" && !COMMANDS.split(" ").contains(arg) {
                 return .Some("unrecognized subcommand '$arg'")
             }
             opts.command = arg.clone()
-            json_seen = false
-        } else if opts.operand is .None {
+            seen = []
+        } else if opts.operand is .None && !operand_label(opts.command).is_empty() {
             opts.operand = .Some(arg.clone())
         } else {
-            return .Some("too many arguments")
+            return .Some("unexpected argument '$arg' found")
         }
     }
     if opts.command == "help" {
@@ -144,22 +202,10 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
 
 priv fn validate_args(opts: Options) -> Option<str> {
     let cmd = opts.command
-    if opts.all && cmd != "scan" { return .Some("--all requires scan") }
-    if opts.only_devtrim && cmd != "trash-empty" { return .Some("--only-devtrim requires trash-empty") }
-    if opts.watch && cmd != "status" { return .Some("--watch requires status") }
-    if opts.warn is .Some && cmd != "disk" { return .Some("--warn-below requires disk") }
-    if opts.top is .Some && cmd != "largest" && cmd != "suggest" { return .Some("--top requires largest or suggest") }
-    if opts.limit is .Some && cmd != "history" { return .Some("--limit requires history") }
-    if opts.since is .Some && cmd != "growth" { return .Some("--since requires growth") }
-    if cmd != "dashboard" && (opts.no_open || opts.output_file is .Some) {
-        return .Some("--output and --no-open require dashboard")
+    if opts.operand.is_none() && operand_label(cmd).starts_with("<") {
+        return .Some("the following required arguments were not provided:")
     }
-    if !opts.tasks.is_empty() && cmd != "optimize" { return .Some("--task requires optimize") }
-    if opts.structured_only && cmd != "mcp" { return .Some("--structured-only requires mcp") }
     match cmd {
-        "explain" if opts.operand is .None => return .Some("explain requires a path")
-        "uninstall" if opts.operand is .None => return .Some("uninstall requires an application")
-        "free" if opts.operand is .None => return .Some("free requires a size such as 20GiB")
         "clean" => {
             let category = opts.operand ?? "all"
             if category != "all" && !inventory_categories().contains(category) {
@@ -168,12 +214,10 @@ priv fn validate_args(opts: Options) -> Option<str> {
         }
         "completions" => {
             let shell = opts.operand ?? ""
-            if shell != "bash" && shell != "zsh" && shell != "fish" {
-                return .Some("supported shells: bash, zsh, fish")
+            if !SHELLS.split(" ").contains(shell) {
+                return .Some("invalid value '$shell' for '<SHELL>': supported shells: bash, zsh, fish")
             }
         }
-        "analyze" | "explain" | "uninstall" | "dashboard" | "free" => ()
-        _ if opts.operand is .Some => return .Some("unexpected argument for $cmd")
         _ => ()
     }
     .None
@@ -247,10 +291,37 @@ priv fn cli_failure(operation: str, message: str, code: u8, json: bool) -> u8
     code
 }
 
+priv fn argument_tip(message: str) -> str {
+    for owner in COMMANDS.split(" ") {
+        if message == "unexpected argument '$owner' found" {
+            return "\n\n  tip: subcommand '$owner' exists; to use it, remove the '--' before it"
+        }
+        for flag in local_flags(owner) {
+            if message == "unexpected argument '$flag' found" {
+                return "\n\n  tip: '$owner $flag' exists"
+            }
+        }
+    }
+    ""
+}
+
 priv fn usage_failure(operation: str, cmd: str, message: str, json: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
     let reason = if json { message.clone() } else { terminal_safe(message) }
-    let text = "error: $reason\n\nUsage: ${usage(cmd)}\n\nFor more information, try '--help'."
+    let text = "error: $reason"
+    if message.starts_with("invalid value ") {
+        if cmd == "clean" && message.ends_with("for '[TARGET]'") {
+            let names = std.text.join(inventory_categories(), ", ")
+            text.push("\n  [possible values: all, $names]")
+        }
+    } else if message == "the following required arguments were not provided:" {
+        let label = operand_label(cmd)
+        text.push("\n  $label\n\nUsage: devtrim $cmd $label")
+    } else if !message.starts_with("a value is required for ") {
+        if cmd.is_empty() { text.push(argument_tip(message)) }
+        text.push("\n\nUsage: ${usage(cmd)}")
+    }
+    text.push("\n\nFor more information, try '--help'.")
     if json { return error_report(operation, "$text\n", 2, true)? }
     std.sys.Stdio.eprintln(text)
     2

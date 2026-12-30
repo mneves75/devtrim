@@ -146,33 +146,34 @@ priv fn growth_history(mut report: GrowthReport, root: str) needs { std.os.Libc 
 }
 
 pub fn growth_report(home: str, since: u64, settings: Settings) -> Result<GrowthReport, str>
-    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume, std.sys.Process } {
     growth_for_roots(home, [], since, settings)
 }
 
 priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64, settings: Settings) -> Result<GrowthReport, str>
-    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume, std.sys.Process } {
     let root = journal_root(home) catch {
         HistoryError { message } => return .Err(message.clone())
     }
-    growth_from_env(home, roots, since, root, settings)
+    growth_report_at(home, since, root, roots, desktop_settings(home, settings))
 }
 
-priv fn growth_from_env(home: str, roots: Vec<str>, since: u64, root: str, settings: Settings) -> Result<GrowthReport, str>
-    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume } {
-    let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
-    let gradle = std.sys.Env.var_strict("GRADLE_USER_HOME") catch { std.Malformed { .. } => .Some("") }
-    growth_report_at(home, since, root, path, gradle.is_none(), roots, settings)
+pub fn growth_report_at(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let report = current_growth(home, since, root, roots, settings)?
+    growth_history(mut report, root)
+    .Ok(move report)
 }
 
-pub fn growth_report_at(home: str, since: u64, root: str, path: Option<str>, gradle_unset: bool, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
-    needs { std.os.Libc, std.sys.Clock, Volume } {
+priv fn current_growth(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     if !std.path.is_abs(root) { return .Err("invalid XDG_STATE_HOME") }
     let report = GrowthReport {
         since_days: std.num.clamp(since, 1, 365)
         current: GrowthSnapshot { ts: 0, free_bytes: 0, total_bytes: 0, categories: Map.new() }
     }
-    growth_measure(mut report, home, roots, path, gradle_unset, settings)
+    let config = worker_settings(home, "all", settings)
+    growth_measure(mut report, home, roots, config)
     // A long scan must not backdate the free-space measurement used for the forecast.
     let space = match free_space(home) {
         .Ok(value) => value
@@ -186,7 +187,6 @@ pub fn growth_report_at(home: str, since: u64, root: str, path: Option<str>, gra
     report.current.ts = now.to_u64()
     report.current.free_bytes = space.available
     report.current.total_bytes = space.total
-    growth_history(mut report, root)
     .Ok(move report)
 }
 
@@ -210,14 +210,15 @@ priv fn growth_text(report: GrowthReport) -> str {
 }
 
 priv fn growth(home: str, roots: Vec<str>, since: u64, record: bool, json: bool, settings: Settings) -> u8
-    needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, Volume } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, Volume, std.sys.Process } fails { std.sys.IoError } {
     let root = journal_root(home) catch {
         HistoryError { message } => return error_report("growth", message, 1, json)?
     }
-    let report = match growth_from_env(home, roots, since, root, settings) {
+    let report = match current_growth(home, since, root, roots, desktop_settings(home, settings)) {
         .Ok(value) => value
         .Err(reason) => return error_report("growth", reason, 1, json)?
     }
+    if !record || !report.errors.is_empty() { growth_history(mut report, root) }
     if record { record_growth(mut report, root) }
     if json {
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?

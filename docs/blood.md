@@ -68,9 +68,9 @@ output and checks the files before and after each command. The seeded
 cases also check for the expected findings on both sides. A mismatch
 fails the run, including changes in live measurements such as free bytes.
 The first harness covers selected CLI cases, MCP discovery and calls. The
-second uses two caches with different sizes. It checks seven previews,
-including a goal that selects one item, a goal that selects both and MCP
-dry runs. It also checks that starting a process in a tagged cache withholds
+second uses two caches with different sizes and a stale installer. It
+checks ten previews, including single and multiple item goals and MCP
+dry runs. It compares growth totals and checks that starting a process in a tagged cache withholds
 the Blood plan until the process exits.
 
 On an M5, alpha.4 at `f5b3e54` matched 68 of 106 general cases and all
@@ -132,7 +132,7 @@ to restore the previous selection. It retains versioned binaries.
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
 | `scan`, `clean [category]`, `purge` | Use `scan --all` for the full inventory. A complete, nonempty cleanup preview includes a digest in JSON. An incomplete review keeps measured rows for inspection, omits the digest and exits 1. |
 | `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
-| `worktrees [--root DIR]...` | Measure possible linked checkouts. A regular `.git` file also occurs in submodules and separate Git directories. This command never reads its target or invokes Git. |
+| `worktrees [--root DIR]...` | Check linked checkouts against the main repository's registry. Report possible submodules separately. Never execute Git or use a gitfile as a path to open. |
 | `uninstall APP` | Inspect an installed bundle and support paths keyed by its exact identifier. Accepts a name or an immediate bundle path in `/Applications` or `~/Applications`. |
 | `optimize [--task NAME]...` | Preview the fixed program and arguments for `quicklook`, `fonts` and `launch-services`. Repeated selections keep their first position. No maintenance runs. |
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
@@ -140,7 +140,7 @@ to restore the previous selection. It retains versioned binaries.
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
 | `mcp` | Discovery lists 12 read-only tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. Only dry runs are available. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
-| Desktop | Blood UI in English or Brazilian Portuguese. Inspect a directory, rank large folders and review categories, growth and history. Results arrive from a worker. |
+| Desktop | Inspect folders and categories, filter results, review risk and rebuild cost, and preview a free-space goal. The worker also reads growth, history and system metrics. |
 
 The project inventory recognizes local Git directories and regular gitfiles,
 project manifests and pause markers. It never reads a gitfile pointer to infer
@@ -150,7 +150,8 @@ metadata. Dynamic package-manager locations remain outside this build.
 Xcode, simulator and Swift toolchain rows describe storage used, including
 potentially active installations. Installer inventory covers direct, regular
 installer files under Downloads and Desktop aged at least the configured
-retention period, normally 30 days.
+retention period, normally 30 days. Eligible installers produce a reviewed
+file identity for previews and free-space goals. They cannot be moved.
 All ten category names are available in the CLI and the MCP filters.
 The three additional inventories have narrower coverage than Rust.
 
@@ -168,9 +169,16 @@ The three additional inventories have narrower coverage than Rust.
 
 The aggregate rows can overlap. Do not sum the results to predict free space.
 
-`worktrees` stops discovery at each repository marker. Pass another root
-explicitly to inspect a nested checkout. Branch names, liveness, dirtiness,
-ownership and removal eligibility remain unknown.
+`worktrees` stops discovery at each repository marker. Supply both roots
+when a linked checkout lies outside the main checkout's parent. Confirmation
+requires reciprocal absolute gitfiles, a conventional common directory
+and safe metadata. The report identifies a branch or detached HEAD and any
+lock. Activity, uncommitted work and removal eligibility remain unknown.
+
+In a TUI category, Space toggles a reviewed row and A toggles all eligible
+rows. Enter shows details. The selection changes the size and risk summary
+only. A new scan resets it. The dashboard lets you sort its largest 250
+entries by size or name, filter folders and expand paths offline.
 
 `uninstall` accepts a regular, single-link `Contents/Info.plist` of at most
 4 MiB. The reader supplies the bytes to the system `plutil` through stdin.
@@ -198,12 +206,11 @@ name when retrying. Never use a dashboard as a recovery record.
 file owned by the current user, at most 4 MiB. Invalid records suppress the
 forecast. Missing history leaves it unmeasured. Samples less than an hour apart
 give a change in bytes only. Rust samples count bytes eligible for cleanup.
-Blood currently reports a category total only when it can establish zero
-eligible bytes under the default configuration. It compares those rows
-with matching baseline categories. Unknown totals appear in `errors` and
-the command exits with status 1. A storage inventory alone cannot establish
-eligibility. This means a typical developer profile with existing caches can
-still be ineligible for recording.
+Blood counts nonzero cache and installer totals only after the same review
+used for cleanup previews. Leftovers are informational and contribute zero.
+Other categories currently require evidence of zero eligible bytes. Unknown
+totals appear in `errors` and the command exits with status 1. A storage
+inventory alone cannot establish eligibility.
 
 Only the CLI accepts `growth --record`. It requires a complete measurement
 of the volume and all ten categories. The writer checks the state directory

@@ -32,8 +32,8 @@ priv fn matches_source(source: Source, name: str) -> bool {
     }
 }
 
-priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, cutoff: i64)
-    needs { std.os.Libc } {
+priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, retain_days: u64)
+    needs { std.os.Libc, std.sys.Clock } {
     let dir = open_inventory_root(root, false) catch {
         e => {
             if e.code != std.os.ENOENT { walk_error(mut walk, "cannot open $root (errno ${e.code})") }
@@ -62,8 +62,7 @@ priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, cutof
         let before = walk.issue_count
         let bytes = if source is .Installer {
             if !(kind is .File) { continue }
-            let modified = std.sys.stat_mtime(st)
-            if modified.sec > cutoff || (modified.sec == cutoff && modified.nsec > 0) { continue }
+            if installer_age(st, retain_days).is_none() { continue }
             let .Some(size) = disk_allocation(st) else {
                 walk_error(mut walk, "invalid allocation at $path")
                 continue
@@ -113,9 +112,8 @@ priv fn developer_storage(home: str, category: str, settings: Settings) -> Repor
     }
     if category == "installers" || category == "all" {
         let retain_days = settings.retain_days
-        let cutoff = std.sys.Clock.wall().ns / 1000000000 - retain_days.to_i64() * 86400
         for dir in ["Downloads", "Desktop"] {
-            list_source(mut walk, "$home/$dir", .Installer, "Installer aged $retain_days days or more", cutoff)
+            list_source(mut walk, "$home/$dir", .Installer, "Installer aged $retain_days days or more", retain_days)
         }
     }
     Report { operation: category.clone(), findings: walk.findings, errors: walk.report.errors }

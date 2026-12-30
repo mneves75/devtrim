@@ -1,9 +1,15 @@
 namespace devtrim_desktop
 
-priv struct Request { path: str, largest: bool, category: str = "" }
+priv struct Request { path: str, largest: bool, category: str = "", target: u64 = 0 }
 
 // std.sys.Env belongs to the main thread. Keep the worker's inputs immutable.
-priv struct Inputs { home: str, state_root: Result<str, str>, path: Option<str>, gradle_unset: bool }
+priv struct Inputs {
+    home: str
+    state_root: Result<str, str>
+    path: Option<str>
+    probe_simulators: bool
+    cache_layout_verified: bool
+}
 
 priv fn journal_path(home: str) -> Result<str, str> needs { std.sys.Env } {
     let root = devtrim.journal_root(home) catch {
@@ -14,9 +20,11 @@ priv fn journal_path(home: str) -> Result<str, str> needs { std.sys.Env } {
 
 priv fn inputs(home: str) -> Inputs needs { std.sys.Env } {
     let state_root = journal_path(home)
-    let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
-    let gradle = std.sys.Env.var_strict("GRADLE_USER_HOME") catch { std.Malformed { .. } => .Some("") }
-    Inputs { home: home.clone(), state_root, path, gradle_unset: gradle.is_none() }
+    let settings = devtrim.desktop_settings(home, devtrim.Settings {})
+    Inputs {
+        home: home.clone(), state_root, path: settings.cache_search_path
+        probe_simulators: settings.probe_simulators, cache_layout_verified: settings.cache_layout_verified
+    }
 }
 
 priv struct Reply {
@@ -28,6 +36,7 @@ priv struct Reply {
     growth: Option<devtrim.GrowthReport> = .None
     vitals: Option<str> = .None
     complete: bool = false
+    selected: u64 = 0
 }
 
 priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> Reply
@@ -60,13 +69,16 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         let (text, complete) = devtrim.status_snapshot(env.path)
         return Reply { vitals: .Some(text), complete }
     }
+    settings.probe_simulators = env.probe_simulators
+    settings.cache_layout_verified = env.cache_layout_verified
+    settings.cache_search_path = env.path.clone()
     if request.category == "history" || request.category == "growth" {
         let root = match env.state_root {
             .Ok(path) => path.clone()
             .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
         }
         if request.category == "growth" {
-            return match devtrim.growth_report_at(request.path, 7, root, env.path, env.gradle_unset, roots, settings) {
+            return match devtrim.growth_report_at(request.path, 7, root, roots, settings) {
                 .Ok(trend) => Reply { growth: .Some(trend.clone()) }
                 .Err(reason) => Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
             }
@@ -84,8 +96,10 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
     }
     let data = if request.category == "icloud" {
         devtrim.icloud(request.path)
+    } else if request.category == "free" {
+        devtrim.desktop_preview(request.path, roots, request.target, settings)
     } else {
-        devtrim.scan_with_settings(request.path, roots, request.category, "scan", settings)
+        devtrim.desktop_inventory(request.path, roots, request.category, settings)
     }
     let volume: Option<devtrim.FreeSpace> = match devtrim.free_space(request.path) {
         .Ok(space) => .Some(space)
@@ -94,16 +108,24 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
             .None
         }
     }
+    let selected: u64 = 0
+    if request.category == "free" {
+        if !data.errors.is_empty() { data.findings.clear() }
+        for row in data.findings { selected = std.u64.saturating_add(selected, row.size_bytes) }
+    }
     Reply {
         report: devtrim.Inventory { rows: [], errors: data.errors }
         findings: data.findings
         volume
+        selected
     }
 }
 
 priv enum Msg {
     Language
     Path(str)
+    Filter(str)
+    Goal(str)
     Scan(bool)
     Open { index: u64, revision: u64 }
     Back
@@ -127,7 +149,28 @@ priv struct State {
     phase: Phase = .Ready
     revision: u64 = 0
     offset: u64 = 0
+    filter: str = ""
+    matches: Vec<u64> = []
+    goal: str = "10GiB"
     result: Reply = Reply {}
+}
+
+priv fn filter_findings(mut s: State, move text: str) {
+    s.filter = move text
+    s.matches.clear()
+    s.offset = 0
+    s.revision += 1
+    if s.filter.is_empty() { return }
+    let query = std.text.ascii_lower_str(s.filter)
+    for i in 0..s.result.findings.len() {
+        let row = s.result.findings[i]
+        if std.text.ascii_lower_str(row.label).contains(query) ||
+            std.text.ascii_lower_str(row.path ?? "").contains(query) ||
+            std.text.ascii_lower_str(row.rebuild_hint ?? "").contains(query) ||
+            std.text.ascii_lower_str(category_label(row.category ?? "", s.pt)).contains(query) {
+            s.matches.push(i)
+        }
+    }
 }
 
 priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>,
@@ -145,7 +188,11 @@ priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) {
-    if msg is .Language { s.pt = !s.pt; return }
+    if msg is .Language {
+        s.pt = !s.pt
+        if !s.filter.is_empty() { filter_findings(mut s, "") }
+        return
+    }
     if s.phase is .Busy {
         if msg is .Poll {
             match replies.try_recv() {
@@ -159,6 +206,19 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
 
     match move msg {
         .Language | .Poll => return
+        .Goal(text) => {
+            if !s.explorer && s.category.is_empty() {
+                if std.text.escape_term_hazards(text) != text { s.goal = "" }
+                else { s.goal = move text }
+            }
+            return
+        }
+        .Filter(text) => {
+            if s.phase is .Results && !s.result.findings.is_empty() && std.text.escape_term_hazards(text) == text {
+                filter_findings(mut s, move text)
+            }
+            return
+        }
         .Page { offset, revision } => {
             let count = result_count(s)
             if revision == s.revision && offset < count + s.result.report.errors.len() { s.offset = offset }
@@ -170,12 +230,15 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             s.revision += 1
             s.offset = 0
             s.category = ""
+            s.filter = ""
+            s.matches.clear()
             s.result = Reply {}
             s.phase = .Ready
             return
         }
         .Category(category) => {
             if s.explorer { return }
+            if category == "free" && (devtrim.parse_size(s.goal) ?? 0) == 0 { return }
             s.category = move category
         }
         .Path(text) => {
@@ -215,13 +278,16 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
 
     s.revision += 1
     s.offset = 0
+    s.filter = ""
+    s.matches.clear()
     s.result = Reply {}
     let path = if s.explorer { s.path.clone() } else { s.home.clone() }
     if !std.path.is_abs(path) || (!s.explorer && path == "/") || std.text.escape_term_hazards(path) != path {
         s.phase = .Invalid
         return
     }
-    let request = Request { path, largest: s.largest, category: s.category.clone() }
+    let target = if s.category == "free" { devtrim.parse_size(s.goal) ?? 0 } else { 0 }
+    let request = Request { path, largest: s.largest, category: s.category.clone(), target }
     if requests.try_send(move request) is .Err(_) {
         s.phase = .Unavailable
         return
@@ -233,6 +299,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
 priv fn result_count(s: State) -> u64 {
     if s.explorer { return s.result.report.rows.len() }
     if s.category == "history" { return s.result.entries.len() }
+    if !s.filter.is_empty() { return s.matches.len() }
     s.result.findings.len()
 }
 
