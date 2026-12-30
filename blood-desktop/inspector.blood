@@ -2,12 +2,47 @@ namespace devtrim_desktop
 
 // Marks refer to original inventory rows. They never change a preview or leave this window.
 priv struct Review {
+    suggestion: Option<Suggestion> = .None
     marked: Vec<bool> = []
     count: u64 = 0
     only_marked: bool = false
     position: Option<u64> = .None
     explanation: Option<devtrim.Explanation> = .None
     errors: Vec<str> = []
+}
+
+priv struct Suggestion { category: str, bytes: u64 }
+
+// The inventory groups each category once, in declaration order. Keep the
+// first tie and skip the whole group if any row lacks an exact Trash target.
+priv fn largest_trash_category(home: str, rows: Vec<devtrim.Finding>) -> Option<Suggestion> {
+    let best: Option<Suggestion> = .None
+    let largest: u64 = 0
+    let i: u64 = 0
+    while i < rows.len() {
+        let category = rows[i].category ?? ""
+        let eligible = category != "all" && clean_scope(category)
+        let bytes: u64 = 0
+        let paths: Set<str> = Set.new()
+        while i < rows.len() && (rows[i].category ?? "") == category {
+            let row = rows[i]
+            i += 1
+            if !eligible { continue }
+            let path = row.path ?? ""
+            if row.action.kind != "trash" || row.danger > 8 || row.size_bytes == 0 ||
+                !path.starts_with("$home/") || !std.path.is_normalized(path) ||
+                !paths.insert(path.clone()) || row.size_bytes > std.u64.MAX - bytes {
+                eligible = false
+                continue
+            }
+            bytes += row.size_bytes
+        }
+        if eligible && bytes > largest {
+            largest = bytes
+            best = .Some(Suggestion { category: category.clone(), bytes })
+        }
+    }
+    best
 }
 
 priv fn source_index(s: State, position: u64) -> u64 {

@@ -175,7 +175,18 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
         v.text_box("unknown", if pt { "Resultado anterior incerto. Não repita a operação. Confira o histórico e a Lixeira." }
             else { "Previous outcome unknown. Do not retry. Check History and Trash." }, .Fill, .Hug, warning)
     } else if can_prepare(s) {
-        ui.kit.button(mut v, "prepare-plan", if pt { "Gerar prévia da Lixeira" } else { "Preview Trash plan" },
+        if s.review.suggestion is .Some(choice) {
+            let name = category_label(choice.category, pt)
+            let size = devtrim.gb(choice.bytes)
+            v.text_box("largest-label", if pt { "Maior categoria só com itens para a Lixeira" }
+                else { "Largest Trash-only category" }, .Fill, .Hug, secondary)
+            ui.kit.button(mut v, "preview-largest", if pt { "Ver prévia · $name · $size" }
+                else { "Preview · $name · $size" }, ui.kit.ButtonStyle { size: .Sm }, .Dark, .PreviewLargest(s.revision))
+        }
+        let label = if s.category == "all" {
+            if pt { "Ver prévia de todas as categorias" } else { "Preview all categories" }
+        } else if pt { "Gerar prévia da Lixeira" } else { "Preview Trash plan" }
+        ui.kit.button(mut v, "prepare-plan", label,
             ui.kit.ButtonStyle { size: .Sm }, .Dark, .Prepare(s.revision))
     } else if can_review(s) {
         ui.kit.button(mut v, "review-plan", if pt { "Revisar plano completo" } else { "Review full plan" },

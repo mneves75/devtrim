@@ -16,6 +16,11 @@ from tui import Session, render_screen, screen_text
 
 
 def scan_board(cli, home, environment, pt):
+    # The VM is much larger than pip, but its host disk is informational.
+    image = home / "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+    image.parent.mkdir(parents=True)
+    contents = os.urandom(131072)
+    image.write_bytes(contents)
     session = Session(cli, home, rows=17, columns=64, arguments=["tui"])
     session.environment = environment.copy()
     with session as s:
@@ -27,6 +32,8 @@ def scan_board(cli, home, environment, pt):
             start = len(s.output)
             s.send(key)
             s.wait_for_screen("v relatório" if pt else "v report", "2  Caches")
+            menu = render_screen(s.output, s.rows, s.columns)
+            assert any(line.startswith("▶ 2  Caches") for line in menu), menu
             # The board and final menu can arrive in a single PTY read.
             raw = s.output[start:].decode(errors="replace")
             heading = "Escaneando tudo" if pt else "Scanning everything"
@@ -38,8 +45,33 @@ def scan_board(cli, home, environment, pt):
             waiting = "node-modules aguardando" if pt else "node-modules waiting"
             assert waiting in initial, (key, waiting, initial[:1000])
             s.send(b"v")
-            s.wait_for_screen("pip package cache")
-        s.quit()
+            s.wait_for_screen("Docker Desktop VM disk image", "pip package cache")
+        s.send(b"o")
+        s.wait_for_screen("Item informativo" if pt else "Informational row", "Docker Desktop")
+        s.send(b"/pip\r")
+        s.wait_for_screen("n/N próxima/anterior" if pt else "n/N next/previous")
+        s.send(b"o")
+        s.wait_for_screen("Seleção 1/1" if pt else "Selected 1/1", "pip package cache")
+        s.send(b"b")
+        s.wait_for_screen("v relatório" if pt else "v report")
+
+        # A failed category must be identified on the menu. Its diagnostic
+        # opens in place, without routing to a writable category.
+        blocked = home / "Library/Group Containers/HUAQ24HBR6.dev.orbstack/data"
+        blocked.parent.mkdir(parents=True)
+        blocked.symlink_to(image.parent, target_is_directory=True)
+        s.send(b"1")
+        failed = "FALHOU" if pt else "FAILED"
+        s.wait_for_screen(failed, "Varredura parcial" if pt else "Partial scan")
+        menu = render_screen(s.output, s.rows, s.columns)
+        assert any("7  Docker" in line and failed in line for line in menu), menu
+        s.send(b"v")
+        s.wait_for_screen("cannot open parent")
+        s.send(b"o")
+        s.wait_for_screen("Sem categoria para revisar" if pt else "No category to review")
+        s.quit(expected_status=1)
+    assert image.read_bytes() == contents
+    assert not (home / "state/devtrim/journal.jsonl").exists()
 
 
 def terminal(cli, home, language):

@@ -66,6 +66,58 @@ test "Desktop refuses a zero goal and previews the corrected size from the keybo
     assert request.target == 1610612736 && request.revision == state.revision
 }
 
+test "Desktop suggests a complete category and requests a fresh preview without approving inventory rows" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", pt: false, category: "all", phase: .Busy }
+    let rows: Vec<devtrim.Finding> = []
+    // The first two rows together tie artifacts. Xcode has a larger mixed plan.
+    for category in ["caches", "caches", "artifacts", "xcode", "xcode"] {
+        let i = rows.len()
+        rows.push(devtrim.Finding {
+            category: .Some(category.clone()), label: "Item $i", note: "Fixture"
+            path: .Some("/fixture/item-$i"), size_bytes: if i < 2 { 4096 } else if i == 2 { 8192 } else { 16384 }
+            action: devtrim.Info { kind: if i == 4 { "command" } else { "trash" } }
+        })
+    }
+    let partial = Reply { findings: rows.clone(), report: devtrim.Inventory { rows: [], errors: ["offline"] } }
+    assert replies.try_send(move partial) is .Ok(_)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, .Poll, mut cmds, requests, replies)
+    let scene = ui.Scene.open<Msg>(2048, 390.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let root = ui.key("root")
+    let shortcut = root.child("preview-largest")
+    assert scene.a11y.node(shortcut).is_none()
+    interact(mut scene, mut shell, mut state, .Activate { id: root.child("toolbar").child("refresh") }, requests, replies)
+    let .Ok(scan) = requests.try_recv() else { assert false; return }
+    assert scan.category == "all" && !scan.preview
+    assert replies.try_send(Reply { revision: scan.revision, findings: move rows }) is .Ok(_)
+    update(mut state, .Poll, mut cmds, requests, replies)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(shortcut).contains("Tool caches") && scene.a11y.speak(shortcut).contains("8 KB")
+    let mark = row_actions(state, 0).child("mark").child("action")
+    interact(mut scene, mut shell, mut state, .Activate { id: mark }, requests, replies)
+    assert scene.a11y.node(shortcut).is_none()
+    update(mut state, .PreviewLargest(scan.revision), mut cmds, requests, replies)
+    assert requests.try_recv() is .Err(.Empty)
+    interact(mut scene, mut shell, mut state, .Activate { id: root.child("review").child("reset") }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Activate { id: root.child("header").child("locale") }, requests, replies)
+    assert scene.a11y.speak(shortcut).contains("Caches de ferramentas")
+    update(mut state, .PreviewLargest(scan.revision), mut cmds, requests, replies)
+    assert requests.try_recv() is .Err(.Empty)
+    interact(mut scene, mut shell, mut state, .Focus { id: shortcut }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Key { key: .Enter }, requests, replies)
+    let .Ok(plan) = requests.try_recv() else { assert false; return }
+    assert state.phase is .Busy && state.result.findings.is_empty()
+    assert plan.category == "caches" && plan.preview && plan.approved.is_none() && plan.path == state.home
+    assert plan.revision == state.revision && plan.revision != scan.revision
+}
+
 test "Desktop compares marked findings across pages and preserves original paths in the inspector" {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)

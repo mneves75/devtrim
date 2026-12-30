@@ -5,7 +5,9 @@ priv struct TuiItem {
     category: str
     title: str
     bytes: u64 = 0
+    review_bytes: u64 = 0
     count: u64 = 0
+    failed: bool = false
 }
 
 priv fn tui_menu(pt: bool) -> Vec<TuiItem> {
@@ -126,10 +128,13 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
     for i in 0..s.items.len() {
         let item = s.items[i]
         let text = "${item.key}  ${item.title}"
-        let badge = if tui_writable_category(item.category) {
+        let badge = if item.failed {
+            if pt { "FALHOU" } else { "FAILED" }
+        } else if tui_writable_category(item.category) && (item.count == 0 || item.review_bytes > 0) {
             if pt { "REVISAR" } else { "REVIEW" }
         } else if pt { "SÓ LEITURA" } else { "READ-ONLY" }
-        let suffix = if s.scanned && item.count > 0 { "${gb(item.bytes)}  $badge" } else { badge.clone() }
+        let amount = if i > 0 && item.review_bytes > 0 { item.review_bytes } else { item.bytes }
+        let suffix = if s.scanned && item.count > 0 && !item.failed { "${gb(amount)}  $badge" } else { badge.clone() }
         screen.push(if i == s.selected { "\x1b[1m▶ " } else { "  " })
         screen.push(text)
         screen.push(std.text.repeat(" ", std.u64.saturating_sub(width, 2 + std.text.str_width(text) + std.text.str_width(suffix))))
@@ -142,6 +147,10 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
     let status = if s.busy {
         if pt { "Concluindo varredura anterior…" } else { "Finishing previous scan…" }
     } else if !s.notice.is_empty() { s.notice.clone() }
+    else if s.items[s.selected].failed {
+        if pt { "Falha na varredura. Enter tenta de novo · v mostra erros" }
+        else { "Scan failed. Enter retries · v shows errors" }
+    }
     else { tui_description(s.items[s.selected].category, pt) }
     terminal_footer(mut screen, keys, status, width, rows)
 }

@@ -91,10 +91,12 @@ priv fn tui_all(home: str, opts: Options, replies: std.sync.Channel<TuiReply>) -
         if name == "artifacts" || name == "node-modules" { continue }
         let config = worker_settings(home, name, opts.settings)
         let part = collect_scan(home, opts.roots, name, name, config)
+        if tui_writable_category(name) { qualify_inventory(mut part, home, opts.roots, config) }
         tui_progress(replies, name, part)
         append_report(mut full, move part)
     }
     let projects = collect_scan(home, opts.roots, "purge", "purge", opts.settings)
+    qualify_inventory(mut projects, home, opts.roots, opts.settings)
     tui_progress(replies, "artifacts", projects)
     tui_progress(replies, "node-modules", projects)
     append_report(mut full, move projects)
@@ -152,7 +154,13 @@ priv fn tui_toggle(mut s: TuiState, all: bool) {
     }
 }
 
-priv fn tui_receive(mut s: TuiState, move report: Report) {
+// This only guides navigation. Opening a category always requests a fresh
+// scan and obtains its own candidates, never a selection from this report.
+priv fn tui_scan_offer(home: str, row: Finding) -> bool {
+    tui_writable_category(row.category ?? "") && row.action.kind == "trash" && target_scope(home, row).is_some()
+}
+
+priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
     s.busy = false
     if !(s.view is .Scanning) { return }
     if !report.errors.is_empty() { s.incomplete = true }
@@ -164,21 +172,32 @@ priv fn tui_receive(mut s: TuiState, move report: Report) {
     s.scanned = true
     s.full = move report
     s.items = tui_menu(s.pt)
+    for tally in s.completed {
+        if tally.issue.is_none() { continue }
+        for i in 1..s.items.len() {
+            if s.items[i].category == tally.name { s.items[i].failed = true }
+        }
+    }
     for row in s.full.findings {
+        let offer = tui_scan_offer(home, row)
+        let category = row.category ?? ""
+        let project = category == "node-modules" || category == "artifacts"
         for i in 0..s.items.len() {
-            let category = row.category ?? ""
-            let project = category == "node-modules" || category == "artifacts"
             if i == 0 || s.items[i].category == category || (s.items[i].category == "purge" && project) {
                 let total = std.u64.saturating_add(s.items[i].bytes, row.size_bytes)
                 s.items[i].bytes = total
                 s.items[i].count += 1
+                if offer {
+                    let reviewable = std.u64.saturating_add(s.items[i].review_bytes, row.size_bytes)
+                    s.items[i].review_bytes = reviewable
+                }
             }
         }
     }
     let largest: u64 = 0
     for i in 1..s.items.len() {
-        if s.items[i].category != "purge" && s.items[i].bytes > largest {
-            largest = s.items[i].bytes
+        if !s.items[i].failed && s.items[i].category != "purge" && s.items[i].review_bytes > largest {
+            largest = s.items[i].review_bytes
             s.selected = i
         }
     }
@@ -203,7 +222,7 @@ priv fn tui_move(key: str, current: u64, last: u64, page: u64) -> u64 {
 
 // Only a menu selection or a rescan can request work. Paths and display
 // strings never become commands, even when an input burst spans several keys.
-priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
+priv fn tui_request(mut s: TuiState, home: str, key: str, page: u64) -> bool {
     s.notice = ""
     let enter = key == "\r" || key == "\n"
     let back = key == "b" || key == "\x1b" || key == "h" || key == "\x1b[D" || key == "\x1bOD"
@@ -256,12 +275,19 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
                 return true
             } else if key == "o" && s.report.operation == "all" {
                 if s.cursor >= s.report.errors.len() && s.cursor < total {
-                    let category = s.report.findings[s.cursor - s.report.errors.len()].category ?? ""
+                    let row = s.report.findings[s.cursor - s.report.errors.len()]
+                    let category = row.category ?? ""
+                    if !tui_scan_offer(home, row) {
+                        s.notice = if s.pt { "Item informativo. Enter mostra os detalhes." }
+                                   else { "Informational row. Press Enter for details." }
+                        return false
+                    }
                     for i in 1..s.items.len() {
                         if s.items[i].category == category { s.selected = i; return true }
                     }
                 }
-                s.notice = if s.pt { "Esta linha não tem categoria." } else { "This row has no category." }
+                s.notice = if s.pt { "Sem categoria para revisar. Use r para reler." }
+                           else { "No category to review. Press r to rescan." }
             } else if open_row && total > 0 {
                 s.view = .Detail
                 s.scroll = 0
@@ -308,7 +334,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                 }
                 .Ok(.Complete(inventory)) => {
                     s.candidates = inventory.candidates.clone()
-                    tui_receive(mut s, inventory.report.clone())
+                    tui_receive(mut s, home, inventory.report.clone())
                     dirty = true
                 }
                 .Err(.Closed) => return 1
@@ -414,7 +440,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                 continue
             }
             let step = if s.view is .Results { page - 4 } else { page }
-            if tui_request(mut s, key, step) {
+            if tui_request(mut s, home, key, step) {
                 let category = s.items[s.selected].category.clone()
                 s.title = s.items[s.selected].title.clone()
                 s.view = .Scanning
@@ -424,7 +450,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                 s.completed = []
                 if category == "trash-empty" {
                     let report = trash_report(home, false, opts.settings.protect)
-                    tui_receive(mut s, move report)
+                    tui_receive(mut s, home, move report)
                 } else if requests.try_send(move category) is .Err(_) {
                     return 1
                 }

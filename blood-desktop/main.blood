@@ -171,6 +171,7 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
 
 priv enum Msg {
     Prepare(u64)
+    PreviewLargest(u64)
     ReviewPlan(u64)
     Acknowledge(u64)
     ConfirmPlan(u64)
@@ -336,6 +337,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                         s.review.errors = report.report.errors.clone()
                     } else {
                         s.result = report.clone()
+                        if s.category == "all" && !report.preview && report.report.errors.is_empty() {
+                            s.review.suggestion = largest_trash_category(s.home, report.findings)
+                        }
                         for _ in report.findings { s.review.marked.push(false) }
                     }
                     s.phase = .Results
@@ -352,6 +356,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         .Language | .Poll | .Acknowledge(_) | .ConfirmPlan(_) | .CancelPlan => return
         .Prepare(revision) => {
             if revision != s.revision || !can_prepare(s) { return }
+            preview = true
+        }
+        .PreviewLargest(revision) => {
+            if revision != s.revision || s.category != "all" || !can_prepare(s) { return }
+            let .Some(choice) = s.review.suggestion else { return }
+            s.category = choice.category.clone()
             preview = true
         }
         .ReviewPlan(revision) => {
