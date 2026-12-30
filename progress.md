@@ -2,8 +2,22 @@
 
 ## Blood growth recording and maintenance previews (2026-12-30)
 
-- The full 106-case comparison below covers the earlier executable from
-  `771ea1e`. Keep those counts tied to that digest.
+- The Apple Silicon [build and tests](https://github.com/mneves75/devtrim/actions/runs/52700915524/job/163099836427)
+  passed on `a285521`, including the inherited ACL scenario. The M5's two
+  local build attempts timed out in the queue. Verified the CI artifact,
+  inner archive, executable and app signature before comparison on the M5.
+- On that Mac, 52 of 106 cases matched Rust exactly. Of the remaining 54,
+  38 differed only on stdout, 14 only on stderr, and both status commands
+  differed on exit and stdout. All 13 populated fixtures had witnesses on
+  both sides. No fixture changed. All four interactive captures differed
+  despite successful exits. These results still block promotion.
+- As a control, `771ea1e` also matched 52 on the M5. Its earlier result of
+  64 on the Mac mini belongs to a different host. On the M5 the new
+  maintenance preview matched, disk JSON differed and three growth reports
+  matched on stdout. Rust reported simulator devices outside the test home.
+  The harness omits `/usr/sbin` from PATH. With a normal system PATH both
+  programs returned 0 for `status --json`. The original
+  score retains the two exit differences.
 - The Linux executable now matches the Rust capture for `optimize --json`
   on both streams and exit status. Programs and arguments come from three
   fixed task descriptions. This preview has no execution capability.
@@ -15,6 +29,12 @@
 - The first Linux write and read passed in an empty disposable profile.
   The M5 verified the pinned toolchain, type check and lint. The first
   build attempt timed out waiting for a test slot.
+- On `a285521` the Linux CLI, status and reversible installer checks passed.
+  The writer preserved concurrent samples, retained 720 records, refused
+  a held lock, malformed input, redirected paths and unsafe staging, then
+  recovered after the staging permissions were corrected. The release
+  policy passed against its disposable Git remote. These checks do not
+  verify cleanup, recovery or Desktop equivalence.
 
 ## Blood 0.29.0-alpha.3 compatibility (2026-12-30)
 

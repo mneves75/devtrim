@@ -8,8 +8,74 @@
     "installed": false,
     "record_and_maintenance": {
       "base": "22275245c2a92b024e2810372441047aec63da30",
+      "source": "a285521a271430c0c17919551014749d50296ca0",
       "writer_sha256": "278c0efd6a359a61796129f2795bcaf0455f464945277c750e661df6d1e1150c",
       "checks": [
+        {
+          "command": "bash scripts/ci/blood.sh",
+          "scope": "Apple Silicon CI built optimized CLI and Desktop. CLI suite included inherited ACL denial and the protected-history check. Installation and rollback used a disposable profile.",
+          "job": "https://github.com/mneves75/devtrim/actions/runs/52700915524/job/163099836427",
+          "artifact": 18220421108,
+          "artifact_sha256": "80c2a97baf77128483ba80d0a475d5711a534805c889884af6831747af9d66d2",
+          "archive_sha256": "c5ecf5db4f9412e524e86466c67e2fb8b0f9fb610e4ab359006e6e28b7392928",
+          "cli_sha256": "d1c5438c061a39e0e6bbf3791b9a540bc3e98ef4310aff54e021787fb4137e8a",
+          "desktop_sha256": "569d4cbde85f63c4c96ada26bec3a65df943406ce5b80477de52cd4d4dc47819",
+          "result": "pass"
+        },
+        {
+          "command": "python3 -B scripts/tests/blood-parity.py <rust> <candidate> --candidate-sha256 <digest> --parent /private/tmp",
+          "scope": "M5, verified Apple Silicon CI artifact and Rust 0.28.0, unmodified harness",
+          "expected": "Identical exit, stdout and stderr. No mutation. All 13 seeded cases have a witness on both sides.",
+          "result": "fail",
+          "receipt_sha256": "6e454eb9319570ce746497eb94973727b730d5649c82fd327d9f9bb5e126f330",
+          "cases": 106,
+          "exact": 52,
+          "stdout_only": 38,
+          "stderr_only": 14,
+          "exit_and_stdout": 2,
+          "fixture_mutations": 0,
+          "seeded_witnesses_verified_on_both": 13,
+          "observed": "optimize --json is exact. The two status calls returned 1 in Rust and 0 in Blood. The clean simulators probe confirmed an extra Rust diagnostic about devices outside the fixture home.",
+          "control": "On the same M5, 771ea1e also matched 52. optimize --json differed there and disk --json matched. Three growth runs went from both streams differing to stderr alone.",
+          "control_receipt_sha256": "cafef5e4a79fe12b7301deb201a784233386453d5c8d080ff4745b50c2dbac4a"
+        },
+        {
+          "command": "status --json with two explicit PATH values",
+          "scope": "Isolated M5 profile. Diagnostic only, separate from the raw parity score.",
+          "observed": "PATH=/usr/bin:/bin left Rust without uptime, load, cpu, memory and network. Blood used absolute tool paths. Adding /usr/sbin:/sbin gave exit 0 and no missing metrics in either program.",
+          "result": "pass"
+        },
+        {
+          "command": "tui and analyze ./example in 120x40 pseudo-terminals, en-US and pt-BR",
+          "scope": "M5, same verified binary pair as the 106-case run. Open, capture and quit.",
+          "result": "fail",
+          "receipt_sha256": "3f0fc6265bfac9e82badad5008e3a628b9b51fa2bc0628f8ff66c583b340ecd6",
+          "cases": 4,
+          "exact": 0,
+          "exit_differences": 0,
+          "fixture_mutations": 0,
+          "terminal_restoration": "unverified after PTY hangup on macOS"
+        },
+        {
+          "command": "blood build devtrim_cli.main --dev --frozen followed by optimize --json and scripts/tests/blood{,-status,-install}.py",
+          "scope": "Linux x86-64 generic, Blood 0.0.27 under QEMU, native CLI execution with disposable profiles",
+          "cli_sha256": "c8d6d57780b5e2bf641b870a2e26096f593c63a448e25807461748bba4f447bd",
+          "suite_sha256": "9c52a5d998b59c525090ce19e242eb6cc1cc8612905e1ede8776378770378ebd",
+          "expected": "Exact maintenance response from the Rust capture. Only complete samples may be recorded. No lost updates or writes through links.",
+          "observed": "Exact exit, stdout and stderr for optimize --json. Three concurrent writers preserved all samples. The 720-sample cap, unresolved measurements, held lock, malformed data, hard links, symbolic links, unsafe staging mode, retry, status, install and rollback passed.",
+          "result": "pass"
+        },
+        {
+          "command": "blood check --frozen && blood lint --frozen",
+          "scope": "M5 Apple Silicon, final Blood sources, CLI and Desktop. This does not run macOS-only ACL scenarios.",
+          "result": "pass",
+          "lint_findings": 0
+        },
+        {
+          "command": "bash scripts/tests/release-policy.sh",
+          "scope": "Isolated home and mock release infrastructure",
+          "result": "pass"
+        },
         {
           "command": "optimize --json and growth --record --json followed by growth --json",
           "scope": "Linux development build before the final skill description edit. Compared the maintenance response with the stored Rust 0.28.0 capture. Exercised one empty profile for recording.",
