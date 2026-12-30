@@ -61,12 +61,14 @@ static int occupied(const struct stat *target, const char *root, char *path,
     size_t len = strlen(root);
     if (!strncasecmp(path, root, len) && (!path[len] || path[len] == '/')) return 1;
     struct stat here;
+    int missing = 0;
     if (lstat(path, &here)) {
 #ifdef __APPLE__
         // crates/processes::held: a tool may stay in a deleted directory.
         // vip_path can drop leading components at 1023 - 765 bytes. Only
         // a shorter kernel name is conclusive without a live inode match.
         if (errno != ENOENT || strlen(path) >= 1023 - 765) return -1;
+        missing = 1;
 #else
         return -1;
 #endif
@@ -77,7 +79,14 @@ static int occupied(const struct stat *target, const char *root, char *path,
         char *slash = strrchr(path, '/');
         if (!slash || slash == path) return 0;
         *slash = 0;
-        if (lstat(path, &here) || !S_ISDIR(here.st_mode)) return -1;
+        if (lstat(path, &here)) {
+            // A removed tree can have several missing components. Once a
+            // live ancestor is found, any later gap is an inconsistent walk.
+            if (missing && errno == ENOENT) continue;
+            return -1;
+        }
+        missing = 0;
+        if (!S_ISDIR(here.st_mode)) return -1;
         if (same_folder(target, &here)) return 1;
     }
 }

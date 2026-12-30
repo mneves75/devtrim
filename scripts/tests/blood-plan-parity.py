@@ -66,10 +66,17 @@ def compare(binaries, home, command, request, expected, *, excluded=(), info=(),
 def check_liveness(binary, home):
     COMMON["seed"](home, "tagged")
     states = []
-    for position in ("idle", "inside", "deleted-inside", "deleted-outside", "idle"):
+    for position in ("idle", "inside", "deleted-inside", "deleted-outside",
+                     "deleted-tree", "deleted-long", "deleted-replaced", "idle"):
         directory = home / "example/cache" if "inside" in position else home
         removed = position.startswith("deleted-")
         if removed:
+            if position == "deleted-tree":
+                directory = directory / "prior"
+                directory.mkdir()
+            if position == "deleted-long":
+                directory = directory / ("a" * 140) / ("b" * 140)
+                directory.mkdir(parents=True)
             directory = directory / "transient"
             directory.mkdir()
         # The Python process waits on an empty pipe. It cannot write into
@@ -83,6 +90,10 @@ def check_liveness(binary, home):
                 raise AssertionError("liveness child did not start")
             if removed:
                 directory.rmdir()
+                if position == "deleted-tree":
+                    directory.parent.rmdir()
+                if position == "deleted-replaced":
+                    directory.mkdir()
             original = COMMON["snapshot"](home)
             code, raw, _ = COMMON["run"](binary, "clean artifacts --root ./example --json", home)
             if worker.poll() is not None:
@@ -93,8 +104,8 @@ def check_liveness(binary, home):
             raise AssertionError("a liveness preview changed the fixture")
         states.append((code, "plan_digest" in doc, [row["action"]["type"] for row in doc["findings"]]))
     idle, busy = (0, True, ["trash"]), (1, False, ["info"])
-    if states != [idle, busy, busy, idle, idle]:
-        raise AssertionError(f"unexpected idle, held, deleted inside/outside and idle states {states}")
+    if states != [idle, busy, busy, idle, idle, busy, busy, idle]:
+        raise AssertionError(f"unexpected working-directory decisions {states}")
     return states
 
 
