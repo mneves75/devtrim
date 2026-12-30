@@ -1,0 +1,51 @@
+namespace devtrim
+
+// The VM owns these sparse files. Only stat the paths in src/ops/docker.rs::VM_DISK_IMAGES.
+priv fn docker_report(home: str) -> Report needs { std.os.Libc } {
+    let report = Report { operation: "docker", findings: [], errors: [] }
+    let images: Vec<(str, str, str)> = [
+        ("OrbStack", "Library/Group Containers/HUAQ24HBR6.dev.orbstack/data", "data.img.raw"),
+        ("Docker Desktop", "Library/Containers/com.docker.docker/Data/vms/0/data", "Docker.raw"),
+        ("Docker Desktop", "Library/Containers/com.docker.docker/Data/vms/0", "Docker.raw")
+    ]
+    for (runtime, relative, name) in images {
+        let path = std.path.join(std.path.join(home, relative), name)
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code != std.os.ENOENT { report.errors.push("cannot open parent of $path (errno ${e.code})") }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let parent = dir.borrow().fstat() catch {
+            e => { report.errors.push("cannot inspect parent of $path (errno ${e.code})"); continue }
+        }
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                if e.code != std.os.ENOENT { report.errors.push("cannot inspect $path (errno ${e.code})") }
+                continue
+            }
+        }
+        if !(std.sys.stat_meta(st).kind is .File) { continue }
+        if std.sys.stat_dev(st) != std.sys.stat_dev(parent) {
+            report.errors.push("skipped another device at $path")
+            continue
+        }
+        let logical = std.sys.stat_size(st)
+        let .Some(allocated) = disk_allocation(st) else {
+            report.errors.push("invalid allocated block count for $path")
+            continue
+        }
+        if logical < 0 { report.errors.push("invalid logical size for $path"); continue }
+        if allocated == 0 { continue }
+        report.findings.push(Finding {
+            category: .Some("docker")
+            label: "$runtime VM disk image"
+            path: .Some(path)
+            size_bytes: allocated
+            note: "Host storage for a sparse disk with $logical logical bytes. Only $runtime can return unused blocks to macOS. Never remove this image."
+            danger: 0
+        })
+    }
+    report
+}

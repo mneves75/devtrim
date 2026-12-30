@@ -108,8 +108,21 @@
         "scope": "Linux CLI. A broken project root leaves the cache query complete and marks the artifacts response partial. Two returned rows out of ten matches, unknown categories and client roots rejected. Six tools advertised."
       },
       {
-        "name": "macOS Apple Silicon build and native UI verification",
-        "result": "pending"
+        "name": "Apple Silicon package and two Desktop locales",
+        "result": "pass",
+        "commit": "ca0ccadf169befe2d138f86b3181cc93efdbe6c1",
+        "command": "bash scripts/ci/blood.sh",
+        "expected": "CLI and status contracts pass. The archive contains two arm64 executables and the app signature verifies. Desktop renders two distinct locales.",
+        "scope": "All six hosted jobs passed. The extracted app rendered distinct 1600 × 1200 frames in en_US and pt_BR with Metal. Both Mach-O minimum versions were 15.0. The app signature was ad hoc. No interactive Desktop or recovery test.",
+        "zip_sha256": "7cb14b7512afb95d34b916b71306302b0ec8b3d8f7ec29c085c577206e7e1838",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52668345561/job/162993378185"
+      },
+      {
+        "name": "Ten categories in the CLI and MCP schema",
+        "result": "pass",
+        "command": "python3 -B scripts/tests/blood.py <devtrim>",
+        "expected": "Full and scoped queries agree, host image blocks and hard links are counted correctly, overlapping roots do not omit scratch or duplicate evidence.",
+        "scope": "Isolated Linux Blood 0.0.26 dev build. The ca0ccad harness failed its suggestion assertion under a synthetic /Volumes path. The revised harness passed in ordinary and protected locations. Separate probes rejected three paths behind links and a nested mount with EXDEV. No Mac filesystem claim."
       },
       {
         "name": "Chromium interaction checks",

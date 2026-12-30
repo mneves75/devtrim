@@ -111,6 +111,11 @@ def exercise(binary, home):
     tools = replies[1]["result"]["tools"]
     assert {t["name"] for t in tools} == {"disk", "largest", "history", "snapshots", "scan", "list_findings"}
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    for tool in tools:
+        if tool["name"] in {"scan", "list_findings"}:
+            categories = tool["inputSchema"]["properties"]["category"]["enum"]
+            assert len(categories) == len(set(categories)) == 10
+            assert {"agents", "docker", "leftovers"} <= set(categories)
     result = replies[2]["result"]
     assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
     history = replies[3]["result"]
@@ -149,7 +154,13 @@ def exercise(binary, home):
     config.parent.mkdir(mode=0o700)
     config.write_text('protect = ["~/other/protected"]\n')
     suggested = report("suggest", "--root", "~/other", "--top", "1")
-    assert [row["path"] for row in suggested["findings"]] == [str(small)]
+    if home.parts[1].casefold() == "volumes":
+        # On an external Mac volume even the unconfigured directory is protected.
+        assert not suggested["findings"]
+        external = report("explain", small)
+        assert external["protected"]["builtin"] is True and external["protected"].get("config") is None
+    else:
+        assert [row["path"] for row in suggested["findings"]] == [str(small)]
     explained = report("explain", protected / "data")
     assert explained["protected"]["config"] == str(protected)
     assert not report("explain", project / "link", code=1)["findings"]
@@ -161,11 +172,34 @@ def exercise(binary, home):
     for name in ("metadata", "store"):
         (pnpm / name).mkdir(parents=True)
         (pnpm / name / "data").write_bytes(os.urandom(4096))
+    cache = home / ".codex/cache"
+    models = home / ".ollama/models"
+    scratch = project / "codex-worktree.a1B2c3"
+    supergoal = project / ".supergoal/evidence"
+    for folder in (cache, models, scratch, supergoal, home / ".codex/sessions", project / "kimi-x.12345!"):
+        folder.mkdir(parents=True)
+        (folder / "file").write_bytes(os.urandom(16384))
+    os.link(cache / "file", cache / "alias")
+    vm = home / "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+    vm.parent.mkdir(parents=True)
+    with vm.open("wb") as image:
+        image.write(os.urandom(16384))
+        image.truncate(64 * 1024**2)
+    (vm.parent.parent / "Docker.raw").symlink_to(outside / "unrelated")
     scan = report("scan", "--all", "--root", project)
     paths = {row["path"] for row in scan["findings"]}
     assert str(pnpm / "metadata") in paths and str(pnpm / "store") not in paths
     assert all(row["action"] == {"type": "info"} for row in scan["findings"])
     assert not scan["applied"] and "plan_digest" not in scan
+    expected = {"agents": [cache], "docker": [vm], "leftovers": [models, scratch, supergoal]}
+    for category, targets in expected.items():
+        scoped = report("clean", category, "--root", projects, "--root", project)
+        assert scoped["findings"] == [row for row in scan["findings"] if row.get("category") == category]
+        assert sorted(row["path"] for row in scoped["findings"]) == sorted(map(str, targets))
+        for row in scoped["findings"]:
+            target = Path(row["path"])
+            measured = vm if target == vm else target / "file"
+            assert row["size_bytes"] == measured.stat().st_blocks * 512, row
 
     summary = home / "Code"
     (summary / ".git").mkdir(parents=True)

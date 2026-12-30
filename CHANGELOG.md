@@ -14,6 +14,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - Added `suggest` and `explain` with TOML protection checks, plus read-only
   `history`, `snapshots`, `scan` and `list_findings` MCP tools. The Apple Silicon job packages the
   experimental executables separately for testing.
+- Blood inventories now include host VM image allocations, selected agent caches
+  and installations, local models and possible scratch directories. The CLI
+  and MCP share the ten category names. These reports authorize no cleanup.
 
 ### Fixed
 

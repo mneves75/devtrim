@@ -198,6 +198,22 @@ priv fn open_inventory_root(path: str, search_parents: bool) -> std.os.DirFd
     open_inventory_root_until(path, search_parents, stop)?
 }
 
+// Fixed locations below HOME must stay on the home volume at every step.
+priv fn inspect_home_dir(home: str, relative: str) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = open_inventory_root(home, false)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let device = std.sys.stat_dev(dir.borrow().fstat()?)
+    for part in std.text.split(relative, "/") {
+        if part.is_empty() || part == "." || part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        let child = dir.open_dir_at_nofollow(part)?
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+        if std.sys.stat_dev(dir.borrow().fstat()?) != device { fail std.os.Errno { code: std.os.EXDEV } }
+    }
+    dir
+}
+
 // O_NOFOLLOW protects only the final component of each open.
 priv fn open_inventory_root_until(path: str, search_parents: bool, stop: std.sync.Atomic<bool>)
     -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {

@@ -83,7 +83,7 @@ priv fn mcp_tools() -> str {
     let files = "{\"name\":\"largest\",\"description\":\"Measure the largest directories in the first two levels of the default project roots.\",\"inputSchema\":$largest_schema,\"annotations\":$annotations}"
     let journal = "{\"name\":\"history\",\"description\":\"Read recent apply entries from devtrim's write-ahead journal (read-only).\",\"inputSchema\":$history_schema,\"annotations\":$annotations}"
     let local_snapshots = "{\"name\":\"snapshots\",\"description\":\"List local APFS / Time Machine snapshots with owner attribution (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
-    let category = r#"{"type":"string","enum":["caches","node-modules","artifacts","simulators","xcode","toolchains","installers"]}"#
+    let category = "{\"type\":\"string\",\"enum\":${std.json.encode(inventory_categories())}}"
     let filters = r#""min_bytes":{"type":"integer","minimum":0},"max_danger":{"type":"integer","minimum":1,"maximum":10},"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200,"default":100}"#
     let scan = "{\"name\":\"scan\",\"description\":\"Inspect supported categories without creating a cleanup plan.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category},\"additionalProperties\":false},\"annotations\":$annotations}"
     let listed = "{\"name\":\"list_findings\",\"description\":\"Filter fresh inventory by category, size, danger or text. Information only.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category,$filters},\"additionalProperties\":false},\"annotations\":$annotations}"
@@ -108,10 +108,7 @@ priv fn mcp_inventory(id: str, home: str, structured_only: bool, tool: str, args
     if args.get("category") is .Some(value) {
         supplied += 1
         category = value.as_str() ?? ""
-        match category {
-            "caches" | "node-modules" | "artifacts" | "simulators" | "xcode" | "toolchains" | "installers" => ()
-            _ => return rpc_error(id, -32602, "unsupported inventory category")
-        }
+        if !inventory_categories().contains(category) { return rpc_error(id, -32602, "unsupported inventory category") }
     }
     if tool == "scan" {
         if args.len() != supplied { return rpc_error(id, -32602, "unexpected scan arguments") }

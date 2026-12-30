@@ -8,6 +8,9 @@ Use pinned Blood 0.0.26, `./init.sh` and [the port contract](docs/blood.md).
 The alpha accepts informational findings only. Never derive deletion authority
 from a path, a displayed row or an inventory result. Bump all three package
 versions together with `blood/main.blood` and `scripts/ci/blood.sh`.
+Keep `inventory_categories()` in `blood/scan.blood` as the shared category
+list for the CLI and MCP. Preserve `/Volumes` protection when testing a
+checkout on external storage. The test fixture follows the checkout.
 Keep production packaging on the Rust line
 until the documented release criteria have been verified.
 

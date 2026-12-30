@@ -32,6 +32,12 @@ and process names without storing them. `./init.sh release` selects optimized ou
 architecture and minimum OS of both executables on a Mac before distributing
 a build. Treat Linux results as portability checks only.
 
+For a checkout on a mounted Mac disk, keep the compiler cache, temporary
+files and build output on that disk. The CLI test creates its disposable home
+inside the checkout. Under `/Volumes`, it verifies that the built-in protection
+blocks suggestions even for folders absent from the user's protection list.
+On an unprotected volume it verifies the highest-ranked eligible result.
+
 ## Apple Silicon test archive
 
 Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
@@ -70,7 +76,21 @@ metadata. Dynamic package-manager locations remain outside this build.
 Xcode, simulator and Swift toolchain rows describe storage used, including
 potentially active installations. Installer inventory covers direct, regular
 installer files aged at least 30 days under Downloads and Desktop.
-Docker, agent state and leftovers are outside the category set.
+All ten category names are available in the CLI and the MCP filters.
+The three additional inventories have narrower coverage than Rust.
+
+- `clean docker` measures allocated blocks in the fixed Docker Desktop and
+  OrbStack sparse VM images. It never contacts a daemon, reads container
+  files or estimates the space a guest prune might release.
+- `clean agents` measures selected Claude Code, Codex, Pi and OpenCode caches
+  and the Codex and Claude installation directories. Versions in active use
+  can be included. Session history stays out of this inventory.
+- `clean leftovers` reports local Ollama and LM Studio model stores, recognized
+  scratch names directly under each project root, and Supergoal evidence
+  and performance directories under the root or its immediate children.
+  A matching name cannot establish staleness. Git temporary objects and
+  repository `.scratch` directories still require Git ownership checks.
+
 The aggregate rows can overlap. Do not sum the results to predict free space.
 
 `status --watch` refreshes two seconds after each sample. Press q or Escape to
@@ -106,7 +126,7 @@ waiting on the blocked call. APFS clones can share blocks.
   MCP tool and Desktop workflow with 0.28.0. Include config and environment
   overrides, worktrees, growth, dashboard, alias resolution, free,
   uninstall, optimize and Trash workflows.
-- Restore all ten categories with the original ownership, liveness, retention
+- Complete all ten categories with the original ownership, liveness, retention
   and Git checks. Match the exact plan digest, confirmation, write-ahead
   journal, recovery and no-retry semantics across CLI, MCP and Desktop.
   Revalidate file identities at the sink. Exercise hostile names, symlink

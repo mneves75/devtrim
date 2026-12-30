@@ -49,6 +49,16 @@
   CLI. A synthetic inaccessible project root affected the artifact report
   while the cache-only query still succeeded. A limit of two preserved the
   total of ten matches. All six advertised tools remain read-only.
+- On December 30, [all six checks](https://github.com/mneves75/devtrim/actions/runs/52668345561)
+  passed at `ca0ccad`. Verified the downloaded zip, both Mach-O headers,
+  the macOS 15 minimum and the two 1600 × 1200 Desktop renders. These
+  checks cover the initial screen and the CLI. Interactive workflows remain open.
+- Added read-only Docker, agents and leftovers inventory after that build.
+  The ten-category CLI passed in two isolated Linux homes. Replayed a
+  failure in the previous harness under a simulated `/Volumes` prefix and
+  confirmed that built-in protection suppressed the suggestion there.
+  Symlinked cache paths and a nested mount were refused. The native
+  external-volume check is tracked separately.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

@@ -30,8 +30,9 @@ priv fn help() -> str {
     text.push("  skill | manpage              Print a reference for this build\n")
     text.push("  completions bash|zsh|fish    Print a shell completion script\n")
     text.push("\nSupported categories: caches, node-modules, artifacts, simulators, xcode,\n")
-    text.push("toolchains, installers. Use --root DIR to set project roots. Reports accept\n")
-    text.push("--json. Sizes estimate usage, not reclaimable bytes. No plan is authorized.\n")
+    text.push("toolchains, installers, docker, agents, leftovers. Use --root DIR to set\n")
+    text.push("project roots. Reports accept --json. Sizes estimate storage in use.\n")
+    text.push("No plan is authorized. Docker reports host VM images only.\n")
     text
 }
 

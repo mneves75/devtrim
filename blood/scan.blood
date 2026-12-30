@@ -1,5 +1,9 @@
 namespace devtrim
 
+priv fn inventory_categories() -> Vec<str> {
+    ["caches", "node-modules", "artifacts", "xcode", "simulators", "toolchains", "installers", "docker", "agents", "leftovers"]
+}
+
 // Kept separate from action plans. An inventory does not check process liveness.
 @derive(Copy)
 priv enum Source { DeviceSupport, DerivedData, Simulator, Toolchain, Installer }
@@ -128,7 +132,9 @@ priv fn append_report(mut result: Report, move part: Report) {
 priv fn print_scan(report: Report, all: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
     let text = "Disk inventory · report only\n"
-    for name in ["caches", "node-modules", "artifacts", "xcode", "simulators", "toolchains", "installers", "Not measured"] {
+    let groups = inventory_categories()
+    groups.push("Not measured")
+    for name in groups {
         let count: u64 = 0
         for row in report.findings {
             if (row.category ?? "Not measured") == name { count += 1 }
@@ -154,10 +160,8 @@ priv fn print_scan(report: Report, all: bool) -> u8
 priv fn scan(home: str, opts: Options) -> u8
     needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let category = if opts.command == "purge" { "purge" } else { opts.operand ?? "all" }
-    match category {
-        "all" | "caches" | "artifacts" | "node-modules" | "xcode" | "simulators" | "toolchains" | "installers" => ()
-        "purge" if opts.command == "purge" => ()
-        _ => return error_report(opts.command, "Unsupported category in the Blood inventory. Use --help.", 2, opts.json)?
+    if category != "all" && opts.command != "purge" && !inventory_categories().contains(category) {
+        return error_report(opts.command, "Unsupported category in the Blood inventory. Use --help.", 2, opts.json)?
     }
     let report = collect_scan(home, opts.roots, category, opts.command)
     if opts.command == "scan" && !opts.json { return print_scan(report, opts.all)? }
@@ -168,9 +172,14 @@ priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str) 
     needs { std.os.Libc, std.sys.Clock } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" { append_report(mut report, cache_report(home)) }
-    if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" {
+    if category == "all" || category == "agents" { append_report(mut report, agent_report(home)) }
+    if category == "all" || category == "docker" { append_report(mut report, docker_report(home)) }
+    if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" || category == "leftovers" {
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
-        append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
+        if category == "all" || category == "leftovers" { append_report(mut report, leftover_report(home, projects)) }
+        if category != "leftovers" {
+            append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
+        }
     }
     append_report(mut report, developer_storage(home, category))
     report.findings.sort_by { a, b =>

@@ -1,0 +1,49 @@
+namespace devtrim
+
+priv fn agent_report(home: str) -> Report needs { std.os.Libc } {
+    let report = Report { operation: "agents", findings: [], errors: [] }
+    // src/ops/agents.rs::REGENERABLE, CODEX_RELEASES and CLAUDE_VERSIONS_RELATIVE.
+    // Inventory whole release directories without consulting active-version links.
+    let roots: Vec<(str, str)> = [
+        (".claude/cache", "Claude Code metadata cache"),
+        (".codex/cache", "Codex catalog cache"),
+        (".pi/web-search-cache", "Pi web-search cache"),
+        (".cache/opencode", "OpenCode cache"),
+        (".codex/packages/standalone/releases", "Codex standalone releases"),
+        (".local/share/claude/versions", "Claude Code native versions")
+    ]
+    for (relative, label) in roots {
+        let path = std.path.join(home, relative)
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code != std.os.ENOENT {
+                    report.errors.push("cannot open $path (errno ${e.code})")
+                }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = dir.borrow().fstat() catch {
+            e => {
+                report.errors.push("cannot inspect $path (errno ${e.code})")
+                continue
+            }
+        }
+        let walk = Walk { mode: .Totals }
+        let bytes = inventory_total(mut walk, dir, path, std.sys.stat_dev(st))
+        if !walk.report.errors.is_empty() {
+            let errors = walk.report.errors
+            report.errors.append_move(move errors)
+            continue
+        }
+        if bytes == 0 { continue }
+        report.findings.push(Finding {
+            category: .Some("agents")
+            label: label.clone()
+            path: .Some(path)
+            size_bytes: bytes
+            note: "Allocated space estimate. May include active installations or cache files in use."
+        })
+    }
+    report
+}
