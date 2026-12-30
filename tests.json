@@ -91,8 +91,8 @@
   },
   "target_version": "0.28.0",
   "base_commit": "4f87d47eac65ab2dd1b6bfce4fe82129543c95f3",
-  "updated_at": "2026-12-29",
-  "note": "Candidate evidence. Commit IDs identify the sources exercised by each check. Individual local checks cover the indicated inputs only. The earlier release record is preserved in Git at 4f87d47.",
+  "updated_at": "2026-12-30",
+  "note": "Each check identifies the sources it exercised. The earlier candidate measurements and unsuccessful attempts are preserved. Release timestamps use UTC. The 0.27.2 record is in Git at 4f87d47.",
   "checks": [
     {
       "id": "scan-text-ab",
@@ -445,6 +445,50 @@
         "source provenance",
         "live HTML, CSS and CSP"
       ]
+    },
+    {
+      "id": "beta-missing-root-expectation",
+      "result": "failed",
+      "commit": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
+      "scope": "0.28.0-beta1 manual probe expected status 1 for a missing root. Observed the documented warning and status 0. The corrected probe also denied process visibility to cause a real category failure."
+    },
+    {
+      "id": "published-toolchain-previews",
+      "result": "pass",
+      "commit": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
+      "command": "devtrim clean toolchains --json",
+      "exit_codes": {
+        "empty": 0,
+        "dangling": 1,
+        "nonempty_unreferenced": 1,
+        "linked": 0
+      },
+      "fixtures_unchanged": true
+    },
+    {
+      "id": "published-suggest",
+      "result": "pass",
+      "commit": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
+      "scope": "Mac mini, 101 larger protected directories and one smaller eligible directory, --top 1. Exactly one informational result. The previous release returned none.",
+      "fixtures_unchanged": true
+    },
+    {
+      "id": "published-scan",
+      "result": "pass",
+      "commit": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
+      "scope": "Mac mini, ten aged installers. Top five by default, all ten with --all. Missing project root warned and skipped. Denied process visibility showed both failed rows with retry commands and withheld Review first.",
+      "exit_codes": {
+        "complete": 0,
+        "missing_root": 0,
+        "denied_process_visibility": 1
+      },
+      "fixtures_unchanged": true
+    },
+    {
+      "id": "published-archive",
+      "result": "pass",
+      "commit": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
+      "scope": "Verified both immutable releases, signatures, checksums and provenance. Mac mini compared both downloads and executables byte for byte. The Homebrew binary matched the released executable."
     }
   ],
   "microbenchmarks": {
@@ -458,8 +502,21 @@
     }
   },
   "release": {
-    "status": "candidate",
-    "previous_verified_tag": "v0.27.2",
-    "previous_verified_commit": "38333b5a8590b9b91d22d3e06cf0ac63a16dd10a"
+    "commit": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
+    "tree": "50fda546e57ef0ea7d7800882ec636f5750b4988",
+    "version": "0.28.0",
+    "beta": "0.28.0-beta1",
+    "published_at": "2026-12-30T02:35:01Z",
+    "zip_sha256": "3590f43fdc1b6e02fa83edf5bbcedb2b653c1b965153e58505957b80ace3bd83",
+    "binary_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
+    "homebrew_commit": "167f3c33e1e1e83a578e346b8c92c16136477c59",
+    "verify_live": "pass",
+    "security_gate": "WAIVED SEC-16, SEC-17 and SEC-21 for 0.28.0 and its site only through 2027-01-04T23:59:00Z.",
+    "runs": {
+      "main": 52658243717,
+      "beta": 52661107429,
+      "production": 52662870923
+    },
+    "status": "published"
   }
 }

@@ -2,7 +2,7 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
-## Unreleased
+## [Unreleased]
 
 ### Added
 
@@ -19,6 +19,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 - Improved narrow-screen wrapping, touch target sizes and keyboard behavior in the
   website, manual and local dashboard. The manual applies search input immediately.
+
+### Documentation
+
+- The homepage and manual link to the immutable 0.28.0 release. The terminal walkthrough shows the published arm64 binary.
 
 ## [0.28.0] - 2026-12-29
 

@@ -60,8 +60,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
-  "id": "f0df7140e",
-  "text": " devtrim v0.27.2 · Scan everything",
+  "id": "f21cf2d41",
+  "text": " devtrim v0.28.0 · Scan everything",
   "link": "https://mneves75.github.io/devtrim/#step-scan"
  },
  {
@@ -160,8 +160,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
-  "id": "f7bc96673",
-  "text": " devtrim v0.27.2 · Menu",
+  "id": "fb5acd498",
+  "text": " devtrim v0.28.0 · Menu",
   "link": "https://mneves75.github.io/devtrim/#step-overview"
  },
  {
@@ -425,8 +425,8 @@
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
-  "id": "fa1f1ce59",
-  "text": " devtrim v0.27.2 · Project purge",
+  "id": "f3d116802",
+  "text": " devtrim v0.28.0 · Project purge",
   "link": "https://mneves75.github.io/devtrim/#step-progress"
  },
  {
@@ -595,8 +595,8 @@
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
-  "id": "f79c8e22c",
-  "text": " devtrim v0.27.2 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
+  "id": "f1e6e50a5",
+  "text": " devtrim v0.28.0 · analyze · /private/tmp/devtrim-demo · 7.8 GB",
   "link": "https://mneves75.github.io/devtrim/#analyze-h"
  },
  {
@@ -1100,6 +1100,11 @@
   "link": "https://mneves75.github.io/devtrim/#commands-h"
  },
  {
+  "id": "f21a9afc7",
+  "text": "  Review first: devtrim clean artifacts (6.7 GB, Trash only). This preview changes nothing.",
+  "link": "https://mneves75.github.io/devtrim/#commands-h"
+ },
+ {
   "id": "fd5d9f8b9",
   "text": "  artifacts        6.7 GB      3 finding(s)   devtrim clean artifacts --apply",
   "link": "https://mneves75.github.io/devtrim/#commands-h"
@@ -1305,8 +1310,8 @@
   "link": "https://mneves75.github.io/devtrim/#safety-h"
  },
  {
-  "id": "f3f35398a",
-  "text": "Install v0.27.2.",
+  "id": "f421fd510",
+  "text": "Install v0.28.0.",
   "link": "https://mneves75.github.io/devtrim/#install-h"
  },
  {
@@ -1385,8 +1390,8 @@
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
-  "id": "f2fb397d5",
-  "text": "devtrim v0.27.2",
+  "id": "fc116b9d7",
+  "text": "devtrim v0.28.0",
   "link": "https://mneves75.github.io/devtrim/#brew-install"
  },
  {
@@ -2867,11 +2872,6 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
-  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
- },
- {
-  "id": "fc116b9d7",
-  "text": "devtrim v0.28.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {
