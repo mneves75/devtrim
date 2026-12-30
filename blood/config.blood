@@ -186,6 +186,8 @@ pub struct ScanEnvironment {
     probe_simulators: bool = false
     default_cache_paths: bool = false
     cache_search_path: Option<str> = .None
+    npm_cache_pinned: bool = false
+    brew_cache_pinned: bool = false
     go_module_cache: Option<str> = .None
     swiftly_home: Option<str> = .Some("")
 }
@@ -195,6 +197,8 @@ pub struct ScanEnvironment {
 pub fn scan_environment(home: str) -> ScanEnvironment needs { std.sys.Env } {
     ScanEnvironment {
         cache_search_path: std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
+        npm_cache_pinned: package_cache_pinned(home, "npm")
+        brew_cache_pinned: package_cache_pinned(home, "brew")
         go_module_cache: std.sys.Env.var_strict("GOMODCACHE") catch { std.Malformed { .. } => .None }
         default_cache_paths: cache_environment_clear(home)
         probe_simulators: can_probe_simulators()

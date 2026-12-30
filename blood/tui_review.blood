@@ -70,7 +70,7 @@ priv fn tui_confirm(mut s: TuiState, key: str, page: u64) -> bool {
         return false
     }
     let next = tui_move(key, s.scroll, s.limit, page)
-    if next != s.scroll {
+    if next != s.scroll || key == "g" || key == "G" || key == "j" || key == "k" {
         s.scroll = next
         s.draft = ""
         s.notice = ""
@@ -117,7 +117,7 @@ priv fn tui_unchanged(home: str, opts: Options, s: TuiState, plan: ReviewedPlan)
 }
 
 priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
-    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter } {
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter, std.sys.Stdio, std.tasks.Tasks } {
     let empty: Option<ReviewedPlan> = .None
     let held = std.mem.replace(mut s.review, move empty)
     s.view = .Outcome
@@ -134,13 +134,14 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         s.feedback.push(if s.pt { "Resultado desconhecido. Consulte o histórico." } else { "Outcome unknown. Check history." })
         return
     }
-    if !tui_unchanged(home, opts, s, plan) {
+    let (receipt, connected) = tui_execute(home, opts, s, plan)
+    if !connected {
         s.incomplete = true
-        s.feedback.push(if s.pt { "O plano mudou ou não pôde ser verificado. Nada foi movido." }
-                        else { "Plan changed or could not be verified. No files moved." })
-        return
+        s.apply_blocked = true
+        s.feedback.push(if s.pt { "Terminal desconectado. Consulte o histórico e o Lixo." }
+                        else { "Terminal disconnected. Check history and Trash." })
     }
-    let outcome = match execute_reviewed(home, plan) {
+    let outcome = match move receipt {
         .Ok(value) => value
         .Err(message) => {
             s.incomplete = true
@@ -150,6 +151,7 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
     }
     let count: u64 = 0
     let bytes: u64 = 0
+    let untried: u64 = 0
     let matches = outcome.applied && outcome.operation == plan.operation && outcome.summary.op == plan.operation &&
         outcome.results.len() == plan.findings.len() && outcome.findings.len() == plan.findings.len()
     let unknown = !matches
@@ -169,7 +171,10 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
                 if s.pt { "No Lixo" } else { "Moved to Trash" }
             }
             "error" => if s.pt { "Falhou" } else { "Failed" }
-            "not_attempted" => if s.pt { "Não tentado" } else { "Not attempted" }
+            "not_attempted" => {
+                untried += 1
+                if s.pt { "Não tentado" } else { "Not attempted" }
+            }
             _ => {
                 unknown = true
                 if s.pt { "Resultado desconhecido" } else { "Outcome unknown" }
@@ -178,14 +183,22 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         details.push("$status · ${terminal_safe(item.path)}")
     }
     if count != outcome.summary.items_touched || bytes != outcome.summary.bytes_trashed_estimate { unknown = true }
+    let stopped = connected && outcome.errors.len() == 1 && outcome.errors[0].starts_with("stopped by you:") &&
+        untried > 0 && count + untried == plan.findings.len()
     if unknown {
         s.feedback.push(if s.pt { "Resultado desconhecido. Verifique o histórico e o Lixo." }
                         else { "Outcome unknown. Check history and Trash." })
+    } else if stopped {
+        s.feedback.push(if s.pt { "Interrompido por você: $count concluídos, $untried não tentados." }
+                        else { "Stopped by you: $count done, $untried not attempted." })
     } else {
         s.feedback.push(if s.pt { "$count item(ns) movido(s) para o Lixo." } else { "$count item(s) moved to Trash." })
     }
     s.feedback.append_move(move details)
-    for error in outcome.errors { s.feedback.push(terminal_safe(error)) }
+    for error in outcome.errors {
+        if (stopped || !connected) && error.starts_with("stopped by you:") { continue }
+        s.feedback.push(terminal_safe(error))
+    }
     if unknown || count != plan.findings.len() || !outcome.errors.is_empty() {
         s.apply_blocked = true
         s.incomplete = true

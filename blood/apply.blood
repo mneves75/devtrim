@@ -74,12 +74,12 @@ priv fn still_eligible(home: str, roots: Vec<str>, row: Finding, expected: PlanI
 }
 
 priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, row: Finding,
-                      expected: PlanIdentity, mut item: CacheResult)
+                      expected: PlanIdentity, stop: std.sync.Atomic<bool>, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
     let path = item.path.clone()
     if target_scope(home, row) == .Some(.Installer) {
-        move_installer(home, state, operation, row, expected, mut item)?
+        move_installer(home, state, operation, row, expected, stop, mut item)?
         return
     }
     let dir = inspect_home_dir(home, path[home.len() + 1..]) catch {
@@ -97,20 +97,23 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
         if plan_identity(parent).ok() != checked.project || checked.project.is_none() {
             fail HistoryError { message: "project changed since review: $root" }
         }
-        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, parent.borrow().raw_fd(), mut item)?
+        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, parent.borrow().raw_fd(), stop, mut item)?
     } else {
         if checked.project.is_some() { fail HistoryError { message: "missing reviewed project: $path" } }
-        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, -1, mut item)?
+        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, -1, stop, mut item)?
     }
 }
 
 priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, row: Finding,
                       expected: PlanIdentity, fd: std.os.BorrowedFd, checked: CheckedTarget,
-                      parent_fd: i32, mut item: CacheResult)
+                      parent_fd: i32, stop: std.sync.Atomic<bool>, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
     let path = item.path.clone()
     let permanent = row.action.kind == "shred"
+    // After the attempt starts, finish recording this item's outcome
+    // even if the user requests a stop while the OS is moving it.
+    if stop.load(.Acquire) { return }
     let ticket = if permanent { journal_shred_begin(state, operation, path, row.size_bytes)? }
         else { journal_begin(state, operation, path, row.size_bytes, .Some(checked.identity))? }
     defer journal_close(ticket)
@@ -161,16 +164,18 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
 
 priv struct ReviewedTarget { finding: Finding, identity: PlanIdentity }
 
-priv fn run_targets(home: str, state: str, operation: str, roots: Vec<str>, move targets: Vec<ReviewedTarget>) -> CacheOutcome
+priv fn run_targets(home: str, state: str, operation: str, roots: Vec<str>, move targets: Vec<ReviewedTarget>,
+                    stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>) -> CacheOutcome
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let out = CacheOutcome { operation: operation.clone(), summary: CacheSummary { op: operation.clone() }, findings: [] }
     let before = free_space(home)
     let stopped = false
+    let count = targets.len()
     for target in move targets {
         let row = move target.finding
         let item = CacheResult { finding: out.findings.len(), path: (row.path ?? "").clone() }
-        if !stopped {
-            move_reviewed(home, state, operation, roots, row, target.identity, mut item) catch {
+        if !stopped && !stop.load(.Acquire) {
+            move_reviewed(home, state, operation, roots, row, target.identity, stop, mut item) catch {
                 HistoryError { message } => {
                     stopped = true
                     out.errors.push(message.clone())
@@ -185,6 +190,12 @@ priv fn run_targets(home: str, state: str, operation: str, roots: Vec<str>, move
                 stopped = true
                 out.errors.push(message.clone())
             }
+            if item.status != "not_attempted" { done.store(item.finding + 1, .Release) }
+        }
+        if !stopped && item.status == "not_attempted" {
+            stopped = true
+            let remaining = count - item.finding
+            out.errors.push("stopped by you: $remaining not attempted")
         }
         out.findings.push(move row)
         out.results.push(move item)
@@ -255,6 +266,20 @@ priv fn execute_reviewed(home: str, plan: ReviewedPlan) -> Result<CacheOutcome, 
 
 priv fn execute_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> Result<CacheOutcome, str>
     needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process, Journal, JournalWriter, TrashWriter } {
+    let stop = std.sync.Atomic.new<bool>(false)
+    let done = std.sync.Atomic.new<u64>(0)
+    execute_batch_until(home, plan, mode, stop, done)
+}
+
+priv fn execute_reviewed_until(home: str, plan: ReviewedPlan, stop: std.sync.Atomic<bool>,
+                               done: std.sync.Atomic<u64>) -> Result<CacheOutcome, str>
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process, Journal, JournalWriter, TrashWriter } {
+    execute_batch_until(home, plan, .Trash, stop, done)
+}
+
+priv fn execute_batch_until(home: str, plan: ReviewedPlan, mode: Disposition, stop: std.sync.Atomic<bool>,
+                            done: std.sync.Atomic<u64>) -> Result<CacheOutcome, str>
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process, Journal, JournalWriter, TrashWriter } {
     if !std.os.macos() { return .Err("directory cleanup requires macOS") }
     if !eligible_batch(home, plan, mode) { return .Err("unsupported, changed, protected or busy target; review the plan again") }
     let state = journal_root(home) catch { HistoryError { message } => return .Err(move message) }
@@ -263,7 +288,7 @@ priv fn execute_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> Resul
         let .Some(identity) = plan.identities[i] else { return .Err("missing filesystem identity") }
         targets.push(ReviewedTarget { finding: plan.findings[i].clone(), identity })
     }
-    .Ok(run_targets(home, state, plan.operation, plan.roots, move targets))
+    .Ok(run_targets(home, state, plan.operation, plan.roots, move targets, stop, done))
 }
 
 priv fn refuse_plan(plan: ReviewedPlan, message: str, json: bool) -> u8

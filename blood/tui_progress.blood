@@ -1,0 +1,91 @@
+namespace devtrim
+
+// Only this reader owns the terminal during a batch. It has no journal or
+// filesystem writer. The caller joins it before drawing the receipt.
+priv fn tui_progress_keys(pt: bool, total: u64, stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>,
+                          finished: std.sync.Atomic<bool>, ready: std.sync.Atomic<bool>) -> bool
+    needs { std.sys.Stdio, std.os.Libc } {
+    let bytes = std.bytes.Bytes.new()
+    let pasting = false
+    let refused = false
+    let previous = ""
+    loop {
+        if finished.load(.Acquire) { return true }
+        let count = done.load(.Acquire)
+        let screen = "\x1b[H\x1b[2J"
+        screen.push(if pt { "Aplicando apenas os itens revisados\r\n$count de $total · " }
+                    else { "Applying only the exact previewed findings\r\n$count of $total · " })
+        if stop.load(.Acquire) {
+            screen.push(if pt { "Parando após o item atual…" } else { "Stopping after the current item…" })
+        } else {
+            screen.push(if pt { "x parar após este item" } else { "x stop after this item" })
+        }
+        if refused {
+            screen.push(if pt { "\r\nAguarde o fim da operação para sair." }
+                        else { "\r\nQuitting is refused until this apply returns." })
+        }
+        if screen != previous {
+            std.sys.Stdio.write_out(screen) catch {
+                std.sys.IoError { .. } => { stop.store(true, .Release); ready.store(true, .Release); return false }
+            }
+            previous = move screen
+        }
+        // Give the first progress frame a stop window even for a tiny
+        // selection. Drain any stop/quit input before releasing preflight.
+        let wait: i32 = if ready.load(.Acquire) { 35 } else if stop.load(.Acquire) { 0 } else { 200 }
+        let available = std.os.term_poll(0, std.os.POLLIN, wait)
+        if finished.load(.Acquire) { return true }
+        if available < 0 { stop.store(true, .Release); ready.store(true, .Release); return false }
+        if available == 0 { ready.store(true, .Release) }
+        if available > 0 {
+            let n = std.sys.Stdio.read_in_max(mut bytes, 32) catch { std.sys.IoError { .. } => 0u64 }
+            if n == 0 { stop.store(true, .Release); ready.store(true, .Release); return false }
+        }
+        while !bytes.is_empty() {
+            let n = explorer_key_size(bytes)
+            if n == 0 && available > 0 { break }
+            let size = if n == 0 { bytes.len() } else { n }
+            let key = bytes.to_str_range(0, size) ?? ""
+            bytes.consume(size)
+            if key == "\x1b[200~" { pasting = true; continue }
+            if key == "\x1b[201~" { pasting = false; continue }
+            if pasting { continue }
+            if key == "x" { stop.store(true, .Release) }
+            if key == "q" || key == "\x03" || key == "\x04" || key == "\x1b" { refused = true }
+        }
+    }
+}
+
+priv fn tui_execute(home: str, opts: Options, s: TuiState, plan: ReviewedPlan) -> (Result<CacheOutcome, str>, bool)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter, std.sys.Stdio, std.tasks.Tasks } {
+    let stop = std.sync.Atomic.new<bool>(false)
+    let done = std.sync.Atomic.new<u64>(0)
+    let finished = std.sync.Atomic.new<bool>(false)
+    let ready = std.sync.Atomic.new<bool>(false)
+    let pt = s.pt
+    let total = plan.findings.len()
+    scope {
+        let reader = fork { tui_progress_keys(pt, total, stop, done, finished, ready) }
+        let started = std.sys.Clock.now()
+        while !ready.load(.Acquire) {
+            if std.u64.saturating_sub(std.sys.Clock.now(), started) > 5_000_000_000 {
+                stop.store(true, .Release)
+                break
+            }
+            std.tasks.sleep(std.time.millis(1)) catch { std.tasks.Cancelled {} => { stop.store(true, .Release); break } }
+        }
+        let unchanged = !stop.load(.Acquire) && tui_unchanged(home, opts, s, plan)
+        let receipt: Result<CacheOutcome, str> = if stop.load(.Acquire) {
+            if pt { .Err("Interrompido antes do primeiro item. $total não tentados.") }
+            else { .Err("Stopped before the first attempt. $total not attempted.") }
+        } else if !unchanged {
+            if pt { .Err("O plano mudou ou não pôde ser verificado. Nada foi movido.") }
+            else { .Err("Plan changed or could not be verified. No files moved.") }
+        } else {
+            execute_reviewed_until(home, plan, stop, done)
+        }
+        finished.store(true, .Release)
+        let connected = std.tasks.Task.join_ok(move reader)
+        (move receipt, connected)
+    }
+}

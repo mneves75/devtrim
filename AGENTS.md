@@ -17,7 +17,10 @@ fresh checks before and after journaling, and matching identities. Never retry a
 result. Exercise the receipt guard with the injected rename in the standalone
 APFS harness, never the account Trash. Keep the dispatch replacement in
 scripts/tests/blood-guarded.py confined to throwaway builds and pinned
-fixtures. Run scripts/tests/blood-apply.py with
+fixtures. Use BLOOD_TEST_INSTALL_PARENT on a private, ownership-enforcing
+volume to exercise the real Desktop sibling check. TUI cancellation can
+stop the next attempt only. Never discard a pending receipt or replay a
+move. Run scripts/tests/blood-apply.py with
 the exact CLI being evaluated. Keep activity and Git evidence in the project
 validator. Only the hosted Apple Silicon workflow runs the isolated Foundation
 probe. Keep it off personal Macs. Regenerate the embedded reference after

@@ -1,12 +1,10 @@
 namespace devtrim
 
-// Without an npm owner query we can only check the default, disjoint layout.
-// Refuse redirects instead of running an executable found in the caller's PATH.
+// Environment pins are inventory evidence only. At the write boundary require
+// the original absence of all package helpers, including npm and Homebrew.
 priv fn cache_layout_clear(home: str) -> bool needs { std.os.Libc, std.sys.Env } {
     let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
-    // Even a verified module cache is a preview. Keep the writer closed
-    // whenever an owner query would be needed.
-    cache_environment_clear(home) && growth_helpers_absent(["go"], path) && cache_locations_clear(home, path)
+    cache_environment_clear(home) && growth_helpers_absent(["go", "npm", "brew"], path) && cache_locations_clear(home, path)
 }
 
 priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
@@ -28,8 +26,16 @@ priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
 }
 
 priv fn cache_locations_clear(home: str, path: Option<str>) -> bool needs { std.os.Libc } {
-    if !growth_helpers_absent(["npm", "brew"], path) ||
-        !growth_sources_absent(home, [".npmrc"]) { return false }
+    // package_cache_report separately checks the installation and explicit
+    // pin before a complete preview can be issued.
+    for name in ["npm", "brew"] {
+        match package_helper(path, name) {
+            .Err(_) => return false
+            .Ok(.Some(entry)) => { if !package_entry_allowed(name, entry) { return false } }
+            .Ok(.None) => ()
+        }
+    }
+    if !growth_sources_absent(home, [".npmrc"]) { return false }
     for relative in [".npm", ".cache/npm", ".cache/pnpm", "Library/Caches/pnpm", ".gradle"] {
         let dir = inspect_home_dir(home, relative) catch {
             e => {

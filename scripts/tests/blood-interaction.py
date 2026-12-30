@@ -80,9 +80,7 @@ def terminal(cli, home, language):
             if not s.shows_within(text, 5):
                 raise AssertionError((language, key, text, s.output[-800:]))
         s.wait_for_screen("SHA-256", str(payload.parent), prompt, f"{payload.stat().st_blocks * 512} bytes")
-        screen = screen_text(render_screen(s.output, s.rows, s.columns))
-        challenge = re.search(r"(?:Digite|Type) ([0-9a-f]{8}) ", screen)[1]
-        assert "SHA-256 · " + challenge in screen
+        challenge = review_challenge(s)
         answer = challenge.encode() + b"\r"
         for keys in (b"\x1b", b"\x1b[200~" + answer[:-1] + b"\x1b[201~", answer[:-1]):
             s.send(keys)
@@ -98,9 +96,7 @@ def terminal(cli, home, language):
         s.wait_for_screen(cancel, selected + " 1/1")
         s.send(b"a")
         s.wait_for_screen(prompt + challenge)
-        for i, digit in enumerate(challenge):
-            s.send(digit.encode())
-            s.wait_for_screen(echo + challenge[:i + 1])
+        type_challenge(s, challenge, pt)
         # A same-size replacement at the same path must invalidate this
         # approval before the shared Trash executor is reached.
         payload.parent.rename(home / "previous")
@@ -109,6 +105,7 @@ def terminal(cli, home, language):
         s.send(b"\r")
         changed = "O plano mudou" if pt else "Plan changed"
         s.wait_for_screen(changed)
+        assert ("x parar após este item" if pt else "x stop after this item") in s.output.decode(errors="replace")
         s.send(b"a")
         assert s.shows_within_steady(changed, 0.3)
         s.send(b"b")
@@ -123,6 +120,58 @@ def terminal(cli, home, language):
                 raise
     scan_board(cli, home, session.environment, pt)
     assert payload.read_bytes() == expected
+    stop_before_attempt(cli, home, session.environment, pt, payload, expected)
+
+
+def review_challenge(s):
+    screen = screen_text(render_screen(s.output, s.rows, s.columns))
+    challenge = re.search(r"(?:Digite|Type) ([0-9a-f]{8}) ", screen)[1]
+    assert "SHA-256 · " + challenge in screen
+    return challenge
+
+
+def type_challenge(s, challenge, pt):
+    for i, digit in enumerate(challenge):
+        s.send(digit.encode())
+        s.wait_for_screen(("Entrada: " if pt else "Input: ") + challenge[:i + 1])
+
+
+def stop_before_attempt(cli, home, environment, pt, first, expected):
+    second = home / ".cache/gh/data"
+    second.parent.mkdir(parents=True)
+    second.write_bytes(expected)
+    session = Session(cli, home, rows=18, columns=64, arguments=["tui"])
+    session.environment = environment.copy()
+    with session as s:
+        s.wait_for_screen("2  Caches")
+        s.send(b"2")
+        s.wait_for_screen("Seleção 2/2" if pt else "Selected 2/2")
+        s.send(b"a")
+        s.wait_for_screen("Revisar seleção" if pt else "Review selection")
+        s.send(b"G")
+        s.wait_for_screen("Digite " if pt else "Type ")
+        type_challenge(s, review_challenge(s), pt)
+        # If the stop is ever missed, the first reviewed identity is stale.
+        # The entire preflight must fail before a journal or Trash attempt.
+        second.parent.rename(home / "old-gh")
+        second.parent.mkdir()
+        second.write_bytes(expected)
+        start = len(s.output)
+        s.send(b"\r")
+        s.wait_for_screen("x parar após este item" if pt else "x stop after this item")
+        s.send(b"q\x03xx")
+        stopped = "2 não tentados." if pt else "2 not attempted."
+        s.wait_for_screen(stopped)
+        raw = s.output[start:].decode(errors="replace")
+        assert ("Parando após o item atual" if pt else "Stopping after the current item") in raw, raw
+        assert ("Aguarde o fim da operação" if pt else "Quitting is refused") in raw, raw
+        s.send(b"xa")
+        assert s.shows_within_steady(stopped, 0.3)
+        s.send(b"r")
+        s.wait_for_screen("Seleção 2/2" if pt else "Selected 2/2")
+        s.quit(expected_status=1)
+    assert first.read_bytes() == second.read_bytes() == (home / "old-gh/data").read_bytes() == expected
+    assert not (home / "state/devtrim/journal.jsonl").exists()
 
 
 def worktrees(cli, home):

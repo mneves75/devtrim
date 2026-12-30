@@ -93,7 +93,7 @@ priv fn checked_installer(home: str, row: Finding, expected: PlanIdentity, fd: s
 }
 
 priv fn move_installer(home: str, state: str, operation: str, row: Finding, expected: PlanIdentity,
-                       mut item: CacheResult)
+                       stop: std.sync.Atomic<bool>, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
     let path = item.path.clone()
@@ -112,5 +112,5 @@ priv fn move_installer(home: str, state: str, operation: str, row: Finding, expe
     let .Some(checked) = checked_installer(home, row, expected, fd.borrow()) else {
         fail HistoryError { message: "installer changed since preview: $path" }
     }
-    send_reviewed(home, state, operation, [], row, expected, fd.borrow(), checked, -1, mut item)?
+    send_reviewed(home, state, operation, [], row, expected, fd.borrow(), checked, -1, stop, mut item)?
 }

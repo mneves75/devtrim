@@ -8,6 +8,11 @@ case "${1:-build}" in
 esac
 work="$(mktemp -d "${RUNNER_TEMP:?}/devtrim-blood.XXXXXXXX")"
 mkdir "$work/home"
+if [[ "${1:-build}" == build ]]; then
+  BLOOD_TEST_INSTALL_PARENT="$(mktemp -d "$HOME/devtrim-pair.XXXXXXXX")"
+  export BLOOD_TEST_INSTALL_PARENT
+  trap 'rmdir "$BLOOD_TEST_INSTALL_PARENT"' EXIT
+fi
 export HOME="$work/home"
 
 if [[ "${1:-build}" == build ]]; then

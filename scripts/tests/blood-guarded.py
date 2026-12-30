@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from tui import Session, render_screen, screen_text
 
@@ -43,30 +44,10 @@ def build(home, work):
                f"#define FIXTURE_INODE {st.st_ino}ULL\n"
                + Path(__file__).with_name("blood-fixture.c").read_text())
     sink.write_text(source[:first] + fixture + "\n" + move + source[end:])
-    cli = home / "devtrim"
+    cli = work / "devtrim"
     subprocess.run(["blood", "build", "devtrim_cli.main", "--dev", "--frozen", "-o", cli],
                    cwd=work, timeout=300, check=True)
 
-    # Only the throwaway Desktop binary may pair under the sticky /private/tmp
-    # parent. It must reject the login home. The already-built CLI still
-    # limits its only fixture move to the exact device and inode above.
-    assert home.parent == Path("/private/tmp") and home.name.startswith("devtrim-fixture-")
-    def substitute(name, before, after):
-        path = work / name
-        text = path.read_text()
-        assert text.count(before) == 1, (name, before)
-        path.write_text(text.replace(before, after))
-
-    substitute("blood-desktop/main.blood", "pub fn main()", "pub fn live_main()")
-    substitute("blood-desktop/approval.blood", "devtrim.Volume.account_home(base) != 1",
-               f'home != "{home}" || devtrim.Volume.account_home(base) == 1')
-    substitute("blood/desktop.blood",
-               'config_permission_error(dir.borrow(), st, "directory", parent, false)?.is_some() { return .None }\n        let child',
-               'config_permission_error(dir.borrow(), st, "directory", parent, '
-               f'parent == "{home}" && part == "{home.name}")?.is_some() {{ return .None }}\n        let child')
-    shutil.copyfile(ROOT / "scripts/tests/blood-fixture.blood", work / "blood-desktop/fixture.blood")
-    subprocess.run(["blood", "build", "devtrim_desktop.main", "--dev", "--frozen",
-                    "-o", home / "devtrim-desktop"], cwd=work, timeout=300, check=True)
     return cli
 
 
@@ -113,24 +94,7 @@ def exercise(cli, home):
         assert out["summary"]["items_touched"] == 1 and not out["errors"], out
         check(target, inode)
 
-    desktop = home / "devtrim-desktop"
-    target, inode = prepare("Library/Caches/Yarn")
-    (home / "example").mkdir()
-    original = home / "original-cli"
-    cli.rename(original)
-    cli.symlink_to(original)
-    refused = subprocess.run([desktop], cwd=home, env=env, capture_output=True, timeout=45)
-    assert refused.returncode == 4 and not journal.exists(), refused
-    cli.unlink()
-    original.rename(cli)
-    for scope in ({}, {"TEST_ALL": "1"}):
-        refused = subprocess.run([desktop], cwd=home, env=dict(env, TEST_DRIFT="1", **scope),
-                                 capture_output=True, timeout=45)
-        assert refused.returncode == 1 and b"drifted" in refused.stderr, refused
-        assert target.stat().st_ino == inode and not journal.exists()
-    subprocess.run([desktop], cwd=home, env=env, timeout=45, check=True)
-    check(target, inode)
-    (home / "example").rename(home / "retired-root")
+    apply("Library/Caches/Yarn", "clean", "caches")
     apply("Library/Caches/pnpm/v10/metadata", "free", "1")
 
     def mcp(name, *, failed=False, **arguments):
@@ -158,6 +122,14 @@ def exercise(cli, home):
     apply(".claude/cache", "clean", "agents")
     apply("Library/Developer/Xcode/iOS DeviceSupport/Device 19", "clean", "xcode")
 
+    def confirm(s):
+        screen = screen_text(render_screen(s.output, s.rows, s.columns))
+        challenge = re.search(r"Type ([0-9a-f]{8}) ", screen)[1]
+        for index, digit in enumerate(challenge):
+            s.send(digit.encode())
+            s.wait_for_screen("Input: " + challenge[:index + 1])
+        s.send(b"\r")
+
     target, inode = prepare("Library/Caches/pip")
     session = Session(cli, home, arguments=["tui"])
     session.environment = dict(env, TERM="xterm-256color")
@@ -167,15 +139,40 @@ def exercise(cli, home):
         s.wait_for_screen("Selected 1/1")
         s.send(b"a")
         s.wait_for_screen("Review selection", "SHA-256", str(target), "Type ")
-        screen = screen_text(render_screen(s.output, s.rows, s.columns))
-        challenge = re.search(r"Type ([0-9a-f]{8}) ", screen)[1]
-        for index, digit in enumerate(challenge):
-            s.send(digit.encode())
-            s.wait_for_screen("Input: " + challenge[:index + 1])
-        s.send(b"\r")
+        confirm(s)
         s.wait_for_screen("1 item(s) moved to Trash.")
         s.quit()
     check(target, inode)
+
+    pair = [prepare("Library/Caches/go-build"), prepare("Library/Caches/CocoaPods")]
+    hold = home / "hold"
+    hold.touch()
+    session = Session(cli, home, arguments=["tui"])
+    session.environment = dict(env, TERM="xterm-256color")
+    with session as s:
+        s.wait_for_screen("Caches")
+        s.send(b"2")
+        s.wait_for_screen("Selected 2/2")
+        s.send(b"a")
+        s.wait_for_screen("Review selection")
+        s.send(b"G")
+        s.wait_for_screen("Type ")
+        confirm(s)
+        s.wait_for_screen("x stop after this item")
+        until = time.monotonic() + 5
+        while all(path.exists() for path, _ in pair) and time.monotonic() < until:
+            time.sleep(0.01)
+        (first, identity), = [item for item in pair if not item[0].exists()]
+        (second, saved), = [item for item in pair if item[0].exists()]
+        assert (trash / first.name).stat().st_ino == identity
+        s.send(b"x")
+        s.wait_for_screen("Stopping after the current item")
+        hold.rename(home / "released")
+        s.wait_for_screen("Stopped by you: 1 done, 1 not attempted.")
+        s.quit(expected_status=1)
+    check(first, identity)
+    assert second.stat().st_ino == saved and (second / "payload").read_bytes() == data
+    second.rename(home / "untouched")
 
     # Reuse the dated standalone checkout from the Rust comparison.
     common = runpy.run_path(str(ROOT / "scripts/tests/blood-parity.py"))
@@ -221,4 +218,4 @@ if __name__ == "__main__":
             tempfile.TemporaryDirectory(prefix="devtrim-build-") as workspace:
         home = Path(directory)
         exercise(build(home, Path(workspace)), home)
-    print("Blood guarded CLI, MCP, TUI, paired Desktop and lost receipt controls passed")
+    print("Blood guarded CLI, MCP, TUI, stop and lost receipt controls passed")

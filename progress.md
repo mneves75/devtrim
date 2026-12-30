@@ -1,5 +1,31 @@
 # Progress
 
+## Blood 0.29.0-alpha.9 (2026-12-30)
+
+- The terminal accepts stop before or between reviewed attempts. A test
+  initially waited for a particular cache name, which appeared second in
+  the terminal. The corrected fixture waits for whichever inode moves
+  first. The receipt and journal show one move. The second inode and its
+  contents remain untouched. Bilingual queued-stop checks also passed.
+- A disposable Desktop/CLI pair exercised the real resolver and channel,
+  the version probe, four untrusted layouts, duplicate confirmation, a
+  changed digest, a successful rename and loss of the receipt. Only the
+  isolated fixture can substitute the final Trash dispatch.
+- The Mac mini passed the optimized release suite with zero lint findings,
+  seven Desktop scenes, install and rollback. The ad-hoc signed archive
+  rendered both locales at 1600x1200 after extraction. No default changed.
+- All 46 populated previews and 102/106 general cases matched Rust 0.28.0
+  byte for byte. All exit statuses and stderr matched. The separate repeat
+  isolated version differences in the manual and MCP and the live process
+  list in status JSON. Growth matched on repeat. Keep the raw failures.
+- Integrated the two Blood models from 48bf918. The pinned everystate
+  0.4.13 WASM runner returned the expected verdict in all 122 configurations
+  across 19 models. They cover message ordering and recovery after an
+  interrupted move, not the behavior of the actual system Trash.
+- The M5 verified the archive hash, signature, CLI version and sibling bytes.
+  Metal rendering could not start within the host lock timeout. The earlier
+  Linux alpha.8 build under emulation exited 143. No Linux result is assumed.
+
 ## Blood 0.29.0-alpha.8 (2026-12-30)
 
 - Incorporated additional category checks and adapted the isolated positive
