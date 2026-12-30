@@ -54,8 +54,15 @@
         "scope": "Linux dev CLI before package split. Complete status exited 0, invalid Data volume sample exited 1."
       },
       {
-        "name": "CLI and Desktop, current sources",
-        "result": "pending"
+        "name": "macOS 15 arm64 Blood CLI and Desktop release builds at e6b1f7c",
+        "result": "pass",
+        "scope": "Both executables compiled. CLI and status black-box checks passed. No UI render in this run.",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52665225313/job/162983071291"
+      },
+      {
+        "name": "Mach-O verification at e6b1f7c",
+        "result": "fail",
+        "diagnostic": "lipo parsed the binary name as an architecture; moved filename before -verify_arch"
       },
       {
         "name": "macOS Apple Silicon build and native UI verification",

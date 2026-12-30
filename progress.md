@@ -26,6 +26,11 @@
 - The compiler verified the TOML parser at the same pinned revision. The
   Linux CLI passed the updated `suggest`, `explain`, MCP history and snapshot
   checks. The Apple Silicon job now builds a separate temporary test archive.
+- On [macOS 15 at e6b1f7c](https://github.com/mneves75/devtrim/actions/runs/52665225313/job/162983071291),
+  the release CLI and Desktop compiled and the CLI and status contracts passed.
+  The subsequent architecture check failed on misplaced `lipo` arguments.
+  Moved the binary before `-verify_arch`. The job now attempts both locales
+  using the extracted Desktop when Metal is available.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

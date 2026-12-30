@@ -130,7 +130,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             requests.close()
             // A blocked filesystem call cannot observe stop. Give the read-only
             // scan one grace period, then exit with its borrowed state still live.
-            if !worker.is_finished() { let _ = try std.tasks.sleep(std.time.millis(50)) }
+            if !worker.is_finished() {
+                std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled {} => () }
+            }
             if !worker.is_finished() { std.os.exit(code) }
             std.tasks.Task.join_ok(move worker)
             code
