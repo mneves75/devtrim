@@ -13,6 +13,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <fcntl.h>
+#include <limits.h>
 #include <libproc.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
@@ -51,8 +53,7 @@ static int same_folder(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
-// The named path must agree with the kernel's directory identity. Walk
-// component boundaries to catch aliases including Unicode spelling differences.
+// Check the kernel name first, then walk ancestors by identity to catch aliases.
 static int occupied(const struct stat *target, const char *root, char *path,
                     dev_t device, ino_t inode) {
     if (device == target->st_dev && inode == target->st_ino) return 1;
@@ -60,8 +61,18 @@ static int occupied(const struct stat *target, const char *root, char *path,
     size_t len = strlen(root);
     if (!strncasecmp(path, root, len) && (!path[len] || path[len] == '/')) return 1;
     struct stat here;
-    if (lstat(path, &here) || !S_ISDIR(here.st_mode) ||
-        here.st_dev != device || here.st_ino != inode) return -1;
+    if (lstat(path, &here)) {
+#ifdef __APPLE__
+        // crates/processes::held: a tool may stay in a deleted directory.
+        // vip_path can drop leading components at 1023 - 765 bytes. Only
+        // a shorter kernel name is conclusive without a live inode match.
+        if (errno != ENOENT || strlen(path) >= 1023 - 765) return -1;
+#else
+        return -1;
+#endif
+    } else if (!S_ISDIR(here.st_mode) || here.st_dev != device || here.st_ino != inode) {
+        return -1;
+    }
     for (;;) {
         char *slash = strrchr(path, '/');
         if (!slash || slash == path) return 0;
@@ -280,7 +291,16 @@ int32_t devtrim_build_busy(int32_t fd, const char *root) {
     struct stat target, named;
     if (!root || *root != '/' || fstat(fd, &target) || !S_ISDIR(target.st_mode) ||
         lstat(root, &named) || !same_folder(&target, &named)) return -1;
+#ifdef __APPLE__
+    // Use the kernel's spelling on both sides, including APFS firmlinks.
+    char canonical[PATH_MAX], after[PATH_MAX];
+    if (fcntl(fd, F_GETPATH, canonical) < 0 || *canonical != '/' ||
+        lstat(canonical, &named) || !same_folder(&target, &named)) return -1;
+    int result = build_scan(&target, canonical);
+    if (fcntl(fd, F_GETPATH, after) < 0 || strcmp(canonical, after)) return -1;
+#else
     int result = build_scan(&target, root);
+#endif
     if (lstat(root, &named) || !same_folder(&target, &named)) return -1;
     return result;
 #else

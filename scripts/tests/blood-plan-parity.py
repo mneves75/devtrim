@@ -65,16 +65,25 @@ def compare(binaries, home, command, request, expected, *, excluded=(), info=(),
 
 def check_liveness(binary, home):
     COMMON["seed"](home, "tagged")
-    original = COMMON["snapshot"](home)
     states = []
-    for busy in (False, True, False):
+    for position in ("idle", "inside", "deleted-inside", "deleted-outside", "idle"):
+        directory = home / "example/cache" if "inside" in position else home
+        removed = position.startswith("deleted-")
+        if removed:
+            directory = directory / "transient"
+            directory.mkdir()
         # The Python process waits on an empty pipe. It cannot write into
         # the checkout and requires no signal to stop.
         with subprocess.Popen(
-            ["/usr/bin/python3", "-B", "-I", "-S", "-"],
-            cwd=home / "example/cache" if busy else home,
-            stdin=subprocess.PIPE,
+            ["/usr/bin/python3", "-B", "-I", "-S", "-c",
+             "import sys; print('ready', flush=True); sys.stdin.read()"],
+            cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         ) as worker:
+            if worker.stdout.readline() != b"ready\n":
+                raise AssertionError("liveness child did not start")
+            if removed:
+                directory.rmdir()
+            original = COMMON["snapshot"](home)
             code, raw, _ = COMMON["run"](binary, "clean artifacts --root ./example --json", home)
             if worker.poll() is not None:
                 raise AssertionError("process ended before the liveness check")
@@ -83,8 +92,9 @@ def check_liveness(binary, home):
         if COMMON["snapshot"](home) != original or doc.get("applied"):
             raise AssertionError("a liveness preview changed the fixture")
         states.append((code, "plan_digest" in doc, [row["action"]["type"] for row in doc["findings"]]))
-    if states != [(0, True, ["trash"]), (1, False, ["info"]), (0, True, ["trash"])]:
-        raise AssertionError(f"unexpected idle, busy and idle states {states}")
+    idle, busy = (0, True, ["trash"]), (1, False, ["info"])
+    if states != [idle, busy, busy, idle, idle]:
+        raise AssertionError(f"unexpected idle, held, deleted inside/outside and idle states {states}")
     return states
 
 
