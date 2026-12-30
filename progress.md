@@ -37,6 +37,13 @@
 - The candidate does not implement the reviewed cleanup and recovery path,
   growth recording, full terminal and Desktop workflows or MCP plan/apply.
   There is no production tag or deployment of this version.
+- Compared four additional interactive sessions on the Mac mini. Both
+  programs exited successfully without changing the fixtures. All four
+  terminal streams differed. The macOS PTY was unavailable after exit,
+  so restoration remains unverified there. Linux restored terminal settings
+  after help and quit in both languages for both commands. On the M5 the
+  executable digest, version and ShellCheck passed. The test lanes stayed
+  occupied, so the complete M5 suite did not start.
 - Keep the installed version separate from the development candidate.
   Any unverified feature or unsafe write blocks promotion and the next rollout.
 

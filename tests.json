@@ -59,6 +59,27 @@
         "command": "shellcheck init.sh scripts/install-blood.sh scripts/ci/blood.sh",
         "scope": "ShellCheck 0.12.0 on M5",
         "result": "pass"
+      },
+      {
+        "command": "tui and analyze ./example in 120x40 pseudo-terminals, en-US and pt-BR",
+        "scope": "Apple Silicon, same binary pair as the 106 command cases, capture the initial display and quit with q",
+        "cases": 4,
+        "exact": 0,
+        "exit_differences": 0,
+        "fixture_mutations": 0,
+        "terminal_restoration": "unverified after PTY hangup on macOS",
+        "result": "fail"
+      },
+      {
+        "command": "tui and analyze ./example in isolated Linux pseudo-terminals, en-US and pt-BR",
+        "scope": "Blood only. Read the screen, open help, quit, verify the input file and terminal attributes.",
+        "cases": 4,
+        "result": "pass"
+      },
+      {
+        "command": "devtrim --version and full CLI, status, installer suite on M5",
+        "scope": "The candidate digest and version matched. Test locks timed out before the full suite started.",
+        "result": "incomplete"
       }
     ]
   },
