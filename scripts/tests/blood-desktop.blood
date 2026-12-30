@@ -122,14 +122,35 @@ test "Desktop suggests a complete category and requests a fresh preview without 
     let .Ok(scan) = requests.try_recv() else { assert false; return }
     assert scan.category == "all" && !scan.preview
     rows[2].rebuild_cost = .Some("rebuild")
+    // A large disclosure must not displace an actionable item. The
+    // additional tied rows straddle the six-item cutoff.
+    for i in 5..8 {
+        rows.push(devtrim.Finding {
+            category: .Some("xcode"), label: "Item $i", note: "Fixture"
+            path: .Some("/fixture/item-$i"), size_bytes: if i == 5 { 65536 } else { 4096 }
+            rebuild_cost: .Some("redownload")
+            action: devtrim.Info { kind: if i == 5 { "none" } else { "trash" } }
+        })
+    }
     let costs: Map<str, u64> = Map.new()
     costs.insert("rebuild", 8192)
-    costs.insert("redownload", 40960)
-    assert replies.try_send(Reply { revision: scan.revision, findings: move rows, costs: move costs }) is .Ok(_)
+    costs.insert("redownload", 49152)
+    assert replies.try_send(Reply { revision: scan.revision, findings: move rows, costs: move costs, reclaimable: 57344 }) is .Ok(_)
     update(mut state, .Poll, mut cmds, requests, replies)
     scene.invalidate()
     let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     assert scene.a11y.speak(shortcut).contains("Tool caches") && scene.a11y.speak(shortcut).contains("8 KB")
+    let top = root.child("search").child("largest-items")
+    assert scene.a11y.speak(top).contains("Largest 6")
+    interact(mut scene, mut shell, mut state, .Activate { id: top }, requests, replies)
+    let ranked: Vec<u64> = [3, 4, 2, 0, 1, 6]
+    assert state.matches == ranked && !can_prepare(state)
+    let details = row_actions(state, 3).child("details")
+    interact(mut scene, mut shell, mut state, .Activate { id: details }, requests, replies)
+    assert state.review.position == .Some(0) && inspector_category(state).is_none()
+    interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+    assert result_count(state) == 8 && source_index(state, 0) == 0 && requests.try_recv() is .Err(.Empty)
     let rebuild = root.child("costs1").child("rebuild")
     assert scene.a11y.speak(rebuild).contains("8 KB")
     interact(mut scene, mut shell, mut state, .Activate { id: rebuild }, requests, replies)
@@ -139,7 +160,7 @@ test "Desktop suggests a complete category and requests a fresh preview without 
     update(mut state, .PreviewLargest(filtered_revision), mut cmds, requests, replies)
     assert requests.try_recv() is .Err(.Empty)
     interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
-    assert result_count(state) == 5 && can_prepare(state)
+    assert result_count(state) == 8 && can_prepare(state)
     let mark = row_actions(state, 0).child("mark").child("action")
     interact(mut scene, mut shell, mut state, .Activate { id: mark }, requests, replies)
     assert scene.a11y.node(shortcut).is_none()

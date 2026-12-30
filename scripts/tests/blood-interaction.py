@@ -83,6 +83,39 @@ def scan_board(cli, home, environment, pt):
         s.send(b"v")
         s.wait_for_screen("Docker Desktop VM disk image", "pip package cache")
         assert "cannot open parent" not in screen_text(render_screen(s.output, s.rows, s.columns))
+
+        # A paused project emits an unclassified row from the shared walk.
+        # Refreshing the same walk must replace it, not append another copy.
+        project = home / "Projects/paused"
+        project.mkdir(parents=True)
+        marker = project / "DISK_SPACE_KEEP"
+        marker.touch()
+        for key in (b"p", b"p"):
+            s.send(b"b")
+            s.wait_for_screen("2  Caches")
+            s.send(key)
+            s.wait_for_screen("Not measured")
+            s.send(b"b")
+            s.wait_for_screen("v relatório" if pt else "v report")
+            s.send(b"v")
+            s.wait_for_screen("Not measured", "Docker Desktop VM disk image", "pip package cache")
+            assert screen_text(render_screen(s.output, s.rows, s.columns)).count("Not measured") == 1
+        marker.rename(project / "paused-before")
+        s.send(b"b")
+        s.wait_for_screen("2  Caches")
+        s.send(b"3")
+        s.wait_for_screen("Nada encontrado" if pt else "Nothing found")
+        s.send(b"b")
+        s.wait_for_screen("RELER" if pt else "RESCAN")
+        s.send(b"v")
+        s.wait_for_screen("Dados desatualizados" if pt else "Outdated report")
+        s.send(b"4")
+        s.wait_for_screen("Nada encontrado" if pt else "Nothing found")
+        s.send(b"b")
+        s.wait_for_screen("v relatório" if pt else "v report")
+        s.send(b"v")
+        s.wait_for_screen("Docker Desktop VM disk image", "pip package cache")
+        assert "Not measured" not in screen_text(render_screen(s.output, s.rows, s.columns))
         s.quit(expected_status=1)
     assert image.read_bytes() == contents
     assert not (home / "state/devtrim/journal.jsonl").exists()

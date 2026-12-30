@@ -31,6 +31,8 @@ priv struct TuiState {
     started: u64 = 0
     elapsed: u64 = 0
     completed: Vec<TuiTally> = []
+    shared_project_errors: bool = true
+    project_omissions: Map<str, str> = Map.new()
     help: bool = false
     incomplete: bool = false
     apply_blocked: bool = false
@@ -228,24 +230,50 @@ priv fn tui_update_tally(mut item: TuiItem, tally: TuiTally) {
 
 priv fn tui_refresh(mut s: TuiState, report: Report) {
     let operation = report.operation
+    let project = tui_covers("purge", operation)
+    let unresolved = false
+    let omissions: Map<str, str> = Map.new()
+    if project {
+        s.shared_project_errors = operation == "purge"
+        for row in report.findings {
+            if row.category.is_none() && row.path is .Some(path) {
+                omissions.insert(path.clone(), operation.clone())
+            }
+        }
+    }
     let empty: Vec<Finding> = []
     let previous = std.mem.replace(mut s.full.findings, move empty)
     for row in move previous {
+        // ProjectScan.omit has no category. Keep provenance in the menu
+        // only, never in the finding or the authority used for review.
+        if project && row.category.is_none() && row.path is .Some(path) {
+            let owner = s.project_omissions.get_cloned(path) ?? "purge"
+            if omissions.get_view(path).is_some() {
+                if owner != operation { omissions.insert(path.clone(), "purge") }
+                continue
+            }
+            if tui_covers(operation, owner) { continue }
+            // A single-category scan cannot settle an omission that was
+            // shared and has disappeared. Wait for the other half too.
+            if owner == "purge" { unresolved = true; continue }
+            omissions.insert(path.clone(), owner.clone())
+        }
         if !tui_covers(operation, row.category ?? "") { s.full.findings.push(move row) }
     }
+    if project { s.project_omissions = move omissions }
     for row in report.findings { s.full.findings.push(row.clone()) }
     group_inventory(mut s.full)
     sort_inventory(mut s.full)
     s.full.errors = []
-    let seen: Set<str> = Set.new()
     for i in 1..s.items.len() {
         let name = s.items[i].category.clone()
         if name == "purge" { continue }
         if tui_covers(operation, name) { tui_update_tally(mut s.items[i], tui_tally(name, report)) }
-        // A shared project walk can attach the same error to both categories.
-        for error in s.items[i].errors {
-            if seen.insert(error.clone()) { s.full.errors.push(error.clone()) }
-        }
+        else if unresolved && tui_covers("purge", name) { s.items[i].stale = true }
+        // Only the joint walk shares one error list. Equal messages from
+        // independent category scans still describe separate failures.
+        if s.shared_project_errors && name == "artifacts" { continue }
+        for error in s.items[i].errors { s.full.errors.push(error.clone()) }
     }
 }
 
@@ -263,6 +291,8 @@ priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
         return
     }
     s.scanned = true
+    s.shared_project_errors = true
+    s.project_omissions = Map.new()
     s.full = move report
     s.items = tui_menu(s.pt)
     for tally in s.completed {

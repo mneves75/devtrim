@@ -3,6 +3,7 @@ namespace devtrim_desktop
 // Marks refer to original inventory rows. They never change a preview or leave this window.
 priv struct Review {
     cost: str = ""
+    largest_items: bool = false
     suggestion: Option<Suggestion> = .None
     marked: Vec<bool> = []
     count: u64 = 0
@@ -47,7 +48,34 @@ priv fn largest_trash_category(home: str, rows: Vec<devtrim.Finding>) -> Option<
 }
 
 priv fn filtered(s: State) -> bool {
-    !s.filter.is_empty() || s.review.only_marked || !s.review.cost.is_empty()
+    !s.filter.is_empty() || s.review.only_marked || s.review.largest_items || !s.review.cost.is_empty()
+}
+
+priv fn actionable(row: devtrim.Finding) -> bool {
+    row.action.kind == "trash" || row.action.kind == "command" || row.action.kind == "shred"
+}
+
+priv fn can_rank(s: State) -> bool {
+    s.phase is .Results && !s.explorer && s.category == "all" && !s.result.preview &&
+        s.result.reclaimable > 0 && s.result.report.errors.is_empty() && s.review.position.is_none()
+}
+
+// Keep only six source indices. Equal sizes retain scan order and the
+// underlying inventory stays in category order for marks and review.
+priv fn rank_item(mut s: State, index: u64) {
+    let row = s.result.findings[index]
+    if !actionable(row) { return }
+    let at = s.matches.len()
+    while at > 0 && s.result.findings[s.matches[at - 1]].size_bytes < row.size_bytes { at -= 1 }
+    if at >= 6 { return }
+    if s.matches.len() < 6 { s.matches.push(index) }
+    let i = s.matches.len() - 1
+    while i > at {
+        let prior = s.matches[i - 1]
+        s.matches[i] = prior
+        i -= 1
+    }
+    s.matches[at] = index
 }
 
 priv fn complete_scope(s: State) -> bool {

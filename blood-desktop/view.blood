@@ -73,6 +73,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 else if !s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Filter("")) }
                 else if !s.review.cost.is_empty() { v.key(.Escape, ui.Mods {}, .Cost { name: "", revision: s.revision }) }
                 else if s.review.only_marked { v.key(.Escape, ui.Mods {}, .ShowMarked(false)) }
+                else if s.review.largest_items { v.key(.Escape, ui.Mods {}, .LargestItems(s.revision)) }
                 else { v.key(.Escape, ui.Mods {}, .Section(false)) }
                 v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Category(s.category.clone()))
             }
@@ -268,6 +269,13 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
             if !s.filter.is_empty() {
                 ui.kit.button(mut v, "clear", if pt { "Limpar" } else { "Clear" },
                     ui.kit.ButtonStyle { size: .Sm }, p.kit, .Filter(""))
+            }
+            if can_rank(s) {
+                let label = if s.review.largest_items {
+                    if pt { "Ordem original" } else { "Scan order" }
+                } else if pt { "6 maiores" } else { "Largest 6" }
+                ui.kit.button(mut v, "largest-items", label, ui.kit.ButtonStyle { size: .Sm }, p.kit,
+                    .LargestItems(s.revision))
             }
         }
         if s.review.count > 0 { review_controls(s, mut v, p) }

@@ -165,7 +165,7 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         for row in data.findings { selected = std.u64.saturating_add(selected, row.size_bytes) }
     } else if data.errors.is_empty() {
         for row in data.findings {
-            if row.action.kind == "trash" || row.action.kind == "command" || row.action.kind == "shred" {
+            if actionable(row) {
                 reclaimable = std.u64.saturating_add(reclaimable, row.size_bytes)
                 let cost = devtrim.rebuild_cost(row)
                 let previous = costs.get_cloned(cost) ?? 0
@@ -207,6 +207,7 @@ priv enum Msg {
     Quit
     Path(str)
     Filter(str)
+    LargestItems(u64)
     Mark { source: u64, revision: u64 }
     ShowMarked(bool)
     ClearMarks
@@ -273,7 +274,8 @@ priv fn filter_findings(mut s: State) {
             std.text.ascii_lower_str(row.note).contains(query) ||
             std.text.ascii_lower_str(row.rebuild_hint ?? "").contains(query) ||
             std.text.ascii_lower_str(category_label(row.category ?? "", s.pt)).contains(query) {
-            s.matches.push(i)
+            if s.review.largest_items { rank_item(mut s, i) }
+            else { s.matches.push(i) }
         }
     }
 }
@@ -464,6 +466,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                 if std.text.escape_term_hazards(text) != text { s.goal = "" }
                 else { s.goal = move text }
             }
+            return
+        }
+        .LargestItems(revision) => {
+            if revision != s.revision || !can_rank(s) { return }
+            s.review.largest_items = !s.review.largest_items
+            filter_findings(mut s)
             return
         }
         .Filter(text) => {
