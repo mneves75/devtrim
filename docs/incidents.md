@@ -103,4 +103,4 @@ for the wider review and limits.
 | D-48 | 0.27.0 | `started_jar` scanned past the main class, `--`, `-m`, and JVM option values, so benign Java processes passing `-jar` as an application argument failed the Gradle probe | 318dd94 | liveness/started-jar-boundary |
 | D-49 | 0.27.0 | The Chrome probe stopped with an invalid URL before measuring delayed paint on PR #181. Reading an incomplete `DevToolsActivePort` file reproduces the failure. The commit identifies the original reader. | adbadf4 | pageload/latepaint.html |
 | D-50 | 0.27.2 | With only Xcode selected, Swiftly created an empty Toolchains directory and devtrim failed the scan because it required a `swift-latest` link there | 680c8de | toolchains/empty-directory |
-| D-51 | 0.28.0 | A full page of larger protected directories hid every eligible suggestion. The original CLI fixture could also pass on an empty result from an unreadable root. | — | suggest/eligible-results |
+| D-51 | 0.28.0 | A full page of larger protected directories hid every eligible suggestion. The original CLI fixture could also pass on an empty result from an unreadable root. | 3811c0e | suggest/eligible-results |

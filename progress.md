@@ -7,7 +7,7 @@ See the [source comparisons and acceptance plan](plans/030-review-and-responsive
 [measurements](docs/performance.md), [checks by commit](tests.json) and
 [bounded models](docs/state-machines.md).
 
-[All six hosted gates](https://github.com/mneves75/devtrim/actions/runs/52626974436) passed at `3bfbb6b`. Both toolchains passed 724 tests with three ignored each. Hosted Chromium passed all eight site profiles. The local misses below remain part of the record.
+[All six hosted gates](https://github.com/mneves75/devtrim/actions/runs/52641734141) passed at `73cf6e2`. Both toolchains passed 724 tests with three ignored each. Hosted Chromium passed all eight site profiles. The local misses below remain part of the record.
 
 [The documentation follow-up](https://github.com/mneves75/devtrim/actions/runs/52627722043/job/162858018369) exposed a race while removing Chrome’s disposable profile. The missing-link check raised the right diagnostic, then a late file made profile removal fail with `ENOTEMPTY`. The browser probe now allows three filesystem retries. The five site controls and nine page-load controls retained their exact expected statuses locally. No page or measurement is retried.
 
@@ -31,13 +31,21 @@ See the [source comparisons and acceptance plan](plans/030-review-and-responsive
 
 The top-level scene schedules passed, but the dialog began appearing before the preview was covered. A separate [210-frame TLA-ts trace](docs/state-machines.md#confirmation-inside-a-scene) reproduced the first violation at frame 965 on `23a7290`. After approval, `3353d43` assigned the first eight frames of the entrance to the cover and the remaining ten to the dialog. The corrected trace passed. The approval cue remains at 1050. Remotion rendered the 3.5-second scene locally at 60 fps. The published MP4 remains unchanged pending the film release checks.
 
+### Mac mini verification
+
+On `73cf6e2`, all 18 native Desktop tests passed. Nine fixture scenes produced distinct 1180×760 images and readable view trees. An unknown scene exited 2. The incident audit found a live check for each of 51 rows, with 47 distinct planted controls. Five nightly fuzz targets completed 2,968,876 executions with no crash in the allotted minute per target.
+
+The optimized binary passed the terminal and read-only view checks, including blocked scans, type-ahead rejection and safe cancellation. All three source log hashes and all nine image hashes were verified. These tests do not exercise an interactive menu bar.
+
+A [JSON scan](docs/performance.md#mac-mini-whole-scan) returned the same 110 findings on both versions. It skips ranking. [Plain text scans](docs/performance.md#mac-mini-text-scan-and-ranking) measured 132.105 and 131.560 ms. The small difference changed direction with run order. Ranking occupied a median 0.00181% of the measured time in a separate instrumented build.
+
 ### Scope and release boundary
 
 The application uses Rust and Rune. TypeScript drives two films. Both schedules passed a bounded TLA-ts check and injected gaps and overlaps failed as intended. The 17 everystate models returned all 96 expected outcomes. Six documented limits remain in the [invariant catalogue](docs/invariants.md). The historical audit covers 77 of 81 fix commits through `680c8de` with runnable CI evidence of varying scope. This does not establish a property test for every bug.
 
 The test review found no byte-identical bodies among 702 ordinary Rust tests and retained the distinct safety controls. It replaced a vacuous assertion with a specific outcome. There is no evidence that deleting half the code or replacing deterministic cleanup decisions with a language model would preserve these guarantees. Adding a model for explanations would require a measured comprehension gain, a local privacy boundary and an offline path. No model calls were introduced.
 
-The Rust locks track compatible versions. The Desktop framework remains at its reviewed Rune revision. The source version is 0.28.0. Release requires a native Mac check, an accepted review and the documented release gates. The separate production check verified the 0.27.2 archive, checksum, attestation, provenance and the three served files against `4f87d47`.
+The Rust locks track compatible versions. The Desktop framework remains at its reviewed Rune revision. The source version is 0.28.0. Independent product review passed at `73cf6e2`. Publishing still requires the documented release gates. The separate production check verified the 0.27.2 archive, checksum, attestation, provenance and the three served files against `4f87d47`.
 
 ## 0.27.2 (released 2026-12-29)
 

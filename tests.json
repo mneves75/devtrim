@@ -5,6 +5,79 @@
   "note": "Candidate evidence. Commit IDs identify the sources exercised by each check. Individual local checks cover the indicated inputs only. The earlier release record is preserved in Git at 4f87d47.",
   "checks": [
     {
+      "id": "scan-text-ab",
+      "result": "pass",
+      "commit": "73cf6e2817a072ba621e0b30182dbe022c6f590b",
+      "baseline": "4f87d47eac65ab2dd1b6bfce4fe82129543c95f3",
+      "scope": "M4 fast-release. Each order includes 15 measurements per unmodified binary. Ranking measured in a separate instrumented build.",
+      "entries": 32179,
+      "added_bytes": 91,
+      "before": {
+        "runs": 30,
+        "median_ms": 132.105,
+        "p95_ms": 139.589,
+        "median_peak_rss_bytes": 9289728,
+        "max_peak_rss_bytes": 9486336
+      },
+      "after": {
+        "runs": 30,
+        "median_ms": 131.560,
+        "p95_ms": 137.627,
+        "median_peak_rss_bytes": 9183232,
+        "max_peak_rss_bytes": 9502720
+      },
+      "ranking": {
+        "runs": 30,
+        "median_ns": 2396.5,
+        "p95_ns": 4751,
+        "max_ns": 6833,
+        "median_wall_ms": 132.603,
+        "median_percent": 0.00181,
+        "category_lengths": [
+          80,
+          20
+        ],
+        "retained_per_category": 5,
+        "controls_without_ranking": [
+          "scan --json",
+          "scan --all"
+        ]
+      }
+    },
+    {
+      "id": "hosted-candidate",
+      "result": "pass",
+      "commit": "73cf6e2817a072ba621e0b30182dbe022c6f590b",
+      "run": "https://github.com/mneves75/devtrim/actions/runs/52641734141",
+      "jobs": 6,
+      "rust_passed_per_toolchain": 724,
+      "rust_ignored_per_toolchain": 3,
+      "profiles": 8,
+      "cold_loads": 24,
+      "max_load_ms": 914.9,
+      "max_lcp_ms": 744,
+      "unexpected_shifts": 0
+    },
+    {
+      "id": "m4-terminal",
+      "result": "pass",
+      "commit": "73cf6e2817a072ba621e0b30182dbe022c6f590b",
+      "commands": [
+        "scripts/tests/tui.py",
+        "scripts/tests/read-only-views.py",
+        "scripts/tests/audit-incidents.py"
+      ],
+      "incidents": 51,
+      "distinct_controls": 47,
+      "scope": "Fast-release CLI, temporary homes. No live Desktop interaction."
+    },
+    {
+      "id": "candidate-review",
+      "result": "pass",
+      "commit": "73cf6e2817a072ba621e0b30182dbe022c6f590b",
+      "scope": "Independent product acceptance for merge and staging. This check does not approve a production tag."
+    },
+    {
       "id": "rust-1.100.1",
       "result": "pass",
       "commit": "3bfbb6b0d860173a5c6524398b72596410c0fdb6",
@@ -36,7 +109,7 @@
       "cutoff_caught": "https://github.com/mneves75/devtrim/actions/runs/52626974436/job/162855449336"
     },
     {
-      "id": "desktop",
+      "id": "desktop-cross-check",
       "result": "cross-check-only",
       "commit": "59f5e2c458c0a167822859c29be21879ebfe5680",
       "target": "aarch64-apple-darwin",
@@ -44,10 +117,6 @@
       "passed": [
         "cargo check --manifest-path desktop/Cargo.toml --all-targets --locked",
         "cargo clippy --manifest-path desktop/Cargo.toml --all-targets --locked -- -D warnings"
-      ],
-      "unverified": [
-        "native execution",
-        "visual review on macOS"
       ]
     },
     {
@@ -57,10 +126,56 @@
       "scope": "Linux harness with extracted request and response methods and a stub transport. Before refresh opened an old plan. After refresh rejects it and a fresh reply still opens."
     },
     {
+      "id": "desktop",
+      "result": "pass",
+      "commit": "73cf6e2817a072ba621e0b30182dbe022c6f590b",
+      "host": "Mac mini M4, Xcode 27.3, Rust 1.100.1",
+      "command": "cargo test --manifest-path desktop/Cargo.toml --locked --all-targets",
+      "passed": 18,
+      "ignored": 0,
+      "rendered_scenes": 9,
+      "invalid_scene_exit": 2,
+      "scope": "Nine distinct Rune headless renders with JSON trees at 1180x760, including both confirmation dialogs. No live user data or actual cleanup."
+    },
+    {
       "id": "fuzz",
-      "result": "blocked",
-      "commit": "8f92040cb37fb594b71d7d1475f8adbe7c2f0169",
-      "details": "Linux cross-build lacks the complete Apple SDK for libfuzzer-sys. No native fuzz runs recorded."
+      "result": "pass",
+      "commit": "73cf6e2817a072ba621e0b30182dbe022c6f590b",
+      "host": "Mac mini M4, rustc 1.103.0-nightly (543beefeb 2026-12-28), cargo-fuzz 0.13.2",
+      "targets": [
+        "clean_path",
+        "config_parse",
+        "docker_size",
+        "probe_parsers",
+        "validate_path"
+      ],
+      "requested_seconds_per_target": 60,
+      "observed_seconds_per_target": 61,
+      "executions": 2968876,
+      "crashes": 0
+    },
+    {
+      "id": "scan-ab",
+      "result": "pass",
+      "commit": "73cf6e2817a072ba621e0b30182dbe022c6f590b",
+      "baseline": "4f87d47eac65ab2dd1b6bfce4fe82129543c95f3",
+      "scope": "Mac mini M4, Rust 1.100.1 fast-release, Hyperfine 2.0.0. Fifteen measured scans per binary in each order. Two earlier attempts excluded by the existing load check.",
+      "entries": 32179,
+      "findings": 110,
+      "identical_stdout_bytes": 46575,
+      "stdout_sha256": "1fc6da91ba07f02711efb1104c7c1a9df351e57112c1971369003605cd7c90fb",
+      "before": {
+        "median_ms": 132.27,
+        "p95_ms": 135.789,
+        "median_peak_rss_bytes": 9306112,
+        "max_peak_rss_bytes": 9469952
+      },
+      "after": {
+        "median_ms": 131.764,
+        "p95_ms": 135.348,
+        "median_peak_rss_bytes": 9314304,
+        "max_peak_rss_bytes": 9584640
+      }
     },
     {
       "id": "formal",

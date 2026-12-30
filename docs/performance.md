@@ -28,11 +28,49 @@ Parallel runs took 9.787 and 8.031 s. The medians fell 43.5% (15.767 to
 8.909 s). A checksum mismatch and a failed download both withheld all tool
 paths. Two runs cannot isolate network noise or predict total CI duration.
 
-The synthetic Rust measurements exclude real filesystem calls, child
-processes and Apple frameworks. Recheck end-to-end latency and memory on a
-Mac with `scripts/perf/corpus.sh` and `scripts/perf/counters.py` before
-extrapolating to a whole scan. No application-wide or test-suite multiplier
-has been established.
+### Mac mini whole scan
+
+On an M4 Mac mini, Rust 1.100.1 built `4f87d47` and `73cf6e2` with
+`--profile fast-release --locked`. The compiler reported a debug-symbol
+stripping warning for both local binaries. The measurements below cover
+those builds. The hosted release has its own build and verification steps.
+
+`scripts/perf/corpus.sh` created 32,179 entries with the default parameters.
+`scripts/perf/ab.sh` warmed each executable three times and measured 15
+runs per executable in each order. The first two attempts exceeded the
+host load limit of 5.0 before or during measurement (5.23 and 5.37).
+The accepted run stayed below it at all four checkpoints (3.17 to 4.44).
+No override was used. Both binaries returned 110 findings, zero errors
+and 46,575 identical JSON bytes before and after timing.
+
+| Metric, 30 runs per executable | 0.27.2 | 0.28.0 candidate |
+|---|---:|---:|
+| Median wall time | 132.270 ms | 131.764 ms |
+| p95 wall time, nearest rank | 135.789 ms | 135.348 ms |
+| Median peak resident memory | 9,306,112 B | 9,314,304 B |
+
+Seven further runs per binary with `scripts/perf/counters.py` recorded
+87 child processes each and median CPU time of 0.60 s including children.
+The small differences in time and memory do not establish a meaningful
+end-to-end improvement. The fixture exercises a local preview with stubbed
+package managers. It cannot predict speed on a different disk or workload.
+
+### Mac mini text scan and ranking
+
+With plain `scan`, the two large categories had 80 and 20 findings. The only output change was the 91-byte Review first line. Across 30 runs per binary the median went from 132.105 to 131.560 ms and p95 from 139.589 to 137.627 ms. The direction of the small median change depended on run order.
+
+The fixture shape, compiler and build profile were the same as above.
+Each executable ran three warmups and 15 measurements per order. All five
+load readings stayed under 4.41 on ten CPUs. Median peak resident memory
+was 9,289,728 B before and 9,183,232 B after. The candidate was 0.18 ms
+slower in the first order and 1.30 ms faster in the second.
+
+In a separate instrumented build, 30 text scans made exactly two ranking calls apiece. Together the calls took a median 2.40 µs per scan, or 0.00181% of elapsed time. Both `scan --json` and `scan --all` bypass ranking. These timings do not compare programming languages.
+
+We timed just the call to `scan_highlights` using `Instant`, before logging.
+The p95 was 4.75 µs including clock overhead. No measurements from the
+instrumented program entered the binary comparison. Both omitting the
+suggestion and altering a finding count failed the output check.
 
 ## Page budget (2026-12-28)
 
