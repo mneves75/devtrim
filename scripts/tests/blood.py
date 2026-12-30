@@ -23,7 +23,7 @@ def exercise(binary, home):
             capture_output=True, timeout=20, check=False,
         )
         if result.returncode != code:
-            raise AssertionError((args, result.returncode, result.stdout[:512], result.stderr[:512]))
+            raise AssertionError((args, result.returncode, result.stdout[-1024:], result.stderr[:512]))
         return result.stdout
 
     def report(*args, code=0):
@@ -187,6 +187,8 @@ def exercise(binary, home):
     storage = report("app-storage", "--root", outside)
     measured = [row for row in storage["findings"] if row["path"] == str(bundle)]
     assert len(measured) == 1 and measured[0]["size_bytes"] == media.stat().st_blocks * 512
+    excluded = report("app-storage", "--root", build, code=1)
+    assert any("excluded directory scope" in error for error in excluded["errors"])
 
     # After the display cap, a later failed subtree must still be marked partial.
     denied = home / "restricted"
@@ -214,7 +216,9 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Assertions must be enabled")
     binary = Path(sys.argv[1]).resolve(strict=True)
-    # /private/var and /var are intentionally never eligible for suggestions.
-    with tempfile.TemporaryDirectory(prefix="devtrim-blood-", dir=binary.parent) as folder:
+    # macOS temp lies in protected /private/var and the build lives under
+    # target, an excluded Screen Studio ancestor. Keep both out of the fixture.
+    repo = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(prefix="devtrim-blood-", dir=repo) as folder:
         exercise(binary, Path(folder).resolve())
     print("Blood CLI contracts passed")

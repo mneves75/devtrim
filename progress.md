@@ -38,6 +38,13 @@
   pseudo-terminal. The original worker waited for the rest of its samples
   on quit. The new implementation cancels, drains and reaps the probe. The
   terminal state was restored on quit, including when a sample was partial.
+- The M5 verified the early `26caf1a` commit and the compiler archive hash.
+  It had 12.61 GiB free and ran no builds. The hosted Mac at `024cc2c`
+  passed the workspace check and lint, then refused to inspect a synthetic
+  Screen Studio project under `target`. Reproduced that failure on Linux,
+  moved the fixture out of the build tree and verified both a valid bundle
+  and the refusal with the same binary. The merged site's 24 local Chromium
+  loads had zero shifts. Four of eight profiles missed the one-second limit.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

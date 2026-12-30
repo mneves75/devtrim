@@ -76,6 +76,33 @@
         "diagnostic": "empty_catch_swallow in the scheduler sleep. Cancellation now exits the read-only application."
       },
       {
+        "name": "M5 validation of the early 26caf1a checkout",
+        "result": "blocked",
+        "scope": "Confirmed branch commit and Blood 0.0.26 archive SHA-256. Only 12.61 GiB free where 20 GiB is required. No build, installation or host changes."
+      },
+      {
+        "name": "Release directory isolation at 024cc2c",
+        "result": "fail",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52667155413/job/162989527106",
+        "diagnostic": "The synthetic home inherited the target ancestor from the release binary. Mac check and lint passed. The app-storage fixture was rejected."
+      },
+      {
+        "name": "Screen Studio fixture under a separate home",
+        "result": "pass",
+        "scope": "Linux reproduced the failure with the executable under target/blood/release. The full CLI contracts passed with the same binary after moving the fixture and explicitly checking that a target root remains excluded."
+      },
+      {
+        "name": "Local Chromium after integrating d60f725",
+        "result": "fail",
+        "commit": "024cc2cc29055598ef404f7e28b6086b4f601d07",
+        "measurements": 24,
+        "unexpected_layout_shifts": 0,
+        "passed_combinations": 4,
+        "total_combinations": 8,
+        "peak_load_ms": 1484.5,
+        "peak_lcp_ms": 1672
+      },
+      {
         "name": "macOS Apple Silicon build and native UI verification",
         "result": "pending"
       },
