@@ -89,10 +89,11 @@ static const int dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O
 enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TAGGED_OUTPUT,
                       AGENT_CACHE = 5, XCODE_DIRECTORY = 6, UV_CACHE = 7, GRADLE_CACHE = 8, INSTALLER = 9,
                       TRASH_CHILD = 10, /* internal only, never accepted by move_in_home */
-                      TOOLCHAIN = 11, NPM_STORE = 12, BREW_CACHE = 13, BREW_ENTRY = 14 };
+                      TOOLCHAIN = 11, NPM_STORE = 12, BREW_CACHE = 13, BREW_ENTRY = 14, GO_MODULES = 15 };
 
 static int package_cache(enum TrashAuthority authority) {
-    return authority == NPM_STORE || authority == BREW_CACHE || authority == BREW_ENTRY;
+    return authority == NPM_STORE || authority == BREW_CACHE || authority == BREW_ENTRY ||
+           authority == GO_MODULES;
 }
 
 static int pnpm_metadata(const char *relative) {
@@ -341,6 +342,7 @@ static int non_project_shape(enum TrashAuthority authority, const char *relative
                safe_component(name, strlen(name));
     }
     case FIXED_CACHE: return fixed_cache(relative);
+    case GO_MODULES: return to_trash && !strcmp(relative, "go/pkg/mod");
     case UV_CACHE: return !strcmp(relative, ".cache/uv");
     case GRADLE_CACHE: return !strcmp(relative, ".gradle/caches") || !strcmp(relative, ".gradle/wrapper/dists");
     case PNPM_METADATA: return pnpm_metadata(relative);
@@ -360,6 +362,15 @@ static int directory_evidence(enum TrashAuthority authority, int fd, int parent,
                               const char *relative, dev_t device) {
     if (!absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP") || !absent(fd, "SourcePackages")) return 0;
     if (authority == TOOLCHAIN) return toolchain_unreferenced(parent, fd);
+    if (authority == GO_MODULES) {
+        struct stat root;
+        if (fstat(fd, &root) || (root.st_mode & 0300) != 0300) return 0;
+        int cache = checked_child(fd, "cache", device);
+        if (cache < 0) return 0;
+        int download = checked_child(cache, "download", device);
+        int ok = close(cache) == 0;
+        return download >= 0 && !close(download) && ok;
+    }
     return authority != XCODE_DIRECTORY || xcode_output(relative) != 2 || swiftpm_sibling(parent, device);
 }
 
@@ -919,6 +930,9 @@ static int package_evidence(int home, int parent, enum TrashAuthority authority,
         int dot_npm = !strcmp(relative, ".npm/_cacache");
         parts[0] = dot_npm ? ".npm" : ".cache";
         parts[1] = dot_npm ? NULL : "npm";
+    } else if (authority == GO_MODULES) {
+        parts[0] = "go";
+        parts[1] = "pkg";
     }
     int base = home;
     for (size_t i = 0; i < sizeof parts / sizeof *parts && parts[i]; ++i) {

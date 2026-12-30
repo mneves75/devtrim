@@ -1,4 +1,4 @@
-"""Compare npm and Homebrew plans on macOS and exercise the fixture-only Trash sink."""
+"""Compare npm, Homebrew and Go plans on macOS and exercise the fixture-only Trash sink."""
 
 import argparse
 import hashlib
@@ -29,7 +29,8 @@ def reference_tools(home):
     tools.mkdir()
     # Only shell builtins. No installed package manager may answer Rust's queries.
     for name, query, pin in (("npm", "config get cache", "NPM_CONFIG_CACHE"),
-                             ("brew", "--cache", "HOMEBREW_CACHE")):
+                             ("brew", "--cache", "HOMEBREW_CACHE"),
+                             ("go", "env GOMODCACHE", "GOMODCACHE")):
         program = tools / name
         program.write_text(f'#!/bin/sh\n[ "$PWD" = "$HOME" ] && [ "$*" = "{query}" ] || exit 2\n'
                            f'printf "%s\\n" "${pin}"\n')
@@ -65,6 +66,12 @@ def seed(home, npm, *, split, ordered):
         payload(home / ".gradle/caches/modules-2/data", 32768)
         expected.insert(0, home / ".cache/gh")
         expected.append(home / ".gradle/caches")
+    if split:
+        mod = home / "go/pkg/mod"
+        payload(mod / "cache/download/example.com/m/@v/v1.0.0.zip")
+        payload(mod / "example.com/m@v1.0.0/main.go")
+        (mod / "example.com/m@v1.0.0").chmod(0o555)
+        expected.append(mod)
     return expected
 
 
@@ -132,6 +139,8 @@ def compare(binaries, home, npm, split):
 
 
 def contents(target):
+    if target.name == "mod":
+        return (target / "example.com/m@v1.0.0/main.go").read_bytes()
     if target.name == "_cacache":
         return (target / "content-v2/aa/data").read_bytes()
     return (target / "data" if target.is_dir() else target).read_bytes()
@@ -161,12 +170,23 @@ def guarded(home, work):
         assert all(contents(path) == data for path, _, data in entries)
 
     refused(dict(env, npm_config_cache=str(home / ".cache/npm")))
-    last = expected[-1]
+    last = home / BREW / "z.tar.gz"
     held = last.rename(home / "previous")
     last.write_bytes(held.read_bytes())
     assert last.stat().st_ino != held.stat().st_ino
     refused(env)
     held.replace(last)
+    mod = home / "go/pkg/mod"
+    refused(dict(env, GOMODCACHE=str(home / "elsewhere")))
+    downloads = (mod / "cache/download").rename(home / "downloads-aside")
+    refused(env)
+    downloads.rename(mod / "cache/download")
+    mod.chmod(0o555)
+    refused(env)
+    mod.chmod(0o755)
+    denied = subprocess.run([cli, "clean", "caches", "--json", "--shred"], cwd=home, env=env,
+                            capture_output=True, input=b"", timeout=45)
+    assert denied.returncode and "plan_digest" not in json.loads(denied.stdout), denied
     result = subprocess.run(apply, cwd=home, env=env, capture_output=True, input=b"", timeout=45)
     assert result.returncode == 0, result
     doc = json.loads(result.stdout)
@@ -211,7 +231,7 @@ def main():
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp, \
             tempfile.TemporaryDirectory(prefix="devtrim-build-") as work:
         guarded(Path(tmp), Path(work))
-    print(json.dumps(dict(sha256=hashes, previews=8, guarded_moves=4)))
+    print(json.dumps(dict(sha256=hashes, previews=8, guarded_moves=5)))
 
 
 if __name__ == "__main__":

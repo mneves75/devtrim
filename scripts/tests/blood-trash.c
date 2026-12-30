@@ -89,6 +89,7 @@ static void fixture_cleanup(void) {
         for (size_t i = sizeof trash_only_dirs / sizeof *trash_only_dirs; i; --i)
             unlinkat(home_fd, trash_only_dirs[i - 1], AT_REMOVEDIR);
         const char *dirs[] = {
+            "go/pkg/mod/cache/download", "go/pkg/mod/cache", "go/pkg/mod", "go/pkg", "go",
             NPM_DEFAULT "/content/objects", NPM_DEFAULT "/content/refs", NPM_DEFAULT "/content/_npx",
             NPM_DEFAULT "/content", NPM_DEFAULT, ".npm/_npx", ".npm", NPM_ALT, ".cache/npm",
             BREW_CLONE "/.git", BREW_CLONE, BREW_DIR "/nested", BREW_DIR, BREW_ROOT,
@@ -230,7 +231,7 @@ static void check_scope(const char *relative, enum TrashAuthority authority, int
                        authority, checkout, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
     CHECK(calls == allowed && secs == -1 && nanos == -1);
     if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY ||
-                    authority == INSTALLER || authority == TOOLCHAIN))
+                    authority == INSTALLER || authority == TOOLCHAIN || authority == GO_MODULES))
         CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
                            authority, checkout, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
     CHECK(close(fd) == 0);
@@ -463,12 +464,20 @@ static void check_gradle(void) {
 
 static void check_package_caches(void) {
     const char *dirs[] = {
+        "go", "go/pkg", "go/pkg/mod", "go/pkg/mod/cache",
         ".npm", ".npm/_npx", NPM_DEFAULT, NPM_DEFAULT "/content", ".cache/npm", NPM_ALT,
         BREW_ROOT, BREW_DIR, BREW_DIR "/nested", BREW_CLONE
     };
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i)
         CHECK(!mkdirat(home_fd, dirs[i], 0700));
     check_scope(".npm/_npx", NPM_STORE, -1, 0);
+    check_scope("go/pkg/mod", GO_MODULES, -1, 0);
+    CHECK(!mkdirat(home_fd, "go/pkg/mod/cache/download", 0700));
+    check_scope("go/pkg/mod", GO_MODULES, -1, 1);
+    check_scope("go/pkg", GO_MODULES, -1, 0);
+    create_proof("go/pkg/DISK_SPACE_KEEP", "");
+    check_scope("go/pkg/mod", GO_MODULES, -1, 0);
+    CHECK(!unlinkat(home_fd, "go/pkg/DISK_SPACE_KEEP", 0));
     check_scope(NPM_DEFAULT, FIXED_CACHE, -1, 0);
     check_scope(NPM_DEFAULT, NPM_STORE, -1, 1);
     check_scope(NPM_ALT, NPM_STORE, -1, 1);

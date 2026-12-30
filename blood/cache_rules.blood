@@ -13,7 +13,7 @@ priv fn write_cache_settings(home: str, mut settings: Settings)
         let found = package_helper(path, name)
         if found is .Ok(.None) { continue }
         let .Ok(.Some(entry)) = found else { settings.cache_layout_verified = false; return }
-        let verified = if name == "go" { empty_homebrew_go_cache(home, entry, settings) }
+        let verified = if name == "go" { pinned_go_installation(home, entry, settings) }
             else { pinned_package_owner(home, name, entry, settings) }
         if !verified { settings.cache_layout_verified = false; return }
     }
@@ -101,7 +101,7 @@ priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
                 return false
             }
         }
-        if gradle && root == relative {
+        if (gradle || relative == "go/pkg/mod") && root == relative {
             if owner.is_empty() || owner[owner.len() - 1] != pinned { return false }
             continue
         }

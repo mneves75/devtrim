@@ -78,6 +78,9 @@ priv fn go_owner(home: str, program: str, settings: Settings) -> bool
     if pin != "$home/go/pkg/mod" || !settings.cache_layout_verified ||
         !std.path.is_abs(home) || !std.path.is_normalized(home) || home == "/" ||
         pin.contains("\n") || pin.contains("\r") { return false }
+    // A Homebrew link is never executed. The explicit pin and verified
+    // installation determine its location. The layout is checked separately.
+    if homebrew_go_installation(program) { return true }
     let before = trusted_go_binary(program) catch { std.os.Errno { .. } => return false }
     if before.is_none() { return false }
     let command = std.sys.Command {
@@ -104,28 +107,13 @@ priv fn go_owner(home: str, program: str, settings: Settings) -> bool
 // repository or pause marker. Neither a path nor the Go answer alone suffices.
 priv fn go_layout(home: str, settings: Settings) -> bool
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
-    let dir = open_inventory_root(home, false)?
+    let relative = "go/pkg/mod"
+    if !package_parent_safe(home, relative)? { return false }
+    let dir = inspect_home_dir(home, relative)?
     defer std.os.DirFd.close_quiet(move dir)
-    let device = std.sys.stat_dev(dir.borrow().fstat()?)
-    let path = home.clone()
-    for part in ["go", "pkg", "mod"] {
-        for marker in [".git", "DISK_SPACE_KEEP"] {
-            let _ = dir.fstatat(marker, std.os.AT_SYMLINK_NOFOLLOW) catch {
-                e => {
-                    if e.code == std.os.ENOENT { continue }
-                    return false
-                }
-            }
-            return false
-        }
-        let child = dir.open_dir_at_nofollow(part)?
-        let old = std.mem.replace(mut dir, move child)
-        std.os.DirFd.close_quiet(move old)
-        path = std.path.join(path, part)
-        let identity = tagged_directory(dir, path)?
-        if identity.dev != device { return false }
-    }
     let st = dir.borrow().fstat()?
+    let device = std.sys.stat_dev(st)
+    if !cache_layout_disjoint(home, relative, storage_identity(st)) { return false }
     if (std.sys.stat_mode(st) & 0o300u16) != 0o300u16 { return false }
     let cache = dir.open_dir_at_nofollow("cache")?
     defer std.os.DirFd.close_quiet(move cache)
@@ -133,15 +121,19 @@ priv fn go_layout(home: str, settings: Settings) -> bool
     defer std.os.DirFd.close_quiet(move download)
     if std.sys.stat_dev(cache.borrow().fstat()?) != device ||
        std.sys.stat_dev(download.borrow().fstat()?) != device { return false }
-    safe_cache_tree(dir, path, settings)
+    safe_cache_tree(dir, "$home/$relative", settings)
 }
 
-// No Go helper is executed through Homebrew's user-managed links. Only
-// an explicitly pinned, absent store can be omitted on that evidence.
-priv fn empty_homebrew_go_cache(home: str, program: str, settings: Settings) -> bool
+// Other owners need only location evidence. A Go target additionally
+// repeats its owner query and layout checks during review and dispatch.
+priv fn pinned_go_installation(home: str, program: str, settings: Settings) -> bool
     needs { std.os.Libc, Volume } {
-    settings.cache_layout_verified && settings.environment.go_module_cache == .Some("$home/go/pkg/mod") &&
-        homebrew_go_installation(program) && growth_sources_absent(home, ["go/pkg/mod"])
+    if !settings.cache_layout_verified || settings.environment.go_module_cache != .Some("$home/go/pkg/mod") {
+        return false
+    }
+    if homebrew_go_installation(program) { return true }
+    let verified = trusted_go_binary(program) catch { std.os.Errno { .. } => return false }
+    verified.is_some()
 }
 
 priv fn append_package_cache(mut report: Report, home: str, settings: Settings,
@@ -152,7 +144,6 @@ priv fn append_package_cache(mut report: Report, home: str, settings: Settings,
         .Ok(.None) => return
         .Ok(.Some(found)) => found.clone()
     }
-    if name == "go" && empty_homebrew_go_cache(home, program, settings) { return }
     let verified = if name == "go" { go_owner(home, program, settings) }
         else { pinned_package_owner(home, name, program, settings) }
     if !verified { report.errors.push("Cannot verify $name cache location. Inventory only.") }
