@@ -12,7 +12,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   MCP stays read-only unless explicitly enabled and approved. An unresolved
   move prevents another attempt, even after restarting the process.
 - The Blood CLI previews ordinary uv cache trees, checks option scope and
-  provides contextual shell completions. The macOS suite verifies seven
+  provides contextual shell completions. The macOS suite verifies nine
   successful fixture moves across four surfaces and a lost receipt.
   The real account Trash remains untested.
 - Blood 0.29.0-alpha.6 previews installers, Gradle caches, old agent history,

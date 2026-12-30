@@ -63,7 +63,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 18 bounded models, 106 configurations
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 19 bounded models, 122 configurations
 python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew

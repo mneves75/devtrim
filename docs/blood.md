@@ -97,6 +97,15 @@ matched throughout. The remaining differences were in help, integrations,
 MCP capabilities, the reported version and live status and growth readings.
 Those differences still block a release.
 
+The optimized alpha.7 at `939dfce` matched 46 of 46 populated comparisons
+and 71 of 106 general cases. No exit code, stderr stream or required
+finding differed. The 35 stdout differences comprised 26 help pages,
+three completions, the manual, the agent skill, MCP initialization and
+three live measurements. Run the populated comparison while Xcode is
+idle. The reference correctly withheld DerivedData during an active build.
+The separate guarded fixture covered nine successful moves, a lost receipt
+and a blocked follow-up. A real Foundation move remains unverified.
+
 ### Reproduce the Mac mini measurements
 
 Build with `./init.sh release`. Check the candidate SHA-256 against the
@@ -120,9 +129,18 @@ samples. Elapsed time includes the `/usr/bin/time -l` wrapper.
 | `scan` | 84.44 ms | 83.81 ms | 11,190,272 / 11,182,080 |
 | `free 1GiB` | 84.18 ms | 83.30 ms | 11,190,272 / 11,182,080 |
 
-On this fixture the cache preview was 2.17 times as fast and used 11.9%
-less peak memory. The sub-millisecond gaps for the other commands may be
-noise. No network traffic was measured. The fixture, platform and candidate
+On the alpha.6 fixture the cache preview was 2.17 times as fast and used
+11.9% less peak memory. Repeating the procedure for alpha.7 gave these medians.
+
+| Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
+| --- | ---: | ---: | ---: |
+| `clean caches` | 29.57 ms | 14.29 ms | 6,193,152 / 5,398,528 |
+| `scan` | 89.27 ms | 89.30 ms | 11,223,040 / 11,182,080 |
+| `free 1GiB` | 92.85 ms | 89.89 ms | 11,214,848 / 11,190,272 |
+
+The cache preview took 52% less time and used 12.8% less peak memory.
+The small gaps for full scans and free-space goals can vary with host
+load. No network traffic was measured. The fixture, platform and candidate
 hashes are recorded in [tests.json](../tests.json).
 
 ## Apple Silicon test archive
@@ -140,8 +158,11 @@ or [Apple notarization](https://developer.apple.com/documentation/security/notar
 If macOS blocks the download, use the source build above. Leave Gatekeeper enabled.
 
 After a local `./init.sh release`, set `RUNNER_TEMP` to a disposable
-directory and run `bash scripts/ci/blood.sh --package-only` to reproduce
-the archive checks with those binaries. CI performs the full build.
+directory on local APFS and run `bash scripts/ci/blood.sh --package-only`
+to reproduce the archive checks with those binaries. CI performs the full
+build. On the Mac mini the extracted app timed out while Launch Services
+inspected an external volume. The identical archive rendered both languages
+after extraction on local APFS. Keep the 40-second render timeout.
 
 ## Select the CLI
 

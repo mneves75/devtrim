@@ -2,6 +2,37 @@
 
 ## Blood parity with Rust 0.28.0 (2026-12-30)
 
+- `939dfce` defers the extra output walk until a client requests eligibility.
+  The writer still checks each target before and after journaling.
+  With 12 alternating pairs the median cache preview fell from 17.81 ms
+  in the previous run to 14.29 ms. The Rust reference took 29.57 ms.
+  The full Mac suite and archive verification on local APFS passed.
+- The two-scan model explores 2,645 distinct states. A warning in the
+  first scan cannot satisfy a partial second scan. The guarded move
+  model explores 26 states, including lost receipts and a blocked request
+  after restart. All 122 configurations across 19 models produced the
+  expected results. The two new models have 14 mutation controls.
+- The manual passed `mandoc -Tlint` and seven Bash completion contexts
+  passed on the mini. Zsh syntax passed. Fish was unavailable.
+- `dc94589` adds one guarded writer for the CLI, opt-in MCP and TUI.
+  Desktop delegates to a verified CLI beside the executable. It distinguishes
+  a known refusal from a lost response. The optimized build passed
+  `./init.sh release` on the Mac mini, including all six Desktop checks.
+- A separate build confined nine successful moves to an APFS fixture.
+  Dropping a receipt after another rename left the attempt pending and
+  blocked a new operation. No test used the account Trash.
+- The packaged app timed out during a macOS volume inspection on external
+  storage. The same ZIP passed strict signature verification after extraction
+  on local APFS, matched the embedded CLI and rendered both languages.
+- All 46 populated comparisons matched Rust, including two uv plans.
+  The reference withheld DerivedData while another Xcode build was
+  active. The full comparison ran after that build ended.
+- The general comparison matched 71/106 byte streams. Every exit status,
+  stderr stream and required finding matched. See `tests.json` for the
+  remaining stdout differences. This build remains experimental.
+
+### Earlier alpha.6 measurements
+
 - The optimized Mac mini build with the category progress board passed all
   five native Desktop checks. Both terminal locales recovered after resize
   and opened the populated report after each of two scans. The previous

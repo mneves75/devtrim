@@ -6,6 +6,67 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha7": {
+      "candidate": {
+        "commit": "939dfcee61c7e7f358a7968d3c36414c684391c9",
+        "cli_sha256": "1afec2b5a412553dffe77eac87de112bc5387f2d8e9eda03b4108477f613d16f",
+        "desktop_sha256": "f9679d77db5c1689e9649b8ed7df282058817a22aaab4ed5fe7c72f21d110f60",
+        "platform": "Mac mini, arm64, Blood 0.0.27, deployment target macOS 15.0",
+        "init": "pass, release mode, zero lint findings, five CLI suites, APFS, 6/6 native Desktop checks, nine fixture moves and unknown outcome",
+        "archive": {"command":"bash scripts/ci/blood.sh --package-only","result":"pass","sha256":"b4113ade56fffdf6279f989c5cecb8657f4d0a1d7704362b733d7ae1e10ef777","extraction":"local APFS, ad hoc signature, verified paired CLI, both 1600x1200 renders byte-identical to dc94589 in the corresponding locale"},
+        "populated": {"matched":46,"total":46,"liveness":[0,1,0],"report_sha256":"01636ce0db2e3a4c8b613302dbf03ed039146e2b63c05b11512d9df6edaae455","result":"pass"},
+        "general": {"matched":71,"total":106,"exit_mismatches":0,"stderr_mismatches":0,"missing_witnesses":0,"stdout_differences":{"help":26,"completions":3,"manpage":1,"skill":1,"mcp":1,"status":1,"disk":1,"growth":1},"report_sha256":"a3d5d0ef0dfe4c766e656ca35b3c724006a7fe27157c67cca264505726f6ad9b","result":"fail"},
+        "timings": {
+          "order":["rust","blood"],"samples_per_binary":12,
+          "median_ms":{"clean caches":[29.568,14.2855],"scan":[89.2695,89.2965],"free 1GiB":[92.8465,89.8885]},
+          "median_peak_rss_bytes":{"clean caches":[6193152,5398528],"scan":[11223040,11182080],"free 1GiB":[11214848,11190272]},
+          "stdout_bytes":{"clean caches":449,"scan":366,"free 1GiB":447},
+          "network_bytes":null,
+          "report_sha256":"5f4363cbd7f736520657c91d6b741466c1756297fec63c43eb56408e4ff7fdca"
+        },
+        "formal": {"checker":"everystate@0.4.13","models":19,"expected":122,"total":122,
+          "BloodTuiScan":{"distinct":2645,"generated":4783,"depth":49,"mutation_controls":6,"reachability_controls":3},
+          "BloodGuardedMove":{"distinct":26,"generated":45,"depth":7,"mutation_controls":8,"reachability_controls":7}
+        },
+        "shell": "ShellCheck, mandoc -Tlint, Bash and Zsh syntax, seven Bash contexts passed. Fish unavailable.",
+        "linux_previous": {"commit":"dc94589","cli_sha256":"49f9fbf8124be69607bbdd377410cd52f19bd1523c87408a9c6cd151835386b8","suites":"Four passed. Installer rollback timed out at 30s on one invocation. A separate unmodified full installer test on a fresh profile passed in 52.342s."}
+      },
+      "before_deferred_checks": {
+      "commit": "dc94589852a1d01f0104cb3cfe4f67bab59ea412",
+      "platform": "Mac mini, Apple Silicon, Blood 0.0.27, release mode, deployment target macOS 15.0",
+      "cli_sha256": "b81816fec43c1b02f3b8e8aeec1dbe710bb5d5248352c89448823e415a833c5a",
+      "desktop_sha256": "be704528b5858d736b0f0db5679e50a6aef1d1c0782b7eec3148dc915742dbd4",
+      "populated": {"matched":46,"total":46,"liveness":[0,1,0],"report_sha256":"1aba65fe26d21d7a8de65046a6767c01106135dd81f648ad605b0e6b6fcd2912","result":"pass","precondition":"Idle Xcode. On the first run Rust withheld DerivedData while another xcodebuild was active."},
+      "timings": {
+        "order": ["rust","blood"], "samples_per_binary":12,
+        "median_ms":{"clean caches":[30.824,17.81],"scan":[85.3165,85.56],"free 1GiB":[93.1405,96.603]},
+        "median_peak_rss_bytes":{"clean caches":[6193152,5423104],"scan":[11182080,11173888],"free 1GiB":[11223040,11190272]},
+        "stdout_bytes":{"clean caches":449,"scan":366,"free 1GiB":447},
+        "network_bytes":null,
+        "report_sha256":"9b2f9cfca446c2e5d5c4887b1cf89f9704da03de15223400e542e9b78705229f"
+      },
+      "init": "pass, frozen check, lint, terminal, CLI, MCP, status, installer and rollback, APFS, 6/6 Desktop checks and separate guarded fixture build",
+      "general": {"matched":71,"total":106,"exit_mismatches":0,"stderr_mismatches":0,"missing_witnesses":0,"stdout_differences":{"help":26,"completions":3,"manpage":1,"skill":1,"mcp":1,"status":2,"growth":1},"report_sha256":"53495a999c9c69bd3913e48ad82f748ccab40e0fa264de6200b6d94df6abf8a0","result":"fail"},
+      "moves": {
+        "scope": "Separate temporary dev build with a private home compiled into the rename adapter. Production CLI refused the non-account HOME.",
+        "successful": 9,
+        "cli": ["installer","free pnpm","agent cache","Xcode DeviceSupport","node_modules","purge target"],
+        "mcp": "GitHub CLI cache, explicit approval and fresh digest",
+        "tui": "pip cache, typed confirmation",
+        "desktop": "Yarn cache via real review and CLI pairing, simulated scene separately",
+        "negative_controls": ["linked agent output","empty Gradle distribution directory","symlinked paired CLI","changed digest","missing scan root warning on successful apply","lost receipt after rename","subsequent request blocked by pending journal attempt"],
+        "foundation_move_verified": false
+      },
+      "archive": {
+        "sha256": "09e115d460ac51f983a59170de916e1ad3118bb62d3e28de01aac356a0d54cbf",
+        "signature": "ad hoc, codesign --verify --strict passed, embedded CLI identical to tested CLI",
+        "external_volume": "40 s timeout, sample showed Launch Services inspecting Time Machine volume metadata during Metal startup",
+        "apfs_extraction": "pass, 1600x1200 per locale, 4 frames",
+        "en_US_sha256": "b5748dc7650926562adcf8cec5a763b1dc0e20efe15f6d1be7fa852b2e8cc0ae",
+        "pt_BR_sha256": "28b12dfa8a6af8aa9dfad58a551f31aa52b064a6db4ddf142a384e7a51e66e26"
+      }
+      }
+    },
     "alpha6": {
       "platform":"mac-mini, macOS arm64, optimized Blood 0.0.27, minimum macOS 15.0",
       "scan_board": {
