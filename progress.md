@@ -1,5 +1,44 @@
 # Progress
 
+## 0.28.0 candidate (2026-12-29)
+
+[PR #189](https://github.com/mneves75/devtrim/pull/189) starts at `4f87d47`.
+See the [source comparisons and acceptance plan](plans/030-review-and-responsiveness.md),
+[measurements](docs/performance.md), [checks by commit](tests.json) and
+[bounded models](docs/state-machines.md).
+
+[All six hosted gates](https://github.com/mneves75/devtrim/actions/runs/52626974436) passed at `3bfbb6b`. Both toolchains passed 724 tests with three ignored each. Hosted Chromium passed all eight site profiles. The local misses below remain part of the record.
+
+[The documentation follow-up](https://github.com/mneves75/devtrim/actions/runs/52627722043/job/162858018369) exposed a race while removing Chrome’s disposable profile. The missing-link check raised the right diagnostic, then a late file made profile removal fail with `ENOTEMPTY`. The browser probe now allows three filesystem retries. The five site controls and nine page-load controls retained their exact expected statuses locally. No page or measurement is retried.
+
+### What changed and why
+
+- The CLI and Desktop direct a first review to a measured Trash-only category from a complete scan. Opening it grants no additional authority. A fresh digest and the existing confirmation still govern cleanup. No claim about user preference or exact disk recovery follows from a review shortcut.
+- A hundred excluded folders could hide every suggestion. The CLI now counts eligible rows. An empty array previously satisfied the integration check because the command looked for a relative directory outside the fixture. It now has to return the expected path with success. CI caught a planted early cutoff at that assertion.
+- The largest five findings keep stable tie order without a full clone and sort. TUI and Desktop borrow unchanged previews. The explorer reads an unfiltered row directly. The isolated ranking benchmark went from 78.714 ms to 0.698 ms for 100,000 rows. Peak RSS fell from 83,356 to 38,296 KiB. Neither measurement is a whole scan.
+- Desktop waits for Growth to open before running its detailed probes. The worker distinguishes a rejected request, an unknown outcome and a delivered result. Refresh invalidates outstanding Free confirmations on every route. The menu bar withholds earlier totals during refresh and partial results.
+- Independent CI downloads overlap. Median setup time fell from 15.767 s to 8.909 s across two runs per version. A failed download and a corrupt archive both withheld the entire output path list. This is setup time only.
+
+### Browser evidence
+
+- At 390 px, changing language moved the landing page Copy control by 29 px. Both translations now participate in sizing. Fixed language-button widths remove 2 px of movement. The 320 px search field no longer clips its hint. Tab focus follows keyboard navigation and motion respects the system preference.
+- The manual previously left the first matching heading 255 px above the desktop viewport when filtering from the middle. It now appears 194 px from the top. The header reserves its scrollbar gutter and the opening section is a render hint. Two of 13 forced delivery breaks had moved text. None did after the changes.
+- The dashboard now uses stable columns for translated legend labels. The 240-child template fixture had a measurable shift before the change. All 12 cold loads passed with pagination, search, reset and language switching.
+- Two complete local site runs recorded no unexpected shifts in 48 cold loads. Each also recorded eight expected movements when the reader explicitly filtered to Quick start and cleared the filter. The harness rejects other sources. All 48 largest paints passed. Three manual load events exceeded one second, at 1,156.7, 1,036.9 and 1,022.7 ms. No time limit was relaxed.
+- Cold response bytes rose from 17,802 to 17,896 for the landing page and 30,463 to 30,588 for the manual. Scrolling through both deferred posters brought the landing page to 79,366 response bytes. These browser counters omit upload and transport overhead. The 50% transfer target remains open.
+
+### Confirmation animation
+
+The top-level scene schedules passed, but the dialog began appearing before the preview was covered. A separate [210-frame TLA-ts trace](docs/state-machines.md#confirmation-inside-a-scene) reproduced the first violation at frame 965 on `23a7290`. After approval, `3353d43` assigned the first eight frames of the entrance to the cover and the remaining ten to the dialog. The corrected trace passed. The approval cue remains at 1050. Remotion rendered the 3.5-second scene locally at 60 fps. The published MP4 remains unchanged pending the film release checks.
+
+### Scope and release boundary
+
+The application uses Rust and Rune. TypeScript drives two films. Both schedules passed a bounded TLA-ts check and injected gaps and overlaps failed as intended. The 17 everystate models returned all 96 expected outcomes. Six documented limits remain in the [invariant catalogue](docs/invariants.md). The historical audit covers 77 of 81 fix commits through `680c8de` with runnable CI evidence of varying scope. This does not establish a property test for every bug.
+
+The test review found no byte-identical bodies among 702 ordinary Rust tests and retained the distinct safety controls. It replaced a vacuous assertion with a specific outcome. There is no evidence that deleting half the code or replacing deterministic cleanup decisions with a language model would preserve these guarantees. Adding a model for explanations would require a measured comprehension gain, a local privacy boundary and an offline path. No model calls were introduced.
+
+The Rust locks track compatible versions. The Desktop framework remains at its reviewed Rune revision. The source version is 0.28.0. Release requires a native Mac check, an accepted review and the documented release gates. The separate production check verified the 0.27.2 archive, checksum, attestation, provenance and the three served files against `4f87d47`.
+
 ## 0.27.2 (released 2026-12-29)
 
 Shipped at `38333b5` via [PR #186](https://github.com/mneves75/devtrim/pull/186) and [PR #187](https://github.com/mneves75/devtrim/pull/187).

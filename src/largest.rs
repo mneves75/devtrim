@@ -36,6 +36,25 @@ pub(crate) fn scan(ctx: &Ctx, top: Option<usize>) -> LargestResult {
 }
 
 fn scan_roots(roots: &[PathBuf], top: Option<usize>) -> LargestResult {
+    let (ranked, errors) = ranked_roots(roots);
+    let limit = top.unwrap_or(20).clamp(1, 100);
+    let note = if !errors.is_empty() {
+        "report-only; sizes are estimated allocated bytes and lower bounds: unreadable entries were skipped"
+    } else {
+        "report-only; sizes are estimated allocated bytes"
+    };
+    let findings = ranked
+        .into_iter()
+        .take(limit)
+        .map(|(path, size)| {
+            Finding::new("large directory", Some(path), size, note, 1, Action::Info)
+        })
+        .collect();
+    LargestResult { findings, errors }
+}
+
+/// Keep measurement independent of each consumer's eligibility rules and limit.
+pub(crate) fn ranked_roots(roots: &[PathBuf]) -> (Vec<(PathBuf, u64)>, Vec<String>) {
     let mut totals = HashMap::<PathBuf, u64>::new();
     let mut skipped = 0usize;
     let mut extra_errors = Vec::new();
@@ -59,19 +78,6 @@ fn scan_roots(roots: &[PathBuf], top: Option<usize>) -> LargestResult {
             .cmp(left_size)
             .then_with(|| left_path.cmp(right_path))
     });
-    let limit = top.unwrap_or(20).clamp(1, 100);
-    let note = if skipped > 0 || !extra_errors.is_empty() {
-        "report-only; sizes are estimated allocated bytes and lower bounds: unreadable entries were skipped"
-    } else {
-        "report-only; sizes are estimated allocated bytes"
-    };
-    let findings = ranked
-        .into_iter()
-        .take(limit)
-        .map(|(path, size)| {
-            Finding::new("large directory", Some(path), size, note, 1, Action::Info)
-        })
-        .collect();
     let mut errors = Vec::new();
     if skipped > 0 {
         errors.push(format!(
@@ -80,7 +86,7 @@ fn scan_roots(roots: &[PathBuf], top: Option<usize>) -> LargestResult {
     }
     errors.extend(extra_errors);
 
-    LargestResult { findings, errors }
+    (ranked, errors)
 }
 
 fn scan_root(

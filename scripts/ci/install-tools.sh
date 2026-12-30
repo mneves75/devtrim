@@ -20,10 +20,7 @@ shellcheck|koalaman/shellcheck|v0.12.0|shellcheck-v0.12.0.linux.x86_64.tar.gz|11
 trufflehog|trufflesecurity/trufflehog|v3.100.2|trufflehog_3.100.2_linux_amd64.tar.gz|95768c11ecada399e88df145e9ea00fee3a83f473a63498892b492b168b06ee6|.|trufflehog 3.100.2
 '
 
-directories=()
-while IFS='|' read -r tool repository tag asset sha256 folder version; do
-  [[ -n "$tool" ]] || continue
-  unpacked="$root/$tool"
+install_tool() {
   mkdir -p "$unpacked"
   gh release download "$tag" -R "$repository" --pattern "$asset" --dir "$unpacked"
   # Nothing is unpacked, let alone run, before its bytes match the pin.
@@ -32,7 +29,6 @@ while IFS='|' read -r tool repository tag asset sha256 folder version; do
     *.zip) unzip -q "$unpacked/$asset" -d "$unpacked" ;;
     *) tar -xzf "$unpacked/$asset" -C "$unpacked" ;;
   esac
-  directory="$unpacked/$folder"
   # gitleaks and cargo-audit take their own subcommand; every other tool takes `--version`.
   argument=--version
   [[ "$tool" != gitleaks ]] || argument=version
@@ -41,8 +37,26 @@ while IFS='|' read -r tool repository tag asset sha256 folder version; do
     echo "ERROR: $tool must report '$version', got: $reported" >&2
     exit 1
   }
+}
+
+# Each background job inherits its row and writes to its own directory.
+directories=()
+pids=()
+while IFS='|' read -r tool repository tag asset sha256 folder version; do
+  [[ -n "$tool" ]] || continue
+  unpacked="$root/$tool"
+  directory="$unpacked/$folder"
+  install_tool >&2 &
+  pids+=("$!")
   directories+=("$directory")
 done <<<"$tools"
+
+# Reap every download before publishing paths, even when one fails.
+status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=$?
+done
+((status == 0)) || exit "$status"
 
 # A clean secret scan means nothing until the scanner is shown to detect one.
 "$(dirname "${BASH_SOURCE[0]}")/../tests/gitleaks-positive-control.sh" "$root/gitleaks/gitleaks" >&2

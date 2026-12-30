@@ -1,6 +1,6 @@
 # State machines
 
-This page maps seventeen devtrim protocols. For each it
+This page maps eighteen devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -31,6 +31,7 @@ tracked invariants, evidence, and limits.
 | 15. Process liveness gather | implicit | `formal/ProcessLiveness.tla` |
 | 16. Superproject `DISK_SPACE_KEEP` | implicit | `formal/SuperprojectKeep.tla` |
 | 17. MCP framing and apply gate | implicit | `formal/McpFraming.tla` |
+| 18. Desktop worker delivery | explicit (`WorkerState` and `ConfirmPhase`) | `formal/DesktopWorker.tla` |
 
 ---
 
@@ -384,7 +385,7 @@ mismatch).
 | Idle → Previewed | Fresh read-only preview computes `plan_digest` and `plan_danger` | `report::plan_digest`; `mcp.rs`; `desktop/src/model.rs` |
 | Previewed → Reviewing (Desktop) | `ConfirmPhase::Reviewing` snapshots `plan_digest`, `danger`, `shred`, `requires_typed_gb`, and `selection_epoch` | `desktop/src/model.rs` `open_confirm_category`, `open_confirm_free` |
 | Reviewing → Closed (Desktop) | Any selection toggle, shred toggle, or rescan calls `invalidate_confirmation()`, incrementing `selection_epoch` and closing review | `desktop/src/model.rs` `invalidate_confirmation` |
-| Reviewing → Applied (Desktop) | `can_confirm(selection_epoch)` requires matching epoch and exact typed GB when `danger >= 9` (effective shred raises danger to at least 9); spawns `devtrim <op> --apply --expect-digest <sha256>` | `desktop/src/model.rs` `dispatch_confirmed_apply`; `app.rs` `run_plan` |
+| Reviewing → Applying (Desktop) | `can_confirm(selection_epoch)` requires matching epoch and exact typed GB when `danger >= 9` (effective shred raises danger to at least 9). The worker must accept the request to run `devtrim <op> --apply --expect-digest <sha256>` | `desktop/src/model.rs` `dispatch_confirmed_apply`; `app.rs` `run_plan` |
 | Previewed → Applied (MCP) | Requires server launched with `--allow-apply`, `dry_run == false`, `approved_by_user == true`, `danger <= 8`, every actionable action a Trash move (`trash_only`: no `Shred`, no typed `Command`), `expected_digest == fresh_digest` (hashing full `CommandAuthority` including Buildx node identities), freshly reloaded config, and zero scan errors | `mcp.rs` `tool_apply` |
 
 **Invariants**, model-checked in `formal/PlanApplyBinding.tla`:
@@ -545,6 +546,39 @@ Models `MAX_MCP_MESSAGE_BYTES` rejection (separating `reading`, `accepted`, and 
 `_MutantAllowUnflaggedApply`, `_MutantSkipDigest`, and `_MutantNoByteCap` each
 violate their invariant; `_ReachApplySuccess` proves apply remains reachable.
 
+## 18. Desktop worker delivery
+
+`ensure_live_started` moves `WorkerState` from Starting to Running. Fixture
+never starts a worker. A disconnected response channel transitions to Stopped.
+The shortcut and manual selection both use the confirmation in §9.
+
+| Event | What the user sees |
+|---|---|
+| Worker rejects the send | Finished. The command did not start. |
+| Worker accepts the send | Applying. Quit is held until the outcome is reported or the channel closes. |
+| Reply delivered, including a queued reply before disconnect | Finished with the actual result. |
+| Disconnect during review | Review closes. |
+| Disconnect after acceptance without a reply | Finished with an unknown outcome. Check history and Trash. |
+
+`dispatch_confirmed_apply` consumes a review exactly once. `drain_worker`
+distinguishes empty from disconnected. The model covers one request and a
+single reply. A connected worker that never returns remains outside the bound.
+
+Counterexample paths for intentionally broken variants, reconstructed
+from the transitions and the invariant name and depth reported by everystate:
+
+| Failed invariant | Steps from the initial review | Depth including the initial state |
+|---|---|---|
+| OnlyAdmitted | Disconnect → Dispatch | 3 |
+| LossReleasesQuit | Dispatch → Disconnect → Poll | 4 |
+| KeepResult | Dispatch → Complete → Disconnect → Poll | 5 |
+| OneAttempt | Dispatch → Disconnect → Poll → Dispatch | 5 |
+
+`GrowthDetails` is a separate read-only state. A current overview and
+visible Growth page allow Dormant → Loading on admission. A matching result
+moves Loading → Ready. Another scan or worker loss returns it to Dormant.
+Responses carrying a previous scan number are ignored.
+
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
@@ -584,6 +618,58 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-27, all 88 configurations across 16 models
+**Local verification.** On 2026-12-29, all 96 configurations across 17 models
 gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
+
+### Film timelines
+
+The repository's TypeScript renders two videos. `scripts/formal/timeline.cjs`
+loads the actual compositions with esbuild and React, extracts their scene
+intervals and writes temporary TLA-ts models. From frame zero each transition
+advances one frame. The demo requires exactly one scene per frame. The older
+film allows overlapping transitions and requires at least one scene.
+
+With TLA-ts 0.0.36 and Remotion 4.0.552, those predicates hold for all 1,440
+and 645 frame positions respectively. Moving the second demo scene from
+150 to 151 leaves frame 150 uncovered. Moving it to 149 overlaps at frame
+149. Both deliberate changes produced exit 12. No production timeline failed.
+This checks scene scheduling only. It cannot prove pixel output, audio,
+arbitrary React effects or the absence of other TypeScript bugs.
+
+To repeat the run, use the pinned install and invocation in the first three
+lines of `scripts/formal/timeline.cjs`. The model directory is temporary.
+
+#### Confirmation inside a scene
+
+The schedule check only counts mounted scenes. A separate TLA-ts 0.0.36
+investigation examined the transition **within** `Confirm.tsx`. For each
+global frame from 900 through 1109, the probe called the bundled React
+component at local frame `frame - 900`. It recorded whether the cover was
+opaque (`opacity === 1`), the dialog was visible (`opacity > 0`) and the
+key legend was visible (`opacity > 0`). The model starts with all three
+flags false and advances one frame at a time. TLA-ts `--trace` accepted
+all 210 recorded states on each revision.
+
+The rule is `!dialog || masked`. The original transition at `23a7290`
+failed at state 66 (exit 12). The shortest trace begins at frame 900.
+
+| Frame | Event | Cover opacity | Dialog opacity before | Dialog opacity after |
+|---:|---|---:|---:|---:|
+| 960 | Press `a` | 0 | 0 | 0 |
+| 964 | Old dialog animation starts | 0.9718 | 0 | 0 |
+| 965 | First violation | 0.9905 | 0.3808 | 0 |
+| 966 | Overlap continues | 0.9977 | 0.6279 | 0 |
+| 967 | Last overlap | 0.9998 | 0.7759 | 0 |
+| 968 | Cover complete | 1 | 0.8642 | 0 |
+| 969 | First visible dialog after the fix | 1 | 0.9180 | 0.4944 |
+| 978 | Entrance complete | 1 | 1 | 1 |
+| 1050 | Press `y` | 1 | 1 | 1 |
+
+At `3353d43` the cover uses the first eight frames of the 18-frame
+entrance. The dialog uses the remaining ten. Clamping keeps the dialog
+at zero until the cover reaches one. The search visited all 210 states
+with no violation. The key legend always had a visible dialog, and both
+were visible over a fully covered preview at frame 1050. These predicates
+describe the React styles. They do not measure what a viewer can perceive
+after video compression.

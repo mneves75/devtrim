@@ -3,7 +3,8 @@
 //!
 //! Creates no deletion authority: every finding is `Action::Info`.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 use crate::largest;
 use crate::ops;
@@ -19,41 +20,35 @@ pub(crate) struct SuggestResult {
 /// does not account for.
 pub(crate) fn unexplained(ctx: &Ctx, scan: &ops::ScanResult, top: Option<usize>) -> SuggestResult {
     let limit = top.unwrap_or(15).clamp(1, 100);
-    // Request all measured directories before filtering covered and protected
-    // paths so qualifying entries are never hidden behind covered entries.
-    let largest_res = largest::scan(ctx, Some(usize::MAX));
-    let offered_paths: Vec<PathBuf> = scan
+    let (ranked, mut errors) = largest::ranked_roots(&ctx.roots);
+    errors.extend_from_slice(&scan.errors);
+
+    let offered: BTreeSet<&Path> = scan
         .findings
         .iter()
         .filter(|finding| finding.action.is_actionable())
-        .filter_map(|finding| finding.target().map(Path::to_path_buf))
+        .filter_map(Finding::target)
         .collect();
 
-    let mut errors = largest_res.errors;
-    errors.extend_from_slice(&scan.errors);
-
-    let findings = largest_res
-        .findings
+    let findings = ranked
         .into_iter()
-        .filter(|finding| {
-            let Some(path) = finding.target() else {
-                return false;
-            };
-            if safety::protection_reason(path, &ctx.home).is_some()
-                || safety::config_protect_entry(path, &ctx.protect).is_some()
-            {
-                return false;
-            }
-            !offered_paths.iter().any(|offered| {
-                path == offered || path.starts_with(offered) || offered.starts_with(path)
-            })
+        .filter(|(path, _)| {
+            // Path order groups descendants immediately after their parent.
+            // Check both directions before counting this row toward the limit.
+            safety::protection_reason(path, &ctx.home).is_none()
+                && safety::config_protect_entry(path, &ctx.protect).is_none()
+                && !path.ancestors().any(|ancestor| offered.contains(ancestor))
+                && !offered
+                    .range(path.as_path()..)
+                    .next()
+                    .is_some_and(|p| p.starts_with(path))
         })
         .take(limit)
-        .map(|finding| {
+        .map(|(path, size)| {
             Finding::new(
                 "unexplained large directory",
-                finding.target().map(Path::to_path_buf),
-                finding.size_bytes,
+                Some(path),
+                size,
                 "report-only; large directory not covered by any devtrim cleanup category",
                 1,
                 Action::Info,

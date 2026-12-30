@@ -1420,8 +1420,8 @@
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#lang-toggle"
  },
  {
-  "id": "f56d3a377",
-  "text": "v0.27.2 Filter sections Theme: Dark",
+  "id": "fcd653318",
+  "text": "v0.28.0 Filter sections Theme: Dark",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#toc-contents"
  },
  {
@@ -2867,6 +2867,11 @@
  {
   "id": "ff9e5d5c6",
   "text": "devtrim returns nonzero and includes the error in JSON. Failed actions are never counted as touched or reclaimed; fix the owner tool and preview again.",
+  "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
+ },
+ {
+  "id": "fc116b9d7",
+  "text": "devtrim v0.28.0",
   "link": "https://mneves75.github.io/devtrim/MANUAL.html#h-ts"
  },
  {

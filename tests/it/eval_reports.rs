@@ -637,6 +637,12 @@ fn eval_scan_human_summarizes_large_categories_and_all_lists_every_target() {
     let summarized = run(&sandbox, &["scan", "--root", root.to_str().unwrap()]);
     successful(&summarized);
     let summarized = String::from_utf8(summarized.stdout).unwrap();
+    let review = summarized
+        .lines()
+        .find(|line| line.contains("Review first:"))
+        .unwrap_or_else(|| panic!("missing review command: {summarized}"));
+    assert!(review.contains("devtrim clean installers"), "{review}");
+    assert!(!review.contains("--apply"), "{review}");
     assert!(summarized.contains("devtrim clean installers --apply"));
     let same_folders = format!(
         "devtrim purge --root '{}'.",
@@ -678,6 +684,7 @@ fn eval_scan_table_keeps_a_failed_category_visible() {
     let output = support::run_blind(&sandbox, &["scan", "--root", root.to_str().unwrap()]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "{stdout}");
+    assert!(!stdout.contains("Review first:"), "{stdout}");
     for category in ["node-modules", "artifacts"] {
         let row = stdout
             .lines()

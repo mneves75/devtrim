@@ -738,6 +738,11 @@ job builds or tests it; a maintainer builds it from source. It reads through
 it changes nothing itself: every apply starts the `devtrim` binary beside it
 with `--apply --expect-digest <sha256> --json`.
 
+- **A review is single-use.** The shortcut offers only a measured Trash-only
+  category from a complete current preview. If dispatch fails, the command
+  did not start. After successful dispatch the app consumes a queued result
+  before handling a disconnect. With no result it reports an unknown outcome,
+  releases the quit guard and never resends the command automatically.
 - **Its dialog is the only consent for that apply.** The CLI child has no
   terminal, so it asks nothing: the app passes `-y`, or `--yolo` for a plan of
   danger 9 or more, where the dialog's typed-size field stands in for the CLI's

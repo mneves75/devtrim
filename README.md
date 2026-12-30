@@ -8,7 +8,7 @@ Swift toolchains.
 
 **[Website](https://mneves75.github.io/devtrim/)** · **[Manual](https://mneves75.github.io/devtrim/MANUAL.html)** · **[llms.txt](https://mneves75.github.io/devtrim/llms.txt)** · **[Releases](https://github.com/mneves75/devtrim/releases)**
 
-This source tree and its packaged documentation describe devtrim v0.27.2.
+This source tree and its packaged documentation describe devtrim v0.28.0.
 
 ## Install
 
@@ -134,9 +134,21 @@ devtrim completions zsh                   # shell completion script (bash | zsh 
 devtrim manpage                           # man page in roff format
 ```
 
+A complete `devtrim scan` highlights the largest measured category whose
+actions all move items to the Trash. Run the suggested `devtrim clean`
+command to review its contents. The command leaves files in place. A
+partial or permanent-deletion preview gets no recommendation. Sizes are
+estimates, and moving a file to the Trash does not immediately free space.
+
 ### Native macOS Desktop & Menu Bar App (`desktop/`)
 
-`desktop/` ships an optional, standalone GPU-rendered macOS companion (`devtrim-desktop`, excluded from the root crate's MSRV 1.88 workspace) built with [`anomalyco/rune`](https://github.com/anomalyco/rune). It links read-only `devtrim::engine` in-process for instant browsing, adds a macOS Menu Bar status item, and routes every mutation through the exact `devtrim --apply --expect-digest <sha256>` subprocess after interactive danger confirmation.
+`desktop/` ships an optional, standalone GPU-rendered macOS companion (`devtrim-desktop`, excluded from the root crate's MSRV 1.88 workspace) built with [`anomalyco/rune`](https://github.com/anomalyco/rune). It links read-only `devtrim::engine` in-process for browsing, adds a macOS Menu Bar status item, and routes every mutation through the exact `devtrim --apply --expect-digest <sha256>` subprocess after interactive danger confirmation.
+
+The Overview offers a shortcut to review one eligible category. Inspect
+the targets and confirm separately. Opening Growth requests the detailed
+walk once per scan. If the worker stops during cleanup, check
+`devtrim history` and the Trash before trying again. A missing reply
+does not tell you which items moved.
 
 ```bash
 # Build and bundle Devtrim.app (pairs devtrim-desktop + devtrim in Contents/MacOS/)

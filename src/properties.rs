@@ -521,6 +521,22 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
+    /// The compact report must agree with a stable full ranking, including
+    /// equal sizes and an omitted subtotal that reaches the integer limit.
+    #[test]
+    fn scan_highlights_match_full_ranking(
+        sizes in prop::collection::vec(prop_oneof![0u64..8, Just(u64::MAX), any::<u64>()], 9..80)
+    ) {
+        let mut rows: Vec<_> = sizes.into_iter().enumerate().map(|(i, size)| {
+            Finding::new(i.to_string(), None, size, "fixture", 1, Action::Info)
+        }).collect();
+        let (shown, rest) = crate::report::scan_highlights(&rows);
+        rows.sort_by_key(|row| std::cmp::Reverse(row.size_bytes));
+        let omitted: u128 = rows[5..].iter().map(|row| u128::from(row.size_bytes)).sum();
+        prop_assert_eq!(shown.as_slice(), &rows[..5]);
+        prop_assert_eq!(u128::from(rest), omitted.min(u128::from(u64::MAX)));
+    }
+
     /// 036a760: the detail pane wrapped per code point, so a flag, a skin
     /// tone or an accent written as a combining mark was split between rows.
     /// The rows read back exactly, none is blank, and no grapheme is divided.

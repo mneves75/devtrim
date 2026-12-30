@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 MINIMUM_PERCENT = 90
-HISTORY_THROUGH = "8964ee953a17377536357779e82bd80f1f95d61c"
+HISTORY_THROUGH = "680c8de3c8beba30d46478cbf1a6d6e3b871588a"
 # Two vendor claims, the archived video project and the offline film suite.
 OUTSIDE_CI = {"d82c8af", "af8d7b1", "4950841", "4d99624"}
 HEADER = ["ID", "Shipped", "Class", "Commit", "Catcher"]

@@ -1,6 +1,6 @@
 # devtrim
 
-> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.27.2`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
+> Safe macOS developer-machine disk hygiene CLI, TUI, MCP server & Desktop app (`v0.28.0`): measure, classify, and trim caches, stale build artifacts, `node_modules`, Xcode DerivedData/DeviceSupport, simulators, Docker/Buildx caches, Swift toolchains, installers, and agent caches — preview-by-default, Trash-first for filesystem targets, digest- and identity-verified, and write-ahead journaled.
 
 - Website: https://mneves75.github.io/devtrim/
 - Full Manual: https://mneves75.github.io/devtrim/MANUAL.html
@@ -32,6 +32,8 @@ devtrim disk --warn-below 20GiB
 ### 2. Full read-only disk inventory
 ```bash
 devtrim scan --json
+# Report directories outside current offers. The limit counts eligible results.
+devtrim suggest --top 15 --json
 devtrim worktrees --json
 devtrim clean leftovers --json
 devtrim largest --top 20 --json

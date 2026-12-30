@@ -44,6 +44,7 @@ Ratatui interface and its shared safety/release boundaries.
 | [027](027-0.25.2-audit.md) | Audit what 0.25.1 shipped without one, and fix what it finds | P1 | S | 026 | SHIPPED 0.25.3 |
 | [028](028-0.26-overhaul.md) | Read processes from the kernel, one build for every planted fault, fix a second audit's findings | P1 | L | 026 | SHIPPED 0.26.0 |
 | [029](029-0.27-overhaul.md) | Process liveness, ACL checks, worktree reporting and formal verification | — | — | — | SHIPPED [0.27.0](https://github.com/mneves75/devtrim/releases/tag/v0.27.0) |
+| [030](030-review-and-responsiveness.md) | Find a useful first review, keep large previews responsive and report worker loss | P0 | L | 029 | In progress |
 
 Status values: TODO | IN PROGRESS | DONE | STAGING | SHIPPED | BLOCKED | REJECTED
 

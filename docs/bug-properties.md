@@ -2,16 +2,16 @@
 
 ## Scope and evidence
 
-At `8964ee9` the repository had 265 reachable commits, 80 with a subject
+At `680c8de` the repository had 271 reachable commits, 81 with a subject
 beginning with `fix`. CI compares the two commit tables below to Git and
 looks for at least one runnable test, planted case or script in the shared
 workflow per commit. There are four exceptions. Two vendor facts need
 human review (`d82c8af`, `af8d7b1`), one fix concerns a historical video
 project (`4950841`) and one has offline film controls (`4d99624`).
-This leaves 76/80 with a CI check. A check can cover only part of a commit.
+This leaves 77/81 with a CI check. A check can cover only part of a commit.
 
 The review also covered all 255 bullets in the changelog's Fixed sections
-through that revision. These overlap and include retired implementations,
+through `8964ee9`. These overlap and include retired implementations,
 copy edits and changes shipped under other commit subjects. The separate
 [incident ledger](incidents.md) groups observed breakages by failure mode.
 Only its distinct negative controls count toward the 90% replay target.
@@ -147,10 +147,11 @@ and security fixes shipped outside `fix:`-prefixed commits:
 | `src/ops/project.rs` (`6ad7bda`, `248307d`) | zero-alloc `TrackedIndex` ancestor union | `tracked_ancestors_union_matches_reference_for_index_and_head` | byte-prefix fast path plus `Path::components()` fallback matches the reference union over index and `HEAD` entries |
 | `src/i18n.rs` (`0.24.0`) | locale precedence & BCP-47/POSIX parsing | `locale_detection_precedence_and_normalization` | enforces `DEVTRIM_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`, ignores unknown tags, defaults to `en-US` |
 
-## Nine further fixes through `8964ee9`
+## Ten further fixes through `680c8de`
 
 | sha | subject | class | catcher | reason |
 |---|---|---|---|---|
+| 680c8de | Swiftly with only Xcode selected | not-pure | `toolchains/empty-directory` | D-50. An empty Toolchains directory is valid but a dangling selection still fails. |
 | 8964ee9 | JVM argument files and worktree groups | property + not-pure | `started_jar_stops_at_main_class_module_and_option_values`, `eval_worktrees_lists_and_sizes_only_worktrees_that_lead_back_to_their_repository` | option values and checkout identity. Group retries need separate review |
 | 8aca5e7 | JVM options, ACLs and Git metadata | property + not-pure | `liveness_started_jar_stops_at_non_option_boundaries`, `worktree_fast_path_rejects_malformed_head_and_missing_git_subdirs` | argument boundaries and incomplete repositories |
 | 318dd94 | liveness, ACL fallback and process bounds | not-pure | `processes/unterminated-cmdline`, `path_has_acl_allow_matches_files_dirs_symlinks_and_fails_closed` | kernel responses and filesystem identities |

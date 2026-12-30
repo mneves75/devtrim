@@ -1,5 +1,6 @@
 //! Interactive Ratatui adapter over the existing scan, preview, and apply core.
 
+use std::borrow::Cow;
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::thread;
@@ -750,10 +751,13 @@ impl Default for App {
 impl App {
     /// The findings still in the plan, in display order, with the actions the
     /// current mode gives them.
-    fn effective_findings(&self) -> Vec<Finding> {
+    fn effective_findings(&self) -> Cow<'_, [Finding]> {
+        if self.excluded.is_empty() {
+            return report::preview_actions(&self.findings, self.shred);
+        }
         let mut findings: Vec<Finding> = self.in_plan().cloned().collect();
         report::effective_actions(&mut findings, self.shred);
-        findings
+        Cow::Owned(findings)
     }
 
     /// The previewed findings still in the plan, borrowed.
@@ -1607,7 +1611,7 @@ impl App {
         self.operation.map_or(Intent::None, |operation| {
             Intent::Apply(ApprovedPlan {
                 operation,
-                findings: self.effective_findings(),
+                findings: self.effective_findings().into_owned(),
                 approval,
             })
         })
@@ -2771,18 +2775,18 @@ fn apply_progress_line(app: &App, monitor: &crate::journal::ApplyMonitor, width:
 /// The plan as the current mode would apply it, computed once per frame: the
 /// title, the confirmation and the mode all read from it, so they can never
 /// describe different plans.
-struct Shown {
+struct Shown<'a> {
     /// The selected findings, with the action and danger the mode gives them:
     /// exactly what an approval covers.
-    plan: Vec<Finding>,
+    plan: Cow<'a, [Finding]>,
     bytes: u64,
     danger: u8,
     /// What `a` would do here, as the title names it.
     mode: &'static str,
 }
 
-impl Shown {
-    fn of(app: &App) -> Self {
+impl<'a> Shown<'a> {
+    fn of(app: &'a App) -> Self {
         let plan = app.effective_findings();
         let permanent = |findings: &[Finding]| {
             findings
@@ -2799,8 +2803,7 @@ impl Shown {
             }
         } else {
             // With nothing selected the view still names what it applies.
-            let mut displayed = app.findings.clone();
-            report::effective_actions(&mut displayed, app.shred);
+            let displayed = report::preview_actions(&app.findings, app.shred);
             if permanent(&displayed) {
                 "PERMANENT"
             } else {
