@@ -125,7 +125,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
 
 priv fn explorer_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bool, secondary: ui.StyleId) {
         let pt = s.pt
-        v.text("prompt", if pt { "Caminho absoluto da pasta" } else { "Full folder path" }, secondary)
+        v.row("location", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("prompt", if pt { "Caminho absoluto da pasta" } else { "Full folder path" }, .Fill, .Hug, secondary)
+            let enabled = !busy && explorer_parent(s.path).is_some()
+            if enabled { v.key(.Up, ui.Mods { cmd: true }, .Parent(s.revision)) }
+            ui.kit.button(mut v, "parent", if pt { "Pasta superior  ⌘↑" } else { "Parent folder  ⌘↑" },
+                ui.kit.ButtonStyle { size: .Sm, disabled: !enabled }, .Dark, .Parent(s.revision))
+        }
         if busy {
             v.text_box("path", devtrim.terminal_safe(s.path), .Fill, .Fixed(34.0), ui.StyleId.none())
         } else {

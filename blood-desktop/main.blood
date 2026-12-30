@@ -188,6 +188,7 @@ priv enum Msg {
     Goal(str)
     Scan(bool)
     Open { index: u64, revision: u64 }
+    Parent(u64)
     Back
     Poll
     Page { offset: u64, revision: u64 }
@@ -486,9 +487,13 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             if !s.explorer || revision != s.revision || index >= s.result.report.rows.len() { return }
             let row = s.result.report.rows[index]
             if !can_open(row) { return }
-            s.history.push(Request { path: s.path.clone(), largest: s.largest })
-            s.path = row.path.clone()
-            s.largest = false
+            let path = row.path.clone()
+            open_folder(mut s, move path)
+        }
+        .Parent(revision) => {
+            if !s.explorer || revision != s.revision { return }
+            let .Some(parent) = explorer_parent(s.path) else { return }
+            open_folder(mut s, parent.clone())
         }
         .Back => {
             if !s.explorer { return }
@@ -533,6 +538,21 @@ priv fn result_count(s: State) -> u64 {
 
 priv fn can_open(row: devtrim.Row) -> bool {
     row.directory && !row.partial && std.text.escape_term_hazards(row.path) == row.path
+}
+
+priv fn explorer_parent(path: str) -> Option<str> {
+    if !std.path.is_abs(path) || path.split("/").contains("..") ||
+        std.text.escape_term_hazards(path) != path { return .None }
+    let folder = std.path.normalize(path)
+    if folder == "/" { return .None }
+    let parent = std.path.parent(folder) catch { std.NotFound {} => return .None }
+    .Some(parent.clone())
+}
+
+priv fn open_folder(mut s: State, move path: str) {
+    s.history.push(Request { path: s.path.clone(), largest: s.largest })
+    s.path = move path
+    s.largest = false
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } {

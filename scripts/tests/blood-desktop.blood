@@ -39,6 +39,32 @@ test "Desktop category links announce their names and open the focused category 
     }
 }
 
+test "Explorer opens the parent of a typed folder and Back restores the largest view" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", pt: true, explorer: true, path: "/fixture/one/two/", largest: true }
+    let scene = ui.Scene.open<Msg>(1024, 390.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let parent = ui.key("root").child("location").child("parent")
+    assert scene.a11y.speak(parent).contains("Pasta superior")
+    interact(mut scene, mut shell, mut state, .Key { key: .Up, mods: ui.Mods { cmd: true } }, requests, replies)
+    let .Ok(up) = requests.try_recv() else { assert false; return }
+    assert up.path == "/fixture/one" && !up.largest && up.approved.is_none()
+    assert replies.try_send(Reply { revision: up.revision }) is .Ok(_)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, .Poll, mut cmds, requests, replies)
+    update(mut state, .Parent(0), mut cmds, requests, replies)
+    assert state.phase is .Results && requests.try_recv() is .Err(.Empty)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+    let .Ok(back) = requests.try_recv() else { assert false; return }
+    assert back.path == "/fixture/one/two/" && back.largest && back.approved.is_none()
+}
+
 test "Desktop refuses a zero goal and previews the corrected size from the keyboard" {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
