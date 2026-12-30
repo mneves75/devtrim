@@ -1,8 +1,10 @@
-"""Exercise Docker plans and command admission without a client, daemon or socket."""
+"""Exercise Docker plans and command admission with a private socket and no daemon."""
 
 import json
+import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import sys
 import tempfile
@@ -58,24 +60,26 @@ else:
 
 
 def prepare(work, home, fake):
-    # Only the disposable copy sees the fixture program and synthetic endpoint
-    # identity. Keep the real host parser, command construction and journal.
+    # Substitute the deployment paths, root UID and account lookup in the
+    # isolated build. Keep the directory walk, binary/ACL checks, socket
+    # fstatat and change detection, even though the recorder never connects.
     source = work / "blood/docker_client.blood"
     text = source.read_text()
-    start = text.index("priv fn docker_trusted_dir(")
-    end = text.index("priv fn docker_command(", start)
-    assert text[start:end].count("priv fn docker_identity(") == 1
-    identity = f'''priv fn docker_identity(home: str, program: str, host: str) -> Option<SnapshotIdentity>
-    needs {{ std.os.Libc, Volume }} {{
-    if home != {json.dumps(str(home))} || program != "$home/bin/docker" ||
-        host != "unix://$home/.docker/run/docker.sock" {{ return .None }}
-    .Some(SnapshotIdentity {{ dev: 1, ino: 2, sec: 3, nsec: 4 }})
-}}
-
-'''
-    text = text[:start] + identity + text[end:]
-    assert text.count(json.dumps(CLIENT)) == 1 and text.count("program: docker_program()") == 1
-    source.write_text(text.replace(json.dumps(CLIENT), json.dumps(str(fake))))
+    for before, after, count in (
+        ('"/usr/local/bin/docker"', json.dumps(str(home / "bin/docker")), 1),
+        ('"/usr/local/bin"', json.dumps(str(home / "bin")), 1),
+        ('"/Applications/Docker.app/Contents/Resources/bin"', json.dumps(str(home / "bundle")), 1),
+        (json.dumps(CLIENT), json.dumps(str(home / "bundle/docker")), 1),
+        ('program: docker_program()', "program: " + json.dumps(str(fake)), 1),
+        ('account_home_matches(home)', "(home == " + json.dumps(str(home)) + ")", 1),
+        ('std.sys.stat_uid(named) != 0', f'std.sys.stat_uid(named) != {os.geteuid()}', 1),
+        ('std.sys.stat_uid(st) != 0', f'std.sys.stat_uid(st) != {os.geteuid()}', 2),
+        ('if (root_only &&', 'if (root_only && std.sys.stat_uid(st) != 0 &&', 1),
+        ('"Docker directory", path, false', '"Docker directory", path, path.starts_with("/private/tmp/")', 1),
+    ):
+        assert text.count(before) == count, before
+        text = text.replace(before, after)
+    source.write_text(text)
     apply = work / "blood/docker_apply.blood"
     text = apply.read_text()
     account = "account_home_matches(home)"
@@ -84,6 +88,20 @@ def prepare(work, home, fake):
     for path in (work / "blood").glob("docker*.blood"):
         text = path.read_text()
         assert CLIENT not in text and "/usr/local/bin/docker" not in text, path
+
+
+def fixture_socket(home):
+    # Use only the shape read by the Mach-O check. This header has no code.
+    executable = home / "bundle/docker"
+    executable.parent.mkdir(mode=0o700)
+    executable.write_bytes(bytes.fromhex("cffaedfe 0c000001 00000000 02000000"))
+    executable.chmod(0o755)
+    (home / "bin/docker").symlink_to(executable)
+    path = home / ".docker/run/docker.sock"
+    path.parent.mkdir(mode=0o700, parents=True)
+    endpoint = socket.socket(socket.AF_UNIX)
+    endpoint.bind(str(path))
+    return endpoint
 
 
 def exercise(cli, home):
@@ -108,11 +126,31 @@ def exercise(cli, home):
         result = subprocess.run([cli, *args], cwd=home, env=dict(env, DOCKER_HOST=endpoint),
                                 input=request, capture_output=True, timeout=45)
         events = [json.loads(line) for line in log.read_bytes().splitlines()]
-        assert not (home / "path-called").exists()
         assert [a for a, _ in events if a not in (version, df)] == list(dispatch), events
         assert result.returncode == code and result.stdout.count(b"\n") == 1, (args, result, events)
         return json.loads(result.stdout), events
 
+    def refused():
+        result, calls = invoke(clean, code=1)
+        assert result["errors"] and "plan_digest" not in result and not calls and not journal.exists(), result
+
+    # A lookalike regular file, symlink, writable binary or writable parent
+    # must fail before the first version probe.
+    sock = home / ".docker/run/docker.sock"
+    real = sock.rename(sock.with_name("saved.sock"))
+    sock.touch()
+    refused()
+    sock.unlink()
+    sock.symlink_to(real)
+    refused()
+    sock.unlink()
+    real.rename(sock)
+    binary = home / "bundle/docker"
+    for path in (binary, binary.parent, sock.parent):
+        mode = path.stat().st_mode & 0o777
+        path.chmod(mode | 0o020)
+        refused()
+        path.chmod(mode)
     preview, events = invoke(clean)
     assert [a for a, _ in events] == [version, df], events
     assert [r["action"] for r in preview["findings"]] == [
@@ -187,11 +225,8 @@ if __name__ == "__main__":
         fake = home / "fixture-client"
         fake.write_text(header + FAKE)
         fake.chmod(0o700)
-        trap = home / "bin/docker"
-        trap.parent.mkdir()
-        trap.write_text(header + "from pathlib import Path\n"
-                        "Path(__file__).parent.parent.joinpath('path-called').touch()\nraise SystemExit(93)\n")
-        trap.chmod(0o700)
-        cli = build(home, Path(workspace), prepare=lambda copy: prepare(copy, home, fake))
-        exercise(cli, home)
+        (home / "bin").mkdir(mode=0o700)
+        with fixture_socket(home):
+            cli = build(home, Path(workspace), prepare=lambda copy: prepare(copy, home, fake))
+            exercise(cli, home)
     print("Blood isolated Docker admission and journal checks passed")
