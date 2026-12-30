@@ -639,3 +639,37 @@ arbitrary React effects or the absence of other TypeScript bugs.
 
 To repeat the run, use the pinned install and invocation in the first three
 lines of `scripts/formal/timeline.cjs`. The model directory is temporary.
+
+#### Confirmation inside a scene
+
+The schedule check only counts mounted scenes. A separate TLA-ts 0.0.36
+investigation examined the transition **within** `Confirm.tsx`. For each
+global frame from 900 through 1109, the probe called the bundled React
+component at local frame `frame - 900`. It recorded whether the cover was
+opaque (`opacity === 1`), the dialog was visible (`opacity > 0`) and the
+key legend was visible (`opacity > 0`). The model starts with all three
+flags false and advances one frame at a time. TLA-ts `--trace` accepted
+all 210 recorded states on each revision.
+
+The rule is `!dialog || masked`. The original transition at `23a7290`
+failed at state 66 (exit 12). The shortest trace begins at frame 900.
+
+| Frame | Event | Cover opacity | Dialog opacity before | Dialog opacity after |
+|---:|---|---:|---:|---:|
+| 960 | Press `a` | 0 | 0 | 0 |
+| 964 | Old dialog animation starts | 0.9718 | 0 | 0 |
+| 965 | First violation | 0.9905 | 0.3808 | 0 |
+| 966 | Overlap continues | 0.9977 | 0.6279 | 0 |
+| 967 | Last overlap | 0.9998 | 0.7759 | 0 |
+| 968 | Cover complete | 1 | 0.8642 | 0 |
+| 969 | First visible dialog after the fix | 1 | 0.9180 | 0.4944 |
+| 978 | Entrance complete | 1 | 1 | 1 |
+| 1050 | Press `y` | 1 | 1 | 1 |
+
+At `3353d43` the cover uses the first eight frames of the 18-frame
+entrance. The dialog uses the remaining ten. Clamping keeps the dialog
+at zero until the cover reaches one. The search visited all 210 states
+with no violation. The key legend always had a visible dialog, and both
+were visible over a fully covered preview at frame 1050. These predicates
+describe the React styles. They do not measure what a viewer can perceive
+after video compression.

@@ -82,6 +82,30 @@
       "scope": "Scene intervals extracted from both React compositions. No TSX source edited."
     },
     {
+      "id": "confirmation-transition",
+      "result": "pass",
+      "commit": "3353d4391db09382c976cbb32fa0ad86af3730c2",
+      "before": "23a7290e260dc30308cd4dfb47d0ec9b7dbc51d0",
+      "tool": "tla 0.0.36, Remotion 4.0.552",
+      "scope": "One-off model of React cover, dialog and legend opacity over the confirmation scene. See docs/state-machines.md.",
+      "frames_inclusive": [900, 1109],
+      "trace_steps_matched_before_and_after": 210,
+      "invariant": "!dialog || masked",
+      "before_exit": 12,
+      "first_failure_state": 66,
+      "before_overlap_frames": [965, 966, 967],
+      "after_exit": 0,
+      "after_distinct_states": 210,
+      "after_overlap_frames": [],
+      "unchanged_cues": {"a": 960, "y": 1050},
+      "checks": [
+        "Both scene schedules and both deliberately broken controls",
+        "npm ci, video-audit, lint, types, format and bundle",
+        "Film controls, facts freshness, all 37 lines and contrast",
+        "Muted confirmation clip decoded by ffprobe, 210 frames at 1920x1080 and 60 fps"
+      ]
+    },
+    {
       "id": "film-and-video",
       "result": "pass",
       "commit": "4577c4c2b20ecbcd572d36c6bf4c9b918496f61d",

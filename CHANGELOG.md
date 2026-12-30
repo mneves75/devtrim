@@ -12,6 +12,7 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Fixed
 
+- The demo film source finishes covering the preview rows before the confirmation box appears. The approval cue and scene length are unchanged.
 - `suggest` applies the result limit after excluding protected and already-covered directories. Previously a hundred larger excluded directories could hide the first eligible result.
 - Desktop distinguishes a rejected request from an unknown outcome. It preserves queued results and never retries a cleanup on its own.
 - Switching languages keeps Copy, the language button and the dashboard legend in place. Searching from halfway down the manual brings the first matching heading into view.

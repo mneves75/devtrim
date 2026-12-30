@@ -27,9 +27,13 @@ See the [source comparisons and acceptance plan](plans/030-review-and-responsive
 - Two complete local site runs recorded no unexpected shifts in 48 cold loads. Each also recorded eight expected movements when the reader explicitly filtered to Quick start and cleared the filter. The harness rejects other sources. All 48 largest paints passed. Three manual load events exceeded one second, at 1,156.7, 1,036.9 and 1,022.7 ms. No time limit was relaxed.
 - Cold response bytes rose from 17,802 to 17,896 for the landing page and 30,463 to 30,588 for the manual. Scrolling through both deferred posters brought the landing page to 79,366 response bytes. These browser counters omit upload and transport overhead. The 50% transfer target remains open.
 
+### Confirmation animation
+
+The top-level scene schedules passed, but the dialog began appearing before the preview was covered. A separate [210-frame TLA-ts trace](docs/state-machines.md#confirmation-inside-a-scene) reproduced the first violation at frame 965 on `23a7290`. After approval, `3353d43` assigned the first eight frames of the entrance to the cover and the remaining ten to the dialog. The corrected trace passed. The approval cue remains at 1050. Remotion rendered the 3.5-second scene locally at 60 fps. The published MP4 remains unchanged pending the film release checks.
+
 ### Scope and release boundary
 
-The application uses Rust and Rune. TypeScript drives two films. Both schedules passed a bounded TLA-ts check and injected gaps and overlaps failed as intended. No TypeScript source changed. The 17 everystate models returned all 96 expected outcomes. Six documented limits remain in the [invariant catalogue](docs/invariants.md). The historical audit covers 77 of 81 fix commits through `680c8de` with runnable CI evidence of varying scope. This does not establish a property test for every bug.
+The application uses Rust and Rune. TypeScript drives two films. Both schedules passed a bounded TLA-ts check and injected gaps and overlaps failed as intended. The 17 everystate models returned all 96 expected outcomes. Six documented limits remain in the [invariant catalogue](docs/invariants.md). The historical audit covers 77 of 81 fix commits through `680c8de` with runnable CI evidence of varying scope. This does not establish a property test for every bug.
 
 The test review found no byte-identical bodies among 702 ordinary Rust tests and retained the distinct safety controls. It replaced a vacuous assertion with a specific outcome. There is no evidence that deleting half the code or replacing deterministic cleanup decisions with a language model would preserve these guarantees. Adding a model for explanations would require a measured comprehension gain, a local privacy boundary and an offline path. No model calls were introduced.
 
