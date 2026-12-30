@@ -567,6 +567,15 @@ static void check_trash_only_scopes(void) {
     for (size_t i = 0; i < sizeof trash_only_dirs / sizeof *trash_only_dirs; ++i)
         CHECK(!mkdirat(home_fd, trash_only_dirs[i], 0700));
     check_scope(".claude/cache", AGENT_CACHE, -1, 1);
+    CHECK(non_project_shape(AGENT_CACHE, ".codex-work/cache", 1));
+    CHECK(!non_project_shape(AGENT_CACHE, ".codex-work/cache", 0));
+    CHECK(!non_project_shape(AGENT_CACHE, "checkout/cache", 1));
+    CHECK(!non_project_shape(HISTORY_FILE, ".claude/projects/old.jsonl", 1));
+    CHECK(!non_project_shape(HISTORY_FILE, ".codex/shell_snapshots/session.sh", 0));
+    CHECK(!non_project_shape(HISTORY_FILE, ".codex/archived_sessions/archive/nested.jsonl", 1));
+    CHECK(!non_project_shape(SESSION_DAY, ".codex/sessions/2025/01/20", 0));
+    CHECK(!non_project_shape(SESSION_DAY, ".codex/sessions/2025/01", 1));
+    CHECK(!non_project_shape(SESSION_DAY, ".codex/sessions/2025/01/..", 1));
     check_scope(".claude/cache", FIXED_CACHE, -1, 0);
     check_scope(".claude/projects", AGENT_CACHE, -1, 0);
     create_proof(".claude/cache/DISK_SPACE_KEEP", "paused");

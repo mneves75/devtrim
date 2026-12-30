@@ -89,7 +89,8 @@ static const int dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O
 enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TAGGED_OUTPUT,
                       AGENT_CACHE = 5, XCODE_DIRECTORY = 6, UV_CACHE = 7, GRADLE_CACHE = 8, INSTALLER = 9,
                       TRASH_CHILD = 10, /* internal only, never accepted by move_in_home */
-                      TOOLCHAIN = 11, NPM_STORE = 12, BREW_CACHE = 13, BREW_ENTRY = 14, GO_MODULES = 15 };
+                      TOOLCHAIN = 11, NPM_STORE = 12, BREW_CACHE = 13, BREW_ENTRY = 14, GO_MODULES = 15,
+                      HISTORY_FILE = 16, SESSION_DAY = 17 };
 
 static int package_cache(enum TrashAuthority authority) {
     return authority == NPM_STORE || authority == BREW_CACHE || authority == BREW_ENTRY ||
@@ -330,6 +331,43 @@ static int toolchain_unreferenced(int parent, int fd) {
     return !closedir(stream) && complete && latest && !fstat(parent, &after) && unchanged(&before, &after);
 }
 
+// This narrows the native namespace. The Blood witness independently
+// requires a configured profile and re-measures retention under the journal.
+static const char *codex_store(const char *path) {
+    const char *slash = strchr(path, '/');
+    if (!slash || !safe_component(path, (size_t)(slash - path))) return NULL;
+    if (slash - path == 6 && !memcmp(path, ".codex", 6)) return slash + 1;
+    if (slash - path <= 7 || memcmp(path, ".codex-", 7)) return NULL;
+    for (const char *p = path + 7; p < slash; ++p)
+        if (!(*p >= '0' && *p <= '9') && !(*p >= 'a' && *p <= 'z') &&
+            !(*p >= 'A' && *p <= 'Z') && *p != '-' && *p != '_') return NULL;
+    return slash + 1;
+}
+
+static int history_shape(enum TrashAuthority authority, const char *path) {
+    const char *store = codex_store(path);
+    if (authority == SESSION_DAY) {
+        if (!store || strncmp(store, "sessions/", 9)) return 0;
+        const char *date = store + 9;
+        return strlen(date) == 10 && date[4] == '/' && date[7] == '/' &&
+               strspn(date, "0123456789") == 4 && strspn(date + 5, "0123456789") == 2 &&
+               strspn(date + 8, "0123456789") == 2;
+    }
+    static const char claude[] = ".claude/shell-snapshots/";
+    static const char shell[] = "shell_snapshots/";
+    static const char archive[] = "archived_sessions/";
+    const char *leaf, *extension = ".sh";
+    if (!strncmp(path, claude, sizeof claude - 1)) leaf = path + sizeof claude - 1;
+    else if (store && !strncmp(store, shell, sizeof shell - 1)) leaf = store + sizeof shell - 1;
+    else if (store && !strncmp(store, archive, sizeof archive - 1)) {
+        leaf = store + sizeof archive - 1;
+        extension = ".jsonl";
+    } else return 0;
+    size_t n = strlen(leaf), suffix = strlen(extension);
+    return *leaf != '.' && !strchr(leaf, '/') && safe_component(leaf, n) &&
+           n > suffix && !strcmp(leaf + n - suffix, extension);
+}
+
 static int non_project_shape(enum TrashAuthority authority, const char *relative, int to_trash) {
     switch (authority) {
     case NPM_STORE: return !strcmp(relative, ".npm/_cacache") || !strcmp(relative, ".cache/npm/_cacache");
@@ -351,9 +389,13 @@ static int non_project_shape(enum TrashAuthority authority, const char *relative
         return to_trash && !strncmp(relative, toolchain_root, sizeof toolchain_root - 1) &&
                toolchain_leaf(relative + sizeof toolchain_root - 1);
     case XCODE_DIRECTORY: return to_trash && xcode_output(relative);
-    case AGENT_CACHE:
-        return to_trash && (!strcmp(relative, ".claude/cache") || !strcmp(relative, ".codex/cache") ||
+    case HISTORY_FILE:
+    case SESSION_DAY: return to_trash && history_shape(authority, relative);
+    case AGENT_CACHE: {
+        const char *store = codex_store(relative);
+        return to_trash && (!strcmp(relative, ".claude/cache") || (store && !strcmp(store, "cache")) ||
                             !strcmp(relative, ".pi/web-search-cache") || !strcmp(relative, ".cache/opencode"));
+    }
     default: return 0;
     }
 }
@@ -998,7 +1040,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     if (!project && (checkout != -1 || !non_project_shape(authority, relative, disposition == TO_TRASH)))
         return MOVE_REFUSED;
     struct stat expected, st, named;
-    int file = authority == INSTALLER;
+    int file = authority == INSTALLER || authority == HISTORY_FILE;
     if (authority == BREW_ENTRY) {
         if (fstat(fd, &st)) return MOVE_REFUSED;
         file = S_ISREG(st.st_mode);
@@ -1031,6 +1073,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         (authority == GRADLE_CACHE && !gradle_evidence(cache_home, parent, fd, leaf, expected.st_dev)) ||
         (!project && !file &&
          !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
+        (authority == SESSION_DAY && !permanent_snapshot(fd, leaf, &expected, NULL, STANDARD_TREE)) ||
         (package && disposition == TO_TRASH &&
          !permanent_snapshot(fd, leaf, &expected, NULL, tree)) ||
         (package && !package_evidence(cache_home, parent, authority, relative, &expected)) ||

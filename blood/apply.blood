@@ -63,8 +63,8 @@ priv fn still_eligible(home: str, roots: Vec<str>, row: Finding, expected: PlanI
     needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let .Some(path) = row.path else { return false }
     if !outside_cache(home, state, expected) { return false }
-    if checked.scope == .Installer {
-        let .Some(current) = checked_installer(home, row, expected, fd) else { return false }
+    if checked.scope == .Installer || checked.scope == .HistoryFile {
+        let .Some(current) = checked_retained_file(home, row, expected, checked.scope, fd) else { return false }
         return current == checked
     }
     if checked.scope == .BrewEntry {
@@ -87,8 +87,8 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
     fails { HistoryError } {
     let .Some(path) = item.path else { fail HistoryError { message: "missing filesystem path" } }
     let scope = target_scope(home, row)
-    if scope == .Some(.Installer) {
-        move_installer(home, state, operation, row, expected, stop, mut item)?
+    if scope is .Some(kind) && (kind == .Installer || kind == .HistoryFile) {
+        move_retained_file(home, state, operation, row, expected, kind, stop, mut item)?
         return
     }
     if scope == .Some(.BrewEntry) && brew_entry_file(home, path) {
@@ -304,8 +304,8 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
             (mode == .Permanent && (row.action.kind != "shred" || plan.plan_danger != 9)) ||
             state == path || state.starts_with("$path/") ||
             path.starts_with("$state/") || !outside_cache(home, state, identity) { return false }
-        if scope == .Installer {
-            if mode == .Permanent || !installer_witness(home, row, identity) { return false }
+        if scope == .Installer || scope == .HistoryFile {
+            if mode == .Permanent || !retained_file_witness(home, row, identity, scope) { return false }
         } else if scope == .BrewEntry && brew_entry_file(home, path) {
             let fd = pin_brew_file(home, path) catch { std.os.Errno { .. } => return false }
             defer std.os.close_quiet(move fd)
@@ -427,7 +427,10 @@ priv fn apply_reviewed(home: str, opts: Options) -> u8
                 std.sys.Stdio.eprintln("${gb(row.size_bytes)}  docker ${terminal_safe(std.text.join(action.args, " "))}")
                 std.sys.Stdio.eprintln("  ${terminal_safe(row.note)}")
             }
-        } else if !opts.json { std.sys.Stdio.eprintln("${gb(row.size_bytes)}  ${terminal_safe(row.path ?? "")}") }
+        } else if !opts.json {
+            std.sys.Stdio.eprintln("${gb(row.size_bytes)}  ${terminal_safe(row.path ?? "")}")
+            if row.rebuild_cost == .Some("irreplaceable") { std.sys.Stdio.eprintln("  ${terminal_safe(row.note)}") }
+        }
     }
     if !opts.json {
         std.sys.Stdio.eprintln("DATA-LOSS WARNING: Applying this plan can delete data. devtrim is provided AS IS, without warranties; you assume the risk for the exact targets shown. Keep backups and grant macOS permissions manually only when you understand the request.")

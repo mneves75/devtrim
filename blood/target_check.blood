@@ -4,7 +4,7 @@ namespace devtrim
 priv enum TargetScope {
     FixedCache, PnpmMetadata, ProjectArtifact, NodeModules, TaggedCache,
     AgentCache, XcodeDirectory, UvCache, GradleCache, Installer, Toolchain,
-    NpmStore, BrewCache, BrewEntry, GoModules
+    NpmStore, BrewCache, BrewEntry, GoModules, HistoryFile, SessionDay
 }
 
 priv fn cache_scope(scope: Option<TargetScope>) -> bool {
@@ -31,6 +31,8 @@ priv fn target_scope_code(scope: TargetScope) -> i32 {
         .BrewCache => 13
         .BrewEntry => 14
         .GoModules => 15
+        .HistoryFile => 16
+        .SessionDay => 17
     }
 }
 
@@ -67,6 +69,9 @@ priv fn target_scope(home: str, row: Finding) -> Option<TargetScope> {
             return .Some(.Toolchain)
         }
         if installer_path(home, path) { return .Some(.Installer) }
+        if row.rebuild_cost == .Some("irreplaceable") {
+            return history_scope(path[home.len() + 1..])
+        }
         if extra_directory_scope(home, path) is .Some(scope) { return .Some(scope) }
     }
     if path == "$home/.cache/uv" { return .Some(.UvCache) }
@@ -77,14 +82,17 @@ priv fn target_scope(home: str, row: Finding) -> Option<TargetScope> {
     .None
 }
 
-// Configured Codex profiles and history remain read-only. A SwiftPM child
-// has an extra component, whose sibling checkout is proven by review_xcode.
+// A SwiftPM child has an extra component. Verify its sibling checkout separately.
 priv fn extra_directory_scope(home: str, path: str) -> Option<TargetScope> {
     let prefix = "$home/Library/Developer/Xcode/"
     if !path.starts_with(prefix) {
-        if path == "$home/.claude/cache" || path == "$home/.codex/cache" ||
-            path == "$home/.pi/web-search-cache" || path == "$home/.cache/opencode" {
+        if path == "$home/.claude/cache" || path == "$home/.pi/web-search-cache" || path == "$home/.cache/opencode" {
             return .Some(.AgentCache)
+        }
+        if path.starts_with("$home/") {
+            let relative = path[home.len() + 1..].clone()
+            let parts = relative.split("/")
+            if parts.len() == 2 && parts[1] == "cache" && codex_store_name(parts[0]) { return .Some(.AgentCache) }
         }
         return .None
     }
@@ -202,6 +210,9 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
             project_review_size(dir, path, expected.dev) != .Some(row.size_bytes) { return .None }
         let .Some(id) = target_project(home, roots, root, path, row, dir, scope, settings) else { return .None }
         project = .Some(id)
+    } else if scope == .SessionDay {
+        if !history_witness(home, path, row, expected, settings) ||
+            !safe_output_tree(dir, path, settings, .Strict) { return .None }
     } else if scope == .GoModules {
         write_cache_settings(home, mut settings)
         let .Some(current) = review_package_cache(home, path, row, settings) else { return .None }
