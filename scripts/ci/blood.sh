@@ -16,6 +16,13 @@ fi
 export HOME="$work/home"
 
 if [[ "${1:-build}" == build ]]; then
+  # Project approval invokes the system Git with a clean environment.
+  # The version on the runner's PATH can be a different installation.
+  /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/git --version
+  if ! /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/git --no-lazy-fetch --version; then
+    echo 'Blood project reviews require /usr/bin/git with --no-lazy-fetch.' >&2
+    exit 1
+  fi
   version=0.0.27
   archive="blood-$version-macos-arm64.tar.gz"
   digest=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a
