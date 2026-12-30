@@ -45,9 +45,17 @@ static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT,
 #define WHEEL_DIR "wheels-v8/url/db0124ea25475e1c/trimfixture"
 #define WHEEL WHEEL_DIR "/0.1-py3-none-any"
 #define ARCHIVE_LINK "../../../../archive-v0/j8aa3przpo3ow7oh1pt910pw"
+#define CODEX_STANDALONE ".codex/packages/standalone"
+#define CODEX_RELEASES CODEX_STANDALONE "/releases"
+#define CODEX_OLD_RELEASE "1.0.0-aarch64-apple-darwin"
+#define CODEX_ACTIVE_RELEASE "2.0.0-aarch64-apple-darwin"
+#define CODEX_REVIEWED CODEX_RELEASES "/" CODEX_OLD_RELEASE
+#define CODEX_ACTIVE CODEX_RELEASES "/" CODEX_ACTIVE_RELEASE
+#define CODEX_RECEIVED ".Trash/" CODEX_OLD_RELEASE
 static const char *const trash_only_dirs[] = {
     ".codex", ".codex/sessions", ".codex/sessions/2025", ".codex/sessions/2025/01",
     ".codex/sessions/2025/01/11", ".codex/shell_snapshots",
+    ".codex/packages", CODEX_STANDALONE, CODEX_RELEASES, CODEX_ACTIVE, CODEX_REVIEWED, CODEX_REVIEWED "/bin",
     ".claude", ".claude/cache", ".claude/projects", "Downloads", "Downloads/folder.pkg",
     "Library/Developer", XCODE, XCODE "/iOS DeviceSupport", XCODE "/iOS DeviceSupport/18.1",
     XCODE "/Archives", XCODE "/Archives/Example", XCODE "/DerivedData", BUILD_ROOT, BUILD_ROOT "/Build",
@@ -76,6 +84,10 @@ static void fixture_cleanup(void) {
             ".cache/uv/sdists-v9/.git", ".cache/uv/sdists-v9/nested/.git",
             ".Trash/uv/.lock", ".Trash/uv/saved", ".Trash/uv/CACHEDIR.TAG", ".Trash/uv/sdists-v9/.git",
             ".codex/sessions/2025/01/11/rollout.jsonl", ".codex/shell_snapshots/fixture.sh",
+            CODEX_STANDALONE "/current", CODEX_STANDALONE "/install.lock", CODEX_STANDALONE "/other.lock",
+            CODEX_ACTIVE "/codex-package.json", CODEX_REVIEWED "/codex-package.json", CODEX_REVIEWED "/bin/codex",
+            CODEX_REVIEWED "/codex", CODEX_REVIEWED "/unexpected", CODEX_REVIEWED "/nested/codex",
+            CODEX_RECEIVED "/codex-package.json", CODEX_RECEIVED "/bin/codex", CODEX_RECEIVED "/codex",
             ".claude/cache/DISK_SPACE_KEEP", "Downloads/tool.dmg", "Downloads/link.dmg",
             "Downloads/review.txt",
             ".Trash/first", ".Trash/gh/caf\xc3\xa9",
@@ -89,6 +101,10 @@ static void fixture_cleanup(void) {
         unlinkat(home_fd, BUILD_ROOT "/SourcePackages/checkouts/example", AT_REMOVEDIR);
         unlinkat(home_fd, BUILD_ROOT "/SourcePackages/checkouts", AT_REMOVEDIR);
         unlinkat(home_fd, BUILD_ROOT "/SourcePackages", AT_REMOVEDIR);
+        unlinkat(home_fd, CODEX_STANDALONE "/install.lock.d", AT_REMOVEDIR);
+        unlinkat(home_fd, CODEX_REVIEWED "/nested", AT_REMOVEDIR);
+        unlinkat(home_fd, CODEX_RECEIVED "/bin", AT_REMOVEDIR);
+        unlinkat(home_fd, CODEX_RECEIVED, AT_REMOVEDIR);
         for (size_t i = sizeof trash_only_dirs / sizeof *trash_only_dirs; i; --i)
             unlinkat(home_fd, trash_only_dirs[i - 1], AT_REMOVEDIR);
         const char *dirs[] = {
@@ -234,7 +250,7 @@ static void check_scope(const char *relative, enum TrashAuthority authority, int
                        authority, checkout, 60, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
     CHECK(calls == allowed && secs == -1 && nanos == -1);
     if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY ||
-                    authority == HISTORY_FILE || authority == SESSION_DAY ||
+                    authority == HISTORY_FILE || authority == SESSION_DAY || authority == CODEX_RELEASE ||
                     authority == INSTALLER || authority == TOOLCHAIN || authority == GO_MODULES))
         CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
                            authority, checkout, 0, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
@@ -620,6 +636,74 @@ static void check_trash_only_scopes(void) {
     check_scope("Downloads/tool.dmg", INSTALLER, -1, 0);
 }
 
+static int release_dispatch(const char *path, char receipt[PATH_MAX], const struct stat *expected) {
+    struct stat named;
+    CHECK(++calls == 1 && !lstat(path, &named) && unchanged(expected, &named));
+    int other = openat(home_fd, CODEX_STANDALONE "/install.lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(other >= 0 && flock(other, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    CHECK(!close(other));
+    CHECK(!renameatx_np(home_fd, CODEX_REVIEWED, home_fd, CODEX_RECEIVED, RENAME_EXCL));
+    fixture_path(receipt, CODEX_RECEIVED);
+    return MOVE_OK;
+}
+
+static void check_codex_release(void) {
+    CHECK(codex_release_name("1.2.3-alpha.1.2-x86_64-apple-darwin"));
+    CHECK(!codex_release_name("1-user-data-aarch64-apple-darwin"));
+    CHECK(!codex_release_name("1.2.03-aarch64-apple-darwin"));
+    CHECK(!codex_release_name("1.2.3-beta.2.1-aarch64-apple-darwin"));
+    CHECK(!codex_release_name("18446744073709551616.2.3-aarch64-apple-darwin"));
+    create_proof(CODEX_STANDALONE "/install.lock", "");
+    create_proof(CODEX_STANDALONE "/other.lock", "");
+    create_proof(CODEX_ACTIVE "/codex-package.json", "{}");
+    create_proof(CODEX_REVIEWED "/codex-package.json", "{}");
+    create_proof(CODEX_REVIEWED "/bin/codex", "fixture");
+    CHECK(!symlinkat("releases/" CODEX_ACTIVE_RELEASE, home_fd, CODEX_STANDALONE "/current"));
+    int lock = openat(home_fd, CODEX_STANDALONE "/install.lock", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int wrong = openat(home_fd, CODEX_STANDALONE "/other.lock", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(lock >= 0 && wrong >= 0 && !flock(lock, LOCK_SH | LOCK_NB));
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, -1, 0);
+    CHECK(!flock(wrong, LOCK_SH | LOCK_NB));
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, wrong, 0);
+    CHECK(!close(wrong));
+    CHECK(!mkdirat(home_fd, CODEX_STANDALONE "/install.lock.d", 0700));
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, lock, 0);
+    CHECK(!unlinkat(home_fd, CODEX_STANDALONE "/install.lock.d", AT_REMOVEDIR));
+    CHECK(!unlinkat(home_fd, CODEX_STANDALONE "/current", 0));
+    CHECK(!symlinkat("releases/" CODEX_OLD_RELEASE, home_fd, CODEX_STANDALONE "/current"));
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, lock, 0);
+    CHECK(!unlinkat(home_fd, CODEX_STANDALONE "/current", 0));
+    CHECK(!symlinkat("releases/" CODEX_ACTIVE_RELEASE, home_fd, CODEX_STANDALONE "/current"));
+
+    // Permanent refusal must hold even before the permitted launcher link exists.
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, lock, 1);
+    CHECK(!symlinkat("bin/codex", home_fd, CODEX_REVIEWED "/unexpected"));
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, lock, 0);
+    CHECK(!unlinkat(home_fd, CODEX_REVIEWED "/unexpected", 0));
+    CHECK(!mkdirat(home_fd, CODEX_REVIEWED "/nested", 0700));
+    CHECK(!symlinkat("bin/codex", home_fd, CODEX_REVIEWED "/nested/codex"));
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, lock, 0);
+    CHECK(!unlinkat(home_fd, CODEX_REVIEWED "/nested/codex", 0));
+    CHECK(!unlinkat(home_fd, CODEX_REVIEWED "/nested", AT_REMOVEDIR));
+    CHECK(!symlinkat("codex-package.json", home_fd, CODEX_REVIEWED "/codex"));
+    check_scope(CODEX_REVIEWED, CODEX_RELEASE, lock, 0);
+    CHECK(!unlinkat(home_fd, CODEX_REVIEWED "/codex", 0));
+    CHECK(!symlinkat("bin/codex", home_fd, CODEX_REVIEWED "/codex"));
+
+    char path[PATH_MAX];
+    fixture_path(path, CODEX_REVIEWED);
+    int fd = openat(home_fd, CODEX_REVIEWED, dir_flags);
+    struct stat plan, moved;
+    CHECK(fd >= 0 && !fstat(fd, &plan));
+    int64_t secs = -1, nanos = -1;
+    calls = 0;
+    CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
+                       CODEX_RELEASE, lock, 0, &secs, &nanos, TO_TRASH, release_dispatch) == MOVE_OK);
+    CHECK(calls == 1 && absent(home_fd, CODEX_REVIEWED) && !fstatat(home_fd, CODEX_RECEIVED, &moved, AT_SYMLINK_NOFOLLOW));
+    CHECK(same_item(&plan, &moved) && secs == moved.st_ctimespec.tv_sec && nanos == moved.st_ctimespec.tv_nsec);
+    CHECK(!close(fd) && !close(lock));
+}
+
 static void check_toolchains(void) {
     CHECK(!non_project_shape(TOOLCHAIN, CHAINS "/Swift-Latest.xctoolchain", 1));
     CHECK(!non_project_shape(TOOLCHAIN, CHAINS "/caf\xc3\xa9.xctoolchain", 1));
@@ -783,6 +867,7 @@ int main(void) {
     check_scopes();
     check_package_caches();
     check_trash_only_scopes();
+    check_codex_release();
     check_toolchains();
     check_preflight();
     behavior = REFUSE;

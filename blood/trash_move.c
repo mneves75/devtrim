@@ -345,15 +345,32 @@ static const char *codex_store(const char *path) {
     return slash + 1;
 }
 
+static int codex_number(const char **cursor, int core) {
+    const char *s = *cursor;
+    size_t n = strspn(s, "0123456789");
+    if (!n || (n > 1 && *s == '0')) return 0;
+    if (core && (n > 20 || (n == 20 && strncmp(s, "18446744073709551615", n) > 0))) return 0;
+    *cursor += n;
+    return 1;
+}
+
+// Match codex_core, including its bounded numeric core and optional
+// prerelease identifiers. A platform suffix alone is insufficient.
 static int codex_release_name(const char *name) {
-    static const char *const platforms[] = { "-aarch64-apple-darwin", "-x86_64-apple-darwin" };
-    size_t n = strlen(name);
-    if (*name < '0' || *name > '9' || strchr(name, '/') || !safe_component(name, n)) return 0;
-    for (size_t i = 0; i < sizeof platforms / sizeof *platforms; ++i) {
-        size_t len = strlen(platforms[i]);
-        if (n > len && !strcmp(name + n - len, platforms[i])) return 1;
+    if (!safe_component(name, strlen(name))) return 0;
+    for (int part = 0; part < 3; ++part) {
+        if (!codex_number(&name, 1) || *name++ != (part == 2 ? '-' : '.')) return 0;
     }
-    return 0;
+    int alpha = !strncmp(name, "alpha", 5);
+    if (alpha || !strncmp(name, "beta", 4)) {
+        name += alpha ? 5 : 4;
+        for (int i = 0; i < 1 + alpha && *name == '.'; ++i) {
+            ++name;
+            if (!codex_number(&name, 0)) return 0;
+        }
+        if (*name++ != '-') return 0;
+    }
+    return !strcmp(name, "aarch64-apple-darwin") || !strcmp(name, "x86_64-apple-darwin");
 }
 
 static int history_shape(enum TrashAuthority authority, const char *path) {
