@@ -12,6 +12,7 @@ priv enum Msg {
     Page(u64)
 }
 
+@derive(Copy)
 priv enum Phase { Ready, Busy, Results, Invalid, Unavailable }
 
 priv struct State {
@@ -107,7 +108,7 @@ priv fn can_open(row: devtrim.Row) -> bool {
     row.directory && !row.partial && std.text.escape_term_hazards(row.path) == row.path
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     provide { devtrim.Volume } {
         if devtrim.Volume.metadata_only() != 0 {
             std.sys.Stdio.eprintln("devtrim: cannot disable file downloads during inspection")
@@ -129,7 +130,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
             requests.close()
             // A blocked filesystem call cannot observe stop. Give the read-only
             // scan one grace period, then exit with its borrowed state still live.
-            if !worker.is_finished() { std.time.sleep(std.time.millis(50)) }
+            if !worker.is_finished() { let _ = try std.tasks.sleep(std.time.millis(50)) }
             if !worker.is_finished() { std.os.exit(code) }
             std.tasks.Task.join_ok(move worker)
             code
