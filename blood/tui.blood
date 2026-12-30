@@ -285,7 +285,7 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
 }
 
 priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Channel<str>, replies: std.sync.Channel<TuiReply>) -> u8
-    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Volume, Journal, JournalWriter, TrashWriter } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Volume, Journal, JournalWriter, TrashWriter, std.tasks.Tasks } fails { std.sys.IoError } {
     let s = TuiState { pt, items: tui_menu(pt), space: tui_space(home, pt) }
     let fd = std.os.from_raw(0)
     defer release_stdin(move fd)
@@ -377,9 +377,10 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
             if s.view is .Review {
                 if !review_shown { continue }
                 if tui_confirm(mut s, key, page) {
-                    std.sys.Stdio.write_out(if pt { "\x1b[H\x1b[2JVerificando a seleção…" }
-                        else { "\x1b[H\x1b[2JChecking the reviewed selection…" })?
-                    tui_commit(mut s, home, opts)
+                    // Preserve a stop queued in the same read as Enter. Never
+                    // treat trailing input as a fresh review or another apply.
+                    let queued = input.to_str() catch { std.Malformed { .. } => "x" }
+                    tui_commit(mut s, home, opts, queued)
                     let pending = input.len()
                     input.consume(pending)
                 }

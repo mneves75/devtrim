@@ -89,6 +89,7 @@ def terminal(cli, home, language):
         s.send(answer)
         changed = "O plano mudou" if pt else "Plan changed"
         s.wait_for_screen(changed)
+        assert ("x parar após este item" if pt else "x stop after this item") in s.output.decode(errors="replace")
         s.send(b"a")
         assert s.shows_within_steady(changed, 0.3)
         s.send(b"b")
@@ -103,6 +104,44 @@ def terminal(cli, home, language):
                 raise
     scan_board(cli, home, session.environment, pt)
     assert payload.read_bytes() == expected
+    stop_before_attempt(cli, home, session.environment, pt, payload, expected)
+
+
+def stop_before_attempt(cli, home, environment, pt, first, expected):
+    # Queue x alongside the final Enter. Both targets must remain untried
+    # even when the entire key sequence reaches the terminal in one read.
+    second = home / ".cache/gh/data"
+    second.parent.mkdir(parents=True)
+    second.write_bytes(expected)
+    session = Session(cli, home, rows=18, columns=64, arguments=["tui"])
+    session.environment = environment.copy()
+    with session as s:
+        s.wait_for_screen("2  Caches")
+        s.send(b"2")
+        s.wait_for_screen("Seleção 2/2" if pt else "Selected 2/2")
+        s.send(b"a")
+        s.wait_for_screen("Revisar seleção" if pt else "Review selection")
+        s.send(b"G")
+        s.wait_for_screen("Digite LIXO" if pt else "Type TRASH")
+        # If the stop is ever missed, the first reviewed identity is stale.
+        # The entire preflight must fail before a journal or Trash attempt.
+        second.parent.rename(home / "old-gh")
+        second.parent.mkdir()
+        second.write_bytes(expected)
+        start = len(s.output)
+        s.send((b"LIXO" if pt else b"TRASH") + b"\rq\x03xx")
+        stopped = "2 não tentados." if pt else "2 not attempted."
+        s.wait_for_screen(stopped)
+        raw = s.output[start:].decode(errors="replace")
+        assert ("Parando após o item atual" if pt else "Stopping after the current item") in raw, raw
+        assert ("Aguarde o fim da operação" if pt else "Quitting is refused") in raw, raw
+        s.send(b"xa")
+        assert s.shows_within_steady(stopped, 0.3)
+        s.send(b"r")
+        s.wait_for_screen("Seleção 2/2" if pt else "Selected 2/2")
+        s.quit(expected_status=1)
+    assert first.read_bytes() == second.read_bytes() == (home / "old-gh/data").read_bytes() == expected
+    assert not (home / "state/devtrim/journal.jsonl").exists()
 
 
 def worktrees(cli, home):

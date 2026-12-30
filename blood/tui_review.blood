@@ -61,7 +61,7 @@ priv fn tui_confirmation(pt: bool) -> str {
 }
 
 priv fn tui_confirm(mut s: TuiState, key: str, page: u64) -> bool {
-    if key == "\x1b" || key == "b" {
+    if key == "\x1b" || key == "b" || key == "n" {
         s.review = .None
         s.view = .Results
         s.draft = ""
@@ -69,7 +69,7 @@ priv fn tui_confirm(mut s: TuiState, key: str, page: u64) -> bool {
         return false
     }
     let next = tui_move(key, s.scroll, s.limit, page)
-    if next != s.scroll {
+    if next != s.scroll || key == "g" || key == "G" || key == "j" || key == "k" {
         s.scroll = next
         s.draft = ""
         s.notice = ""
@@ -115,8 +115,8 @@ priv fn tui_unchanged(home: str, opts: Options, s: TuiState, plan: ReviewedPlan)
         checked.actionable_bytes == plan.actionable_bytes && checked.findings.len() == plan.findings.len()
 }
 
-priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
-    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter } {
+priv fn tui_commit(mut s: TuiState, home: str, opts: Options, queued: str)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter, std.sys.Stdio, std.tasks.Tasks } {
     let empty: Option<ReviewedPlan> = .None
     let held = std.mem.replace(mut s.review, move empty)
     s.view = .Outcome
@@ -133,13 +133,14 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         s.feedback.push(if s.pt { "Resultado desconhecido. Consulte o histórico." } else { "Outcome unknown. Check history." })
         return
     }
-    if !tui_unchanged(home, opts, s, plan) {
+    let (receipt, connected) = tui_execute(home, opts, s, plan, queued)
+    if !connected {
         s.incomplete = true
-        s.feedback.push(if s.pt { "O plano mudou ou não pôde ser verificado. Nada foi movido." }
-                        else { "Plan changed or could not be verified. No files moved." })
-        return
+        s.apply_blocked = true
+        s.feedback.push(if s.pt { "Terminal desconectado. Consulte o histórico e o Lixo." }
+                        else { "Terminal disconnected. Check history and Trash." })
     }
-    let outcome = match execute_reviewed(home, plan) {
+    let outcome = match move receipt {
         .Ok(value) => value
         .Err(message) => {
             s.incomplete = true
@@ -148,13 +149,27 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         }
     }
     let count = outcome.summary.items_touched
-    s.feedback.push(if s.pt { "$count item(ns) movido(s) para o Lixo." } else { "$count item(s) moved to Trash." })
+    let stopped = false
+    for error in outcome.errors {
+        if error.starts_with("stopped by you:") { stopped = true }
+    }
+    if stopped && connected {
+        let untried: u64 = 0
+        for item in outcome.results {
+            if item.status == "not_attempted" { untried += 1 }
+        }
+        s.feedback.push(if s.pt { "Interrompido por você: $count concluídos, $untried não tentados." }
+                        else { "Stopped by you: $count done, $untried not attempted." })
+    } else {
+        s.feedback.push(if s.pt { "$count item(ns) movido(s) para o Lixo." } else { "$count item(s) moved to Trash." })
+    }
     for item in outcome.results {
         if item.status == "unknown" { s.apply_blocked = true }
         s.feedback.push("${terminal_safe(item.status)} · ${terminal_safe(item.path)}")
     }
     for error in outcome.errors {
         s.incomplete = true
+        if !connected && error.starts_with("stopped by you:") { continue }
         s.feedback.push(terminal_safe(error))
     }
     if s.apply_blocked || outcome.results.len() != plan.findings.len() {

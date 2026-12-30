@@ -1,0 +1,100 @@
+namespace devtrim
+
+// npm and brew can run shell or JavaScript initialization code. Never start
+// them for inventory. Only an explicit canonical cache location can stand in
+// for a query; a default inferred from a filename cannot.
+priv fn package_cache_pinned(home: str, name: str) -> bool needs { std.sys.Env } {
+    if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
+        home.contains("\n") || home.contains("\r") { return false }
+    if name == "brew" {
+        let value = std.sys.Env.var_strict("HOMEBREW_CACHE") catch { std.Malformed { .. } => return false }
+        return value == .Some("$home/Library/Caches/Homebrew")
+    }
+    if name != "npm" { return false }
+    let pinned = false
+    for key in ["npm_config_cache", "NPM_CONFIG_CACHE"] {
+        let value = std.sys.Env.var_strict(key) catch { std.Malformed { .. } => return false }
+        if value is .Some(path) {
+            if path != "$home/.npm" { return false }
+            pinned = true
+        }
+    }
+    pinned
+}
+
+priv fn package_entry_allowed(name: str, entry: str) -> bool {
+    match name {
+        "npm" => entry == "/usr/local/bin/npm" || entry == "/opt/homebrew/bin/npm" ||
+                 (std.os.linux() && entry == "/usr/bin/npm")
+        "brew" => std.os.macos() && (entry == "/opt/homebrew/bin/brew" || entry == "/usr/local/bin/brew")
+        _ => false
+    }
+}
+
+// Open only fixed directories. Do not resolve arbitrary links, even when
+// checking the presence of a user-installed package manager.
+priv fn package_directory(path: str) -> std.os.DirFd
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    for part in path.split("/") {
+        if !part.is_empty() {
+            let child = dir.open_dir_at_nofollow(part)?
+            let old = std.mem.replace(mut dir, move child)
+            std.os.DirFd.close_quiet(move old)
+        }
+        let st = dir.borrow().fstat()?
+        if config_permission_error(dir.borrow(), st, "package directory", path, false)? is .Some {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    move dir
+}
+
+priv fn package_executable(dir: std.os.DirFd, name: str, entry: str) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let named = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(named).kind is .File) || std.sys.stat_nlink(named) != 1 ||
+        std.sys.stat_size(named) == 0 || (std.sys.stat_mode(named) & 0o6001u16) != 1 { return false }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if snapshot_identity(named) != snapshot_identity(st) { return false }
+    let issue = config_permission_error(fd.borrow(), st, "package entry", entry, false)?
+    issue.is_none()
+}
+
+priv fn package_installation(name: str, entry: str) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if !package_entry_allowed(name, entry) { return false }
+    let parent = std.path.parent(entry) catch { std.NotFound {} => return false }
+    let dir = package_directory(parent)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if entry == "/opt/homebrew/bin/brew" { return package_executable(dir, name, entry)? }
+    if !(std.sys.stat_meta(st).kind is .Symlink) { return false }
+    let .Some(uid) = std.os.current_euid() else { return false }
+    if std.sys.stat_uid(st) != 0 && std.sys.stat_uid(st) != uid { return false }
+    let target = link_target(dir, name, st)?
+    let prefix = std.path.parent(parent) catch { std.NotFound {} => return false }
+    let folder = match entry {
+        "/usr/bin/npm" => "share/nodejs/npm/bin"
+        "/usr/local/bin/brew" => "Homebrew/bin"
+        _ => "lib/node_modules/npm/bin"
+    }
+    let leaf = if name == "npm" { "npm-cli.js" } else { "brew" }
+    if target != "../$folder/$leaf" && target != "$prefix/$folder/$leaf" { return false }
+    let install = package_directory("$prefix/$folder")?
+    defer std.os.DirFd.close_quiet(move install)
+    package_executable(install, leaf, entry)?
+}
+
+priv fn pinned_package_owner(home: str, name: str, entry: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } {
+    if !settings.cache_layout_verified || !settings.environment.default_cache_paths { return false }
+    if name == "npm" && !settings.environment.npm_cache_pinned { return false }
+    if name == "brew" && !settings.environment.brew_cache_pinned { return false }
+    if !growth_sources_absent(home, [".npmrc"]) { return false }
+    package_installation(name, entry) catch { std.os.Errno { .. } => false }
+}

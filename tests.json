@@ -1,11 +1,30 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.8",
+    "version": "0.29.0-alpha.9",
     "base": "22edf1e67f2db9aac6a1a7c3c2d47990d5ea2147",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha9": {
+      "base":"84f9198264b8a8b89f40f158f96b7597a6c6a057",
+      "platform":"Mac mini, arm64, macOS 15.0 minimum, Blood 0.0.27",
+      "cli_sha256":"1514e136fd6a3b5101ea916895df912c7c111816828dd8840cd377a72bfa5f1c",
+      "desktop_sha256":"9229349957f0eb96e501e967a33bfd72800a1853905c2bf8c3df9c1a2e2ff893",
+      "zip_sha256":"5e28909e6ecc5f870e6929398b4c2b34d986a40680ca6a00cf349a34a4178f7a",
+      "models":{"source":"48bf9189fcf7026c3bbb67e3db42154294ea0a8a","engine":"everystate 0.4.13 WASM","models":19,"expected_results":122,"configurations":122},
+      "m5":"macOS 27.4 arm64, archive digest, codesign strict, sibling cmp and CLI --version. Render lanes timed out before starting.",
+      "linux":"Previous development compiler run for alpha.8 exited 143 under QEMU. No current Linux artifact verified.",
+      "local_release":"passed, 0 lint findings, 7/7 Desktop scenes, CLI, bilingual PTY, status, APFS guards, isolated install and rollback",
+      "stop":"passed before first attempt in en-US and pt-BR and between two items with one completed move and one untouched inode",
+      "desktop_worker":"passed missing, redirected, wrong version and writable siblings, stale digest, guarded move, duplicate confirmation and unknown receipt",
+      "simulation":"The temporary CLI replaces only its account check and final Trash dispatch. The worker and CLI are bound to the test profile. Real account Trash was not exercised.",
+      "packaging":"verified ZIP, ad-hoc signature, identical sibling and CLI, two 1600x1200 Metal renders",
+      "populated":{"matched":46,"total":46,"report_sha256":"43ea5766c84b3b701f0df3dd4102de832a5c4481a8d5121f3f0886b61221b0bc"},
+      "general":{"matched":102,"total":106,"exit_mismatches":0,"stderr_mismatches":0,"stdout_differences":["manpage","status --json","growth","MCP initialize"],"report_sha256":"64a847e680ad11c7f81e9e0c9c8e5cc7e95fa7f80ee6436f9e981de57c2b7ed4"},
+      "repeat":"Only version identifiers differed for manpage and MCP initialize. Growth and status matched. Live top_processes differed in status JSON.",
+      "production_ready":false
+    },
     "alpha8": {
       "base":"27be25f73e38960b7aecf3981dc1d0cd4614dcb0",
       "integrated_from":"dc94589852a1d01f0104cb3cfe4f67bab59ea412",
@@ -17,6 +36,7 @@
       "positive_control":"passed, injected local APFS rename, CLI MCP TUI and lost receipt; no live account operation",
       "packaging":"passed, ad-hoc signatures, version and sibling comparison after extraction, 1600x1200 Metal in en_US and pt_BR from the ownership-enforcing volume",
       "populated":{"matched":44,"total":44,"report_sha256":"1abd30f4a2a9cd767125dc6cb3dc9981a578a954ce8c4e0a27c6977f79221737"},
+      "extended":{"matched":46,"total":46,"report_sha256":"0d56b254b3651db134a406a569b7519c55a2c303eb58563e60b0de19f047be2b"},
       "general":{"matched":102,"total":106,"exit_mismatches":0,"stderr_mismatches":0,"missing_witnesses":0,"stdout_differences":["manpage","status --json","growth","MCP initialize"],"report_sha256":"7e3197a4c7fe20c58a72e43d6ad48f01d5f7de2fc45c7975552a7fa3afa37455"},
       "production_ready":false
     },

@@ -1,0 +1,67 @@
+namespace devtrim_desktop
+
+// Test-only entry point in a disposable package. Keep the real resolver,
+// version probe, worker channels, confirmation reducer and response decoder.
+priv fn send_review(home: str, scenario: str, requests: std.sync.Channel<Request>,
+                    replies: std.sync.Channel<Reply>) -> u8 {
+    let preview = Request { path: home.clone(), largest: false, category: "caches", preview: true, revision: 1 }
+    if requests.try_send(move preview) is .Err(_) { return 10 }
+    let reply = replies.recv() catch { std.sync.ChannelClosed { .. } => return 11 }
+    if !reply.preview || reply.revision != 1 || !reply.report.errors.is_empty() ||
+        reply.findings.len() != 1 || reply.digest.is_none() || reply.selected == 0 { return 12 }
+    let state = State {
+        pt: false, home: home.clone(), category: "caches", revision: 1
+        phase: .Results, result: move reply
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    if scenario == "unavailable" {
+        update(mut state, .ReviewPlan(1), mut cmds, requests, replies)
+        if state.result.cli_ready || !(state.phase is .Results) { return 13 }
+        return 0
+    }
+    if !state.result.cli_ready { return 14 }
+    if scenario == "stale" {
+        // Substitute an invalidated review without changing the actual target.
+        state.result.digest = .Some(std.text.repeat("0", 64))
+    }
+    update(mut state, .ReviewPlan(1), mut cmds, requests, replies)
+    if !(state.phase is .Confirming) { return 15 }
+    let revision = state.revision
+    update(mut state, .Acknowledge(revision), mut cmds, requests, replies)
+    update(mut state, .ConfirmPlan(revision), mut cmds, requests, replies)
+    if !(state.phase is .Applying) { return 16 }
+    // A duplicate click while the child runs cannot enqueue another request.
+    update(mut state, .ConfirmPlan(revision), mut cmds, requests, replies)
+    let response = replies.recv() catch { std.sync.ChannelClosed { .. } => return 17 }
+    if response.revision != state.revision { return 18 }
+    if scenario == "stale" && response.outcome is .Refused { return 0 }
+    if scenario == "move" && response.outcome is .Completed { return 0 }
+    if scenario == "lost" && response.outcome is .Unknown { return 0 }
+    19
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let scenario = std.sys.Env.var("TEST_SCENARIO") ?? ""
+    if !home.starts_with("/private/tmp/devtrim-desktop-profile-") ||
+        (scenario != "unavailable" && scenario != "stale" && scenario != "move" && scenario != "lost") { return 20 }
+    provide { devtrim.Volume, std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => return 21 }
+        if devtrim.Volume.account_home(path) != 1 || devtrim.Volume.metadata_only() != 0 { return 22 }
+    }
+    let env = inputs(home)
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    let stop = std.sync.Atomic.new<bool>(false)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, DesktopHost, std.tasks.PoolTasks } {
+        scope {
+            let worker = fork { scan_loop(requests, replies, stop, env) }
+            let code = send_review(home, scenario, requests, replies)
+            requests.close()
+            std.tasks.Task.join_ok(move worker)
+            code
+        }
+    }
+}

@@ -35,5 +35,8 @@ if [[ "$(uname -s)" == Darwin ]]; then
   python3 -B scripts/tests/blood-guarded.py
   blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
   python3 -B scripts/tests/blood-desktop.py
+  if [[ -n "${BLOOD_TEST_INSTALL_PARENT:-}" ]]; then
+    python3 -B scripts/tests/blood-desktop-worker.py --install-parent "$BLOOD_TEST_INSTALL_PARENT"
+  fi
 fi
 printf 'Built and checked %s\n' "$output"

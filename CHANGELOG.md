@@ -6,6 +6,12 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.9 lets terminal users stop a reviewed batch between
+  attempts with `x`. The Desktop integration now exercises the actual CLI
+  resolver, stale digests and unknown outcomes in a disposable profile.
+  Read-only inventory can recognize explicitly configured conventional
+  npm and Homebrew caches without executing package manager scripts.
+
 - Blood 0.29.0-alpha.8 adds Trash moves for eligible old installers, local
   agent caches and selected Xcode output. The installer must still be a
   single-link regular file under Downloads or Desktop at dispatch. The app

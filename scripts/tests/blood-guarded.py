@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from tui import Session
 
@@ -132,6 +133,36 @@ def exercise(cli, home):
         s.wait_for_screen("1 item(s) moved to Trash.")
         s.quit()
     check(target, inode)
+
+    pair = [prepare("Library/Caches/go-build"), prepare("Library/Caches/CocoaPods")]
+    hold = home / "hold"
+    hold.touch()
+    session = Session(cli, home, arguments=["tui"])
+    session.environment = dict(env, TERM="xterm-256color")
+    with session as s:
+        s.wait_for_screen("Caches")
+        s.send(b"2")
+        s.wait_for_screen("Selected 2/2")
+        s.send(b"a")
+        s.wait_for_screen("Review selection")
+        s.send(b"G")
+        s.wait_for_screen("Type TRASH")
+        s.send(b"TRASH\r")
+        s.wait_for_screen("x stop after this item")
+        until = time.monotonic() + 5
+        while all(path.exists() for path, _ in pair) and time.monotonic() < until:
+            time.sleep(0.01)
+        (first, identity), = [item for item in pair if not item[0].exists()]
+        (second, saved), = [item for item in pair if item[0].exists()]
+        assert (trash / first.name).stat().st_ino == identity
+        s.send(b"x")
+        s.wait_for_screen("Stopping after the current item")
+        hold.rename(home / "released")
+        s.wait_for_screen("Stopped by you: 1 done, 1 not attempted.")
+        s.quit(expected_status=1)
+    check(first, identity)
+    assert second.stat().st_ino == saved and (second / "payload").read_bytes() == data
+    second.rename(home / "untouched")
 
     # Reuse the dated standalone checkout from the Rust comparison.
     common = runpy.run_path(str(ROOT / "scripts/tests/blood-parity.py"))

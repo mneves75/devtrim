@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.8 is an experimental build.** The current release
+**0.29.0-alpha.9 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -30,6 +30,11 @@ home, exercises installation and rollback, and builds Desktop on macOS.
 It tests both terminal locales through a pseudo-terminal. The windowless
 Desktop test drives real scene events with fixture replies and verifies
 comparison, navigation and protection errors through the accessibility tree.
+Set `BLOOD_TEST_INSTALL_PARENT` to a trusted, user-owned scratch directory
+with no shared writable ancestors to also exercise the actual sibling
+lookup and worker. The test creates a temporary app layout there. It
+binds all test moves to an isolated profile and uses an exclusive local
+rename. The hosted macOS check enables it automatically.
 The status check reads the host's system metrics
 and process names without storing them. `./init.sh release` selects optimized output under
 `target/blood/release`. Neither mode installs anything. Verify the Mach-O
@@ -53,7 +58,7 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-On the Mac mini, 0.29.0-alpha.8 matched all 44 populated cases and 102 of
+On the Mac mini, alpha.8 and alpha.9 each matched all 46 populated cases and 102 of
 106 general cases. Exit status and stderr matched throughout. The raw
 comparison includes release identifiers in the manual and MCP initialization
 and live measurements in status JSON and growth. It does not establish
@@ -175,8 +180,11 @@ start after it finishes. Use `v` for the last completed report, then `r`
 to refresh it. At least 64 columns and 18 rows are required. On supported
 category results, mark the items with Space and press `a` to review.
 Scroll to the end, enter `TRASH` or `LIXO` in the active language, then
-press Return. The terminal checks the exact selection again. Execution is
-synchronous and does not support pausing between items.
+press Return. The terminal checks the exact selection again. Press
+`x` during execution to stop before the next attempt. The current
+attempt finishes and retains its receipt. The result distinguishes
+completed items from those never attempted. Quit is unavailable during
+execution. Review a fresh plan before continuing.
 
 On Desktop, choose a category with Tab and Return or enter a target such
 as `1.5GiB` and press Return to preview a plan. A zero or invalid target
@@ -214,8 +222,10 @@ permission to clean. A withheld path shows the reason and zero measured bytes.
 Cache coverage includes fixed tool locations and selected pnpm
 metadata. Go module previews require an explicit default `GOMODCACHE`,
 a verified native Go installation and the expected download tree. npm
-and Homebrew helpers are never executed. If either is present, Blood can
-inventory its conventional cache and reports incomplete cache coverage.
+and Homebrew helpers are never executed. Blood recognizes explicit
+environment settings for conventional cache paths when it can verify
+the installation. Nonempty npm and Homebrew stores remain inventory-only
+and produce an incomplete review.
 This also blocks aggregate previews and recording a growth sample.
 Xcode previews separate build output from SwiftPM checkouts and never offer
 Archives. Uncertain Xcode process activity withholds DerivedData. An unavailable

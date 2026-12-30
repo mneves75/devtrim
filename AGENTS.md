@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.8
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.9
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 Maintenance accepts only the closed task list. Never derive deletion authority
@@ -17,7 +17,10 @@ fresh checks before and after journaling, and matching identities. Never retry a
 result. Exercise the receipt guard with the injected rename in the standalone
 APFS harness, never the account Trash. Keep the dispatch replacement in
 scripts/tests/blood-guarded.py confined to throwaway builds and pinned
-fixtures. Run scripts/tests/blood-apply.py with
+fixtures. Use BLOOD_TEST_INSTALL_PARENT on a private, ownership-enforcing
+volume to exercise the real Desktop sibling check. TUI cancellation can
+stop the next attempt only. Never discard a pending receipt or replay a
+move. Run scripts/tests/blood-apply.py with
 the exact CLI being evaluated. Keep activity and Git evidence in the project
 validator. Only the hosted Apple Silicon workflow runs the isolated Foundation
 probe. Keep it off personal Macs. Regenerate the embedded reference after
@@ -65,7 +68,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 17 bounded models, 96 configurations
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 19 bounded models, 122 configurations
 python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew

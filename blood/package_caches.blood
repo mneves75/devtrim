@@ -150,9 +150,8 @@ priv fn package_cache_report(home: str, settings: Settings) -> Report
             .Ok(.None) => continue
             .Ok(.Some(found)) => found.clone()
         }
-        // npm and brew are scripts. Inventory only the conventional location
-        // and disclose that an owner's actual location was not established.
-        let verified = name == "go" && go_owner(home, program, settings)
+        let verified = if name == "go" { go_owner(home, program, settings) }
+            else { pinned_package_owner(home, name, program, settings) }
         if !verified { report.errors.push("Cannot verify $name cache location. Inventory only.") }
         let path = std.path.join(home, relative)
         let dir = inspect_home_dir(home, relative) catch {
@@ -165,11 +164,15 @@ priv fn package_cache_report(home: str, settings: Settings) -> Report
         let st = dir.borrow().fstat() catch {
             e => { report.errors.push("cannot inspect cache $path (errno ${e.code})"); continue }
         }
-        if verified {
+        if verified && name == "go" {
             let safe = go_layout(home, settings) catch { std.os.Errno { .. } => false }
             if !safe { report.errors.push("Cannot confirm the Go module cache layout. Inventory only.") }
         }
+        let previous = report.findings.len()
         measure_cache(mut report, dir, path, std.sys.stat_dev(st), label)
+        if verified && name != "go" && report.findings.len() != previous {
+            report.errors.push("Cannot review nonempty $name cache for cleanup. Inventory only.")
+        }
     }
     report
 }
