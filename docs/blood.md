@@ -58,6 +58,8 @@ directory for `FIXTURE_PARENT` outside protected paths such as `/Volumes`.
 ```sh
 python3 -B scripts/tests/blood-parity.py "$RUST_CLI" target/blood/dev/devtrim \
   --candidate-sha256 "$CANDIDATE_SHA256" --parent "$FIXTURE_PARENT"
+python3 -B scripts/tests/blood-plan-parity.py "$RUST_CLI" target/blood/dev/devtrim \
+  --candidate-sha256 "$CANDIDATE_SHA256"
 ```
 
 This local comparison runs each pair of commands in a disposable home.
@@ -65,9 +67,16 @@ It compares exit status and the bytes of stdout and stderr, checks JSON
 output and checks the files before and after each command. The seeded
 cases also check for the expected findings on both sides. A mismatch
 fails the run, including changes in live measurements such as free bytes.
-The harness covers selected CLI cases, MCP discovery and calls. Alpha.3 still
-has differences from Rust. Matching these cases alone cannot establish
-cleanup safety, interactive behavior or Desktop parity.
+The first harness covers selected CLI cases, MCP discovery and calls. The
+second uses two caches with different sizes. It checks seven previews,
+including a goal that selects one item, a goal that selects both and MCP
+dry runs. It also checks that starting a process in a tagged cache withholds
+the Blood plan until the process exits.
+
+On an M5, alpha.4 at `f5b3e54` matched 68 of 106 general cases and all
+seven additional previews. The version, advertised commands, terminal
+rendering and live measurements still differ. These tests cannot establish
+cleanup safety or Desktop parity. See [the verification record](../tests.json).
 
 ## Apple Silicon test archive
 

@@ -7,12 +7,68 @@
     "production_ready": false,
     "installed": false,
     "reviewed_plans": {
-      "command": "python3 -B scripts/tests/blood.py <candidate>",
-      "expected": "CLI and MCP select the same cache, replacement changes digest, protection prevents a plan, real apply is refused",
-      "result": "pending",
-      "macos_blood_check": "pass",
-      "linux_c_syntax": "pass",
-      "release_gate": "Rust comparison, interactive parity, native execution, recovery and Desktop verification remain required"
+      "source": "f5b3e54a2f205898abf87148d326d7f68a0169b2",
+      "result": "blocked",
+      "release_gate": "Raw output equality, native execution, recovery and Desktop verification remain required",
+      "checks": [
+        {
+          "command": "bash scripts/ci/blood.sh",
+          "expected": "Pinned compiler check, lint, native CLI and Desktop, CLI contracts, status, installation and rollback on Apple Silicon",
+          "result": "pass",
+          "job": "https://github.com/mneves75/devtrim/actions/runs/52752404267/job/163272375447",
+          "artifact": 18240863911,
+          "artifact_sha256": "6c1f351f36d4aae2e4338ea949883850704ebcbe703fc7e6d55a9bf22b32035e",
+          "archive_sha256": "b890d431e8a902d7eba77e2a906909db404051b77c2955886c9825a3439865c0",
+          "cli_sha256": "48bcfc0f662086babc2ca5abfe4510fdafc3d9180d67215593673435d06c2688",
+          "desktop_sha256": "4642b4dfbe990fc18a5bc98a6afce526d18f52fb745958fc5446aae8b326081f",
+          "verification": "SHA-256 for both archives and binaries, codesign --verify --strict --deep on the M5. Local check and lint passed. Local Mac compilation queue timed out. The tested executable came from CI."
+        },
+        {
+          "command": "blood build devtrim_cli.main --dev --frozen, then scripts/tests/blood.py, blood-status.py and blood-install.py",
+          "expected": "CLI and MCP select the same cache, replacement changes digest, protection prevents a plan, real apply is refused, installation rolls back",
+          "result": "pass",
+          "platform": "Linux x86_64, generic CPU, pinned 0.0.27 compiler under QEMU in an offline sandbox",
+          "cli_sha256": "56c3622bfbc4882efdaa03e388ccb84d81cfefea409cda6955505b114f2325be",
+          "notes": "Isolated process namespace returned idle, busy, idle. Shared host had unreadable process state and correctly withheld eligibility."
+        },
+        {
+          "command": "python3 -B scripts/tests/blood-parity.py <rust> <candidate> --candidate-sha256 <digest> --parent /private/tmp",
+          "expected": "Every exit, stdout and stderr matches on the M5, no mutation and no missing witnesses",
+          "result": "fail",
+          "cases": 106,
+          "exact": 68,
+          "stdout_only": 38,
+          "different_exit": 0,
+          "different_stderr": 0,
+          "mutations": 0,
+          "missing_witnesses": 0,
+          "differences": {
+            "help": 26,
+            "completions_manpage_skill": 5,
+            "mcp_discovery_and_initialize": 2,
+            "status_disk_growth": 5
+          },
+          "receipt_sha256": "3a426ced65841076b84799da724a43c45e2f4073bd8abaaf239902e94069371a"
+        },
+        {
+          "command": "python3 -B scripts/tests/blood-plan-parity.py <rust> <candidate> --candidate-sha256 <digest>",
+          "expected": "Seven paired previews match and remain read-only. A build in a tagged directory withholds the digest until it exits.",
+          "result": "pass",
+          "exact": 7,
+          "cases": 7,
+          "liveness_exit": [0, 1, 0],
+          "receipt_sha256": "74b33126b58e3250b61a1ee0d34fd7554d392e76d9ad02f0b7386f1705d81a81"
+        },
+        {
+          "command": "Paired PTY captures using scripts/tests/tui.py Session for tui and analyze in en-US and pt-BR",
+          "expected": "Identical terminal streams on the M5",
+          "result": "fail",
+          "cases": 4,
+          "exact": 0,
+          "receipt_sha256": "79fee13738f107243bdcb52f73f035b0d524cad9490b97a50f8008a3bab9cae6",
+          "notes": "All exits were zero and inputs unchanged. Separate functional checks passed menu, paste protection, details, return and terminal restoration on Linux and macOS in both languages."
+        }
+      ]
     },
     "record_and_maintenance": {
       "version": "0.29.0-alpha.3",

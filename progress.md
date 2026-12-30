@@ -10,8 +10,25 @@
 - Independent review identified missing process checks, package-manager
   coverage, report-only rows and digest ordering. Updated the planner,
   added a same-user build probe and extended the CLI/MCP fixture.
-- The macOS package check and Linux C syntax check passed. Verify the new
-  binary on temporary profiles before drawing conclusions about parity.
+- The first Apple Silicon run timed out on an isolated `growth` call.
+  `f5b3e54` respects PATH for simulator discovery and bounds both probes.
+  [Apple Silicon CI](https://github.com/mneves75/devtrim/actions/runs/52752404267/job/163272375447)
+  passed, including the optimized CLI and Desktop builds. Verified the
+  package digests and ad hoc app signature on an M5. The Linux development
+  build passed the CLI, status and disposable installation and rollback suites.
+- The M5 comparison matched 68/106, up from 52/106. Exit status and stderr
+  matched in all cases. All 13 seeded cases had witnesses on both sides.
+  No inputs changed. The 38 stdout differences include help (26), completions
+  and bundled references (5), MCP capabilities and version (2), and queries
+  of live metrics (5). A second JSON comparison found only disk availability,
+  derived changes and the live process list differed in the metric responses.
+- The additional seven populated CLI and MCP previews matched byte for byte,
+  including order, goals and digests. Starting a process in the tagged cache
+  withheld the plan. After exit it was available again.
+- Raw interactive streams matched 0/4. Navigation, paste protection and
+  terminal restoration passed separately in both languages on both systems.
+  Execution, recovery, interactive and Desktop parity remain open. No
+  production tag, rollout or default selection changed.
 
 ## Blood growth recording and maintenance previews (2026-12-30)
 
