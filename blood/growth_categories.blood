@@ -47,10 +47,6 @@ priv fn growth_empty(home: str, name: str, path: Option<str>) -> bool needs { st
     match name {
         "simulators" => growth_sources_absent(home, ["Library/Developer/CoreSimulator/Devices"])
         "docker" => growth_helpers_absent(["docker"], path)
-        // A configuration may name extra Codex homes outside the default paths.
-        "agents" => growth_sources_absent(home, [
-            ".config/devtrim.toml", ".claude", ".codex", ".pi/web-search-cache", ".cache/opencode", ".local/share/claude/versions"
-        ])
         _ => false
     }
 }
@@ -62,14 +58,16 @@ priv fn growth_total(name: str, rows: Vec<Finding>, home: str, roots: Vec<str>, 
     if name == "leftovers" { return .Some(0) }
     if name == "caches" && !settings.cache_layout_verified { return .None }
     if name != "installers" && name != "caches" && name != "xcode" &&
-        name != "artifacts" && name != "node-modules" && name != "toolchains" &&
+        name != "artifacts" && name != "node-modules" && name != "toolchains" && name != "agents" &&
         !(name == "simulators" && settings.simulators.is_some()) {
-        for row in rows { if row.category is .Some(category) && category == name { return .None } }
+        for row in rows {
+            if row.category is .Some(category) && category == name && row.action.kind != "none" { return .None }
+        }
         return if growth_empty(home, name, settings.cache_search_path) { .Some(0) } else { .None }
     }
     let total: u64 = 0
     for row in rows {
-        if (row.category ?? "") != name || row.action.kind == "none" { continue }
+        if (row.category ?? "") != name || disclosure(row) { continue }
         let .Some(item) = review_item(home, roots, row, settings) else { return .None }
         let bytes = item.finding.size_bytes
         if bytes > std.u64.MAX - total { return .None }

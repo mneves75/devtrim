@@ -24,7 +24,7 @@ for binary in target/blood/release/{devtrim,devtrim-desktop}; do
 done
 
 # A separate name keeps the development build out of the stable CLI's path.
-preview=0.29.0-alpha.5
+preview=0.29.0-alpha.6
 name="devtrim-blood-$preview-macos-arm64"
 bundle="$work/$name"
 app="$bundle/devtrim Blood.app"

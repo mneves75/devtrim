@@ -171,22 +171,36 @@ priv fn scan(home: str, opts: Options) -> u8
         settings.simulators = .Some(simulator_cli(home, settings.protect))
     }
     let report = collect_scan(home, opts.roots, category, operation, settings)
-    if opts.command != "scan" && category != "leftovers" && report.errors.is_empty() {
+    if opts.command == "scan" {
+        qualify_inventory(mut report, home, opts.roots, settings)
+        if !opts.json {
+            sort_inventory(mut report)
+            return print_scan(report, opts.all)?
+        }
+        // The released JSON envelope preserves scan order and omits the
+        // internal category field. Only dedicated cleanup plans get digests.
+        for i in 0..report.findings.len() { report.findings[i].category = .None }
+        return print_report(report, true)?
+    }
+    if category == "leftovers" && opts.json {
+        for i in 0..report.findings.len() { report.findings[i].category = .None }
+        return print_report(report, true)?
+    }
+    if category != "leftovers" && report.errors.is_empty() {
         match review_scan(report, home, opts.roots, settings, .None) {
             .Ok(plan) => {
                 for row in plan.findings {
-                    if row.action.kind != "none" {
+                    if row.action.kind == "trash" || row.action.kind == "shred" || row.action.kind == "command" {
                         report.plan_digest = .Some(plan.plan_digest.clone())
                         break
                     }
                 }
-                report.findings = plan.findings.clone()
+                report.findings = move plan.findings
             }
             .Err(message) => report.errors.push(move message)
         }
     }
     if report.plan_digest is .None { sort_inventory(mut report) }
-    if opts.command == "scan" && !opts.json { return print_scan(report, opts.all)? }
     if !opts.json && report.findings.is_empty() && report.errors.is_empty() {
         if category == "all" { return output("✓ nothing actionable to clean\n")? }
         return output("✓ nothing to clean in '$operation'\n")?
@@ -205,7 +219,7 @@ priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str, 
     needs { std.os.Libc, std.sys.Clock } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" { append_report(mut report, cache_report(home)) }
-    if category == "all" || category == "agents" { append_report(mut report, agent_report(home, settings.codex_homes)) }
+    if category == "all" || category == "agents" { append_report(mut report, agent_report(home, settings)) }
     if category == "all" || category == "docker" { append_report(mut report, docker_report(home)) }
     if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" || category == "leftovers" {
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }

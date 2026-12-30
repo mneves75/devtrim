@@ -108,7 +108,9 @@ priv fn cache_catalog() -> Vec<(str, str)> {
         ("Library/Caches/typescript", "TypeScript server cache"),
         ("Library/Caches/mise", "mise download cache"),
         ("Library/Caches/Yarn", "Yarn Classic cache"),
-        ("Library/Caches/pnpm", "pnpm metadata cache")
+        ("Library/Caches/pnpm", "pnpm metadata cache"),
+        (".gradle/caches", "Gradle caches"),
+        (".gradle/wrapper/dists", "Gradle wrapper distributions")
     ]
 }
 
@@ -132,7 +134,12 @@ pub fn cache_report(home: str) -> Report needs { std.os.Libc } {
             }
         }
         let device = std.sys.stat_dev(st)
-        if relative == "Library/Caches/pnpm" {
+        if relative.starts_with(".gradle/") {
+            let holds = gradle_layout(dir, relative, path) catch {
+                DirectoryError { message } => { report.errors.push(move message); continue }
+            }
+            if holds { measure_cache(mut report, dir, path, device, label) }
+        } else if relative == "Library/Caches/pnpm" {
             pnpm_entries(mut report, dir, path, device, "")
         } else {
             measure_cache(mut report, dir, path, device, label)

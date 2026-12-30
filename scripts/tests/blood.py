@@ -437,6 +437,11 @@ def exercise(binary, home, external):
     metadata, = preview["findings"]
     assert metadata["path"] == str(pnpm / "metadata") and metadata["action"] == {"type": "trash"}
     assert len(bytes.fromhex(preview["plan_digest"])) == 32
+    hypothetical = report("clean", "caches", "--shred")
+    assert hypothetical["plan_digest"] != preview["plan_digest"] and not hypothetical["applied"]
+    assert hypothetical["findings"][0]["action"]["type"] == "shred" and hypothetical["findings"][0]["danger"] == 9
+    refused = report("clean", "caches", "--shred", "--apply", "--expect-digest", hypothetical["plan_digest"], code=2)
+    assert refused["errors"] and (pnpm / "metadata/data").exists()
     payload = b""
     for i, (name, args) in enumerate((
         ("plan", {"operation": "caches"}),
@@ -487,22 +492,30 @@ def exercise(binary, home, external):
     scan = report("scan", "--all", "--root", project)
     paths = {row["path"] for row in scan["findings"]}
     assert str(pnpm / "metadata") in paths and str(pnpm / "store") not in paths
-    assert all(row["action"] == {"type": "info"} for row in scan["findings"])
+    assert all("category" not in row for row in scan["findings"])
+    by_path = {row["path"]: row for row in scan["findings"]}
+    assert by_path[str(vm)]["action"]["type"] == "none" and by_path[str(vm)]["danger"] == 0
+    assert by_path[str(cache)]["action"]["type"] == "trash"
+    assert by_path[str(models)]["action"]["type"] == "info"
     assert not scan["applied"] and "plan_digest" not in scan
+    env = dict(original, PATH=str(empty))
     goal = report("free", "1.5GiB", "--root", project, code=1)
+    env = original
     assert goal["target_bytes"] == goal["shortfall_bytes"] == 3 * 1024**3 // 2
     assert not goal["applied"] and not goal["findings"] and goal["selected_bytes"] == 0
-    totals = {}
-    for row in scan["findings"]:
-        if category := row.get("category"):
-            totals[category] = totals.get(category, 0) + row["size_bytes"]
-    assert [(r["category"], r["inventory_bytes"]) for r in goal["categories"]] == sorted(
-        totals.items(), key=lambda entry: (-entry[1], entry[0]))
+    totals = {r["category"]: r["inventory_bytes"] for r in goal["categories"]}
+    assert list(totals.items()) == sorted(totals.items(), key=lambda entry: (-entry[1], entry[0]))
     report("free", "18446744073709551616", code=2)
     expected = {"agents": [cache], "docker": [vm], "leftovers": [models, scratch, supergoal]}
     for category, targets in expected.items():
-        scoped = report("clean", category, "--root", projects, "--root", project, code=int(category != "leftovers"))
-        assert scoped["findings"] == [row for row in scan["findings"] if row.get("category") == category]
+        scoped = report("clean", category, "--root", projects, "--root", project)
+        assert totals[category] == sum(by_path[str(t)]["size_bytes"] for t in targets)
+        if category == "agents":
+            assert len(bytes.fromhex(scoped["plan_digest"])) == 32
+            assert all(row["action"]["type"] == "trash" and row["rebuild_cost"] == "redownload"
+                       for row in scoped["findings"])
+        else:
+            assert all(row == by_path[row["path"]] for row in scoped["findings"])
         assert sorted(row["path"] for row in scoped["findings"]) == sorted(map(str, targets))
         for row in scoped["findings"]:
             target = Path(row["path"])
@@ -513,7 +526,7 @@ def exercise(binary, home, external):
     alternate.mkdir(parents=True)
     (alternate / "data").write_bytes(os.urandom(8192))
     config.write_text('codex_homes = ["~/.codex-work"]\n')
-    profiles = report("clean", "agents", code=1)["findings"]
+    profiles = report("clean", "agents")["findings"]
     assert {row["path"] for row in profiles} == {str(cache), str(alternate)}
     assert len({row["label"] for row in profiles}) == 2
     config.write_text('codex_homes = ["~/.codex", "~/.codex-work"]\n')
@@ -533,7 +546,9 @@ def exercise(binary, home, external):
     assert b"crate-9/target" in compact and b"crate-0/target" not in compact
     assert expanded.count(b"target artifacts") == 10
     rows = report("scan", "--root", summary)["findings"]
-    assert sum(row["category"] == "artifacts" for row in rows) == 10
+    artifacts = [dict(row, category="artifacts") for row in rows if row["label"].endswith("target artifacts")]
+    assert len(artifacts) == 10
+    artifacts.sort(key=lambda row: -row["size_bytes"])
 
     # A broken project root must not spoil a cache-only MCP query.
     (home / "Projects").symlink_to(outside)
@@ -558,7 +573,7 @@ def exercise(binary, home, external):
     for row in partial_rows["findings"]:
         assert row["rebuild_cost"] and "rebuild_hint" in row
     assert [{k: v for k, v in r.items() if k not in {"rebuild_cost", "rebuild_hint"}}
-            for r in partial_rows["findings"]] == rows[:2]
+            for r in partial_rows["findings"]] == artifacts[:2]
 
     bundle_id = "org.example.DevtrimFixture"
     app = home / "Applications/DevtrimFixture.app"

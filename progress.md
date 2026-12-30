@@ -2,6 +2,16 @@
 
 ## Blood parity with Rust 0.28.0 (2026-12-30)
 
+- The pre-bump candidate matched 37 of 37 populated comparisons against
+  Rust on the Mac mini. Added coverage includes higher-risk previews, scan
+  JSON, sparse Docker images, local model stores, Gradle, agent caches,
+  old session metadata, both native Claude installation layouts and Git
+  temporary objects. The Gradle layout check now opens a separate cursor
+  after the first run exposed a missing Wrapper distribution.
+- The windowless Desktop test passed with actual UI events, page changes,
+  comparison, original path preservation and a failed protection lookup.
+  Worker replies are synthetic in this check. The new alpha.6 version
+  remains a development build.
 - A second Mac mini development build matched 19 of 19 populated CLI and
   MCP comparisons. Adding an archive left the Xcode digest unchanged.
   Adding a SwiftPM checkout narrowed DerivedData to the build directory.

@@ -43,8 +43,9 @@ priv fn docker_report(home: str) -> Report needs { std.os.Libc } {
             label: "$runtime VM disk image"
             path: .Some(path)
             size_bytes: allocated
-            note: "Host storage for a sparse disk with $logical logical bytes. Only $runtime can return unused blocks to macOS. Never remove this image."
+            note: "EXCLUDED: host-side virtual disk for the local Docker runtime, listed for visibility only. Shown size is allocated blocks; the file is sparse and reports $logical logical bytes. Pruning images or build cache frees space inside the VM; this file shrinks only once $runtime returns those blocks to macOS, so scan again to measure what the host got back"
             danger: 0
+            action: Info { kind: "none" }
         })
     }
     report

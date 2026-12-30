@@ -1,18 +1,48 @@
 namespace devtrim
 
-priv fn agent_report(home: str, codex_homes: Vec<str>) -> Report needs { std.os.Libc } {
+// Keep these in src/ops/agents.rs::REGENERABLE order. Release directories
+// and session history are never classified as regenerable caches.
+priv fn agent_caches(home: str, settings: Settings) -> Vec<(str, str)> {
+    let paths: Vec<(str, str)> = [
+        (".claude/cache", "Claude Code metadata cache"),
+        (".codex/cache", "Codex catalog cache")
+    ]
+    for profile in settings.codex_homes {
+        if !profile.starts_with("$home/") || !std.path.is_normalized(profile) { continue }
+        let relative = profile[home.len() + 1..].clone()
+        paths.push(("$relative/cache", "Codex catalog cache (~/$relative)"))
+    }
+    paths.push((".pi/web-search-cache", "Pi web-search cache"))
+    paths.push((".cache/opencode", "OpenCode cache"))
+    paths
+}
+
+priv fn review_agent_cache(home: str, path: str, bytes: u64, settings: Settings) -> Option<Finding> {
+    for (relative, label) in agent_caches(home, settings) {
+        if path != "$home/$relative" { continue }
+        return .Some(Finding {
+            category: .Some("agents")
+            label: label.clone()
+            path: .Some(path.clone())
+            size_bytes: bytes
+            note: "rebuilt on demand; cleanup may interrupt an active session, so close agents first"
+            danger: review_danger(2, bytes)
+            action: Info { kind: "trash" }
+            rebuild_cost: .Some("redownload")
+            rebuild_hint: .Some("re-fetched automatically by agent")
+        })
+    }
+    .None
+}
+
+priv fn agent_report(home: str, settings: Settings) -> Report needs { std.os.Libc, std.sys.Clock } {
     let report = Report { operation: "agents", findings: [], errors: [] }
     // src/ops/agents.rs::REGENERABLE, CODEX_RELEASES and CLAUDE_VERSIONS_RELATIVE.
     // Inventory whole release directories without consulting active-version links.
-    let roots: Vec<(str, str)> = [
-        (".claude/cache", "Claude Code metadata cache"),
-        (".pi/web-search-cache", "Pi web-search cache"),
-        (".cache/opencode", "OpenCode cache"),
-        (".local/share/claude/versions", "Claude Code native versions")
-    ]
+    let roots = agent_caches(home, settings)
     let profiles: Vec<str> = [".codex"]
     let prefix = "$home/"
-    for profile in codex_homes {
+    for profile in settings.codex_homes {
         if !profile.starts_with(prefix) {
             report.errors.push("Codex home outside $home: $profile")
             continue
@@ -30,7 +60,6 @@ priv fn agent_report(home: str, codex_homes: Vec<str>) -> Report needs { std.os.
     }
     for profile in profiles {
         let suffix = if profile == ".codex" { "" } else { " (~/$profile)" }
-        roots.push(("$profile/cache", "Codex catalog cache$suffix"))
         roots.push(("$profile/packages/standalone/releases", "Codex standalone releases$suffix"))
     }
     for (relative, label) in roots {
@@ -66,5 +95,7 @@ priv fn agent_report(home: str, codex_homes: Vec<str>) -> Report needs { std.os.
             note: "Allocated space estimate. May include active installations or cache files in use."
         })
     }
+    claude_versions(mut report, home)
+    agent_history(mut report, home, settings)
     report
 }

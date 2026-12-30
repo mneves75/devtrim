@@ -32,5 +32,6 @@ if [[ "$(uname -s)" == Darwin ]]; then
     -framework Foundation -lobjc -o "$output/blood-trash-test"
   "$output/blood-trash-test"
   blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
+  python3 -B scripts/tests/blood-desktop.py
 fi
 printf 'Built and checked %s\n' "$output"

@@ -67,21 +67,20 @@ priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, settings
     }
     let config = settings.clone()
     if config.probe_simulators { config.simulators = .Some(simulator_cli(home, config.protect)) }
-    let scan = scan_with_settings(home, roots, "all", "free", config)
-    if scan.findings.is_empty() && scan.errors.is_empty() && config.cache_layout_verified {
-        if json { return print_report(scan, true)? }
-        return output("✓ nothing actionable to reclaim\n")?
-    }
+    let scan = collect_scan(home, roots, "all", "free", config)
     let reviewed = review_scan(scan, home, roots, config, .Some(target))
-    if reviewed is .Ok(plan) {
-        if !plan.findings.is_empty() { scan.plan_digest = .Some(plan.plan_digest.clone()) }
-        scan.findings = plan.findings.clone()
-        if !json && plan.actionable_bytes < target {
-            std.sys.Stdio.eprintln("note: selected ${gb(plan.actionable_bytes)} of ${gb(target)} requested (${gb(target - plan.actionable_bytes)} shortfall)")
+    match move reviewed {
+        .Ok(plan) => {
+            if !plan.findings.is_empty() { scan.plan_digest = .Some(move plan.plan_digest) }
+            else if !json { return output("✓ nothing actionable to reclaim\n")? }
+            scan.findings = move plan.findings
+            if !json && plan.actionable_bytes < target {
+                std.sys.Stdio.eprintln("note: selected ${gb(plan.actionable_bytes)} of ${gb(target)} requested (${gb(target - plan.actionable_bytes)} shortfall)")
+            }
+            return print_report(scan, json)?
         }
-        return print_report(scan, json)?
+        .Err(reason) => { if scan.errors.is_empty() { scan.errors.push(move reason) } }
     }
-    if reviewed is .Err(reason) && scan.errors.is_empty() { scan.errors.push(reason.clone()) }
     let doc = FreeReport { target_bytes: target, shortfall_bytes: target, errors: scan.errors }
     free_inventory(mut doc, scan.findings)
     if json {

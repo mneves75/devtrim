@@ -27,7 +27,7 @@ priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
 
 priv fn cache_locations_clear(home: str, path: Option<str>) -> bool needs { std.os.Libc } {
     if !growth_helpers_absent(["npm", "brew", "go"], path) ||
-        !growth_sources_absent(home, [".npmrc", ".gradle/caches", ".gradle/wrapper/dists"]) { return false }
+        !growth_sources_absent(home, [".npmrc"]) { return false }
     for relative in [".npm", ".cache/npm", ".cache/pnpm", "Library/Caches/pnpm", ".gradle"] {
         let dir = inspect_home_dir(home, relative) catch {
             e => {
@@ -67,15 +67,20 @@ priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
     let target = cache_ancestry(home, relative) catch { std.os.Errno { .. } => return false }
     if target.is_empty() || target[target.len() - 1] != pinned { return false }
     let pnpm = "Library/Caches/pnpm"
+    let gradle = relative == ".gradle/caches" || relative == ".gradle/wrapper/dists"
     for root in [".npm", ".cache/npm", ".cache/pnpm", pnpm.clone(), ".gradle", "go/pkg/mod",
                  ".gradle/caches", ".gradle/wrapper/dists",
                  ".npm/_npx", ".cache/npm/_npx", ".cache/pnpm/dlx", "Library/Caches/pnpm/dlx"] {
-        let owns = root == pnpm && relative.starts_with("$pnpm/")
+        let owns = (root == pnpm && relative.starts_with("$pnpm/")) || (gradle && root == ".gradle")
         let owner = cache_ancestry(home, root) catch {
             e => {
                 if !owns && e.code == std.os.ENOENT { continue }
                 return false
             }
+        }
+        if gradle && root == relative {
+            if owner.is_empty() || owner[owner.len() - 1] != pinned { return false }
+            continue
         }
         if owner.is_empty() || owner.contains(pinned) { return false }
         if target.contains(owner[owner.len() - 1]) != owns { return false }

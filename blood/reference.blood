@@ -109,6 +109,9 @@ priv fn option_help(cmd: str) -> str {
         "mcp" => text.push("      --structured-only         Omit the duplicate JSON text on successful calls. Requires a client that reads structuredContent. Errors still include text\n")
         _ => ()
     }
+    if cmd == "scan" || cmd == "clean" || cmd == "free" || cmd == "purge" {
+        text.push("      --shred                   Preview permanent deletion of filesystem targets. Cannot be applied.\n")
+    }
     if accepts_json(cmd) { text.push("      --json                    Emit one machine-readable JSON document\n") }
     text.push("      --root <ROOTS>            Replace configured/default scan roots\n")
     text.push("  -h, --help                    Print help\n")

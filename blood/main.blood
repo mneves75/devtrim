@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.5"
+pub const VERSION: str = "0.29.0-alpha.6"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -154,10 +154,18 @@ pub fn run_cli() -> u8
             warn_named_root(opts.roots[i], home)
         }
     }
-    if opts.command == "clean" || opts.command == "free" {
+    if opts.command == "clean" || opts.command == "free" || opts.command == "scan" {
         opts.settings.cache_layout_verified = cache_layout_clear(home)
     }
-    if opts.apply { return apply_caches(home, opts)? }
+    if opts.apply {
+        // The fixed-cache writer keeps the stricter absence requirement
+        // even though previews can inspect the default Gradle layout.
+        opts.settings.cache_layout_verified = opts.settings.cache_layout_verified &&
+            growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"])
+        return apply_caches(home, opts)?
+    }
+    opts.settings.preview_shred = opts.shred
+    opts.settings.cache_search_path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
     let queries: Vec<str> = ["growth", "suggest", "explain"]
     opts.settings.probe_simulators = can_probe_simulators()
     opts.settings.swiftly_home = swiftly_environment()

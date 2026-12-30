@@ -1,0 +1,78 @@
+namespace devtrim_desktop
+
+// Exercise the actual scene and reducer. Only the worker reply is a fixture.
+priv fn interact(mut scene: ui.Scene<Msg>, mut shell: ui.FakeShell, mut state: State,
+                 event: ui.Input, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) {
+    scene.input_with(mut state, event, draw, { mut app, move msg, move cmds =>
+        update(mut app, move msg, mut cmds, requests, replies)
+        cmds
+    })
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn row_actions(state: State, source: u64) -> ui.Id {
+    ui.key("root").child("rows-${state.revision}-${state.offset}").index(source).child("actions")
+}
+
+test "Desktop compares marked findings across pages and preserves original paths in the inspector" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", pt: false, category: "caches", phase: .Busy }
+    let reply = Reply {}
+    for i in 0..(PAGE_SIZE + 1) {
+        reply.findings.push(devtrim.Finding {
+            category: .Some("caches"), label: "Cache $i", path: .Some("/fixture/cache\\row-$i")
+            size_bytes: 8192, note: "Inventory only"
+        })
+    }
+    assert replies.try_send(move reply) is .Ok(_)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, .Poll, mut cmds, requests, replies)
+    assert state.phase is .Results
+    let scene = ui.Scene.open<Msg>(2048, 800.0, 720.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let root = ui.key("root")
+    let first = row_actions(state, 0).child("mark").child("action")
+    interact(mut scene, mut shell, mut state, .Activate { id: first }, requests, replies)
+    assert state.review.count == 1 && state.review.marked[0]
+    interact(mut scene, mut shell, mut state, .Key { key: .PageDown, mods: ui.Mods { cmd: true } }, requests, replies)
+    assert state.offset == PAGE_SIZE
+    let last = row_actions(state, PAGE_SIZE).child("mark").child("action")
+    interact(mut scene, mut shell, mut state, .Activate { id: last }, requests, replies)
+    assert state.review.count == 2 && state.review.marked[PAGE_SIZE]
+    let compare = root.child("review").child("show")
+    interact(mut scene, mut shell, mut state, .Activate { id: compare }, requests, replies)
+    assert state.review.only_marked && state.offset == 0 && result_count(state) == 2
+    assert source_index(state, 0) == 0 && source_index(state, 1) == PAGE_SIZE
+
+    let details = row_actions(state, 0).child("details")
+    interact(mut scene, mut shell, mut state, .Activate { id: details }, requests, replies)
+    assert state.review.position == .Some(0)
+    interact(mut scene, mut shell, mut state, .Key { key: .Right }, requests, replies)
+    assert state.review.position == .Some(1)
+    let locale = root.child("header").child("locale")
+    interact(mut scene, mut shell, mut state, .Focus { id: locale }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Key { key: .Enter }, requests, replies)
+    assert state.pt && state.review.position == .Some(1)
+    assert scene.a11y.speak(root.child("navigation").child("list")).contains("Lista")
+    interact(mut scene, mut shell, mut state, .Key { key: .Char { ch: 101u32 }, mods: ui.Mods { cmd: true } }, requests, replies)
+    let .Ok(request) = requests.try_recv() else { assert false; return }
+    // terminal_safe doubles the backslash. The worker must receive the original path.
+    assert request.category == "explain" && request.path == "/fixture/cache\\row-$PAGE_SIZE"
+    assert replies.try_send(Reply { report: devtrim.Inventory { rows: [], errors: ["fixture unavailable"] } }) is .Ok(_)
+    update(mut state, .Poll, mut cmds, requests, replies)
+    assert state.review.explanation.is_none() && state.review.errors.len() == 1
+    assert state.result.report.errors.is_empty() && state.review.count == 2
+    scene.invalidate()
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(root.child("detail-${state.revision}").child("error0")).contains("fixture unavailable")
+    interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+    assert state.review.position.is_none() && state.review.only_marked
+    interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+    assert !state.review.only_marked && result_count(state) == PAGE_SIZE + 1
+    interact(mut scene, mut shell, mut state, .Activate { id: root.child("review").child("reset") }, requests, replies)
+    assert state.review.count == 0 && !state.review.marked[0] && !state.review.marked[PAGE_SIZE]
+}

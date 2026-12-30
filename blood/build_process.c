@@ -73,6 +73,9 @@ static int occupied(const struct stat *target, const char *root, char *path,
 #endif
 
 #ifdef __APPLE__
+enum apple_probe { BUILD_FOLDER, XCODE_GLOBAL, GRADLE_GLOBAL };
+enum { ARG_CAP = 1024 * 1024 };
+
 static int xcode_name(const char *path) {
     const char *slash = strrchr(path, '/');
     const char *name = slash ? slash + 1 : path;
@@ -80,15 +83,32 @@ static int xcode_name(const char *path) {
            !strcmp(name, "Xcode") || !strcmp(name, "xcodebuild");
 }
 
-// A failed argument query makes this a possible build process. Ask for
-// its CWD as well. Only the executable and argv[0] are used for matching.
+// A renamed wrapper jar need not mention Gradle. Without reading the jar
+// itself, withhold the preview for any Java launcher.
+static int gradle_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    return !*name || !strcasecmp(name, "java") || !strcasecmp(name, "gradle") ||
+           !strcasecmp(name, "gradlew");
+}
+
+static int gradle_arg(const char *arg) {
+    const char *slash = strrchr(arg, '/');
+    return strstr(arg, "org.gradle.") || !strcasecmp(slash ? slash + 1 : arg, "gradle-wrapper.jar");
+}
+
+// A failed query is a possible match. Only the folder probe can then
+// disambiguate by CWD. Stop after argc even when the block has a suffix.
 static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args,
-                      int (*matches)(const char *)) {
+                      enum apple_probe probe) {
+    int (*matches)(const char *) = probe == BUILD_FOLDER ? build_name :
+                                   probe == XCODE_GLOBAL ? xcode_name : gradle_name;
     const char *name = info->pbi_name[0] ? (const char *)info->pbi_name : (const char *)info->pbi_comm;
     if (matches(name)) return 1;
+    if (probe == GRADLE_GLOBAL && info->pbi_comm[0] && gradle_name((const char *)info->pbi_comm)) return 1;
     int mib[] = { CTL_KERN, KERN_PROCARGS2, pid };
-    size_t size = 1024 * 1024;
-    if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int)) return 1;
+    size_t size = ARG_CAP;
+    if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int) || size >= ARG_CAP) return 1;
     int count;
     memcpy(&count, args, sizeof count);
     if (count < 1) return 1;
@@ -96,24 +116,33 @@ static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args,
     char *next = memchr(exec, 0, (size_t)(end - exec));
     if (!next || matches(exec)) return 1;
     while (next < end && !*next) next++;
-    return next == end || !memchr(next, 0, (size_t)(end - next)) || matches(next);
+    if ((size_t)count > (size_t)(end - next)) return 1;
+    for (int i = 0; i < count; i++) {
+        if (next == end) return 1;
+        const char *arg = next;
+        next = memchr(arg, 0, (size_t)(end - arg));
+        if (!next || (i == 0 && matches(arg))) return 1;
+        if (probe != GRADLE_GLOBAL) return 0;
+        if (gradle_arg(arg)) return 1;
+        next++;
+    }
+    return 0;
 }
 
-static int apple_process(pid_t pid, char *args, const struct stat *target, const char *root) {
+static int apple_process(pid_t pid, char *args, enum apple_probe probe,
+                         const struct stat *target, const char *root) {
     struct proc_bsdinfo info = {0}, after = {0};
     errno = 0;
     int n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info);
     if (n != (int)sizeof info) return n <= 0 && errno == ESRCH ? 0 : -1;
     if (info.pbi_uid != geteuid() || info.pbi_pid != (uint32_t)pid) return -1;
     if (info.pbi_status == SZOMB) return 0;
-    info.pbi_name[sizeof info.pbi_name - 1] = 0;
-    info.pbi_comm[sizeof info.pbi_comm - 1] = 0;
+    if (!memchr(info.pbi_name, 0, sizeof info.pbi_name) ||
+        !memchr(info.pbi_comm, 0, sizeof info.pbi_comm)) return -1;
     int result = 0;
-    // Without a target we need proof that no Xcode process runs. A CWD
-    // outside DerivedData cannot rule out a writer or an open index.
-    if (!target) {
-        if (apple_tool(pid, &info, args, xcode_name)) return 1;
-    } else if (apple_tool(pid, &info, args, build_name)) {
+    // A CWD outside DerivedData or Gradle's cache cannot rule out a writer.
+    if (apple_tool(pid, &info, args, probe)) {
+        if (probe != BUILD_FOLDER) return 1;
         struct proc_vnodepathinfo dirs = {0};
         n = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &dirs, sizeof dirs);
         if (n != (int)sizeof dirs) return -1;
@@ -123,17 +152,18 @@ static int apple_process(pid_t pid, char *args, const struct stat *target, const
                           (ino_t)dirs.pvi_cdir.vip_vi.vi_stat.vst_ino);
     }
     n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &after, sizeof after);
-    if (n != (int)sizeof after || after.pbi_uid != info.pbi_uid ||
+    if (n != (int)sizeof after || after.pbi_pid != info.pbi_pid || after.pbi_uid != info.pbi_uid ||
         after.pbi_start_tvsec != info.pbi_start_tvsec ||
         after.pbi_start_tvusec != info.pbi_start_tvusec ||
-        memcmp(after.pbi_name, info.pbi_name, sizeof info.pbi_name)) return -1;
+        memcmp(after.pbi_name, info.pbi_name, sizeof info.pbi_name) ||
+        memcmp(after.pbi_comm, info.pbi_comm, sizeof info.pbi_comm)) return -1;
     return result;
 }
 
-static int build_scan(const struct stat *target, const char *root) {
+static int apple_scan(enum apple_probe probe, const struct stat *target, const char *root) {
     const int cap = 65536 * (int)sizeof(pid_t);
     pid_t *pids = malloc((size_t)cap);
-    char *args = malloc(1024 * 1024);
+    char *args = malloc(ARG_CAP);
     int result = -1, saw_self = 0;
     if (!pids || !args) goto done;
     int n = proc_listpids(PROC_UID_ONLY, geteuid(), pids, cap);
@@ -141,18 +171,22 @@ static int build_scan(const struct stat *target, const char *root) {
     for (int i = 0; i < n / (int)sizeof(pid_t); i++) {
         if (pids[i] == getpid()) { saw_self = 1; continue; }
         if (pids[i] <= 0) { result = -1; goto done; }
-        result = apple_process(pids[i], args, target, root);
+        result = apple_process(pids[i], args, probe, target, root);
         if (result) goto done;
     }
     result = saw_self ? 0 : -1;
 done:
     if (args) {
         volatile unsigned char *bytes = (volatile unsigned char *)args;
-        for (size_t i = 0; i < 1024 * 1024; i++) bytes[i] = 0;
+        for (size_t i = 0; i < ARG_CAP; i++) bytes[i] = 0;
     }
     free(args);
     free(pids);
     return result;
+}
+
+static int build_scan(const struct stat *target, const char *root) {
+    return apple_scan(BUILD_FOLDER, target, root);
 }
 #elif defined(__linux__)
 static ssize_t proc_text(int fd, const char *name, char *out, size_t cap) {
@@ -227,7 +261,15 @@ done:
 
 int32_t devtrim_xcode_busy(void) {
 #ifdef __APPLE__
-    return build_scan(NULL, NULL);
+    return apple_scan(XCODE_GLOBAL, NULL, NULL);
+#else
+    return -1;
+#endif
+}
+
+int32_t devtrim_gradle_busy(void) {
+#ifdef __APPLE__
+    return apple_scan(GRADLE_GLOBAL, NULL, NULL);
 #else
     return -1;
 #endif

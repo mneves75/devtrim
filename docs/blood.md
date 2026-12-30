@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.5 is an experimental build.** The current release
+**0.29.0-alpha.6 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -27,6 +27,9 @@ target/blood/dev/devtrim-desktop
 The script fetches locked packages, switches to offline mode, checks and
 lints the workspace, builds the CLI, runs black-box checks in a temporary
 home, exercises installation and rollback, and builds Desktop on macOS.
+It tests both terminal locales through a pseudo-terminal. The windowless
+Desktop test drives real scene events with fixture replies and verifies
+comparison, navigation and protection errors through the accessibility tree.
 The status check reads the host's system metrics
 and process names without storing them. `./init.sh release` selects optimized output under
 `target/blood/release`. Neither mode installs anything. Verify the Mach-O
@@ -161,14 +164,17 @@ The three additional inventories have narrower coverage than Rust.
 - `clean docker` measures allocated blocks in the fixed Docker Desktop and
   OrbStack sparse VM images. It never contacts a daemon, reads container
   files or estimates the space a guest prune might release.
-- `clean agents` measures selected Claude Code, Codex, Pi and OpenCode caches
-  and the Codex and Claude installation directories. Versions in active use
-  can be included. Session history stays out of this inventory.
+- `clean agents` previews selected Claude Code, Codex, Pi and OpenCode caches.
+  Session history is irreplaceable. The inventory measures metadata, including
+  the most recent file and directory timestamps, without reading transcripts.
+  History with linked or recent entries stays out. Old Claude Code versions
+  are for manual review. Unverified Codex release folders block the plan.
 - `clean leftovers` reports local Ollama and LM Studio model stores, recognized
   scratch names directly under each project root, and Supergoal evidence
   and performance directories under the root or its immediate children.
-  A matching name cannot establish staleness. Git temporary objects and
-  repository `.scratch` directories still require Git ownership checks.
+  Temporary Git object directories and packs appear for manual review in
+  local stores. A matching name cannot establish staleness. Repository
+  `.scratch` directories still require Git ownership checks.
 
 The aggregate rows can overlap. Do not sum the results to predict free space.
 
@@ -287,8 +293,17 @@ is an unknown outcome and stops the batch.
 
 ## Preview boundaries
 
+The CLI accepts `--shred` on compatible filesystem previews. A permanent
+preview raises the danger to at least 9 and changes the plan digest. No
+permanent deletion can run. The scan JSON preserves category declaration
+order and omits the internal category field, as in Rust 0.28.0. Use the
+MCP `list_findings` tool for category names.
+
 The supported subset covers 18 fixed cache locations, pnpm metadata and
 corroborated outputs directly under eligible standalone Git checkouts.
+On macOS a default Gradle cache requires a real dependency cache or Wrapper
+distribution. Running Java or Gradle processes and uncertain activity block
+the preview. Gradle cache discovery does not expand the writer's scope.
 The planner checks protection, ownership, directory identity and allocation.
 For tagged caches it also checks Git activity, tracked files, pause markers
 and build processes. It withholds a plan when it cannot establish eligibility,

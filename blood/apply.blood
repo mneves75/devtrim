@@ -70,7 +70,8 @@ priv fn check_cache(home: str, row: Finding, expected: PlanIdentity, dir: std.os
     let .Ok(actual) = plan_identity(dir) else { return .None }
     if actual != expected { return .None }
     let .Ok(settings) = configured_settings(home) else { return .None }
-    settings.cache_layout_verified = cache_layout_clear(home)
+    settings.cache_layout_verified = cache_layout_clear(home) &&
+        growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"])
     let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
     let .Some(birth) = std.sys.stat_birth(st) else { return .None }
     if !safe_cache_tree(dir, path, settings) ||

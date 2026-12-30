@@ -6,11 +6,17 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
-- Blood previews aged installers and includes verified cache and installer
-  bytes in growth reports. Worktree reports check reciprocal Git metadata.
-  Desktop previews a free-space goal and filters results. The terminal
-  supports read-only selection, and offline reports support sorting and
-  filtering. Snapshot writers compute their history under the lock.
+- Blood 0.29.0-alpha.6 previews installers, Gradle caches, old agent history,
+  Xcode output and Swift toolchains. It excludes archives, SwiftPM checkouts,
+  runtime disk images and managed versions. The CLI can preview permanent
+  deletion with the corresponding risk and digest. Execution stays disabled.
+- Growth includes reviewed projects and computes the forecast from the
+  locked sample history. A refused write still shows readable history.
+  Worktree reports verify reciprocal Git metadata and identify unmeasured
+  registrations. Git temporary objects appear for manual review.
+- Desktop can compare marked findings across pages, inspect protections and
+  preview a free-space goal. Terminal search preserves selections. Offline
+  reports support local search, sorting and switching languages.
 
 - Blood 0.29.0-alpha.5 pairs a reviewed cache plan with an explicit digest,
   the identity of each directory and a write-ahead journal. A missing result

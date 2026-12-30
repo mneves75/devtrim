@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.5
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.6
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 The alpha previews maintenance commands without running them. Never derive deletion authority
@@ -17,6 +17,10 @@ result. Exercise the receipt guard with the injected rename in the standalone
 APFS harness, never the account Trash. Run scripts/tests/blood-apply.py with
 the exact CLI being evaluated. Keep pnpm and project previews read-only.
 Preserve declaration order for plans and rank only the free-space selection.
+The CLI can preview `--shred` but never execute it. Metadata-only history
+inspection must never read transcript contents. Include disclosures in
+category reports without counting them toward a goal or digest. The
+windowless Desktop test uses real scene events and a simulated worker reply.
 Reject incomplete selections. Test state writes only in disposable profiles.
 Test the installer and rollback in a throwaway HOME before selecting the CLI.
 Keep `inventory_categories()` in `blood/scan.blood` as the shared category

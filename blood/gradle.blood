@@ -1,0 +1,57 @@
+namespace devtrim
+
+// Match src/ops/caches.rs::holds_gradle_layout. A directory with just
+// the right name is insufficient evidence of a Gradle cache.
+priv fn gradle_layout(dir: std.os.DirFd, relative: str, path: str) -> bool
+    needs { std.os.Libc } fails { DirectoryError } {
+    if relative == ".gradle/caches" { return project_marker(dir, "modules-2")? is .Some(.Dir) }
+    if relative != ".gradle/wrapper/dists" { return false }
+    // A directory cursor consumes the descriptor's offset. Inspect the
+    // layout with its own cursor so the later measurement starts at zero.
+    let listing = dir.open_dir_at_nofollow(".") catch {
+        e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move listing)
+    let buffer = std.bytes.Bytes.new()
+    let errors: Vec<str> = []
+    let names = inventory_names(listing, path, mut buffer, mut errors)
+    if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
+    for name in names {
+        if name.starts_with("gradle-") && (name.ends_with("-bin") || name.ends_with("-all")) &&
+            project_marker(dir, name)? is .Some(.Dir) { return true }
+    }
+    false
+}
+
+priv fn review_gradle(home: str, path: str, bytes: u64) -> Option<Finding> needs { std.os.Libc, Volume } {
+    let relative = path[home.len() + 1..].clone()
+    let label = match relative {
+        ".gradle/caches" => "Gradle caches"
+        ".gradle/wrapper/dists" => "Gradle wrapper distributions"
+        _ => return .None
+    }
+    let parent = inspect_home_dir(home, ".gradle") catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move parent)
+    let _ = tagged_directory(parent, "$home/.gradle") catch { std.os.Errno { .. } => return .None }
+    let base = open_inventory_root(home, false) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    for marker in [".git", "DISK_SPACE_KEEP"] {
+        let outside = project_marker(base, marker) catch { DirectoryError { .. } => return .None }
+        if outside.is_some() { return .None }
+        let present = project_marker(parent, marker) catch { DirectoryError { .. } => return .None }
+        if present.is_some() { return .None }
+    }
+    let dir = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let holds = gradle_layout(dir, relative, path) catch { DirectoryError { .. } => return .None }
+    if !holds || Volume.gradle_busy() != 0 { return .None }
+    .Some(Finding {
+        category: .Some("caches")
+        label: move label
+        path: .Some(path.clone())
+        size_bytes: bytes
+        note: "regenerated automatically on next use; a large cache costs bandwidth or rebuild time"
+        danger: review_danger(3, bytes)
+        action: Info { kind: "trash" }
+    })
+}

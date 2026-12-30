@@ -30,7 +30,8 @@ priv struct Options {
 
 priv fn local_flags(cmd: str) -> Vec<str> {
     match cmd {
-        "scan" => ["--all"]
+        "scan" => ["--all", "--shred"]
+        "clean" | "purge" | "free" => ["--shred"]
         "status" => ["--watch"]
         "growth" => ["--since", "--record"]
         "dashboard" => ["--output", "--no-open"]
@@ -278,7 +279,7 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
         if opts.digest.is_none() { return .Some("clean caches --apply requires --expect-digest from a fresh preview") }
         return .None
     }
-    if opts.apply || opts.yes || opts.yolo || opts.shred || opts.digest.is_some() {
+    if opts.apply || opts.yes || opts.yolo || opts.digest.is_some() {
         return .Some("Cleanup is disabled in the Blood preview. No cleanup was started.")
     }
     .None

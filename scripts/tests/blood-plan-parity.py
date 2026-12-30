@@ -14,7 +14,7 @@ import time
 COMMON = runpy.run_path(str(Path(__file__).with_name("blood-parity.py")))
 
 
-def compare(binaries, home, command, request, expected, *, excluded=(), digests_seen=None):
+def compare(binaries, home, command, request, expected, *, excluded=(), info=(), digests_seen=None):
     original = COMMON["snapshot"](home)
     data = b""
     if request:
@@ -38,10 +38,16 @@ def compare(binaries, home, command, request, expected, *, excluded=(), digests_
         paths = [row["path"] for row in doc["findings"]]
         if [row["path"] for row in doc["findings"] if row["action"]["type"] == "none"] != list(excluded):
             raise AssertionError(f"incorrect exclusions for {command} {request}")
+        if [row["path"] for row in doc["findings"] if row["action"]["type"] == "info"] != list(info):
+            raise AssertionError(f"incorrect informational rows for {binary.name} {command} {request}: {paths}")
         if proc.returncode or paths != expected or doc["errors"] or doc.get("applied"):
             raise AssertionError(f"unexpected {binary.name} preview for {command} {request}: {paths}, {doc['errors']}")
         digest = doc.get("plan_digest")
-        if len(excluded) == len(expected):
+        if "--shred" in command:
+            for row in doc["findings"]:
+                if row["path"] not in excluded and (row["action"]["type"] != "shred" or row["danger"] < 9):
+                    raise AssertionError("a permanent preview must flag the higher risk")
+        if command.startswith("scan ") or len(excluded) + len(info) == len(expected):
             if "plan_digest" in doc:
                 raise AssertionError("a disclosure alone cannot authorize a plan")
         elif len(bytes.fromhex(digest)) != 32:
@@ -129,6 +135,96 @@ def xcode_cases(binaries, home):
     return previews
 
 
+def claude_cases(binaries, home, bundled):
+    versions = home / ".local/share/claude/versions"
+    versions.mkdir(parents=True)
+    expected = []
+    for version in ("2.1.334", "2.1.335", "2.1.336", "2.1.337", "2.2.0"):
+        file = versions / version
+        if bundled:
+            storage = versions / "bundles" / f"{version}@ab4ef419b2ae.fae5bba6"
+            target = storage / "claude.app/Contents/MacOS/claude"
+            target.parent.mkdir(parents=True)
+            file.symlink_to(target.relative_to(versions))
+        else:
+            storage = target = file
+        target.write_bytes(os.urandom(8192))
+        target.chmod(0o755)
+        if len(expected) < 2:
+            expected.append(str(storage))
+    active = home / ".local/bin/claude"
+    active.parent.mkdir()
+    active.symlink_to(versions / "2.1.337")
+    (versions / "2.1.330").symlink_to("2.1.330")
+    return [compare(binaries, home, "clean agents --json", None, expected, info=expected),
+            compare(binaries, home, "clean --json", None, [])]
+
+
+def gradle_cases(binaries, home):
+    caches = home / ".gradle/caches"
+    wrapper = home / ".gradle/wrapper/dists"
+    for folder in (caches / "modules-2", wrapper / "gradle-9.8.1-bin"):
+        folder.mkdir(parents=True)
+        (folder / "download").write_bytes(os.urandom(8192))
+    expected = list(map(str, [caches, wrapper]))
+    results = [compare(binaries, home, "clean caches --json", None, expected),
+               compare(binaries, home, "mcp --structured-only", ("plan", {"operation": "caches"}), expected)]
+    compare_growth(binaries, home, ("caches",))
+    with subprocess.Popen(["/usr/bin/python3", "-B", "-I", "-S", "-", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"],
+                          stdin=subprocess.PIPE, cwd=home) as child:
+        code, data, _ = COMMON["run"](binaries[1], "clean caches --json", home)
+        if child.poll() is not None or code != 1 or "plan_digest" in json.loads(data):
+            raise AssertionError("a live Gradle command must invalidate the cache preview")
+        child.communicate(b"")
+    return results
+
+
+def git_cases(binaries, home):
+    COMMON["seed"](home, "tagged")
+    objects = home / "example/.git/objects"
+    temporary = objects / "tmp_objdir-check"
+    temporary.mkdir()
+    (temporary / "payload").write_bytes(os.urandom(4096))
+    pack = objects / "pack/tmp_pack_example"
+    pack.write_bytes(os.urandom(8192))
+    expected = list(map(str, [temporary, pack]))
+    return [compare(binaries, home, "clean leftovers --root ./example --json", None, expected, info=expected)]
+
+
+def agent_cases(binaries, home):
+    caches = [
+        ".claude/cache", ".codex/cache", ".codex-work/cache", ".pi/web-search-cache", ".cache/opencode",
+    ]
+    (home / ".config").mkdir(mode=0o700)
+    (home / ".config/devtrim.toml").write_text('codex_homes = ["~/.codex-work"]\n')
+    for relative in caches:
+        folder = home / relative
+        folder.mkdir(parents=True)
+        (folder / "data").write_bytes(os.urandom(8192))
+    expected = [str(home / relative) for relative in caches]
+    previews = [compare(binaries, home, "clean agents --json", None, expected)]
+    old = int(time.time()) - 45 * 86400
+    for relative in (".claude/shell-snapshots/old.sh", ".codex/shell_snapshots/old.sh",
+                     ".codex-work/shell_snapshots/old.sh", ".codex/sessions/2025/01/11",
+                     ".codex/archived_sessions/old.jsonl"):
+        path = home / relative
+        payload = path / "session.jsonl" if "/sessions/" in relative else path
+        payload.parent.mkdir(parents=True, exist_ok=True)
+        payload.write_bytes(os.urandom(8192))
+        os.utime(payload, (old, old))
+        os.utime(path, (old, old))
+        expected.append(str(path))
+    (home / ".codex/archived_sessions/recent.jsonl").write_bytes(os.urandom(4096))
+    (home / ".codex/shell_snapshots/link.sh").symlink_to("old.sh")
+    previews.append(compare(binaries, home, "clean agents --json", None, expected))
+    previews.append(compare(binaries, home, "mcp --structured-only", ("plan", {"operation": "agents"}), expected))
+    compare_growth(binaries, home, ("agents",))
+    (home / ".codex/sessions/2025/01/11/recent.jsonl").write_bytes(os.urandom(4096))
+    expected.remove(str(home / ".codex/sessions/2025/01/11"))
+    previews.append(compare(binaries, home, "clean agents --json", None, expected))
+    return previews
+
+
 def toolchain_cases(binaries, home):
     root = home / "Library/Developer/Toolchains"
     active = root / "swift-6.4-RELEASE.xctoolchain"
@@ -183,9 +279,13 @@ def main():
         # Static roots precede pnpm in a clean plan. A goal prioritizes the
         # larger of equal-cost, equal-danger items and stops once it is met.
         cases = [
+            ("scan --json", None, declared),
+            ("scan --shred --json", None, declared),
             ("clean caches --json", None, declared),
+            ("clean caches --shred --json", None, declared),
             ("clean --json", None, declared),
             ("free 1 --json", None, ranked[:1]),
+            ("free 1 --shred --json", None, ranked[:1]),
             ("free 1GiB --json", None, ranked),
             ("mcp --structured-only", ("plan", {"operation": "caches"}), declared),
             ("mcp --structured-only", ("free_plan", {"size": "1GiB"}), ranked),
@@ -211,6 +311,29 @@ def main():
         results.extend(xcode_cases(binaries, Path(tmp)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         results.extend(toolchain_cases(binaries, Path(tmp)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(agent_cases(binaries, Path(tmp)))
+    for bundled in (False, True):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+            results.extend(claude_cases(binaries, Path(tmp), bundled))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(gradle_cases(binaries, Path(tmp)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(git_cases(binaries, Path(tmp)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        home = Path(tmp)
+        disk = home / "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+        disk.parent.mkdir(parents=True)
+        with disk.open("wb") as image:
+            image.write(os.urandom(16384))
+            image.truncate(64 * 1024**2)
+        results.append(compare(binaries, home, "clean docker --json", None, [str(disk)], excluded=[str(disk)]))
+        models = home / ".ollama/models"
+        models.mkdir(parents=True)
+        (models / "blob").write_bytes(os.urandom(8192))
+        results.append(compare(binaries, home, "clean leftovers --json", None, [str(models)], info=[str(models)]))
+        results.append(compare(binaries, home, "scan --json", None, [str(disk), str(models)],
+                               excluded=[str(disk)], info=[str(models)]))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         home = Path(tmp)
         archive = home / "Library/Developer/Xcode/Archives"

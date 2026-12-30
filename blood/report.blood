@@ -157,7 +157,7 @@ priv fn show_finding(mut text: str, row: Finding) {
     let action = match row.action.kind {
         "trash" => "move to Trash (preview only)"
         "command" => "preview only: ${terminal_safe(row.action.program ?? "")} ${terminal_safe(std.text.join(row.action.args ?? [], " "))}"
-        "shred" => "permanently delete"
+        "shred" => "permanently delete (preview only)"
         _ => "information only"
     }
     text.push("           └─ ${terminal_safe(row.note)}")

@@ -183,6 +183,7 @@ priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.by
 pub struct Protection { literal: str, resolved: str }
 
 pub struct Settings {
+    preview_shred: bool = false
     probe_simulators: bool = false
     cache_layout_verified: bool = false
     cache_search_path: Option<str> = .None

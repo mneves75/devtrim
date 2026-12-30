@@ -11,12 +11,13 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.5 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.6 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save a sortable offline dashboard. The CLI and MCP preview supported
-caches and aged installers. Desktop can preview a free-space goal and
-the TUI can total a selection. Incomplete plans return an error.
+caches, aged installers, agent history, Xcode output and Swift toolchains.
+Desktop can preview a free-space goal and compare marked items. The TUI
+supports search and a selection total. Incomplete plans return an error.
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.
