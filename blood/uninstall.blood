@@ -1,0 +1,206 @@
+namespace devtrim
+
+// Resolve an exact path or an unambiguous app name from the two approved roots.
+priv fn installed_bundle(home: str, app: str, mut errors: Vec<str>) -> Option<(str, LinkId)> needs { std.os.Libc } {
+    if !std.path.is_normalized(home) || app.is_empty() || app.contains("\n") || app.contains("\r") {
+        errors.push("invalid application name or home directory")
+        return .None
+    }
+    let exact = app.contains("/")
+    let wanted = if std.text.ascii_lower_str(app).ends_with(".app") { app.clone() } else { "$app.app" }
+    let matches: Vec<(str, LinkId)> = []
+    let buffer = std.bytes.Bytes.new()
+    for root in ["/Applications", std.path.join(home, "Applications")] {
+        if exact && !app.starts_with("$root/") { continue }
+        let dir = open_inventory_root(root, false) catch {
+            e => {
+                if e.code != std.os.ENOENT { errors.push("cannot open $root (errno ${e.code})") }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let names = inventory_names(dir, root, mut buffer, mut errors)
+        for name in names {
+            if name.len() <= 4 || !std.text.ascii_lower_str(name).ends_with(".app") { continue }
+            let path = std.path.join(root, name)
+            if exact {
+                if path != app { continue }
+            } else if !name.eq_ignore_ascii_case(wanted) { continue }
+            let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+                e => { errors.push("cannot inspect $path (errno ${e.code})"); continue }
+            }
+            if std.sys.stat_meta(st).kind is .Dir {
+                matches.push((path.clone(), LinkId { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) }))
+            }
+        }
+    }
+    if !errors.is_empty() { return .None }
+    if matches.len() == 1 {
+        let (path, identity) = matches[0]
+        return .Some((path.clone(), identity))
+    }
+    if matches.is_empty() {
+        errors.push("no matching application bundle in /Applications or ~/Applications")
+    } else {
+        errors.push("ambiguous application name, specify the exact bundle path")
+    }
+    .None
+}
+
+// Never pass a path to plutil. Read a bounded, single-link file from the pinned bundle.
+priv fn bundle_info(bundle: std.os.DirFd, device: u64) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = bundle.open_dir_at_nofollow("Contents")?
+    defer std.os.DirFd.close_quiet(move dir)
+    if std.sys.stat_dev(dir.borrow().fstat()?) != device { fail std.os.Errno { code: std.os.EXDEV } }
+    let seen = dir.fstatat("Info.plist", std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(seen).kind is .File) || std.sys.stat_dev(seen) != device {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes("Info.plist", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_dev(st) != device ||
+       std.sys.stat_nlink(st) != 1 || std.sys.stat_ino(st) != std.sys.stat_ino(seen) || std.sys.stat_size(st) < 1 {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    read_stable_file(fd, st, 4194304)?
+}
+
+priv fn bundle_id(data: std.bytes.Bytes) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.Command {
+        program: "/usr/bin/plutil"
+        args: ["-extract", "CFBundleIdentifier", "raw", "-expect", "string", "-o", "-", "-"]
+        cwd: "/"
+        env: .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+        stdout: .Capture
+        stderr: .Null
+        timeout_ns: 5_000_000_000
+    }
+    let child = std.sys.spawn_stdin(command) catch { std.sys.IoError { .. } => return .None }
+    child.write_all(data.view_of()) catch {
+        std.sys.IoError { .. } => { child.abort(); return .None }
+    }
+    let result = child.close() catch { std.sys.IoError { .. } => return .None }
+    if result.timed_out || !(result.status is .Code(0)) { return .None }
+    let id = std.text.strip_suffix(result.stdout, "\n") ?? result.stdout.clone()
+    if id.len() > 255 || !id.contains(".") || id.starts_with(".") || id.ends_with(".") || id.contains("..") {
+        return .None
+    }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= 'A' && b <= 'Z') && !std.text.is_ascii_digit(b) &&
+           b != '.' && b != '-' && b != '_' { return .None }
+    }
+    .Some(id)
+}
+
+priv fn bundle_running(path: str) -> Option<bool> needs { std.sys.Process } {
+    let command = std.sys.Command {
+        program: "/bin/ps"
+        args: ["-Axww", "-o", "comm="]
+        cwd: "/"
+        env: .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+        stdout: .Capture
+        stderr: .Null
+        timeout_ns: 5_000_000_000
+    }
+    let result = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => return .None }
+    if result.timed_out || !(result.status is .Code(0)) || result.stdout.trim().is_empty() ||
+       result.stdout.contains("\u{fffd}") { return .None }
+    let prefix = "$path/"
+    for line in result.stdout.lines() {
+        if line.starts_with(prefix) { return .Some(true) }
+    }
+    .Some(false)
+}
+
+priv fn bundle_support(mut walk: Walk, home: str, id: str) needs { std.os.Libc } {
+    let roots: Vec<(str, str)> = [
+        ("Library/Application Support", ""), ("Library/Caches", ""), ("Library/Containers", ""),
+        ("Library/HTTPStorages", ""), ("Library/WebKit", ""), ("Library/Preferences", ".plist"),
+        ("Library/Saved Application State", ".savedState"), ("Library/LaunchAgents", ".plist")
+    ]
+    for (relative, suffix) in roots {
+        let root = std.path.join(home, relative)
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code != std.os.ENOENT { walk_error(mut walk, "cannot open $root (errno ${e.code})") }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let parent = dir.borrow().fstat() catch {
+            e => { walk_error(mut walk, "cannot inspect $root (errno ${e.code})"); continue }
+        }
+        let name = "$id$suffix"
+        // An APFS lookup alone can also match a differently spelled name.
+        let errors: Vec<str> = []
+        let names = inventory_names(dir, root, mut walk.buffer, mut errors)
+        for message in move errors { walk_error(mut walk, move message) }
+        if !names.contains(name) { continue }
+        let path = std.path.join(root, name)
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => { walk_error(mut walk, "cannot inspect $path (errno ${e.code})"); continue }
+        }
+        let device = std.sys.stat_dev(parent)
+        if std.sys.stat_dev(st) != device { walk_error(mut walk, "skipped another device at $path"); continue }
+        let before = walk.issue_count
+        let size = if std.sys.stat_meta(st).kind is .Dir {
+            let opened = inventory_child(dir, name, path, st, 1) catch {
+                DirectoryError { message } => { walk_error(mut walk, message); continue }
+            }
+            defer std.os.DirFd.close_quiet(move opened)
+            inventory_total(mut walk, opened, path, device)
+        } else if std.sys.stat_meta(st).kind is .File {
+            allocated_file(mut walk, st, path)
+        } else {
+            walk_error(mut walk, "refusing linked or special entry at $path")
+            continue
+        }
+        walk.findings.push(Finding {
+            label: "$relative entry"
+            path: .Some(path)
+            size_bytes: size
+            note: if before == walk.issue_count { "Exact identifier match for $id." } else { "Partial measurement for $id, lower bound only." }
+        })
+    }
+}
+
+priv fn uninstall_failure(move message: str) -> Report {
+    Report { operation: "uninstall", findings: [], errors: [message] }
+}
+
+priv fn uninstall_report(home: str, app: str) -> Report needs { std.os.Libc, std.sys.Process } {
+    let walk = Walk { mode: .Totals }
+    let .Some((path, identity)) = installed_bundle(home, app, mut walk.report.errors) else {
+        return Report { operation: "uninstall", findings: [], errors: walk.report.errors }
+    }
+    let dir = open_inventory_root(path, false) catch {
+        e => return uninstall_failure("cannot open $path (errno ${e.code})")
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => return uninstall_failure("cannot inspect $path (errno ${e.code})")
+    }
+    let device = std.sys.stat_dev(st)
+    if identity.dev != device || identity.ino != std.sys.stat_ino(st) {
+        return uninstall_failure("application changed during inspection: $path")
+    }
+    let data = bundle_info(dir, device) catch {
+        e => return uninstall_failure("cannot safely read Contents/Info.plist in $path (errno ${e.code})")
+    }
+    let .Some(id) = bundle_id(data) else { return uninstall_failure("cannot verify CFBundleIdentifier for $path") }
+    let .Some(running) = bundle_running(path) else { return uninstall_failure("cannot verify running applications") }
+    if running { return uninstall_failure("$path is running, quit it before reviewing its files") }
+    let size = inventory_total(mut walk, dir, path, device)
+    walk.findings.push(Finding {
+        label: "application bundle"
+        path: .Some(path)
+        size_bytes: size
+        note: if walk.issue_count == 0 { "Bundle identifier $id. Only exact matches are listed." } else { "Bundle identifier $id. Partial measurement, lower bound only." }
+    })
+    bundle_support(mut walk, home, id)
+    Report { operation: "uninstall", findings: walk.findings, errors: walk.report.errors }
+}

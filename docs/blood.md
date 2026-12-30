@@ -61,6 +61,9 @@ If macOS blocks the download, use the source build above. Leave Gatekeeper enabl
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
 | `scan`, `clean [category]`, `purge` | Size inventory only. The text scan shows the largest five items in categories with more than eight findings. Use `scan --all` or `scan --json` for all rows. No action plan or reclaim estimate is produced. |
 | `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
+| `worktrees [--root DIR]...` | Measure possible linked checkouts. A regular `.git` file also occurs in submodules and separate Git directories. This command never reads its target or invokes Git. |
+| `uninstall APP` | Inspect an installed bundle and support paths keyed by its exact identifier. Accepts a name or an immediate bundle path in `/Applications` or `~/Applications`. |
+| `optimize [--task NAME]...` | Describe `quicklook`, `fonts` and `launch-services`. Repeated selections keep their first position. No maintenance runs. |
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
@@ -92,6 +95,17 @@ The three additional inventories have narrower coverage than Rust.
   repository `.scratch` directories still require Git ownership checks.
 
 The aggregate rows can overlap. Do not sum the results to predict free space.
+
+`worktrees` stops discovery at each repository marker. Pass another root
+explicitly to inspect a nested checkout. Branch names, liveness, dirtiness,
+ownership and removal eligibility remain unknown.
+
+`uninstall` accepts a regular, single-link `Contents/Info.plist` of at most
+4 MiB. The reader supplies the bytes to the system `plutil` through stdin.
+It checks the [bundle identifier](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier)
+against directory entries with exact spelling. Group containers are excluded.
+The process check refuses a known running app or a failed probe. A successful
+probe does not prove the app will stay closed.
 
 `status --watch` refreshes two seconds after each sample. Press q or Escape to
 quit. The terminal reports a partial sample even when the rows do not fit.

@@ -84,7 +84,7 @@ priv fn disk_allocation(st: std.sys.CStat) -> Option<u64> {
     .Some(blocks.to_u64() * 512)
 }
 
-priv fn Walk.allocated(mut walk: Walk, st: std.sys.CStat, path: str) -> u64 {
+priv fn allocated_file(mut walk: Walk, st: std.sys.CStat, path: str) -> u64 {
     let .Some(bytes) = disk_allocation(st) else {
         walk_error(mut walk, "invalid allocated block count for $path")
         return 0
@@ -166,7 +166,7 @@ priv fn Walk.measure(mut walk: Walk, dir: std.os.DirFd, path: str,
             record_icloud_file(mut walk, start, child, st)
             continue
         } else {
-            walk.allocated(st, child)
+            allocated_file(mut walk, st, child)
         }
         if stop.load(.Acquire) { return 0 }
         if show {

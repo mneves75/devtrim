@@ -17,6 +17,8 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - Blood inventories now include host VM image allocations, selected agent caches
   and installations, local models and possible scratch directories. The CLI
   and MCP share the ten category names. These reports authorize no cleanup.
+- The Blood CLI can inspect potential worktrees, look up application data by
+  bundle identifier and explain selected macOS maintenance tasks.
 
 ### Fixed
 

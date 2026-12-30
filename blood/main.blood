@@ -6,6 +6,7 @@ priv struct Options {
     command: str = ""
     operand: Option<str> = .None
     roots: Vec<str> = []
+    tasks: Vec<str> = []
     warn: Option<str> = .None
     top: Option<u64> = .None
     limit: Option<u64> = .None
@@ -19,6 +20,7 @@ priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
     if value.is_empty() && flag != "--warn-below" { return false }
     match flag {
         "--root" => opts.roots.push(value.clone())
+        "--task" => opts.tasks.push(value.clone())
         "--warn-below" if opts.warn is .None => opts.warn = .Some(value.clone())
         "--limit" if opts.limit is .None => {
             let count = std.num.parse_u64(value) catch {
@@ -55,7 +57,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
             let end = arg.find("=") ?? arg.len()
             let flag = arg[0..end]
             match flag {
-                "--root" | "--top" | "--limit" | "--warn-below" => {
+                "--root" | "--task" | "--top" | "--limit" | "--warn-below" => {
                     let value = if end < arg.len() {
                         arg[end + 1..arg.len()].clone()
                     } else {
@@ -87,18 +89,25 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     if opts.warn is .Some && cmd != "disk" { return .Some("--warn-below requires disk") }
     if opts.top is .Some && cmd != "largest" && cmd != "suggest" { return .Some("--top requires largest or suggest") }
     if opts.limit is .Some && cmd != "history" { return .Some("--limit requires history") }
+    if !opts.tasks.is_empty() && cmd != "optimize" { return .Some("--task requires optimize") }
     if opts.structured_only && cmd != "mcp" { return .Some("--structured-only requires mcp") }
     if !opts.roots.is_empty() {
         match cmd {
-            "scan" | "clean" | "purge" | "app-storage" | "largest" | "suggest" | "explain" => ()
+            "scan" | "clean" | "purge" | "app-storage" | "largest" | "suggest" | "explain" | "worktrees" => ()
             _ => return .Some("unexpected --root for $cmd")
         }
     }
-    if cmd == "explain" && opts.operand is .None { return .Some("explain requires a path") }
-    if opts.operand is .Some && cmd != "analyze" && cmd != "clean" && cmd != "completions" && cmd != "explain" { return .Some("unexpected argument for $cmd") }
+    match cmd {
+        "explain" if opts.operand is .None => return .Some("explain requires a path")
+        "uninstall" if opts.operand is .None => return .Some("uninstall requires an application")
+        "analyze" | "clean" | "completions" | "explain" | "uninstall" => ()
+        _ if opts.operand is .Some => return .Some("unexpected argument for $cmd")
+        _ => ()
+    }
     if opts.json {
         match cmd {
-            "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "suggest" | "explain" | "disk" | "history" | "icloud" | "snapshots" | "status" => ()
+            "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "suggest" | "explain"
+            | "disk" | "history" | "icloud" | "snapshots" | "status" | "uninstall" | "worktrees" | "optimize" => ()
             _ => return .Some("$cmd does not accept --json")
         }
     }
@@ -148,11 +157,17 @@ priv fn run(opts: Options, home: str) -> u8
         "status" => status(opts.json)?
         "scan" | "clean" | "purge" => scan(home, opts)?
         "app-storage" => print_report(app_storage(home, opts.roots), opts.json)?
+        "uninstall" => print_report(uninstall_report(home, expand_home(opts.operand ?? "", home)), opts.json)?
+        "optimize" => match optimize_report(opts.tasks) {
+            .Ok(report) => print_report(report, opts.json)?
+            .Err(message) => error_report(opts.command, message, 2, opts.json)?
+        }
         "snapshots" => print_report(snapshots(), opts.json)?
         "icloud" => print_report(icloud(home), opts.json)?
         "history" => history(home, opts.limit ?? 20, opts.json)?
-        "largest" | "suggest" | "explain" => {
+        "largest" | "suggest" | "explain" | "worktrees" => {
             let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            if opts.command == "worktrees" { return print_report(worktree_report(roots), opts.json)? }
             if opts.command == "suggest" { return suggest(home, roots, opts.top ?? 15, opts.json)? }
             if opts.command == "explain" { return explain(home, roots, expand_home(opts.operand ?? "", home), opts.json)? }
             print_inventory("largest", inventory(roots, true), opts.top ?? 20, opts.json)?

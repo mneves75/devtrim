@@ -125,6 +125,20 @@
         "scope": "Isolated Linux Blood 0.0.26 dev build. The ca0ccad harness failed its suggestion assertion under a synthetic /Volumes path. The revised harness passed in ordinary and protected locations. Separate probes rejected three paths behind links and a nested mount with EXDEV. No Mac filesystem claim."
       },
       {
+        "name": "Application, worktree and maintenance inspection",
+        "result": "pass",
+        "command": "blood lint --frozen && python3 -B scripts/tests/blood.py <devtrim>",
+        "expected": "Git pointer contents never become paths to inspect. Application lookup excludes lookalikes and symlinks. Unknown tasks and --apply fail without partial selection.",
+        "scope": "Linux CLI-only lint reported zero findings and the dev build passed ordinary and protected-path runs. Separate probes with simulated plutil and process output covered binary plist input, exact matches, malformed identifiers, a non-string value and a symlinked plist. macOS CI uses the system utilities."
+      },
+      {
+        "name": "Physical M5 and external SSD",
+        "result": "blocked",
+        "command": "Verify the downloaded arm64 package on the external APFS test volume",
+        "expected": "The package hash matches, both signatures verify and the CLI refuses protected paths.",
+        "scope": "External storage was mounted with over 20 GiB available. The server stopped during two pending requests for read-only checks of the ca0ccad package. Neither request provided evidence of extraction or execution. The older 26caf1a source had been staged separately."
+      },
+      {
         "name": "Chromium interaction checks",
         "result": "pass",
         "combinations": 8,

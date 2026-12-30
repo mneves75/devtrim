@@ -59,6 +59,14 @@
   confirmed that built-in protection suppressed the suggestion there.
   Symlinked cache paths and a nested mount were refused. The native
   external-volume check is tracked separately.
+- `a74400d` contains the ten-category inventory. Subsequent CLI work adds
+  `optimize`, `worktrees` and `uninstall` inspection. Local lint and both
+  test homes passed. A synthetic plist probe accepted a binary property list
+  and refused an incorrect value type, a symbolic link and invalid identifiers.
+  Run the Apple Silicon job against this change for real system utility coverage.
+- The M5 confirmed a mounted external SSD. Two interrupted sessions produced
+  no receipts for the packaged app. Keep the physical Mac result open until
+  the package has been verified there.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

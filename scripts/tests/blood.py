@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,12 @@ def exercise(binary, home):
     assert [r["path"] for r in ranked["findings"]] == [str(project), str(build)]
     assert [r["size_bytes"] for r in ranked["findings"]] == [size, size]
     assert not ranked["applied"]
+
+    tasks = report("optimize", "--task=fonts", "--task", "quicklook", "--task", "fonts")
+    assert [row["label"] for row in tasks["findings"]] == ["user font caches", "QuickLook thumbnail cache"]
+    assert not tasks["applied"] and all(row["action"] == {"type": "info"} for row in tasks["findings"])
+    assert not report("optimize", "--task=fonts", "--task=arbitrary", code=2)["findings"]
+    assert not report("optimize", "--task=fonts", "--apply", code=2)["findings"]
 
     cloud = home / "Library/Mobile Documents/com~apple~CloudDocs"
     cloud.mkdir(parents=True)
@@ -136,6 +143,13 @@ def exercise(binary, home):
     result = report("purge", "--root", package)
     assert [f["path"] for f in result["findings"]] == [str(deps)]
     assert result["findings"][0]["size_bytes"] == (deps / "data").stat().st_blocks * 512
+    candidates = report("worktrees", "--root", projects, "--root", project)
+    assert [row["path"] for row in candidates["findings"]] == [str(project)]
+    assert candidates["findings"][0]["action"] == {"type": "info"}
+    bad_marker = outside / "untrusted"
+    bad_marker.mkdir()
+    (bad_marker / ".git").symlink_to(project / ".git")
+    assert not report("worktrees", "--root", bad_marker, code=1)["findings"]
     (project / "DISK_SPACE_KEEP").touch()
     withheld = report("clean", "node-modules", "--root", package)["findings"]
     assert len(withheld) == 1 and "DISK_SPACE_KEEP" in withheld[0]["note"]
@@ -237,6 +251,22 @@ def exercise(binary, home):
     partial_rows = partial_scan["structuredContent"]
     assert partial_rows["errors"] and partial_rows["total_matched"] == 10
     assert partial_rows["findings"] == rows[:2]
+
+    bundle_id = "org.example.DevtrimFixture"
+    app = home / "Applications/DevtrimFixture.app"
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+    for name in (bundle_id, bundle_id + "Extra"):
+        folder = home / "Library/Caches" / name
+        folder.mkdir()
+        (folder / "data").write_bytes(os.urandom(4096))
+    if sys.platform == "darwin":
+        located = report("uninstall", app)
+        assert {r["path"] for r in located["findings"]} == {str(app), str(home / "Library/Caches" / bundle_id)}
+        assert not located["applied"] and all(r["action"] == {"type": "info"} for r in located["findings"])
+    alias = app.with_name("Alias.app")
+    alias.symlink_to(app)
+    assert not report("uninstall", alias, code=1)["findings"]
 
     bundle = outside / "work.screenstudio"
     bundle.mkdir()

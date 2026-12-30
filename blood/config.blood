@@ -18,8 +18,13 @@ priv fn config_bytes(home: str) -> std.bytes.Bytes needs { std.os.Libc } fails {
     if !(std.sys.stat_meta(st).kind is .File) || !config_trusted(st) || !config_trusted(dir.borrow().fstat()?) {
         fail std.os.Errno { code: std.os.EACCES }
     }
+    read_stable_file(fd, st, 1048576)?
+}
+
+priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno } {
     let size = std.sys.stat_size(st)
-    if size < 0 || size > 1048576 { fail std.os.Errno { code: std.os.EINVAL } }
+    if size < 0 || size > limit { fail std.os.Errno { code: std.os.EINVAL } }
     // One extra byte distinguishes EOF from a file growing after fstat.
     let cap = size.to_u64() + 1
     let bytes = std.bytes.Bytes.zeroed(cap)

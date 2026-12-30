@@ -1,0 +1,30 @@
+namespace devtrim
+
+// Match MaintenanceTask's display metadata without carrying command authority.
+priv fn optimize_report(tasks: Vec<str>) -> Result<Report, str> {
+    let catalog: Vec<str> = ["quicklook", "fonts", "launch-services"]
+    let selected: Vec<str> = []
+    for task in tasks {
+        if !catalog.contains(task) {
+            let valid = std.text.join(catalog, ", ")
+            return .Err("unknown task `$task`. valid: $valid")
+        }
+        if !selected.contains(task) { selected.push(task.clone()) }
+    }
+    let names = if selected.is_empty() { catalog } else { selected }
+    let findings: Vec<Finding> = []
+    for name in names {
+        let details: (str, str, u8) = match name {
+            "quicklook" => ("QuickLook thumbnail cache",
+                            "regenerates on demand; frees thumbnail storage of an unknown size", 2)
+            "fonts" => ("user font caches",
+                        "regenerates on demand; running apps may need a restart to pick up fonts", 3)
+            "launch-services" => ("Launch Services database",
+                                  "garbage-collects stale Launch Services records and re-registers apps; takes a while", 3)
+            _ => return .Err("unknown maintenance task")
+        }
+        let (label, note, danger) = details
+        findings.push(Finding { label, path: .None, size_bytes: 0, note, danger })
+    }
+    .Ok(Report { operation: "optimize", findings, errors: [] })
+}
