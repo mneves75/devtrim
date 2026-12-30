@@ -17,6 +17,7 @@ mkdir "$work/toolchain" "$work/home"
 )
 export HOME="$work/home" PATH="$work/toolchain:$PATH"
 ./init.sh release
+bash scripts/tests/blood-foundation.sh
 for binary in target/blood/release/{devtrim,devtrim-desktop}; do
   file "$binary"
   lipo "$binary" -verify_arch arm64
@@ -24,12 +25,13 @@ for binary in target/blood/release/{devtrim,devtrim-desktop}; do
 done
 
 # A separate name keeps the development build out of the stable CLI's path.
-preview=0.29.0-alpha.6
+preview=0.29.0-alpha.7
 name="devtrim-blood-$preview-macos-arm64"
 bundle="$work/$name"
 app="$bundle/devtrim Blood.app"
 mkdir -p "$app/Contents/MacOS" target/blood/preview
 install -m 755 target/blood/release/devtrim "$bundle/devtrim-blood"
+install -m 755 target/blood/release/devtrim "$app/Contents/MacOS/devtrim"
 install -m 755 target/blood/release/devtrim-desktop "$app/Contents/MacOS/devtrim-desktop"
 cp LICENSE docs/blood.md "$bundle/"
 plist="$app/Contents/Info.plist"
@@ -49,6 +51,8 @@ ditto -x -k "$out/$name.zip" "$work/extracted"
 codesign --verify --strict "$work/extracted/$name/devtrim Blood.app"
 [[ "$("$work/extracted/$name/devtrim-blood" --version)" == "devtrim $preview" ]]
 desktop="$work/extracted/$name/devtrim Blood.app/Contents/MacOS/devtrim-desktop"
+cmp "$work/extracted/$name/devtrim-blood" "${desktop%/*}/devtrim"
+[[ "$("${desktop%/*}/devtrim" --version)" == "devtrim $preview" ]]
 if xcrun swift -e 'import Metal; import Darwin; exit(MTLCreateSystemDefaultDevice() == nil ? 77 : 0)'; then
   for locale in en_US pt_BR; do
     png="$out/$locale.png"

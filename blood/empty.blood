@@ -1,0 +1,359 @@
+namespace devtrim
+
+pub extern service EmptyWriter {
+    fn dispatch(fd: i32, home: std.ffi.CStr, path: std.ffi.CStr, dev: u64, ino: u64,
+                generation: u32, trash_fd: i32) -> i32 = "devtrim_empty_entry"
+}
+
+// -y never bypasses typed consent for permanent removal.
+priv fn confirm_permanent(bytes: u64, yolo: bool) -> Result<bool, str>
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if yolo { return .Ok(true) }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) {
+        return .Err("non-interactive run: danger-9 operation requires interactive typed confirmation or --yolo")
+    }
+    let expected = bytes / 1073741824
+    std.sys.Stdio.eprintln("CRITICAL about to irreversibly remove ~$expected GB. Type the number to continue:")
+    let answer = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in_max(mut answer, 64)?
+    let line = answer.to_str_range(0, n) catch {
+        std.Malformed { .. } => return .Err("confirmation mismatch — aborted")
+    }
+    if !line.ends_with("\n") || line.trim() != "$expected" {
+        return .Err("confirmation mismatch — aborted")
+    }
+    .Ok(true)
+}
+
+// Sorted, depth-first witnesses also bind replacements below an unchanged
+// top-level directory. Nothing in a later walk can enter the approved list.
+@derive(Eq)
+priv struct EmptyNode {
+    path: str
+    identity: SnapshotIdentity
+    birth: EntryChanged
+    directory: bool
+    bytes: u64
+}
+
+priv struct EmptyItem {
+    name: str
+    identity: PlanIdentity
+    nodes: Vec<EmptyNode>
+    finding: Finding
+}
+
+priv fn empty_tree(dir: std.os.DirFd, name: str, path: str, device: u64, depth: u64,
+                   mut nodes: Vec<EmptyNode>, mut buffer: std.bytes.Bytes) -> u64
+    needs { std.os.Libc, Volume } fails { DirectoryError } {
+    let folded = project_fold(name)
+    if !name.is_ascii() || name.is_empty() ||
+        name == "." || name == ".." || name.contains("/") ||
+        folded == ".git" || folded == "disk_space_keep" || folded.starts_with(".devtrim-quarantine-") ||
+        folded.ends_with("-keypair.json") || folded.ends_with(".tfstate") || folded.ends_with(".tfstate.backup") {
+        fail DirectoryError { message: "unsupported or protected Trash item: $path" }
+    }
+    for i in 0..name.len() {
+        if name.byte(i) < 32 || name.byte(i) >= 127 {
+            fail DirectoryError { message: "unsupported Trash name: $path" }
+        }
+    }
+    let st = project_stat(dir, name, path, device)?
+    let original = snapshot_identity(st)
+    let .Some(birth) = std.sys.stat_birth(st) else {
+        fail DirectoryError { message: "cannot verify Trash entry birth time: $path" }
+    }
+    let directory = std.sys.stat_meta(st).kind is .Dir
+    let bytes: u64 = 0
+    if directory {
+        let child = inventory_child(dir, name, path, st, depth)?
+        defer std.os.DirFd.close_quiet(move child)
+        let pinned = tagged_directory(child, path) catch {
+            std.os.Errno { .. } => fail DirectoryError { message: "unsafe directory in Trash: $path" }
+        }
+        let errors: Vec<str> = []
+        let names = inventory_names(child, path, mut buffer, mut errors)
+        if !errors.is_empty() || pinned != original {
+            fail DirectoryError { message: "incomplete Trash directory: $path" }
+        }
+        let head = false
+        let objects = false
+        let refs = false
+        for leaf in names {
+            if leaf.eq_ignore_ascii_case("HEAD") { head = true }
+            if leaf.eq_ignore_ascii_case("objects") { objects = true }
+            if leaf.eq_ignore_ascii_case("refs") { refs = true }
+            if head && objects && refs { fail DirectoryError { message: "possible Git repository: $path" } }
+            let amount = empty_tree(child, leaf, std.path.join(path, leaf), device, depth + 1, mut nodes, mut buffer)?
+            if amount > std.u64.MAX - bytes { fail DirectoryError { message: "Trash size overflow" } }
+            bytes += amount
+        }
+    } else {
+        let file = tagged_file(dir, name, device) catch {
+            std.os.Errno { .. } => fail DirectoryError { message: "unsupported or linked Trash entry: $path" }
+        }
+        let .Some(amount) = disk_allocation(st) else { fail DirectoryError { message: "unknown allocation: $path" } }
+        if file != original { fail DirectoryError { message: "Trash item changed: $path" } }
+        bytes = amount
+    }
+    if snapshot_identity(project_stat(dir, name, path, device)?) != original {
+        fail DirectoryError { message: "Trash item changed: $path" }
+    }
+    nodes.push(EmptyNode {
+        path: path.clone(), identity: original, birth: EntryChanged { secs: birth.sec, nanos: birth.nsec },
+        directory, bytes
+    })
+    bytes
+}
+
+priv fn empty_pin(fd: std.os.BorrowedFd, node: EmptyNode) -> Option<PlanIdentity>
+    needs { std.os.Libc, Volume } {
+    let st = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    let .Some(birth) = std.sys.stat_birth(st) else { return .None }
+    if snapshot_identity(st) != node.identity || birth.sec != node.birth.secs || birth.nsec != node.birth.nanos ||
+        (std.sys.stat_meta(st).kind is .Dir) != node.directory ||
+        (!node.directory && (!(std.sys.stat_meta(st).kind is .File) || std.sys.stat_nlink(st) != 1)) { return .None }
+    let invalid = config_permission_error(fd, st, "Trash item", node.path, false) catch {
+        std.os.Errno { .. } => return .None
+    }
+    let generation = Volume.plan_generation(fd.raw_fd())
+    if invalid.is_some() || generation < 0 || generation > 4294967295i64 { return .None }
+    .Some(PlanIdentity {
+        dev: node.identity.dev, ino: node.identity.ino, generation: generation.to_u64().to_u32()
+    })
+}
+
+priv fn empty_root(dir: std.os.DirFd, home: str) -> Option<PlanIdentity> needs { std.os.Libc, Volume } {
+    let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    let pinned = tagged_directory(dir, "$home/.Trash") catch { std.os.Errno { .. } => return .None }
+    if (std.sys.stat_mode(st) & 0o777u16) != 0o700u16 || snapshot_identity(st) != pinned { return .None }
+    plan_identity(dir).ok()
+}
+
+priv fn empty_plan(home: str, dir: std.os.DirFd, root: PlanIdentity, protected: Vec<Protection>)
+    -> Vec<EmptyItem> needs { std.os.Libc, Volume, std.sys.Stdio } fails { DirectoryError } {
+    let items: Vec<EmptyItem> = []
+    let buffer = std.bytes.Bytes.new()
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, "$home/.Trash", mut buffer, mut errors)
+    if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
+    for name in move names {
+        let path = "$home/.Trash/$name"
+        if builtin_protection(path, home).is_some() || protected_path(path, protected).is_some() {
+            std.sys.Stdio.eprintln("info skipping protected path: ${terminal_safe(path)}")
+            continue
+        }
+        let nodes: Vec<EmptyNode> = []
+        let bytes = empty_tree(dir, name, path, root.dev, 1, mut nodes, mut buffer)?
+        let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+        let fd = dir.open_at_bytes(name, flags, 0) catch {
+            std.os.Errno { .. } => fail DirectoryError { message: "cannot pin Trash item: $path" }
+        }
+        defer std.os.close_quiet(move fd)
+        let .Some(identity) = empty_pin(fd.borrow(), nodes[nodes.len() - 1]) else {
+            fail DirectoryError { message: "changed or unsafe Trash item: $path" }
+        }
+        if Volume.permanent_preflight(fd.borrow().raw_fd(), identity.dev, identity.ino, identity.generation) != 1 {
+            fail DirectoryError { message: "unsupported Trash item or descendant: $path" }
+        }
+        let finding = Finding {
+            label: "Trash item: $name", path: .Some(path), size_bytes: bytes,
+            note: "permanent purge; Finder recovery is no longer available afterward",
+            danger: 9, action: Info { kind: "shred" }
+        }
+        items.push(EmptyItem { name: move name, identity, nodes: move nodes, finding: move finding })
+    }
+    move items
+}
+
+priv fn empty_current(home: str, state: str, root: PlanIdentity, item: EmptyItem,
+                      fd: std.os.BorrowedFd) -> bool needs { std.os.Libc, Volume } {
+    let .Some(path) = item.finding.path else { return false }
+    if path != "$home/.Trash/${item.name}" || item.finding.action.kind != "shred" ||
+        item.nodes.is_empty() || !outside_cache(home, state, root) { return false }
+    let .Ok(settings) = configured_settings(home) else { return false }
+    if protected_path(path, settings.protect).is_some() || builtin_protection(path, home).is_some() { return false }
+    let dir = inspect_home_dir(home, ".Trash") catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    if empty_root(dir, home) != .Some(root) { return false }
+    let nodes: Vec<EmptyNode> = []
+    let buffer = std.bytes.Bytes.new()
+    let bytes = empty_tree(dir, item.name, path, root.dev, 1, mut nodes, mut buffer) catch {
+        DirectoryError { .. } => return false
+    }
+    bytes == item.finding.size_bytes && nodes == item.nodes &&
+        empty_pin(fd, item.nodes[item.nodes.len() - 1]) == .Some(item.identity)
+}
+
+priv fn empty_one(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
+                  item: EmptyItem, mut result: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, EmptyWriter, std.sys.Clock }
+    fails { HistoryError } {
+    let path = result.path.clone()
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(item.name, flags, 0) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed Trash item: $path" }
+    }
+    defer std.os.close_quiet(move fd)
+    if !empty_current(home, state, root, item, fd.borrow()) {
+        fail HistoryError { message: "Trash item changed or is protected: $path" }
+    }
+    let ticket = journal_shred_begin(state, "trash-empty", path, item.finding.size_bytes)?
+    defer journal_close(ticket)
+    if !empty_current(home, ticket.dir, root, item, fd.borrow()) {
+        result.status = "error"
+        result.error = .Some("Trash item changed or is protected after journaling: $path")
+        let _ = journal_finish(ticket, result.error, .None)?
+        return
+    }
+    let status = provide { std.mem.Arena } {
+        let base = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => fail HistoryError { message: "invalid home" } }
+        let target = std.ffi.CStr.from_str(path) catch {
+            std.Malformed { .. } => fail HistoryError { message: "invalid Trash path" }
+        }
+        EmptyWriter.dispatch(fd.borrow().raw_fd(), base, target, item.identity.dev, item.identity.ino,
+                             item.identity.generation, dir.borrow().raw_fd())
+    }
+    if status == 0 {
+        result.status = "ok"
+    } else if status == 1 || status == 2 {
+        result.status = "error"
+        result.error = .Some("unsafe or unsupported Trash item: $path")
+    } else {
+        // Leave the durable attempt pending. A retry cannot assume failure.
+        result.status = "unknown"
+        fail HistoryError { message: "purge outcome unknown for $path; inspect .devtrim-quarantine-* in Trash and check history. Do not retry." }
+    }
+    let _ = journal_finish(ticket, result.error, .None)?
+}
+
+priv fn empty_run(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
+                  move items: Vec<EmptyItem>) -> CacheOutcome
+    needs { std.os.Libc, Volume, Journal, JournalWriter, EmptyWriter, std.sys.Clock } {
+    let out = CacheOutcome { operation: "trash-empty", findings: [], summary: CacheSummary { op: "trash-empty" } }
+    let before = free_space(home)
+    for item in move items {
+        let result = CacheResult { finding: out.findings.len(), path: (item.finding.path ?? "").clone() }
+        if out.errors.is_empty() {
+            empty_one(home, state, dir, root, item, mut result) catch {
+                HistoryError { message } => out.errors.push(move message)
+            }
+            if result.status == "ok" {
+                out.summary.items_touched += 1
+                out.summary.bytes_freed_estimate += item.finding.size_bytes
+                out.summary.notes.push("permanently deleted ${item.finding.label}")
+            }
+            if result.error is .Some(message) { out.errors.push(message.clone()) }
+        }
+        out.findings.push(move item.finding)
+        out.results.push(move result)
+    }
+    if out.summary.items_touched > 0 && before is .Ok(a) && free_space(home) is .Ok(b) {
+        if a.available <= 9223372036854775807 && b.available <= 9223372036854775807 {
+            out.summary.home_volume = .Some(CacheVolume {
+                free_before: a.available, free_after: b.available,
+                gained_bytes: b.available.to_i64() - a.available.to_i64()
+            })
+        }
+    }
+    move out
+}
+
+priv fn empty_refusal(items: Vec<EmptyItem>, message: str, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !json { return cli_failure("trash-empty", message, 1, false)? }
+    let report = trash_failure(message.clone())
+    for item in items { report.findings.push(item.finding.clone()) }
+    print_report(report, true)?
+}
+
+priv fn empty_summary(out: CacheOutcome) -> str {
+    let text = ""
+    for note in out.summary.notes { text.push("  ${terminal_safe(note)}\n") }
+    let count = out.summary.items_touched
+    let headline = if out.errors.is_empty() { "✓ trash-empty" }
+        else if count == 0 { "✗ trash-empty failed" } else { "! trash-empty partial" }
+    text.push("\n$headline: $count item(s), ~${gb(out.summary.bytes_freed_estimate)} reclaimed estimate\n")
+    if out.summary.home_volume is .Some(space) {
+        let a = space.free_before
+        let b = space.free_after
+        let delta = if a > b { "-${gb(a - b)}" } else { "+${gb(b - a)}" }
+        text.push("free space on the home volume: ${gb(a)} → ${gb(b)} ($delta), measured; other processes also write\n")
+    }
+    move text
+}
+
+priv fn apply_empty(home: str, opts: Options) -> u8
+    needs { std.os.Libc, Volume, Journal, JournalWriter, EmptyWriter, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError } {
+    if !opts.apply || opts.command != "trash-empty" || opts.shred || opts.digest.is_some() ||
+        !std.path.is_abs(home) || !std.path.is_normalized(home) || home == "/" {
+        return cli_failure("trash-empty", "invalid Trash purge request", 2, opts.json)?
+    }
+    if opts.only_devtrim {
+        let report = trash_report(home, true, opts.settings.protect)
+        report.errors.push("trash-empty --only-devtrim is preview-only: devtrim cannot yet prove that the move which put an entry in the Trash was its own, so it never purges on that evidence; purge the whole Trash with `devtrim trash-empty --apply`, or remove the items listed yourself")
+        return print_report(report, opts.json)?
+    }
+    let dir = inspect_home_dir(home, ".Trash") catch {
+        e => return cli_failure("trash-empty", "cannot open $home/.Trash (errno ${e.code})", 1, opts.json)?
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(root) = empty_root(dir, home) else {
+        return cli_failure("trash-empty", "expected a private Trash directory owned by the current user: $home/.Trash", 1, opts.json)?
+    }
+    let items = empty_plan(home, dir, root, opts.settings.protect) catch {
+        DirectoryError { message } => return cli_failure("trash-empty", message, 1, opts.json)?
+    }
+    let total: u64 = 0
+    let text = ""
+    for item in items {
+        if item.finding.size_bytes > std.u64.MAX - total { return empty_refusal(items, "Trash size overflow", opts.json)? }
+        total += item.finding.size_bytes
+        if !opts.json {
+            let path = item.finding.path ?? ""
+            text.push_pad_start(gb(item.finding.size_bytes), 9, std.text.Char(32))
+            text.push("  danger:9  ${terminal_safe(item.finding.label)}  ${terminal_safe(path)}\n")
+            text.push("           └─ ${item.finding.note}; action: permanently delete\n")
+        }
+    }
+    if !items.is_empty() {
+        if !opts.json {
+            text.push("\n${gb(total)} actionable across ${items.len()} finding(s)\n")
+            let _ = output(text)?
+        }
+        let .Some(want) = opts.confirm_gb else {
+            return empty_refusal(items, "Trash purge requires --confirm=<gb> matching the previewed items' size", opts.json)?
+        }
+        let actual = total / 1073741824
+        if want > actual + 2 || (actual > 2 && want < actual - 2) {
+            return empty_refusal(items, "--confirm=$want but the previewed items total ~$actual GB; pass --confirm=$actual to acknowledge", opts.json)?
+        }
+        if !opts.json {
+            std.sys.Stdio.eprintln("DATA-LOSS WARNING: Applying this plan can delete data. devtrim is provided AS IS, without warranties; you assume the risk for the exact targets shown. Keep backups and grant macOS permissions manually only when you understand the request.")
+        }
+        match confirm_permanent(total, opts.yolo)? {
+            .Err(message) => return empty_refusal(items, message, opts.json)?
+            .Ok(false) => return empty_refusal(items, "confirmation mismatch — aborted", opts.json)?
+            .Ok(true) => {}
+        }
+    }
+    if !maintenance_account(home) {
+        return empty_refusal(items, "trash-empty requires the current non-root macOS account's home directory", opts.json)?
+    }
+    let state = journal_root(home) catch {
+        HistoryError { message } => return empty_refusal(items, message, opts.json)?
+    }
+    if !outside_cache(home, state, root) { return empty_refusal(items, "unsafe journal location", opts.json)? }
+    journal_check_writable(state) catch {
+        HistoryError { message } => return empty_refusal(items, message, opts.json)?
+    }
+    let out = empty_run(home, state, dir, root, move items)
+    if opts.json { let _ = output("${std.json.encode(out)}\n")? }
+    else if out.findings.is_empty() { return output("✓ nothing to purge in the Trash\n")? }
+    else {
+        let _ = output(empty_summary(out))?
+        for message in out.errors { std.sys.Stdio.eprintln("error: ${terminal_safe(message)}") }
+    }
+    if out.errors.is_empty() { 0 } else { 1 }
+}

@@ -131,6 +131,87 @@ test "Desktop compares marked findings across pages and preserves original paths
     assert state.review.count == 0 && !state.review.marked[0] && !state.review.marked[PAGE_SIZE]
 }
 
+test "Desktop distinguishes pre-apply refusal from ambiguous CLI replies" {
+    let report = devtrim.Report { operation: "clean", findings: [], errors: ["Plan changed"] }
+    let valid = "${std.json.encode(report)}\n"
+    let bytes: Vec<u8> = []
+    for i in 0..valid.len() { bytes.push(valid.byte(i)) }
+    assert devtrim.desktop_refused(bytes[0..bytes.len()], "all")
+    assert !devtrim.desktop_refused(bytes[0..bytes.len()], "free")
+    for invalid in [
+        valid.replace("false", "true"), valid.replace("Plan changed", " "),
+        valid.replace("\"applied\":false", "\"applied\":true,\"applied\":false"),
+        valid.replace("\"applied\":false", "\"applied\":false,\"results\":[]"),
+        "$valid$valid", "{"
+    ] {
+        let bad: Vec<u8> = []
+        for i in 0..invalid.len() { bad.push(invalid.byte(i)) }
+        assert !devtrim.desktop_refused(bad[0..bad.len()], "all")
+    }
+}
+
+test "Desktop requires fresh full-plan consent and never resends after worker disconnect" {
+    for completed in [false, true] {
+        let requests = std.sync.Channel.new<Request>(1)
+        let replies = std.sync.Channel.new<Reply>(1)
+        defer std.sync.Channel.release(move requests)
+        defer std.sync.Channel.release(move replies)
+        let state = State { home: "/fixture", pt: completed, category: "caches", phase: .Busy }
+        let digest = std.text.repeat("a", 64)
+        let reply = Reply { preview: true, digest: .Some(digest.clone()), selected: 8192 }
+        reply.findings.push(devtrim.Finding {
+            label: "Cache", path: .Some("/fixture/Library/Caches/test"), size_bytes: 8192
+            note: "Fixture", action: devtrim.Info { kind: "trash" }
+        })
+        assert replies.try_send(move reply) is .Ok(_)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut state, .Poll, mut cmds, requests, replies)
+        let scene = ui.Scene.open<Msg>(2048, 800.0, 720.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        let root = ui.key("root")
+        let open = root.child("review-plan")
+        assert scene.a11y.node(open).is_none()
+        let revision = state.revision
+        update(mut state, .ReviewPlan(revision), mut cmds, requests, replies)
+        assert state.phase is .Results && requests.try_recv() is .Err(.Empty)
+        state.result.cli_ready = true
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        interact(mut scene, mut shell, mut state, .Activate { id: open }, requests, replies)
+        assert state.phase is .Confirming
+        let stale = state.revision
+        update(mut state, .ConfirmPlan(stale), mut cmds, requests, replies)
+        assert state.phase is .Confirming && requests.try_recv() is .Err(.Empty)
+        interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+        assert state.phase is .Results
+        interact(mut scene, mut shell, mut state, .Activate { id: open }, requests, replies)
+        let checkbox = root.child("acknowledge").child("action")
+        interact(mut scene, mut shell, mut state, .Activate { id: checkbox }, requests, replies)
+        assert state.acknowledged
+        update(mut state, .ConfirmPlan(stale), mut cmds, requests, replies)
+        assert state.phase is .Confirming && requests.try_recv() is .Err(.Empty)
+        let confirm = root.child("actions").child("confirm")
+        interact(mut scene, mut shell, mut state, .Activate { id: confirm }, requests, replies)
+        assert state.phase is .Applying
+        let .Ok(request) = requests.try_recv() else { assert false; return }
+        let .Some(ticket) = request.approved else { assert false; return }
+        assert ticket.digest == digest && ticket.category == "caches" && ticket.selected == 8192
+        assert ticket.paths.len() == 1 && ticket.paths[0] == "/fixture/Library/Caches/test"
+        if completed {
+            assert replies.try_send(Reply { revision: state.revision, outcome: .Completed }) is .Ok(_)
+        }
+        replies.close()
+        update(mut state, .Poll, mut cmds, requests, replies)
+        assert state.phase is .Finished
+        if completed { assert state.result.outcome is .Completed }
+        else { assert state.result.outcome is .Unknown }
+        update(mut state, .Poll, mut cmds, requests, replies)
+        update(mut state, .ConfirmPlan(stale), mut cmds, requests, replies)
+        assert requests.try_recv() is .Err(.Empty)
+    }
+}
+
 test "Desktop settings display effective scope and reject stale data after refresh" {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)

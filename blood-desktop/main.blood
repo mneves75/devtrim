@@ -1,6 +1,14 @@
 namespace devtrim_desktop
 
-priv struct Request { path: str, largest: bool, category: str = "", target: u64 = 0, revision: u64 = 0 }
+priv struct Request {
+    path: str
+    largest: bool
+    category: str = ""
+    target: u64 = 0
+    revision: u64 = 0
+    preview: bool = false
+    approved: Option<Approval> = .None
+}
 
 // std.sys.Env belongs to the main thread. Keep the worker's inputs immutable.
 priv struct Inputs {
@@ -33,6 +41,10 @@ priv struct Reply {
     vitals: Option<str> = .None
     complete: bool = false
     selected: u64 = 0
+    preview: bool = false
+    digest: Option<str> = .None
+    cli_ready: bool = false
+    outcome: Outcome = .Unknown
     explanation: Option<devtrim.Explanation> = .None
 }
 
@@ -127,8 +139,8 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
     }
     let data = if request.category == "icloud" {
         devtrim.icloud(request.path)
-    } else if request.category == "free" {
-        devtrim.desktop_preview(request.path, roots, request.target, settings)
+    } else if request.category == "free" || request.preview {
+        devtrim.desktop_preview(request.path, roots, request.category, request.target, settings)
     } else {
         devtrim.desktop_inventory(request.path, roots, request.category, settings)
     }
@@ -140,11 +152,14 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         }
     }
     let selected: u64 = 0
-    if request.category == "free" {
+    let preview = request.category == "free" || request.preview
+    if preview {
         if !data.errors.is_empty() { data.findings.clear() }
         for row in data.findings { selected = std.u64.saturating_add(selected, row.size_bytes) }
     }
     Reply {
+        digest: if preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
+        preview
         report: devtrim.Inventory { rows: [], errors: data.errors }
         findings: data.findings
         volume
@@ -153,6 +168,11 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
 }
 
 priv enum Msg {
+    Prepare(u64)
+    ReviewPlan(u64)
+    Acknowledge(u64)
+    ConfirmPlan(u64)
+    CancelPlan
     Language
     Path(str)
     Filter(str)
@@ -173,7 +193,7 @@ priv enum Msg {
 }
 
 @derive(Copy)
-priv enum Phase { Ready, Busy, Results, Invalid, Unavailable }
+priv enum Phase { Ready, Busy, Results, Invalid, Unavailable, Confirming, Applying, Finished }
 
 priv struct State {
     pt: bool
@@ -189,6 +209,7 @@ priv struct State {
     filter: str = ""
     matches: Vec<u64> = []
     review: Review = Review {}
+    acknowledged: bool = false
     goal: str = "10GiB"
     result: Reply = Reply {}
 }
@@ -214,12 +235,17 @@ priv fn filter_findings(mut s: State) {
 
 priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>,
                   stop: std.sync.Atomic<bool>, env: Inputs)
-    needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal } {
+    needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal, DesktopHost } {
     defer replies.close()
     loop {
         let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
         if stop.load(.Acquire) { break }
-        let report = measure(request, stop, env)
+        let report = if request.approved is .Some(ticket) {
+            Reply { outcome: dispatch_plan(env.home, ticket) }
+        } else { measure(request, stop, env) }
+        if report.preview && report.digest.is_some() && !stop.load(.Acquire) {
+            report.cli_ready = matching_cli(env.home).is_some()
+        }
         report.revision = request.revision
         if stop.load(.Acquire) { break }
         if replies.try_send(move report) is .Err(_) { break }
@@ -236,6 +262,62 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         }
         return
     }
+    if s.phase is .Applying {
+        if msg is .Poll {
+            match replies.try_recv() {
+                .Ok(report) => {
+                    if report.revision != s.revision {
+                        cmds.after(std.time.millis(80), .Poll)
+                        return
+                    }
+                    s.result = report.clone()
+                    s.phase = .Finished
+                }
+                .Err(.Empty) => cmds.after(std.time.millis(80), .Poll)
+                .Err(.Closed) => {
+                    s.result = Reply { outcome: .Unknown }
+                    s.phase = .Finished
+                }
+            }
+        }
+        return
+    }
+    if s.phase is .Confirming {
+        match move msg {
+            .CancelPlan => {
+                s.phase = .Results
+                s.acknowledged = false
+                s.revision += 1
+            }
+            .Page { offset, revision } => {
+                if revision != s.revision || offset >= s.result.findings.len() ||
+                    (offset != s.offset + PAGE_SIZE && offset + PAGE_SIZE != s.offset) { return }
+                s.offset = offset
+                s.revision += 1
+                s.acknowledged = false
+            }
+            .Acknowledge(revision) if revision == s.revision &&
+                s.offset + PAGE_SIZE >= s.result.findings.len() => s.acknowledged = !s.acknowledged
+            .ConfirmPlan(revision) if revision == s.revision && s.acknowledged => {
+                let .Some(ticket) = approval(s) else { return }
+                s.revision += 1
+                s.acknowledged = false
+                s.review = Review {}
+                s.result = Reply {}
+                let request = Request { path: s.home.clone(), largest: false, approved: .Some(move ticket), revision: s.revision }
+                if requests.try_send(move request) is .Err(_) {
+                    s.result.outcome = .NotStarted
+                    s.phase = .Finished
+                    return
+                }
+                s.phase = .Applying
+                cmds.after(std.time.millis(80), .Poll)
+            }
+            _ => ()
+        }
+        return
+    }
+    if s.phase is .Finished && !(msg is .Section(_)) && !(msg is .Category("history")) { return }
     if s.phase is .Busy {
         if msg is .Poll {
             match replies.try_recv() {
@@ -260,8 +342,21 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         return
     }
 
+    let preview = false
     match move msg {
-        .Language | .Poll => return
+        .Language | .Poll | .Acknowledge(_) | .ConfirmPlan(_) | .CancelPlan => return
+        .Prepare(revision) => {
+            if revision != s.revision || !can_prepare(s) { return }
+            preview = true
+        }
+        .ReviewPlan(revision) => {
+            if revision != s.revision || !(s.phase is .Results) || approval(s).is_none() { return }
+            s.revision += 1
+            s.offset = 0
+            s.acknowledged = false
+            s.phase = .Confirming
+            return
+        }
         .Goal(text) => {
             if !s.explorer && s.category.is_empty() {
                 if std.text.escape_term_hazards(text) != text { s.goal = "" }
@@ -404,7 +499,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         return
     }
     let target = if s.category == "free" { devtrim.parse_size(s.goal) ?? 0 } else { 0 }
-    let request = Request { path, largest: s.largest, category: s.category.clone(), target, revision: s.revision }
+    let request = Request { path, largest: s.largest, category: s.category.clone(), target, revision: s.revision, preview }
     if requests.try_send(move request) is .Err(_) {
         s.phase = .Unavailable
         return
@@ -439,21 +534,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
     let stop = std.sync.Atomic.new<bool>(false)
+    let applying = std.sync.Atomic.new<bool>(false)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
-    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, DesktopHost, std.tasks.PoolTasks, ui.WindowHost } {
         scope {
             let worker = fork { scan_loop(requests, replies, stop, env) }
             let code = ui.app.run("devtrim", 800.0, 600.0, move state, draw,
-                { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds, requests, replies) })
-            stop.store(true, .Release)
+                { mut s, move msg, mut cmds =>
+                    update(mut s, move msg, mut cmds, requests, replies)
+                    applying.store(s.phase is .Applying, .Release)
+                })
+            // A confirmed request may still be queued. Drain it once even if
+            // the window closes before the worker starts the child.
+            let pending = applying.load(.Acquire)
+            if !pending { stop.store(true, .Release) }
             requests.close()
             // A blocked filesystem call cannot observe stop. Give the read-only
             // scan one grace period, then exit with its borrowed state still live.
-            if !worker.is_finished() {
+            if !pending && !worker.is_finished() {
                 std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled {} => std.os.exit(code) }
             }
-            if !worker.is_finished() { std.os.exit(code) }
+            if !pending && !worker.is_finished() { std.os.exit(code) }
             std.tasks.Task.join_ok(move worker)
             code
         }

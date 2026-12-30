@@ -200,7 +200,21 @@ def exercise(binary, home, external):
         {"type": "command", "program": "qlmanage", "args": ["-r", "cache"]},
     ]
     assert not report("optimize", "--task=fonts", "--task=arbitrary", code=1)["findings"]
-    assert not report("optimize", "--task=fonts", "--apply", code=2)["findings"]
+    assert b"--allow-apply" in run("mcp", "--help")
+    assert b"--expect-digest" in run("--help")
+    missing = report("--apply", "optimize", code=1)
+    assert not missing["findings"] and "explicit --task" in missing["errors"][0]
+    prompted = report("optimize", "--task=fonts", "--apply", code=1)
+    assert not prompted["applied"] and prompted["findings"] == tasks["findings"][:1]
+    assert "non-interactive" in prompted["errors"][0]
+    # Neither confirmation mode can authorize maintenance outside the account
+    # home. A second veto keeps the journal inaccessible even if that check regresses.
+    env = dict(original, XDG_STATE_HOME=str(external))
+    for confirm in ("-y", "--yes", "--yolo"):
+        denied = report(confirm, "--apply", "optimize", "--task=fonts", code=1)
+        assert not denied["applied"] and denied["findings"] == prompted["findings"]
+        assert "account's home directory" in denied["errors"][0]
+    env = original
 
     cloud = home / "Library/Mobile Documents/com~apple~CloudDocs"
     cloud.mkdir(parents=True)
@@ -319,7 +333,11 @@ def exercise(binary, home, external):
         "disk", "history", "snapshots", "scan", "list_findings",
         "growth", "suggest", "explain_path", "overview", "plan", "free_plan", "apply",
     }
-    assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    for tool in tools:
+        readonly = tool["name"] != "apply"
+        assert tool["annotations"] == dict(readOnlyHint=readonly, destructiveHint=not readonly,
+                                           idempotentHint=readonly)
+    assert "read-only by default" in replies[0]["result"]["instructions"]
     # Earlier previews also exposed largest. Existing clients can still call it.
     result = replies[2]["result"]
     assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
@@ -430,6 +448,28 @@ def exercise(binary, home, external):
         assert [r["path"] for r in json.loads(response)["result"]["structuredContent"]["findings"]] == expected
     config.write_text("")
 
+    def mcp_calls(*calls, flags=()):
+        frames = [dict(jsonrpc="2.0", method="tools/call", id=i, params=dict(name=name, arguments=args))
+                  for i, (name, args) in enumerate(calls)]
+        payload = b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
+        replies = list(map(json.loads, run("mcp", "--structured-only", *flags, data=payload).splitlines()))
+        assert [r["id"] for r in replies] == list(range(len(calls)))
+        return [r["result"] for r in replies]
+
+    enabled = ("--allow-apply", "--root", empty)
+    empty_plan, = mcp_calls(("plan", {"operation": "artifacts"}), flags=enabled)
+    clean = empty_plan["structuredContent"]
+    assert not clean["findings"] and clean["eligible_for_mcp_apply"]
+    accepted, = mcp_calls(("apply", dict(operation="artifacts", dry_run=False, approved_by_user=True,
+                                         plan_digest=clean["plan_digest"])), flags=enabled)
+    assert not accepted["isError"] and not accepted["content"]
+    assert accepted["structuredContent"] == dict(operation="artifacts", applied=False, dry_run=False,
+                                                 plan_digest=clean["plan_digest"], note="nothing actionable to apply")
+    ambiguous = (b'{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"apply",'
+                 b'"arguments":{"operation":"artifacts","dry_run":false,"approved_by_user":false,'
+                 b'"approved_by_user":true}}}\n')
+    assert json.loads(run("mcp", *enabled, data=ambiguous))["error"]["code"] == -32602
+
     pnpm = home / "Library/Caches/pnpm/v10"
     for name in ("metadata", "store"):
         (pnpm / name).mkdir(parents=True)
@@ -460,29 +500,49 @@ def exercise(binary, home, external):
     hypothetical = report("clean", "caches", "--shred")
     assert hypothetical["plan_digest"] != preview["plan_digest"] and not hypothetical["applied"]
     assert hypothetical["findings"][0]["action"]["type"] == "shred" and hypothetical["findings"][0]["danger"] == 9
-    refused = report("clean", "caches", "--shred", "--apply", "--expect-digest", hypothetical["plan_digest"], code=2)
-    assert refused["errors"] and (pnpm / "metadata/data").exists()
-    payload = b""
-    for i, (name, args) in enumerate((
-        ("plan", {"operation": "caches"}),
-        ("apply", {"operation": "caches", "dry_run": True}),
-        ("apply", {"operation": "caches", "approved_by_user": True, "dry_run": False,
-                   "plan_digest": preview["plan_digest"]}),
-    )):
-        payload += json.dumps(dict(jsonrpc="2.0", method="tools/call", id=i,
-                                   params=dict(name=name, arguments=args))).encode() + b"\n"
-    planned, dry, refused = [json.loads(line)["result"] for line in
-                             run("mcp", "--structured-only", data=payload).splitlines()]
+    refused = report("clean", "caches", "--shred", "--apply", "-y", "--expect-digest", hypothetical["plan_digest"], code=1)
+    assert "typed confirmation" in refused["errors"][0] and (pnpm / "metadata/data").exists()
+    changed_mode = report("clean", "caches", "--shred", "--apply", "--yolo", "--expect-digest", preview["plan_digest"], code=1)
+    assert "drifted" in changed_mode["errors"][0] and (pnpm / "metadata/data").exists()
+    approval = dict(operation="caches", approved_by_user=True, plan_digest=preview["plan_digest"])
+    live = dict(approval, dry_run=False)
+    planned, dry, refused = mcp_calls(("plan", {"operation": "caches"}),
+                                      ("apply", dict(approval, dry_run=True)), ("apply", live))
     for answer in (planned, dry):
         doc = answer["structuredContent"]
         assert doc["plan_digest"] == preview["plan_digest"] and doc["findings"] == [metadata]
         assert doc["actionable_bytes"] == metadata["size_bytes"]
-    assert refused["isError"] and (pnpm / "metadata/data").exists()
+        assert not doc["eligible_for_mcp_apply"]
+    doc = dry["structuredContent"]
+    assert doc["dry_run"] and not doc["applied"] and not doc["allow_apply_enabled"]
+    assert refused["isError"] and "read-only" in refused["content"][0]["text"]
+    unchanged = (pnpm / "metadata/data").read_bytes()
+    default, unapproved, missing = mcp_calls(
+        ("apply", approval), ("apply", dict(live, approved_by_user=False)),
+        ("apply", dict(operation="caches", dry_run=False, approved_by_user=True)), flags=enabled)
+    doc = default["structuredContent"]
+    assert doc["allow_apply_enabled"] and doc["dry_run"] and not doc["applied"]
+    assert doc["eligible_for_mcp_apply"] and doc["plan_digest"] == preview["plan_digest"]
+    for reply, reason in ((unapproved, "approved_by_user"), (missing, "missing `plan_digest`")):
+        assert reply["isError"] and reason in reply["content"][0]["text"]
+        assert preview["plan_digest"] not in str(reply)
+    assert (pnpm / "metadata/data").read_bytes() == unchanged
     (pnpm / "metadata").rename(pnpm / "previous")
     (pnpm / "metadata").mkdir()
     (pnpm / "previous/data").rename(pnpm / "metadata/data")
     replacement = report("clean", "caches")
     assert replacement["findings"] == [metadata] and replacement["plan_digest"] != preview["plan_digest"]
+    stale, = mcp_calls(("apply", live), flags=enabled)
+    assert stale["isError"] and "plan drifted" in stale["content"][0]["text"]
+    assert replacement["plan_digest"] not in str(stale)
+    # A matching digest must still fail if the state directory escapes HOME.
+    env = dict(env, XDG_STATE_HOME=str(external))
+    stale_cli = report("--apply", "-y", "--expect-digest", preview["plan_digest"], "clean", "caches", code=1)
+    assert not stale_cli["applied"] and "plan drifted" in stale_cli["errors"][0]
+    unsafe, = mcp_calls(("apply", dict(live, plan_digest=replacement["plan_digest"])), flags=enabled)
+    assert unsafe["isError"] and "unsupported targets" in unsafe["content"][0]["text"]
+    env = dict(original, PATH=str(empty))
+    assert (pnpm / "metadata/data").read_bytes() == unchanged
     github = home / ".cache/gh"
     github.mkdir(parents=True)
     (github / "small").write_bytes(os.urandom(4096))
@@ -637,9 +697,12 @@ def exercise(binary, home, external):
     assert len(refused["errors"]) == 33 and "5 additional" in refused["errors"][-1]
 
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
-    for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
+    for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply", "--allow-apply"),
+                 ("--allow-apply", "disk"), ("--apply", "disk"), ("--yes", "scan"),
+                 ("--yolo", "growth"), ("--expect-digest", "0" * 64, "clean", "caches"),
+                 ("--apply", "optimize", "--task=fonts", "--expect-digest", "0" * 64),
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
-                 ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--apply"),
+                 ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--confirm", "-1"),
                  ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]

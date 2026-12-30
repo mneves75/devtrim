@@ -1,0 +1,205 @@
+namespace devtrim
+
+priv fn tui_writable_category(name: str) -> bool {
+    name == "caches" || name == "artifacts" || name == "node-modules" || name == "purge"
+}
+
+priv fn tui_begin_review(mut s: TuiState, home: str, roots: Vec<str>)
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    s.review = .None
+    if s.apply_blocked {
+        s.notice = if s.pt { "Resultado desconhecido. Verifique o histórico e o Lixo." }
+                   else { "Outcome unknown. Check history and Trash." }
+        return
+    }
+    s.notice = if s.pt { "Seleção indisponível. Use r para reler." } else { "Selection unavailable. Press r to rescan." }
+    if !s.report.errors.is_empty() || !tui_writable_category(s.report.operation) ||
+        s.candidates.len() != s.report.findings.len() || s.marked.len() != s.candidates.len() { return }
+    let entries: Vec<PlanEntry> = []
+    let plan = ReviewedPlan {
+        operation: s.report.operation.clone()
+        roots: if roots.is_empty() { project_roots(home) } else { roots.clone() }
+        actionable_bytes: 0
+        plan_danger: 1
+        plan_digest: ""
+        findings: []
+        errors: []
+    }
+    for i in 0..s.marked.len() {
+        if !s.marked[i] { continue }
+        let .Some(candidate) = s.candidates[i] else { return }
+        let row = s.report.findings[i]
+        if row.action.kind != "trash" || row.size_bytes > std.u64.MAX - plan.actionable_bytes { return }
+        entries.push(review_entry(ReviewItem { finding: row.clone(), source: .Filesystem(candidate.identity) }))
+        plan.identities.push(.Some(candidate.identity))
+        // Match review_scan's public row. Retain the original category
+        // only in the pinned candidate for the second review.
+        let reviewed = row.clone()
+        reviewed.category = .None
+        plan.findings.push(move reviewed)
+        plan.actionable_bytes += row.size_bytes
+        plan.plan_danger = std.num.max(plan.plan_danger, row.danger)
+    }
+    if plan.findings.is_empty() {
+        s.notice = if s.pt { "Selecione pelo menos um item." } else { "Select at least one item." }
+        return
+    }
+    plan.plan_danger = review_danger(plan.plan_danger, plan.actionable_bytes)
+    plan.plan_digest = plan_digest(plan.operation, entries)
+    if !execution_supported(home, plan) { return }
+    s.review = .Some(move plan)
+    s.view = .Review
+    s.notice = ""
+    s.scroll = 0
+    s.limit = 0
+    s.draft = ""
+}
+
+priv fn tui_confirmation(pt: bool) -> str {
+    if pt { "LIXO" } else { "TRASH" }
+}
+
+priv fn tui_confirm(mut s: TuiState, key: str, page: u64) -> bool {
+    if key == "\x1b" || key == "b" {
+        s.review = .None
+        s.view = .Results
+        s.draft = ""
+        s.notice = if s.pt { "Cancelado. Nenhum arquivo foi movido." } else { "Cancelled. No files moved." }
+        return false
+    }
+    let next = tui_move(key, s.scroll, s.limit, page)
+    if next != s.scroll {
+        s.scroll = next
+        s.draft = ""
+        s.notice = ""
+        return false
+    }
+    if s.scroll < s.limit { return false }
+    if key == "\r" || key == "\n" {
+        if s.draft == tui_confirmation(s.pt) { return true }
+        s.draft = ""
+        s.notice = if s.pt { "Confirmação incorreta. Nada foi aplicado." }
+                   else { "Confirmation mismatch. The plan was not applied." }
+    } else if key == "\x7f" || key == "\x08" {
+        if !s.draft.is_empty() {
+            let shorter = s.draft[0..s.draft.len() - 1].clone()
+            s.draft = move shorter
+        }
+        s.notice = ""
+    } else if key.len() == 1 && key.byte(0) >= 32 && key.byte(0) <= 126 && s.draft.len() < 32 {
+        s.draft.push(key)
+        s.notice = ""
+    } else {
+        s.draft = ""
+    }
+    false
+}
+
+// Only the marked inventory rows can be checked again. A fresh review can
+// veto the pinned plan, but never supply a replacement target for dispatch.
+priv fn tui_unchanged(home: str, opts: Options, s: TuiState, plan: ReviewedPlan) -> bool
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    let .Ok(config) = configured_settings(home) else { return false }
+    if std.json.encode(config.roots) != std.json.encode(opts.settings.roots) { return false }
+    config.environment = scan_environment(home)
+    let settings = worker_settings(home, plan.operation, config)
+    let scan = Report { operation: plan.operation.clone(), findings: [], errors: [] }
+    for i in 0..s.marked.len() {
+        if !s.marked[i] { continue }
+        let .Some(candidate) = s.candidates[i] else { return false }
+        scan.findings.push(candidate.original.clone())
+    }
+    let .Ok(checked) = review_scan(scan, home, opts.roots, settings, .None) else { return false }
+    checked.plan_digest == plan.plan_digest && checked.plan_danger == plan.plan_danger &&
+        checked.actionable_bytes == plan.actionable_bytes && checked.findings.len() == plan.findings.len()
+}
+
+priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter } {
+    let empty: Option<ReviewedPlan> = .None
+    let held = std.mem.replace(mut s.review, move empty)
+    s.view = .Outcome
+    s.scroll = 0
+    s.limit = 0
+    s.draft = ""
+    s.feedback = []
+    s.scanned = false
+    s.items = tui_menu(s.pt)
+    s.notice = ""
+    let .Some(plan) = held else {
+        s.apply_blocked = true
+        s.incomplete = true
+        s.feedback.push(if s.pt { "Resultado desconhecido. Consulte o histórico." } else { "Outcome unknown. Check history." })
+        return
+    }
+    if !tui_unchanged(home, opts, s, plan) {
+        s.incomplete = true
+        s.feedback.push(if s.pt { "O plano mudou ou não pôde ser verificado. Nada foi movido." }
+                        else { "Plan changed or could not be verified. No files moved." })
+        return
+    }
+    let outcome = match execute_reviewed(home, plan) {
+        .Ok(value) => value
+        .Err(message) => {
+            s.incomplete = true
+            s.feedback.push(terminal_safe(message))
+            return
+        }
+    }
+    let count = outcome.summary.items_touched
+    s.feedback.push(if s.pt { "$count item(ns) movido(s) para o Lixo." } else { "$count item(s) moved to Trash." })
+    for item in outcome.results {
+        if item.status == "unknown" { s.apply_blocked = true }
+        s.feedback.push("${terminal_safe(item.status)} · ${terminal_safe(item.path)}")
+    }
+    for error in outcome.errors {
+        s.incomplete = true
+        s.feedback.push(terminal_safe(error))
+    }
+    if s.apply_blocked || outcome.results.len() != plan.findings.len() {
+        s.apply_blocked = true
+        s.incomplete = true
+        s.feedback.push(if s.pt { "Resultado incompleto. Consulte o histórico." } else { "Incomplete outcome. Check history." })
+    }
+    s.space = tui_space(home, s.pt)
+}
+
+priv fn tui_review_screen(mut screen: str, mut s: TuiState, width: u64, page: u64) {
+    let lines: Vec<str> = []
+    let keys = if s.pt { "↑↓ rolar · r reler · b menu · q sair" } else { "↑↓ scroll · r rescan · b menu · q quit" }
+    let status = s.notice.clone()
+    if s.view is .Review && s.review is .Some(plan) {
+        let count = plan.findings.len()
+        let bytes = gb(plan.actionable_bytes)
+        let danger = plan.plan_danger
+        lines.push(if s.pt { "Este plano: $count item(ns) para o Lixo · $bytes · risco-$danger" }
+                   else { "This plan: $count item(s) to Trash · $bytes · danger-$danger" })
+        for i in 0..count {
+            let row = plan.findings[i]
+            let label = terminal_safe(row.label)
+            tui_wrap(mut lines, "${i + 1}. $label · ${row.size_bytes} B", width - 2)
+            if row.path is .Some(path) { tui_wrap(mut lines, terminal_safe(path), width - 2) }
+            tui_wrap(mut lines, terminal_safe(row.note), width - 2)
+        }
+        tui_wrap(mut lines, "SHA-256 · ${plan.plan_digest}", width - 2)
+        let answer = tui_confirmation(s.pt)
+        keys = if s.pt { "Digite $answer e Enter para mover · Esc cancelar" }
+               else { "Type $answer and Enter to move · Esc cancel" }
+        if status.is_empty() { status = "> ${s.draft}" }
+    } else {
+        for line in s.feedback { tui_wrap(mut lines, line, width - 2) }
+    }
+    s.limit = std.u64.saturating_sub(lines.len(), page)
+    s.scroll = std.num.min(s.scroll, s.limit)
+    if s.view is .Review && s.scroll < s.limit {
+        keys = if s.pt { "↓ PgDn revisar até o fim · Esc cancelar" } else { "↓ PgDn review to the end · Esc cancel" }
+        status = ""
+    }
+    let end = std.num.min(s.scroll + page, lines.len())
+    let heading = if s.view is .Review {
+        if s.pt { "Revisar seleção" } else { "Review selection" }
+    } else if s.pt { "Resultado" } else { "Outcome" }
+    screen.push(" $heading · ${s.scroll + 1}–$end/${lines.len()}\r\n")
+    for i in s.scroll..end { screen.push(" ${lines[i]}\r\n") }
+    terminal_footer(mut screen, keys, status, width, page + 5)
+}

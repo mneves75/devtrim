@@ -1,11 +1,25 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.6",
+    "version": "0.29.0-alpha.7",
     "base": "22edf1e67f2db9aac6a1a7c3c2d47990d5ea2147",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha7": {
+      "base": "329117859653f7b57c764991ec4fd08b9cba2055",
+      "platform": "Mac mini arm64, optimized Blood 0.0.27, macOS 15.0 minimum",
+      "cli_sha256": "3c3c75549ad54f43e9ce8cfae4fd4ee4baada7c515f7aaa642a4fde81717859d",
+      "desktop_sha256": "8b3dd4eb15a8b88abd23860a863eafa2ea37db6a2db178c47e3389959389a595",
+      "release_build": "passed with zero lint findings",
+      "guards": "passed synthetic APFS quarantine, receipt, account, approval, drift, journal rotation, pending replay and rollback checks",
+      "terminal": "passed bilingual resize, selection, cancellation, paste and changed identity guards",
+      "desktop": {"passed": 6, "total": 6, "kind": "windowless"},
+      "first_general": {"matched":101,"total":106,"differences":["versioned manpage","status","status --json","tagged artifact","MCP initialize"]},
+      "first_populated": "interrupted at Xcode: Rust withheld DerivedData with xcodebuild active",
+      "foundation": "compiled only, real API reserved for hosted VM",
+      "production_ready": false
+    },
     "alpha6": {
       "platform":"mac-mini, macOS arm64, optimized Blood 0.0.27, minimum macOS 15.0",
       "scan_board": {

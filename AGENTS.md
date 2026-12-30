@@ -2,22 +2,28 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.6
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.7
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
-The alpha previews maintenance commands without running them. Never derive deletion authority
+Maintenance accepts only the closed task list. Never derive deletion authority
 from a path, a displayed row or an inventory result. Bump all three package
 versions together with `blood/main.blood`, `scripts/ci/blood.sh` and
 `scripts/install-blood.sh`. Only `dashboard` may create a new private HTML report.
 Only CLI `growth --record` can publish a complete snapshot under the state lock.
-Keep MCP, TUI and Desktop read-only. Only the CLI provides JournalWriter and
-TrashWriter. Only a reviewed fixed-cache plan with an exact digest, confirmation
-and fresh checks may enter the macOS Trash boundary. Never retry an unknown
+Only the CLI provides JournalWriter, TrashWriter and EmptyWriter. MCP is
+read-only by default. Its opt-in apply, TUI review and the Desktop sibling
+CLI may request only Trash moves. Require a reviewed plan, explicit consent,
+fresh checks before and after journaling, and matching identities. Never retry an unknown
 result. Exercise the receipt guard with the injected rename in the standalone
 APFS harness, never the account Trash. Run scripts/tests/blood-apply.py with
-the exact CLI being evaluated. Keep pnpm and project previews read-only.
+the exact CLI being evaluated. Keep activity and Git evidence in the project
+validator. Only the hosted Apple Silicon workflow runs the isolated Foundation
+probe. Keep it off personal Macs. Regenerate the embedded reference after
+changing src/skill.md with `python3 -B scripts/blood-skill.py`.
 Preserve declaration order for plans and rank only the free-space selection.
-The CLI can preview `--shred` but never execute it. Metadata-only history
+Only the CLI accepts permanent actions. Bind `--shred` to the digest before
+confirmation. Never let `-y` skip typed consent or `--yolo` waive a required
+Trash size acknowledgment. Metadata-only history
 inspection must never read transcript contents. Include disclosures in
 category reports without counting them toward a goal or digest. The
 windowless Desktop tests exercise scene events with fixture replies and

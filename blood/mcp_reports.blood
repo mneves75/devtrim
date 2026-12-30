@@ -150,35 +150,103 @@ priv fn mcp_scan(home: str, roots: Vec<str>, category: str, settings: Settings) 
         findings: move scan.findings
         errors: move scan.errors
     }
-    mcp_plan_payload(result, "scan")
+    mcp_plan_payload(result, "", "")
 }
 
-// The digest identifies the reviewed rows. This server never authorizes execution.
-priv fn mcp_preview_flags(tool: str) -> str {
-    match tool {
-        "scan" => ""
-        "apply" => r#","eligible_for_mcp_apply":false,"applied":false,"dry_run":true,"allow_apply_enabled":false"#
-        _ => r#","eligible_for_mcp_apply":false"#
+priv struct McpApply {
+    enabled: bool
+    explicit_roots: bool
+    size: str = ""
+    dry_run: bool = true
+    approved: bool = false
+    digest: Option<str> = .None
+}
+
+priv fn mcp_plan_payload(plan: ReviewedPlan, sizes: str, flags: str) -> str {
+    let amounts = if sizes == "" { "\"actionable_bytes\":${plan.actionable_bytes}" } else { sizes.clone() }
+    let fields = "\"operation\":${std.json.encode(plan.operation)},$amounts,\"plan_digest\":${std.json.encode(plan.plan_digest)},\"plan_danger\":${plan.plan_danger}"
+    "{$fields,\"findings\":${std.json.encode(plan.findings)},\"errors\":${std.json.encode(plan.errors)}$flags}"
+}
+
+// A suggested CLI command must preserve the host's explicit scope.
+priv fn mcp_hint(plan: ReviewedPlan, request: McpApply) -> str {
+    let operation = plan.operation
+    let command = match operation {
+        "free" => "devtrim free ${request.size}"
+        "clean" | "purge" => "devtrim $operation"
+        _ => "devtrim clean $operation"
     }
-}
-
-priv fn mcp_plan_payload(plan: ReviewedPlan, tool: str) -> str {
-    let fields = "\"operation\":${std.json.encode(plan.operation)},\"actionable_bytes\":${plan.actionable_bytes},\"plan_digest\":${std.json.encode(plan.plan_digest)},\"plan_danger\":${plan.plan_danger}"
-    "{$fields,\"findings\":${std.json.encode(plan.findings)},\"errors\":${std.json.encode(plan.errors)}${mcp_preview_flags(tool)}}"
-}
-
-priv fn mcp_free_payload(plan: ReviewedFree, tool: str) -> str {
-    let sizes = if tool == "apply" {
-        "\"actionable_bytes\":${plan.selected_bytes}"
-    } else {
-        "\"target_bytes\":${plan.target_bytes},\"selected_bytes\":${plan.selected_bytes},\"shortfall_bytes\":${plan.shortfall_bytes}"
+    let scoped: Vec<str> = ["free", "clean", "purge", "node-modules", "artifacts"]
+    let flags = std.text.with_capacity(64)
+    if request.explicit_roots && scoped.contains(operation) {
+        for root in plan.roots {
+            if terminal_safe(root) != root || root.contains("\n") {
+                return "$command --root … --apply --expect-digest ${plan.plan_digest}"
+            }
+            let quoted = root.replace("'", "'\\''")
+            flags.push(" --root '$quoted'")
+        }
     }
-    let fields = "\"operation\":\"free\",$sizes,\"plan_digest\":${std.json.encode(plan.plan_digest)},\"plan_danger\":${plan.plan_danger}"
-    "{$fields,\"findings\":${std.json.encode(plan.findings)},\"errors\":${std.json.encode(plan.errors)}${mcp_preview_flags(tool)}}"
+    "$command${flags} --apply --expect-digest ${plan.plan_digest}"
 }
 
-priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings, structured_only: bool, tool: str, args: std.json.DocNode, empty: std.json.DocNode) -> str
-    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+priv fn mcp_finish(id: str, home: str, plan: ReviewedPlan, tool: str, operation: str, sizes: str, request: McpApply, structured_only: bool) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process, JournalWriter, Journal, TrashWriter } {
+    if plan.operation != operation { return mcp_failure(id, "MCP apply refused: operation mismatch") }
+    let trash_only = true
+    let actionable = false
+    for row in plan.findings {
+        if row.action.kind == "trash" { actionable = true }
+        else if row.action.kind != "info" && row.action.kind != "none" { trash_only = false }
+    }
+    let eligible = request.enabled && plan.errors.is_empty() && trash_only && plan.plan_danger <= 8 &&
+        (!actionable || execution_supported(home, plan))
+    if tool != "apply" || request.dry_run {
+        let flags = ",\"eligible_for_mcp_apply\":$eligible"
+        if tool == "apply" {
+            flags = "$flags,\"applied\":false,\"dry_run\":true,\"allow_apply_enabled\":${request.enabled}"
+        }
+        return mcp_output(id, mcp_plan_payload(plan, sizes, flags), structured_only, false)
+    }
+    let hint = mcp_hint(plan, request)
+    if !request.enabled {
+        return mcp_failure(id, "MCP server is running read-only (start with `devtrim mcp --allow-apply` to authorize host-mediated apply, or ask the user to run `$hint`)")
+    }
+    if !trash_only || plan.plan_danger > 8 {
+        let why = if trash_only { "" } else { " and holds an action that cannot be undone (permanent deletion or a typed command)" }
+        return mcp_failure(id, "MCP apply refused: it only moves items to the Trash, in plans of danger 8/10 or less. This plan is danger ${plan.plan_danger}/10$why. Ask the user to review it and run `$hint`")
+    }
+    if !request.approved {
+        return mcp_failure(id, "MCP apply refused: set `approved_by_user: true` only after showing the previewed plan to the user and obtaining explicit confirmation")
+    }
+    let .Some(expected) = request.digest else {
+        return mcp_failure(id, "MCP apply refused: missing `plan_digest`; preview with `plan` or `free_plan` first and show the user that plan")
+    }
+    if expected != plan.plan_digest {
+        return mcp_failure(id, "MCP apply refused: plan drifted since preview (supplied $expected); preview again and have the user confirm the new plan")
+    }
+    if !plan.errors.is_empty() {
+        let errors = std.text.join(plan.errors, "; ")
+        return mcp_failure(id, "MCP apply refused: fresh scan reported errors ($errors)")
+    }
+    if !eligible { return mcp_failure(id, "MCP apply refused: plan contains unsupported targets") }
+    let common = "\"operation\":${std.json.encode(operation)},\"dry_run\":false,\"plan_digest\":${std.json.encode(plan.plan_digest)}"
+    if !actionable {
+        return mcp_output(id, "{$common,\"applied\":false,\"note\":\"nothing actionable to apply\"}", structured_only, false)
+    }
+    // Dispatch the same typed findings and identities used for the digest.
+    let outcome = match execute_reviewed(home, plan) {
+        .Ok(value) => value
+        .Err(message) => return mcp_failure(id, message)
+    }
+    let applied = outcome.summary.items_touched > 0
+    let payload = "{$common,\"applied\":$applied,\"summary\":${std.json.encode(outcome.summary)},\"results\":${std.json.encode(outcome.results)},\"errors\":${std.json.encode(outcome.errors)}}"
+    mcp_output(id, payload, structured_only, !outcome.errors.is_empty())
+}
+
+priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings, structured_only: bool, allow_apply: bool, explicit_roots: bool, tool: str, args: std.json.DocNode, empty: std.json.DocNode) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process, JournalWriter, Journal, TrashWriter } {
+    let request = McpApply { enabled: allow_apply, explicit_roots: explicit_roots }
     let supplied: u64 = 0
     let operation = "free"
     if tool != "free_plan" {
@@ -190,15 +258,17 @@ priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings
     if tool == "apply" {
         if args.get("dry_run") is .Some(value) {
             let .Some(dry) = value.as_bool() else { return rpc_error(id, -32602, "expected boolean dry_run") }
-            if !dry { return mcp_failure(id, "MCP server is running read-only. Only dry runs are supported.") }
+            request.dry_run = dry
             supplied += 1
         }
         if args.get("approved_by_user") is .Some(value) {
-            if value.as_bool() is .None { return rpc_error(id, -32602, "expected boolean approved_by_user") }
+            let .Some(approved) = value.as_bool() else { return rpc_error(id, -32602, "expected boolean approved_by_user") }
+            request.approved = approved
             supplied += 1
         }
         if args.get("plan_digest") is .Some(value) {
-            if !value.is_str() { return rpc_error(id, -32602, "expected string plan_digest") }
+            let .Some(digest) = value.as_str() else { return rpc_error(id, -32602, "expected string plan_digest") }
+            request.digest = .Some(digest.clone())
             supplied += 1
         }
     }
@@ -222,14 +292,28 @@ priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings
             .Ok(value) => value
             .Err(message) => return mcp_failure(id, message)
         }
-        return mcp_output(id, mcp_free_payload(plan, tool), structured_only, false)
+        request.size = size.clone()
+        let sizes = if tool == "free_plan" {
+            "\"target_bytes\":${plan.target_bytes},\"selected_bytes\":${plan.selected_bytes},\"shortfall_bytes\":${plan.shortfall_bytes}"
+        } else { "" }
+        let reviewed = ReviewedPlan {
+            operation: "free"
+            roots: plan.roots.clone()
+            identities: move plan.identities
+            actionable_bytes: plan.selected_bytes
+            plan_danger: plan.plan_danger
+            plan_digest: move plan.plan_digest
+            findings: move plan.findings
+            errors: move plan.errors
+        }
+        return mcp_finish(id, home, reviewed, tool, operation, sizes, request, structured_only)
     }
     if operation == "leftovers" { return mcp_failure(id, "`leftovers` is report-only and cannot be planned for apply") }
     if operation != "clean" && operation != "purge" && !inventory_categories().contains(operation) {
         return mcp_failure(id, "unsupported operation `$operation`")
     }
     match reviewed_plan(home, roots, operation, settings) {
-        .Ok(plan) => mcp_output(id, mcp_plan_payload(plan, tool), structured_only, false)
+        .Ok(plan) => mcp_finish(id, home, plan, tool, operation, "", request, structured_only)
         .Err(message) => mcp_failure(id, message)
     }
 }

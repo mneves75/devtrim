@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "0.29.0-alpha.6"
+VERSION = "0.29.0-alpha.7"
 HOME = Path(os.environ["HOME"])
 BIN = HOME / ".local/bin"
 STORE = HOME / ".local/lib/devtrim-blood"

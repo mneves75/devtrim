@@ -33,7 +33,20 @@ static void fixture_cleanup(void) {
         // Only the known empty directories created here. Remove the test link
         // first if a failed assertion interrupted the parent replacement.
         unlinkat(home_fd, ".cache", 0);
+        const char *files[] = {
+            ".Trash/first", ".Trash/gh/caf\xc3\xa9",
+            ".cache/gh/nested/link", ".cache/gh/nested/data", ".Trash/document",
+            "sample/.git/HEAD", "sample/.git/config", "sample/.git/index",
+            "sample/Cargo.toml",
+            "sample/package.json", "sample/DISK_SPACE_KEEP", "sample/target/CACHEDIR.TAG"
+        };
+        for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i)
+            unlinkat(home_fd, files[i], 0);
         const char *dirs[] = {
+            ".cache/gh/nested",
+            "sample/.git", "sample/target", "sample/node_modules", "sample",
+            "Library/Caches/pnpm/v10/metadata", "Library/Caches/pnpm/v10/dlx",
+            "Library/Caches/pnpm/v10", "Library/Caches/pnpm", "Library/Caches", "Library",
             ".cache/gh", ".cache/stale", ".cache", "original/gh", "original",
             ".Trash/gh", ".Trash/gh 2", ".Trash"
         };
@@ -98,7 +111,7 @@ static void attempt(const struct stat *plan, int status, unsigned dispatches) {
     calls = 0;
     int64_t secs = -1, nanos = -1;
     int got = move_in_home(target_fd, test_home, source_path, (uint32_t)plan->st_dev,
-                           plan->st_ino, plan->st_gen, &secs, &nanos, fake_dispatch);
+                           plan->st_ino, plan->st_gen, FIXED_CACHE, -1, &secs, &nanos, TO_TRASH, fake_dispatch);
     if (got != status || calls != dispatches) {
         fprintf(stderr, "expected status %d and %u calls, got %d and %u\n",
                 status, dispatches, got, calls);
@@ -143,8 +156,160 @@ static void check_preflight(void) {
     CHECK(fchmodat(home_fd, ".Trash", 0700, 0) == 0);
 }
 
+static int count_dispatch(const char *path, char receipt[PATH_MAX], const struct stat *expected) {
+    (void)path; (void)receipt; (void)expected;
+    ++calls;
+    return MOVE_REFUSED;
+}
+
+static void check_scope(const char *relative, enum TrashAuthority authority, int checkout, unsigned allowed) {
+    char path[PATH_MAX];
+    fixture_path(path, relative);
+    int fd = openat(home_fd, relative, dir_flags);
+    struct stat plan;
+    CHECK(fd >= 0 && fstat(fd, &plan) == 0);
+    calls = 0;
+    int64_t secs = -1, nanos = -1;
+    CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
+                       authority, checkout, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
+    CHECK(calls == allowed && secs == -1 && nanos == -1);
+    CHECK(close(fd) == 0);
+}
+
+static void create_proof(const char *relative, const char *content) {
+    int fd = openat(home_fd, relative, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    CHECK(fd >= 0 && write(fd, content, strlen(content)) == (ssize_t)strlen(content));
+    CHECK(close(fd) == 0);
+}
+
+static void check_scopes(void) {
+    const char *dirs[] = {
+        "Library", "Library/Caches", "Library/Caches/pnpm", "Library/Caches/pnpm/v10",
+        "Library/Caches/pnpm/v10/metadata", "Library/Caches/pnpm/v10/dlx",
+        "sample", "sample/.git", "sample/target", "sample/node_modules"
+    };
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
+        CHECK(mkdirat(home_fd, dirs[i], 0700) == 0);
+    check_scope("Library/Caches/pnpm/v10/metadata", PNPM_METADATA, -1, 1);
+    check_scope("Library/Caches/pnpm/v10/metadata", FIXED_CACHE, -1, 0);
+    check_scope("Library/Caches/pnpm/v10/dlx", PNPM_METADATA, -1, 0);
+    int project = openat(home_fd, "sample", dir_flags);
+    CHECK(project >= 0);
+    create_proof("sample/.git/HEAD", "ref: refs/heads/main\n");
+    create_proof("sample/.git/config", "[core]\n");
+    create_proof("sample/package.json", "{}");
+    check_scope("sample/node_modules", NODE_MODULES, project, 0);
+    create_proof("sample/.git/index", "DIRC");
+    check_scope("sample/node_modules", NODE_MODULES, project, 1);
+    check_scope("sample/node_modules", NAMED_OUTPUT, project, 0);
+    check_scope("sample/node_modules", NODE_MODULES, home_fd, 0);
+    check_scope("sample/target", TAGGED_OUTPUT, project, 0);
+    create_proof("sample/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+    check_scope("sample/target", TAGGED_OUTPUT, project, 1);
+    check_scope("sample/target", NAMED_OUTPUT, project, 0);
+    create_proof("sample/Cargo.toml", "[package]\n");
+    check_scope("sample/target", TAGGED_OUTPUT, project, 0);
+    check_scope("sample/target", NAMED_OUTPUT, project, 1);
+    create_proof("sample/DISK_SPACE_KEEP", "paused");
+    check_scope("sample/target", NAMED_OUTPUT, project, 0);
+    check_scope("sample/node_modules", NODE_MODULES, project, 0);
+    CHECK(close(project) == 0);
+}
+
+static int permanent_attempt(void) {
+    int64_t secs = -1, nanos = -1;
+    return move_in_home(target_fd, test_home, source_path, (uint32_t)original.st_dev,
+                        original.st_ino, original.st_gen, FIXED_CACHE, -1,
+                        &secs, &nanos, PERMANENT, NULL);
+}
+
+static void check_permanent(void) {
+    CHECK(!mkdirat(target_fd, "nested", 0700));
+    create_proof(".cache/gh/nested/data", "preserve on failed checks");
+    CHECK(!symlinkat(decoy_path, target_fd, "nested/link"));
+    CHECK(permanent_attempt() == MOVE_REFUSED);
+    CHECK(!unlinkat(target_fd, "nested/link", 0));
+    struct stat root, before, after;
+    CHECK(!fstat(target_fd, &root));
+    CHECK(!fstatat(target_fd, "nested/data", &before, AT_SYMLINK_NOFOLLOW));
+    struct ShredNode *tree = NULL;
+    unsigned remaining = 10;
+    CHECK(snapshot_tree(target_fd, &root, &tree, 0, &remaining));
+    // A descendant changes after inspection. The stale snapshot must
+    // trigger exclusive restoration without removing any of its contents.
+    CHECK(!fchmodat(target_fd, "nested/data", 0400, 0));
+    char parent_path[PATH_MAX];
+    fixture_path(parent_path, ".cache");
+    int parent = openat(home_fd, ".cache", dir_flags);
+    CHECK(parent >= 0);
+    CHECK(quarantine_entry(parent, parent_path, "gh", target_fd, &root, tree) == MOVE_REFUSED);
+    free_tree(tree);
+    CHECK(still_named(parent, "gh", target_fd, &root));
+    CHECK(!fstatat(target_fd, "nested/data", &after, AT_SYMLINK_NOFOLLOW));
+    CHECK(same_item(&before, &after) && after.st_size == before.st_size);
+    int nested = openat(target_fd, "nested", dir_flags);
+    CHECK(nested >= 0);
+    int data = openat(nested, "data", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(data >= 0);
+    int result = permanent_attempt();
+    if (result != MOVE_OK) {
+        int failure = errno;
+        struct stat file_stat, dir_stat, root_stat;
+        fprintf(stderr, "permanent status=%d errno=%d absent(data,nested,root)=%d,%d,%d\n",
+                result, failure, absent(nested, "data"), absent(target_fd, "nested"), absent(parent, "gh"));
+        if (!fstat(data, &file_stat) && !fstat(nested, &dir_stat) && !fstat(target_fd, &root_stat))
+            fprintf(stderr, "held links(data,nested,root)=%u,%u,%u\n", (unsigned)file_stat.st_nlink,
+                    (unsigned)dir_stat.st_nlink, (unsigned)root_stat.st_nlink);
+    }
+    CHECK(!close(data) && !close(nested));
+    CHECK(result == MOVE_OK);
+    CHECK(absent(parent, "gh") && !close(parent));
+    CHECK(!lstat(decoy_path, &after) && S_ISDIR(after.st_mode));
+}
+
+static void check_batch_preflight(void) {
+    create_proof(".Trash/first", "unchanged");
+    create_proof(".Trash/gh/caf\xc3\xa9", "unsupported name");
+    int trash = openat(home_fd, ".Trash", dir_flags);
+    int first = openat(trash, "first", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int second = openat(trash, "gh", dir_flags);
+    CHECK(trash >= 0 && first >= 0 && second >= 0);
+    struct stat bin, file, dir, child, now;
+    CHECK(!fstat(trash, &bin) && !fstat(first, &file) && !fstat(second, &dir));
+    CHECK(!fstatat(second, "caf\xc3\xa9", &child, AT_SYMLINK_NOFOLLOW));
+    CHECK(devtrim_permanent_preflight(first, (uint32_t)file.st_dev, file.st_ino, file.st_gen) == 1);
+    CHECK(devtrim_permanent_preflight(second, (uint32_t)dir.st_dev, dir.st_ino, dir.st_gen) == 0);
+    // Compare the names and change times too. A rename followed by recovery
+    // would preserve file contents but still mutate the batch.
+    CHECK(!fstat(trash, &now) && unchanged(&bin, &now));
+    CHECK(!fstatat(trash, "first", &now, AT_SYMLINK_NOFOLLOW) && unchanged(&file, &now));
+    CHECK(!fstatat(trash, "gh", &now, AT_SYMLINK_NOFOLLOW) && unchanged(&dir, &now));
+    CHECK(!fstatat(second, "caf\xc3\xa9", &now, AT_SYMLINK_NOFOLLOW) && unchanged(&child, &now));
+    CHECK(!close(first) && !close(second) && !close(trash));
+}
+
+static void check_empty_entry(void) {
+    int trash = openat(home_fd, ".Trash", dir_flags);
+    CHECK(trash >= 0);
+    create_proof(".Trash/document", "only this entry");
+    int fd = openat(trash, "document", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    CHECK(fd >= 0 && !fstat(fd, &st));
+    char path[PATH_MAX];
+    fixture_path(path, ".Trash/document");
+    CHECK(empty_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
+                        home_fd) == MOVE_REFUSED);
+    CHECK(empty_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen ^ 1,
+                        trash) == MOVE_REFUSED);
+    CHECK(still_named(trash, "document", fd, &st));
+    CHECK(empty_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
+                        trash) == MOVE_OK);
+    CHECK(absent(trash, "document") && !close(fd) && !close(trash));
+}
+
 int main(void) {
     fixture_setup();
+    check_scopes();
     check_preflight();
     behavior = REFUSE;
     attempt(&original, MOVE_REFUSED, 1);
@@ -158,5 +323,8 @@ int main(void) {
         CHECK(lstat(decoy_path, &item) == 0 && item.st_ino != original.st_ino);
         CHECK(renameatx_np(home_fd, ".Trash/gh 2", home_fd, ".cache/gh", RENAME_EXCL) == 0);
     }
+    check_permanent();
+    check_empty_entry();
+    check_batch_preflight();
     return EXIT_SUCCESS;
 }

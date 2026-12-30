@@ -16,6 +16,7 @@ case "${1:-dev}" in
 esac
 
 output="$PWD/target/blood/${1:-dev}"
+python3 -B scripts/blood-skill.py --check
 mkdir -p "$output"
 blood pkg fetch
 export BLOOD_OFFLINE=1

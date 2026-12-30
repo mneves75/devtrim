@@ -4,7 +4,15 @@ namespace devtrim
 // the exact cache rule to HOME and rechecks the reviewed identity at the sink.
 priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> bool
     needs { std.os.Libc, Volume } {
-    if !settings.cache_layout_verified || !std.path.is_abs(path) || !std.path.is_normalized(path) ||
+    settings.cache_layout_verified && safe_output_tree(dir, path, settings, .Strict)
+}
+
+@derive(Copy, Eq)
+priv enum LinkPolicy { Strict, MoveProject }
+
+priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links: LinkPolicy) -> bool
+    needs { std.os.Libc, Volume } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) ||
         protected_path(path, settings.protect).is_some() { return false }
     let parent = std.path.parent(path) catch { std.NotFound {} => return false }
     let name = std.path.file_name(path) catch { std.NotFound {} => return false }
@@ -19,7 +27,7 @@ priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> boo
     let fresh = base.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return false }
     defer std.os.DirFd.close_quiet(move fresh)
     let buffer = std.bytes.Bytes.new()
-    let safe = cache_directory_safe(fresh, path, root, 0, mut buffer) catch {
+    let safe = cache_directory_safe(fresh, path, root, links, 0, mut buffer) catch {
         std.os.Errno { .. } => return false
     }
     if !safe { return false }
@@ -28,7 +36,7 @@ priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> boo
 }
 
 priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIdentity,
-                             depth: u64, mut buffer: std.bytes.Bytes) -> bool
+                             links: LinkPolicy, depth: u64, mut buffer: std.bytes.Bytes) -> bool
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
     if tagged_directory(dir, path)? != expected { return false }
     let errors: Vec<str> = []
@@ -59,8 +67,19 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
                     DirectoryError { .. } => return false
                 }
                 defer std.os.DirFd.close_quiet(move sub)
-                if !cache_directory_safe(sub, child, identity, depth + 1, mut buffer)? { return false }
+                if !cache_directory_safe(sub, child, identity, links, depth + 1, mut buffer)? { return false }
                 if snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
+            }
+            // A same-volume rename moves the link itself. Never traverse a
+            // project link or use its referent to corroborate the project.
+            .Symlink if links == .MoveProject => {
+                if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
+            }
+            .File if links == .MoveProject && std.sys.stat_nlink(before) > 1 => {
+                if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    (std.sys.stat_mode(before) & 0o022u16) != 0 ||
+                    snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
             }
             .File => {
                 if tagged_file(dir, name, expected.dev)? != identity { return false }

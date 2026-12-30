@@ -2,6 +2,7 @@ namespace devtrim
 
 pub extern service JournalWriter {
     fn open(path: std.ffi.CStr, mut fds: [i32], mut sizes: [u64], mut nonce: [u8]) -> i32 = "devtrim_journal_open"
+    fn rotate(path: std.ffi.CStr, mut fds: [i32], mut sizes: [u64]) -> i32 = "devtrim_journal_rotate"
     fn append(path: std.ffi.CStr, fds: [i32], expected: u64, line: [u8]) -> i32 = "devtrim_journal_append"
     fn close(fds: [i32]) = "devtrim_journal_close"
 }
@@ -83,7 +84,7 @@ priv fn journal_append(dir: str, fds: Vec<i32>, expected: u64, record: JournalRe
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(std.json.encode(record))
     // An error excerpt can expand to six JSON bytes per control character.
-    // Keep room for it and the result fields before allowing the Trash move.
+    // Reserve room for the result before allowing any action.
     let reserve: u64 = if record.phase == "attempt" { 8192 * 6 + 512 } else { 0 }
     if !journal_record_valid(record) || bytes.len() + reserve > RECORD_BYTES {
         fail HistoryError { message: "invalid or oversized apply journal record" }
@@ -101,6 +102,40 @@ priv fn journal_append(dir: str, fds: Vec<i32>, expected: u64, record: JournalRe
 
 priv fn journal_begin(root: str, op: str, target: str, size_bytes: u64, identity: Option<TrashIdentity>)
     -> JournalTicket needs { JournalWriter, Journal, std.sys.Clock } fails { HistoryError } {
+    journal_attempt(root, op, size_bytes, .Trash(target.clone(), identity))?
+}
+
+// Rust records trash-empty and other permanent removals as shred. Only
+// moves into Trash carry identity for later --only-devtrim attribution.
+priv fn journal_shred_begin(root: str, op: str, target: str, size_bytes: u64)
+    -> JournalTicket needs { JournalWriter, Journal, std.sys.Clock } fails { HistoryError } {
+    if op.is_empty() || !std.path.is_abs(target) || !std.path.is_normalized(target) || target == "/" {
+        fail HistoryError { message: "invalid permanent removal journal operation or target" }
+    }
+    journal_attempt(root, op, size_bytes, .Shred(target.clone()))?
+}
+
+// The caller derives argv from a closed command authority. The ledger records
+// its argument boundaries exactly and never reconstructs a command from text.
+priv fn journal_command_begin(root: str, op: str, argv: Vec<str>, size_bytes: u64)
+    -> JournalTicket needs { JournalWriter, Journal, std.sys.Clock } fails { HistoryError } {
+    if argv.is_empty() || argv[0].is_empty() {
+        fail HistoryError { message: "missing apply journal command" }
+    }
+    journal_attempt(root, op, size_bytes, .Command(argv.clone()))?
+}
+
+priv enum JournalSubject { Trash(str, Option<TrashIdentity>), Shred(str), Command(Vec<str>) }
+
+priv struct JournalSession {
+    dir: str
+    fds: Vec<i32>
+    expected: u64
+    id: str
+}
+
+priv fn journal_open_writer(root: str) -> JournalSession
+    needs { JournalWriter, Journal } fails { HistoryError } {
     if !std.path.is_abs(root) || root.split("/").contains("..") {
         fail HistoryError { message: "invalid journal root" }
     }
@@ -114,11 +149,10 @@ priv fn journal_begin(root: str, op: str, target: str, size_bytes: u64, identity
         }
         JournalWriter.open(path, mut fds, mut sizes, mut nonce)
     }
-    if status != 0 {
+    if status != 0 && status != 5 {
         JournalWriter.close(fds)
         let reason = match status {
             3 => "unsafe or busy apply journal lock"
-            5 => "apply journal requires rotation"
             _ => "cannot securely open apply journal"
         }
         fail HistoryError { message: "$reason: $dir" }
@@ -127,25 +161,67 @@ priv fn journal_begin(root: str, op: str, target: str, size_bytes: u64, identity
     journal_recovered(fds, sizes, id) catch {
         e => { JournalWriter.close(fds); fail e }
     }
+    // A full journal may contain an interrupted operation. Rotate only
+    // after replay succeeds and keep the whole set locked until completion.
+    if status == 5 {
+        let rotated = provide { std.mem.Arena } {
+            let path = std.ffi.CStr.from_str(dir) catch {
+                std.Malformed { .. } => {
+                    JournalWriter.close(fds)
+                    fail HistoryError { message: "invalid journal path" }
+                }
+            }
+            JournalWriter.rotate(path, mut fds, mut sizes)
+        }
+        if rotated != 0 {
+            JournalWriter.close(fds)
+            fail HistoryError { message: "cannot rotate apply journal without losing evidence; review retained generations: $dir" }
+        }
+    }
+    JournalSession { dir: move dir, fds: move fds, expected: sizes[0], id: move id }
+}
+
+priv fn journal_check_writable(root: str) needs { JournalWriter, Journal } fails { HistoryError } {
+    let session = journal_open_writer(root)?
+    JournalWriter.close(session.fds)
+}
+
+priv fn journal_attempt(root: str, op: str, size_bytes: u64, move subject: JournalSubject)
+    -> JournalTicket needs { JournalWriter, Journal, std.sys.Clock } fails { HistoryError } {
+    let session = journal_open_writer(root)?
     let attempt = JournalRecord {
-        id: .Some(move id)
+        id: .Some(move session.id)
         ts: journal_timestamp()
         phase: "attempt"
         op: op.clone()
         action: "trash"
-        target: .Some(target.clone())
+        target: .None
         size_bytes
-        identity
+        identity: .None
         target_lossy: .None
         argv: .None
         status: .None
         error: .None
         trash_entry_changed: .None
     }
-    let expected = journal_append(dir, fds, sizes[0], attempt) catch {
-        e => { JournalWriter.close(fds); fail e }
+    match move subject {
+        .Trash(target, identity) => {
+            attempt.target = .Some(move target)
+            attempt.identity = identity
+        }
+        .Shred(target) => {
+            attempt.action = "shred"
+            attempt.target = .Some(move target)
+        }
+        .Command(argv) => {
+            attempt.action = "command"
+            attempt.argv = .Some(move argv)
+        }
     }
-    JournalTicket { dir: move dir, fds: move fds, expected, attempt: move attempt }
+    let expected = journal_append(session.dir, session.fds, session.expected, attempt) catch {
+        e => { JournalWriter.close(session.fds); fail e }
+    }
+    JournalTicket { dir: move session.dir, fds: move session.fds, expected, attempt: move attempt }
 }
 
 priv fn journal_excerpt(message: str) -> str {

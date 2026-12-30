@@ -183,7 +183,7 @@ priv fn explorer_worker(home: str, opts: Options, device: u64, stop: std.sync.At
             .Measure(path) => ExplorerReply { listing: explorer_measure(path, device, stop) }
             .Follow(path) => explorer_follow(path, device, stop)
             .Check => {
-                let report = tui_scan(home, opts, "all")
+                let report = tui_scan(home, opts, "all").report
                 let coverage = ScanCoverage {}
                 for row in report.findings {
                     if row.path is .Some(path) { coverage_record(mut coverage, path) }

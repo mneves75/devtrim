@@ -9,6 +9,7 @@ priv struct Options {
     implicit: bool = false
     display: str = ""
     only_devtrim: bool = false
+    confirm_gb: Option<u64> = .None
     apply: bool = false
     yes: bool = false
     yolo: bool = false
@@ -25,6 +26,7 @@ priv struct Options {
     all: bool = false
     watch: bool = false
     structured_only: bool = false
+    allow_apply: bool = false
     json: bool = false
 }
 
@@ -35,8 +37,8 @@ priv fn local_flags(cmd: str) -> Vec<str> {
         "status" => ["--watch"]
         "growth" => ["--since", "--record"]
         "dashboard" => ["--output", "--no-open"]
-        "mcp" => ["--structured-only"]
-        "trash-empty" => ["--only-devtrim"]
+        "mcp" => ["--structured-only", "--allow-apply"]
+        "trash-empty" => ["--confirm", "--only-devtrim"]
         "optimize" => ["--task"]
         "history" => ["--limit"]
         "largest" | "suggest" => ["--top"]
@@ -51,6 +53,7 @@ priv fn option_label(flag: str) -> str {
         "--task" => "--task <TASKS>"
         "--top" => "--top <TOP>"
         "--limit" => "--limit <LIMIT>"
+        "--confirm" => "--confirm <CONFIRM_GB>"
         "--since" => "--since <SINCE>"
         "--warn-below" => "--warn-below <SIZE>"
         "--output" => "--output <OUTPUT>"
@@ -67,6 +70,13 @@ priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
         "--output" if opts.output_file is .None => opts.output_file = .Some(value.clone())
         "--task" => opts.tasks.push(value.clone())
         "--warn-below" if opts.warn is .None => opts.warn = .Some(value.clone())
+        "--confirm" if opts.confirm_gb is .None => {
+            let count = std.num.parse_u64(value) catch {
+                std.Malformed { .. } => return false
+                std.Overflow {} => return false
+            }
+            opts.confirm_gb = .Some(count)
+        }
         "--since" if opts.since is .None => {
             let days = std.num.parse_u64(value) catch {
                 std.Malformed { .. } => return false
@@ -117,7 +127,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
             }
             match flag {
                 "-h" | "--help" | "-V" | "--version" | "--json" | "--root" => ()
-                "--apply" | "-y" | "--yes" | "--yolo" | "--shred" | "--expect-digest" | "--allow-apply" => ()
+                "--apply" | "-y" | "--yes" | "--yolo" | "--shred" | "--expect-digest" => ()
                 _ if !local_flags(opts.command).contains(flag) => return .Some("unexpected argument '$flag' found")
                 _ => ()
             }
@@ -138,7 +148,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                 _ => ()
             }
             match flag {
-                "--root" | "--task" | "--top" | "--limit" | "--since" | "--warn-below" | "--output" | "--expect-digest" => {
+                "--root" | "--task" | "--top" | "--limit" | "--since" | "--warn-below" | "--output" | "--expect-digest" | "--confirm" => {
                     let value = if end < arg.len() {
                         arg[end + 1..arg.len()].clone()
                     } else {
@@ -169,8 +179,10 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                     }
                     continue
                 }
-                "--allow-apply" =>
-                    return .Some("The Blood MCP server is read-only. No cleanup was started.")
+                "--allow-apply" if opts.command == "mcp" && !opts.allow_apply => {
+                    opts.allow_apply = true
+                    continue
+                }
                 _ => return .Some("unexpected argument '$flag' found")
             }
         }
@@ -275,12 +287,11 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
         return .Some("$name does not accept flag(s): $list")
     }
     // Never silently downgrade a write request to a successful inventory.
-    if cmd == "clean" && target == "caches" && opts.apply && !opts.shred {
-        if opts.digest.is_none() { return .Some("clean caches --apply requires --expect-digest from a fresh preview") }
-        return .None
-    }
+    if cmd == "optimize" && opts.apply { return .None }
+    if cmd == "trash-empty" && opts.apply { return .None }
+    if plan && opts.apply { return .None }
     if opts.apply || opts.yes || opts.yolo || opts.digest.is_some() {
-        return .Some("Cleanup is disabled in the Blood preview. No cleanup was started.")
+        return .Some("Unsupported cleanup request. No cleanup was started.")
     }
     .None
 }

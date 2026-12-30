@@ -178,6 +178,8 @@ jobs:
           target/aarch64-apple-darwin/release/devtrim --version
 
       - name: Build and test the pinned Blood workspace on Apple Silicon
+        env:
+          DEVTRIM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: bash scripts/ci/blood.sh
 
       - name: Release build leaves the checkout clean

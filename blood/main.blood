@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.6"
+pub const VERSION: str = "0.29.0-alpha.7"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -49,7 +49,7 @@ pub fn portuguese() -> bool needs { std.sys.Env } {
 }
 
 priv fn run(opts: Options, home: str) -> u8
-    needs { std.os.Libc, Volume, Journal, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError } {
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
@@ -86,7 +86,7 @@ priv fn run(opts: Options, home: str) -> u8
 }
 
 pub fn run_cli() -> u8
-    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, EmptyWriter, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let raw = std.os.args_bytes()
     let args: Vec<str> = []
@@ -125,7 +125,7 @@ pub fn run_cli() -> u8
         return error_report(opts.command, "cannot disable file downloads during inspection", 1, opts.json)?
     }
     if opts.command == "history" { return history(home, opts.limit ?? 20, opts.json)? }
-    if opts.command == "mcp" { return mcp(home, opts.roots, opts.structured_only)? }
+    if opts.command == "mcp" { return mcp(home, opts.roots, opts.structured_only, opts.allow_apply)? }
     let config = match configured_settings(home) {
         .Err(message) => return cli_failure(operation, message, 1, opts.json)?
         .Ok(settings) => settings
@@ -155,18 +155,16 @@ pub fn run_cli() -> u8
         }
     }
     opts.settings.environment = scan_environment(home)
-    if opts.command == "clean" || opts.command == "free" || opts.command == "scan" {
+    if opts.command == "clean" || opts.command == "free" || opts.command == "scan" || opts.command == "tui" {
         opts.settings.cache_layout_verified = opts.settings.environment.default_cache_paths &&
             cache_locations_clear(home, opts.settings.environment.cache_search_path)
     }
-    if opts.apply {
-        if !growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"]) {
-            return cli_failure("caches", "Gradle is preview-only. This build cannot apply a cache plan when Gradle folders exist or cannot be checked.", 1, opts.json)?
-        }
-        opts.settings.cache_layout_verified = cache_layout_clear(home)
-        return apply_caches(home, opts)?
-    }
     opts.settings.preview_shred = opts.shred
+    if opts.apply {
+        if opts.command == "optimize" { return apply_maintenance(home, opts)? }
+        if opts.command == "trash-empty" { return apply_empty(home, opts)? }
+        return apply_reviewed(home, opts)?
+    }
     let queries: Vec<str> = ["growth", "suggest", "explain"]
     if opts.settings.environment.probe_simulators && queries.contains(opts.command) {
         opts.settings.simulators = .Some(simulator_cli(home, opts.settings.protect))

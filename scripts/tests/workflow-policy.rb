@@ -97,6 +97,11 @@ TOOLS_STEP = {
   "name" => "Install checksum-verified tools", "env" => { "GH_TOKEN" => "${{ github.token }}" },
   "run" => "scripts/ci/install-tools.sh \"$RUNNER_TEMP/tools\" >> \"$GITHUB_PATH\"",
 }.freeze
+BLOOD_STEP = {
+  "name" => "Build and test the pinned Blood workspace on Apple Silicon",
+  "env" => { "DEVTRIM_RUNNER_ENVIRONMENT" => "${{ runner.environment }}" },
+  "run" => "bash scripts/ci/blood.sh",
+}.freeze
 
 # The release steps that may carry a condition, and which: a retry skips what is already published.
 RELEASE_CONDITIONS = [
@@ -194,9 +199,13 @@ def gates_errors(gates)
     if CONDITIONAL.key?(job_name)
       errors << "#{label} must scope the slow gates second, exactly as pinned" unless steps[1] == SCOPE_STEP
     end
+    if job_name == "arm64" && steps.count(BLOOD_STEP) != 1
+      errors << "#{label} must pass the runner environment to the pinned Blood step exactly once"
+    end
     steps.each do |step|
       where = "#{label} step #{step["name"]}"
       next if step == SCOPE_STEP || step == TOOLS_STEP
+      next if job_name == "arm64" && step == BLOOD_STEP
       extra = step.keys - %w[name if uses with run working-directory]
       errors << "#{where} sets #{extra.join(", ")}" if extra.any?
       folder = "video" if lines(step).include?("npm ci --strict-allow-scripts")
@@ -311,6 +320,11 @@ if ARGV == ["--plant"]
     ["gates", "node-version: 26.15.0", "node-version: 26", "must pin an exact Node.js"],
     ["gates", "      - name: MSRV tests\n", "      - name: MSRV tests\n        working-directory: video\n", "step MSRV tests must run in the checkout root"],
     ["gates", "      - name: Checkout\n", "      - name: Checkout\n        env:\n          A: b\n", "step Checkout sets env"],
+    ["gates", "        env:\n          DEVTRIM_RUNNER_ENVIRONMENT: ${{ runner.environment }}\n", "", "must pass the runner environment"],
+    ["gates", "DEVTRIM_RUNNER_ENVIRONMENT: ${{ runner.environment }}", "DEVTRIM_RUNNER_ENVIRONMENT: github-hosted", "must pass the runner environment"],
+    ["gates", "        run: bash scripts/ci/blood.sh\n", "          EXTRA: value\n        run: bash scripts/ci/blood.sh\n", "must pass the runner environment"],
+    ["gates", "      - name: Locked arm64 release build\n",
+     "      - name: Locked arm64 release build\n        env:\n          DEVTRIM_RUNNER_ENVIRONMENT: ${{ runner.environment }}\n", "step Locked arm64 release build sets env"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        shell: bash {0} true\n        run: cargo fmt --all -- --check\n", "step Format sets shell"],
     ["gates", "        run: cargo fmt --all -- --check\n", "        if: false\n        run: cargo fmt --all -- --check\n", "must run under exactly"],
     ["gates", "          bash scripts/tests/release-policy.sh\n", "          echo first\n          bash scripts/tests/release-policy.sh\n", "must run: bash scripts/tests/release-policy.sh; found: echo first"],
