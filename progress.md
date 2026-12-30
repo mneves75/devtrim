@@ -63,7 +63,13 @@
   `optimize`, `worktrees` and `uninstall` inspection. Local lint and both
   test homes passed. A synthetic plist probe accepted a binary property list
   and refused an incorrect value type, a symbolic link and invalid identifiers.
-  Run the Apple Silicon job against this change for real system utility coverage.
+  [All six hosted jobs at `937556e`](https://github.com/mneves75/devtrim/actions/runs/52672901084)
+  passed, including the macOS app lookup using system utilities.
+- Verified the GitHub artifact digest, the nested zip checksum and both
+  executables against the release job at `937556e`. The two localized
+  Desktop renders matched the earlier reviewed frames byte for byte.
+  [Package hashes](tests.json) identify this specific development build.
+  It has an ad hoc signature and has not been notarized.
 - The M5 confirmed a mounted external SSD. Two interrupted sessions produced
   no receipts for the packaged app. Keep the physical Mac result open until
   the package has been verified there.

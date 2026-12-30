@@ -132,6 +132,21 @@
         "scope": "Linux CLI-only lint reported zero findings and the dev build passed ordinary and protected-path runs. Separate probes with simulated plutil and process output covered binary plist input, exact matches, malformed identifiers, a non-string value and a symlinked plist. macOS CI uses the system utilities."
       },
       {
+        "name": "Native ten-category CLI and packaged Desktop",
+        "commit": "937556e539b98847aff4510774250d475f3efe3d",
+        "result": "pass",
+        "command": "bash scripts/ci/blood.sh",
+        "expected": "The optimized build passes CLI and status contracts on macOS. The archive verifies, both binaries target arm64, and the packaged Desktop renders in both languages.",
+        "scope": "All six hosted jobs passed. The CLI exercised the macOS bundle lookup with system tools. The extracted app passed strict ad hoc signature verification. Both renders matched the reviewed ca0ccad images byte for byte. No interactive session or destructive operation ran.",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52672901084/job/163008198640",
+        "artifact_id": 18208616718,
+        "artifact_sha256": "f9a1fee324edc7aa15bfeeb7b1e9fc418f58a0ae84a6b6e3c9fffb0f6f69e4e5",
+        "zip_sha256": "6c19ae5514bd6494deec1f688a3d15feab106e687120984558d568d6e7103da1",
+        "cli_sha256": "ba4aca1d0da49905fdc3f24546bc512d3cc1b20713a5a8ac4cd09cf12aa62683",
+        "desktop_sha256": "8e6e9297ca2c766ec030e48dc1602489ce2cd5d36b9fb33a02fc3ff59758c05c",
+        "minimum_macos": "15.0"
+      },
+      {
         "name": "Physical M5 and external SSD",
         "result": "blocked",
         "command": "Verify the downloaded arm64 package on the external APFS test volume",
