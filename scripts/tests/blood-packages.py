@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMMON = runpy.run_path(str(Path(__file__).with_name("blood-plan-parity.py")))["COMMON"]
 BREW = "Library/Caches/Homebrew"
 BLOOD_PATH = "/opt/homebrew/bin:/usr/bin:/bin"
+NPM_PROFILES = (".npm", ".cache/npm", ".npm/team/test", ".cache/npm/dev")
 
 
 def environment(home, npm, path):
@@ -126,15 +127,16 @@ def paired_preview(binaries, home, reference, candidate, expected, *, goal=None)
 
 
 def compare_pins(binaries, home):
-    # Both stores exist throughout. Change only the owner pin, keeping sizes
+    # All stores exist throughout. Change only the owner pin, keeping sizes
     # identical so a stale choice of npm store cannot hide behind the totals.
     tools = reference_tools(home)
     seed(home, ".npm", split=False, ordered=False)
-    payload(home / ".cache/npm/_cacache/content-v2/aa/data")
-    payload(home / ".cache/npm/_npx/keep")
+    for npm in NPM_PROFILES[1:]:
+        payload(home / npm / "_cacache/content-v2/aa/data")
+        payload(home / npm / "_npx/keep")
     brew = home / BREW
     digests = []
-    for npm in (".npm", ".cache/npm"):
+    for npm in NPM_PROFILES:
         reference = environment(home, npm, tools)
         # Limit owner metadata to the Homebrew prefix. In particular, exposing
         # /usr/bin to an aggregate scan would enable the system xcrun probe.
@@ -144,9 +146,15 @@ def compare_pins(binaries, home):
         small = paired_preview(binaries, home, reference, candidate, [brew], goal="1")
         full = paired_preview(binaries, home, reference, candidate, [brew, store], goal="1GiB")
         digests.append((cache, small, full))
-    old, new = digests
-    assert old[0] != new[0] and old[2] != new[2], "the selected npm store must bind the plan"
-    assert old[1] == new[1], "a Homebrew-only selection must be independent of the npm pin"
+    assert len({cache for cache, _, _ in digests}) == len(NPM_PROFILES)
+    assert len({full for _, _, full in digests}) == len(NPM_PROFILES)
+    assert len({small for _, small, _ in digests}) == 1, "Homebrew alone is independent of the npm pin"
+    for unsafe in (".npm/_nPx/nested", ".cache/npm/_logs", ".npm/foo/node_modules", ".npm-copy",
+                   ".npm/team.TFSTATE", ".npm/.hidden"):
+        payload(home / unsafe / "_cacache/content-v2/aa/data")
+        preview(binaries[1], home, environment(home, unsafe, BLOOD_PATH), None)
+    (home / ".npm/redirect").symlink_to("team")
+    preview(binaries[1], home, environment(home, ".npm/redirect/test", BLOOD_PATH), None)
 
 
 def compare(binaries, home, npm, split):
@@ -258,10 +266,14 @@ def guarded(home, work):
     # a different npm store plus a whole Homebrew cache with MCP opt-in.
     (trash / "_cacache").rename(trash / "prior-npm")
     (home / BREW).rename(home / "retained-checkout")
-    targets = seed(home, ".cache/npm", split=False, ordered=False)
+    profile = ".cache/npm/dev"
+    targets = seed(home, profile, split=False, ordered=False)
+    alternate = home / ".cache/npm/_cacache"
+    payload(alternate / "content-v2/aa/data")
+    retained_store = COMMON["snapshot"](alternate)
     identity = [(str(p), p.stat().st_ino) for p in targets]
-    env = environment(home, ".cache/npm", BLOOD_PATH)
-    digest, _, _ = preview(cli, home, env, targets)
+    env = environment(home, profile, BLOOD_PATH)
+    digest, original, _ = preview(cli, home, env, targets)
 
     def mcp_apply(approved):
         args = dict(operation="caches", plan_digest=digest, dry_run=False, approved_by_user=approved)
@@ -272,6 +284,12 @@ def guarded(home, work):
 
     saved = journal.read_bytes()
     assert mcp_apply(False)["isError"] and journal.read_bytes() == saved
+    env["NPM_CONFIG_CACHE"] = str(alternate.parent)
+    replacement, changed, _ = preview(cli, home, env, [alternate, targets[1]])
+    assert replacement != digest
+    assert json.loads(original)["findings"][0]["size_bytes"] == json.loads(changed)["findings"][0]["size_bytes"]
+    assert mcp_apply(True)["isError"] and journal.read_bytes() == saved and targets[0].is_dir()
+    env["NPM_CONFIG_CACHE"] = str(home / profile)
     reply = mcp_apply(True)
     assert not reply["isError"] and reply["structuredContent"]["applied"], reply
     assert [(r["path"], r["status"]) for r in reply["structuredContent"]["results"]] == [
@@ -279,6 +297,8 @@ def guarded(home, work):
     for path, inode in identity:
         assert not os.path.lexists(path) and (trash / Path(path).name).stat().st_ino == inode
     assert os.readlink(trash / "Homebrew/bottle") == "downloads/data"
+    assert (home / profile / "_npx/keep").is_file()
+    assert COMMON["snapshot"](alternate) == retained_store
 
 
 def main():
@@ -297,7 +317,7 @@ def main():
     if hashes[0] == hashes[1] or hashes != [manifest["blood_candidate"]["rust_reference_sha256"],
                                           args.candidate_sha256.lower()]:
         parser.error("binary identity mismatch")
-    for npm in (".npm", ".cache/npm"):
+    for npm in NPM_PROFILES:
         for split in (False, True):
             with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp:
                 compare(binaries, Path(tmp), npm, split)
@@ -306,7 +326,7 @@ def main():
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp, \
             tempfile.TemporaryDirectory(prefix="devtrim-build-") as work:
         guarded(Path(tmp), Path(work))
-    print(json.dumps(dict(sha256=hashes, previews=24, guarded_moves=5, mcp_moves=2)))
+    print(json.dumps(dict(sha256=hashes, previews=12 * len(NPM_PROFILES), guarded_moves=5, mcp_moves=2)))
 
 
 if __name__ == "__main__":

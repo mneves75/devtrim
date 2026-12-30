@@ -3,12 +3,19 @@ namespace devtrim
 // A routing hint only. Approval also needs a verified owner, current
 // layout, an independent size check and a matching filesystem identity.
 priv fn owner_cache_scope(home: str, path: str) -> Option<TargetScope> {
-    if path == "$home/.npm/_cacache" || path == "$home/.cache/npm/_cacache" { return .Some(.NpmStore) }
+    if path.starts_with("$home/") && npm_store_namespace(path[home.len() + 1..]).is_some() {
+        return .Some(.NpmStore)
+    }
     if path == "$home/Library/Caches/Homebrew" { return .Some(.BrewCache) }
     if !path.starts_with("$home/Library/Caches/Homebrew/") { return .None }
     let .Some(leaf) = brew_file_leaf(home, path) else { return .None }
     if !package_entry_name(leaf) { return .None }
     .Some(.BrewEntry)
+}
+
+priv fn npm_store_namespace(relative: str) -> Option<str> {
+    let root = std.text.strip_suffix(relative, "/_cacache") catch { std.NotFound { .. } => return .None }
+    npm_namespace(root)
 }
 
 priv fn package_entry_name(leaf: str) -> bool {

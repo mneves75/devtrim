@@ -399,7 +399,11 @@ static int history_shape(enum TrashAuthority authority, const char *path) {
 
 static int non_project_shape(enum TrashAuthority authority, const char *relative, int to_trash) {
     switch (authority) {
-    case NPM_STORE: return !strcmp(relative, ".npm/_cacache") || !strcmp(relative, ".cache/npm/_cacache");
+    case NPM_STORE: {
+        const char *leaf = strrchr(relative, '/');
+        return leaf && !strcmp(leaf, "/_cacache") &&
+               (!strncmp(relative, ".npm/", 5) || !strncmp(relative, ".cache/npm/", 11));
+    }
     case BREW_CACHE: return !strcmp(relative, "Library/Caches/Homebrew");
     case BREW_ENTRY: {
         static const char prefix[] = "Library/Caches/Homebrew/";
@@ -1024,23 +1028,31 @@ static int package_parent_clear(int dir) {
 static int package_evidence(int home, int parent, enum TrashAuthority authority,
                             const char *relative, const struct stat *target) {
     if (home < 0 || !package_parent_clear(home)) return 0;
-    const char *parts[] = { "Library", "Caches", authority == BREW_ENTRY ? "Homebrew" : NULL };
-    if (authority == NPM_STORE) {
-        int dot_npm = !strcmp(relative, ".npm/_cacache");
-        parts[0] = dot_npm ? ".npm" : ".cache";
-        parts[1] = dot_npm ? NULL : "npm";
-    } else if (authority == GO_MODULES) {
-        parts[0] = "go";
-        parts[1] = "pkg";
-    }
+    // non_project_shape checks the namespace and final component. Check
+    // every intermediate directory again, including nested npm profiles.
     int base = home;
-    for (size_t i = 0; i < sizeof parts / sizeof *parts && parts[i]; ++i) {
-        int next = checked_child(base, parts[i], target->st_dev);
+    const char *slash;
+    for (const char *part = relative; (slash = strchr(part, '/')); part = slash + 1) {
+        size_t n = (size_t)(slash - part);
+        if (!safe_component(part, n)) {
+            if (base != home) close(base);
+            return 0;
+        }
+        char name[NAME_MAX + 1];
+        memcpy(name, part, n);
+        name[n] = '\0';
+        if (authority == NPM_STORE && part != relative &&
+            (*name == '.' || *name == '_' || !removable_name(name))) {
+            if (base != home) close(base);
+            return 0;
+        }
+        int next = checked_child(base, name, target->st_dev);
         if (base != home) close(base);
         if (next < 0) return 0;
         base = next;
         if (!package_parent_clear(base)) { close(base); return 0; }
     }
+    if (base == home) return 0;
     struct stat before, after;
     int ok = !fstat(base, &before) &&
              (authority != BREW_ENTRY || brew_checkout_sibling(base, target)) &&

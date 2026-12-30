@@ -83,18 +83,19 @@ priv fn cache_ancestry(home: str, relative: str) -> Vec<LinkId>
 }
 
 // Both directions matter: a cache might contain an install, or be part
-// of one. Only a verified pnpm metadata leaf may live inside the pnpm root.
+// of one. Only the owner's exact store may live inside its namespace.
 priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
     needs { std.os.Libc } {
     let target = cache_ancestry(home, relative) catch { std.os.Errno { .. } => return false }
     if target.is_empty() || target[target.len() - 1] != pinned { return false }
     let pnpm = "Library/Caches/pnpm"
+    let npm = npm_store_namespace(relative)
     let gradle = relative == ".gradle/caches" || relative == ".gradle/wrapper/dists"
     for root in [".npm", ".cache/npm", ".cache/pnpm", pnpm.clone(), ".gradle", "go/pkg/mod",
                  ".gradle/caches", ".gradle/wrapper/dists",
                  ".npm/_npx", ".cache/npm/_npx", ".cache/pnpm/dlx", "Library/Caches/pnpm/dlx"] {
         let owns = (root == pnpm && relative.starts_with("$pnpm/")) || (gradle && root == ".gradle") ||
-            ((root == ".npm" || root == ".cache/npm") && relative == "$root/_cacache")
+            (npm is .Some(namespace_root) && root == namespace_root)
         let owner = cache_ancestry(home, root) catch {
             e => {
                 if !owns && e.code == std.os.ENOENT { continue }

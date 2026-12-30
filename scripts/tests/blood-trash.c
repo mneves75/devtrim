@@ -69,7 +69,7 @@ static void fixture_cleanup(void) {
         // first if a failed assertion interrupted the parent replacement.
         unlinkat(home_fd, ".cache", 0);
         const char *files[] = {
-            ".npm/.git", ".cache/npm/DISK_SPACE_KEEP", NPM_DEFAULT "/content/link",
+            ".npm/.git", ".npm/team/DISK_SPACE_KEEP", ".cache/npm/DISK_SPACE_KEEP", NPM_DEFAULT "/content/link",
             NPM_DEFAULT "/content/HEAD", NPM_DEFAULT "/content/.git",
             "Library/Caches/.git", BREW_ROOT "/DISK_SPACE_KEEP", BREW_DIR "/nested/DISK_SPACE_KEEP",
             BREW_CLONE "/.git", BREW_FILE, BREW_ROOT "/second", BREW_ROOT "/alias",
@@ -110,6 +110,9 @@ static void fixture_cleanup(void) {
         const char *dirs[] = {
             "go/pkg/mod/cache/download", "go/pkg/mod/cache", "go/pkg/mod", "go/pkg", "go",
             NPM_DEFAULT "/content/objects", NPM_DEFAULT "/content/refs", NPM_DEFAULT "/content/_npx",
+            ".npm/team/test/_cacache", ".npm/team/test", ".npm/team", ".npm/_npx/_cacache",
+            ".cache/npm/dev/_cacache", ".cache/npm/dev", ".npm/.hidden/_cacache", ".npm/.hidden",
+            ".npm/team.TFSTATE/_cacache", ".npm/team.TFSTATE",
             NPM_DEFAULT "/content", NPM_DEFAULT, ".npm/_npx", ".npm", NPM_ALT, ".cache/npm",
             BREW_CLONE "/.git", BREW_CLONE, BREW_DIR "/nested", BREW_DIR, BREW_ROOT,
             ".cache/uv/" WHEEL_DIR, ".cache/uv/wheels-v8/url/db0124ea25475e1c",
@@ -486,11 +489,22 @@ static void check_package_caches(void) {
     const char *dirs[] = {
         "go", "go/pkg", "go/pkg/mod", "go/pkg/mod/cache",
         ".npm", ".npm/_npx", NPM_DEFAULT, NPM_DEFAULT "/content", ".cache/npm", NPM_ALT,
+        ".npm/_npx/_cacache", ".npm/team", ".npm/team/test", ".npm/team/test/_cacache",
+        ".cache/npm/dev", ".cache/npm/dev/_cacache", ".npm/.hidden", ".npm/.hidden/_cacache",
+        ".npm/team.TFSTATE", ".npm/team.TFSTATE/_cacache",
         BREW_ROOT, BREW_DIR, BREW_DIR "/nested", BREW_CLONE
     };
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i)
         CHECK(!mkdirat(home_fd, dirs[i], 0700));
     check_scope(".npm/_npx", NPM_STORE, -1, 0);
+    check_scope(".npm/_npx/_cacache", NPM_STORE, -1, 0);
+    check_scope(".npm/.hidden/_cacache", NPM_STORE, -1, 0);
+    check_scope(".cache/npm/dev/_cacache", NPM_STORE, -1, 1);
+    check_scope(".npm/team.TFSTATE/_cacache", NPM_STORE, -1, 0);
+    check_scope(".npm/team/test/_cacache", NPM_STORE, -1, 1);
+    create_proof(".npm/team/DISK_SPACE_KEEP", "");
+    check_scope(".npm/team/test/_cacache", NPM_STORE, -1, 0);
+    CHECK(!unlinkat(home_fd, ".npm/team/DISK_SPACE_KEEP", 0));
     check_scope("go/pkg/mod", GO_MODULES, -1, 0);
     CHECK(!mkdirat(home_fd, "go/pkg/mod/cache/download", 0700));
     check_scope("go/pkg/mod", GO_MODULES, -1, 1);

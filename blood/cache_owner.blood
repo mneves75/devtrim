@@ -14,15 +14,28 @@ priv fn package_cache_pinned(home: str, name: str) -> bool needs { std.sys.Env }
     value == .Some("$home/Library/Caches/Homebrew")
 }
 
+// A cache may have a profile below either namespace. Never descend into
+// npm's own subtrees (_npx, _logs, _cacache) or hidden project metadata.
+priv fn npm_namespace(relative: str) -> Option<str> {
+    for root in [".npm", ".cache/npm"] {
+        if relative == root { return .Some(root.clone()) }
+        let profile = std.text.strip_prefix(relative, "$root/") catch { std.NotFound { .. } => continue }
+        for part in profile.split("/") {
+            if part.starts_with("_") || part.starts_with(".") || !package_entry_name(part) { return .None }
+        }
+        return .Some(root.clone())
+    }
+    .None
+}
+
 priv fn npm_cache_root(home: str) -> Option<str> needs { std.sys.Env } {
     if !package_home(home) { return .None }
     let pinned: Option<str> = .None
     for key in ["npm_config_cache", "NPM_CONFIG_CACHE"] {
         let value = std.sys.Env.var_strict(key) catch { std.Malformed { .. } => return .None }
         if value is .Some(path) {
-            let relative = if path == "$home/.npm" { ".npm" }
-                           else if path == "$home/.cache/npm" { ".cache/npm" }
-                           else { return .None }
+            let relative = std.text.strip_prefix(path, "$home/") catch { std.NotFound { .. } => return .None }
+            if !std.path.is_normalized(path) || npm_namespace(relative).is_none() { return .None }
             if pinned is .Some(previous) && previous != relative { return .None }
             pinned = .Some(relative)
         }
