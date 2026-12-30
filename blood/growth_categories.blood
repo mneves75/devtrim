@@ -77,17 +77,19 @@ priv fn growth_total(name: str, rows: Vec<Finding>, home: str, roots: Vec<str>, 
     .Some(total)
 }
 
-priv fn growth_measure(mut report: GrowthReport, home: str, requested: Vec<str>, settings: Settings)
+priv fn growth_measure(mut report: GrowthReport, home: str, roots: Vec<str>, settings: Settings,
+                       mut coverage: Option<ScanCoverage>)
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
-    let roots = if requested.is_empty() { project_roots(home) } else { requested.clone() }
     let scan = collect_scan(home, roots, "all", "growth", settings)
     if !scan.errors.is_empty() {
+        coverage = .None
         for message in move scan.errors { report.errors.push(move message) }
         return
     }
     let names = inventory_categories()
     for row in scan.findings {
         if !names.contains(row.category ?? "") {
+            coverage = .None
             report.errors.push("Category forecast unavailable for unclassified inventory")
             return
         }
@@ -106,8 +108,11 @@ priv fn growth_measure(mut report: GrowthReport, home: str, requested: Vec<str>,
         if a.current_bytes != b.current_bytes { b.current_bytes.cmp(a.current_bytes) } else { a.category.cmp(b.category) }
     }
     if !unmeasured.is_empty() {
+        coverage = .None
         let list = std.text.join(unmeasured, ", ")
         report.errors.push("Category forecast unavailable for: $list")
+    } else if coverage.is_some() {
+        coverage = .Some(scan_coverage(scan.findings))
     }
 }
 

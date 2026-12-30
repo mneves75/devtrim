@@ -38,7 +38,7 @@ priv struct Reply {
     volume: Option<devtrim.FreeSpace> = .None
     entries: Vec<devtrim.JournalRecord> = []
     truncated: bool = false
-    growth: Option<devtrim.GrowthReport> = .None
+    growth: Option<devtrim.DesktopGrowth> = .None
     vitals: Option<str> = .None
     complete: bool = false
     selected: u64 = 0
@@ -125,8 +125,8 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
             .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
         }
         if request.category == "growth" {
-            return match devtrim.growth_report_at(request.path, 7, root, roots, settings) {
-                .Ok(trend) => Reply { growth: .Some(trend.clone()) }
+            return match devtrim.desktop_growth_at(env.home, 7, root, roots, settings, stop) {
+                .Ok(details) => Reply { growth: .Some(move details) }
                 .Err(reason) => Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
             }
         }
@@ -192,6 +192,7 @@ priv enum Appearance { System, Light, Dark }
 priv enum Msg {
     Prepare(u64)
     PreviewLargest(u64)
+    PreviewCategory(u64)
     ReviewPlan(u64)
     Acknowledge(u64)
     ConfirmPlan(u64)
@@ -442,6 +443,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             if revision != s.revision || s.category != "all" || !can_prepare(s) { return }
             let .Some(choice) = s.review.suggestion else { return }
             s.category = choice.category.clone()
+            preview = true
+        }
+        .PreviewCategory(revision) => {
+            if revision != s.revision { return }
+            let .Some(category) = inspector_category(s) else { return }
+            s.category = category.clone()
             preview = true
         }
         .ReviewPlan(revision) => {

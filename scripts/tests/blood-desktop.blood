@@ -158,6 +158,50 @@ test "Desktop suggests a complete category and requests a fresh preview without 
     assert plan.revision == state.revision && plan.revision != scan.revision
 }
 
+test "Inspector requests a fresh whole-category preview for the current row and rejects stale navigation" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", pt: false, category: "all", phase: .Busy }
+    let inventory = Reply {}
+    for name in ["caches", "artifacts"] {
+        inventory.findings.push(devtrim.Finding {
+            category: .Some(name.clone()), label: "Item", note: "Fixture", size_bytes: 8192
+            path: .Some("/fixture/$name/item"), action: devtrim.Info { kind: "trash" }
+        })
+    }
+    assert replies.try_send(move inventory) is .Ok(_)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, .Poll, mut cmds, requests, replies)
+    let scene = ui.Scene.open<Msg>(2048, 390.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let details = row_actions(state, 0).child("details")
+    interact(mut scene, mut shell, mut state, .Activate { id: details }, requests, replies)
+    let root = ui.key("root")
+    let stale = state.revision
+    let first = root.child("detail-$stale").child("preview-category")
+    assert scene.a11y.speak(first).contains("Preview entire category") && scene.a11y.speak(first).contains("Tool caches")
+    interact(mut scene, mut shell, mut state, .Key { key: .Right }, requests, replies)
+    update(mut state, .PreviewCategory(stale), mut cmds, requests, replies)
+    assert requests.try_recv() is .Err(.Empty) && state.review.position == .Some(1)
+    interact(mut scene, mut shell, mut state, .Activate { id: root.child("header").child("locale") }, requests, replies)
+    let current = root.child("detail-${state.revision}").child("preview-category")
+    assert scene.a11y.speak(current).contains("categoria inteira")
+    let locked = state.clone()
+    locked.outcome_unknown = true
+    let revision = locked.revision
+    update(mut locked, .PreviewCategory(revision), mut cmds, requests, replies)
+    assert requests.try_recv() is .Err(.Empty) && locked.outcome_unknown
+    interact(mut scene, mut shell, mut state, .Focus { id: current }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Key { key: .Enter }, requests, replies)
+    let .Ok(request) = requests.try_recv() else { assert false; return }
+    assert request.preview && !request.shred_preview && request.approved.is_none()
+    assert request.category == "artifacts" && request.path == state.home && request.revision == state.revision
+    assert state.phase is .Busy && state.review.position.is_none() && state.result.findings.is_empty()
+}
+
 test "Desktop compares marked findings across pages and preserves original paths in the inspector" {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
@@ -245,6 +289,37 @@ test "Desktop distinguishes pre-apply refusal from ambiguous CLI replies" {
     }
 }
 
+test "Growth distinguishes partial coverage and unavailable snapshots from empty results" {
+    for missing in [false, true] {
+        let trend = devtrim.GrowthReport { since_days: 7, current: devtrim.GrowthSnapshot {
+            ts: 100, free_bytes: 4096, total_bytes: 8192, categories: Map.new()
+        }}
+        let row = devtrim.Finding { label: "Other", path: .Some("/fixture/other"), size_bytes: 8192, note: "Fixture" }
+        let details = devtrim.DesktopGrowth {
+            trend, snapshot_count: if missing { 0 } else { 2 }
+            snapshot_errors: if missing { ["offline"] } else { [] }
+            unexplained: if missing { .None } else {
+                .Some(devtrim.Report { operation: "suggest", findings: [row], errors: [] })
+            }
+        }
+        let state = State { home: "/fixture", category: "growth", phase: .Results, pt: missing,
+            result: Reply { growth: .Some(move details) } }
+        let scene = ui.Scene.open<Msg>(2048, if missing { 390.0 } else { 900.0 }, 760.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        let list = ui.key("root").child("growth-report")
+        assert scene.a11y.node(list.child("folders-empty")).is_none()
+        assert scene.a11y.node(list.child("folders-unavailable")).is_some() == missing
+        assert scene.a11y.node(list.child("folder0")).is_some() != missing
+        if missing {
+            assert scene.a11y.speak(list.child("snapshot-error0")).contains("offline")
+        } else {
+            assert scene.a11y.speak(list.child("snapshots")).contains("Local snapshots: 2")
+            assert scene.a11y.speak(list.child("folder0")).contains("/fixture/other")
+        }
+    }
+}
+
 test "Desktop only accepts a complete canonical receipt for the approved Trash targets" {
     let finding = std.json.encode(devtrim.Finding {
         label: "Cache", path: .Some("/fixture/cache"), size_bytes: 8192
@@ -327,12 +402,13 @@ test "Desktop requires fresh full-plan consent and never resends after worker di
         assert ticket.paths.len() == 1 && ticket.paths[0] == "/fixture/Library/Caches/test"
         assert ticket.roots.len() == 1 && ticket.roots[0] == "/fixture/projects"
         assert state.result.digest.is_none()
-        assert replies.try_send(Reply { revision: stale, outcome: .Completed }) is .Ok(_)
+        let receipt = Outcome.Completed { category: "caches", items: 1, bytes: 8192 }
+        assert replies.try_send(Reply { revision: stale, outcome: receipt.clone() }) is .Ok(_)
         update(mut state, .Poll, mut cmds, requests, replies)
         assert state.phase is .Applying
         if scenario != "disconnected" {
             let outcome: Outcome = match scenario {
-                "completed" => .Completed
+                "completed" => move receipt
                 "refused" => .Refused("plan changed")
                 _ => .Unknown
             }
@@ -341,7 +417,13 @@ test "Desktop requires fresh full-plan consent and never resends after worker di
         replies.close()
         update(mut state, .Poll, mut cmds, requests, replies)
         assert state.phase is .Finished
-        if completed { assert state.result.outcome is .Completed }
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        assert scene.a11y.node(root.child("recovery")).is_some() == completed
+        if completed {
+            let message = scene.a11y.speak(root.child("outcome"))
+            assert message.contains("Caches de ferramentas") && message.contains("Lixeira: 1") && message.contains("8 KB")
+        }
         else if scenario == "refused" {
             assert state.result.outcome is .Refused("plan changed") && !state.outcome_unknown
         } else { assert state.result.outcome is .Unknown && state.outcome_unknown }
@@ -490,6 +572,28 @@ test "Desktop settings display effective scope and reject stale data after refre
     scene.invalidate()
     let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     assert scene.a11y.speak(root.child("rows-${next.revision}-0").child("error0")).contains("invalid configuration")
+}
+
+test "Desktop growth worker reports the snapshot count and keeps a failed category out of suggestions" {
+    let home = provide { std.sys.SystemEnv } { std.sys.Env.var("HOME") ?? "" }
+    assert home.starts_with("/private/tmp/devtrim-worker-")
+    let env = provide { std.sys.SystemEnv } { inputs(home) }
+    env.environment.probe_simulators = false
+    env.environment.cache_search_path = .Some("$home/empty")
+    env.environment.docker_host = .None
+    let request = Request { category: "growth", largest: false, path: home.clone() }
+    let stop = std.sync.Atomic.new<bool>(false)
+    for complete in [true, false] {
+        env.environment.default_cache_paths = complete
+        let result = provide { std.os.Libc, devtrim.Volume, devtrim.Journal,
+                               std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
+            measure(request, stop, env)
+        }
+        let .Some(view) = result.growth else { assert false; return }
+        assert view.snapshot_count == 1 && view.snapshot_errors.is_empty()
+        assert view.trend.errors.is_empty() == complete
+        assert view.unexplained.is_some() == complete && result.digest.is_none()
+    }
 }
 
 test "Desktop worker preserves the configured Swiftly owner and current toolchain" {

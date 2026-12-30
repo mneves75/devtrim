@@ -9,6 +9,8 @@ priv struct TuiItem {
     count: u64 = 0
     failed: bool = false
     inventory_only: bool = false
+    stale: bool = false
+    errors: Vec<str> = []
 }
 
 priv fn tui_menu(pt: bool) -> Vec<TuiItem> {
@@ -120,24 +122,27 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
     let summary = if errors > 0 && tui_scan_failure(s.full).is_none() {
         if pt { "$count itens · avisos: $errors" } else { "$count findings · warnings: $errors" }
     } else if pt { "$count itens · $errors erros" } else { "$count findings · $errors errors" }
-    if s.scanned && rows == 18 {
+    let current = s.scanned && !s.items[0].stale
+    if current && rows == 18 {
         screen.push(explorer_clip("  $summary · ${s.space}", width))
     } else {
         screen.push(explorer_clip(disk, width))
-        if s.scanned { screen.push("\r\n  ${gb(s.items[0].bytes)} · $summary") }
+        if current { screen.push("\r\n  ${gb(s.items[0].bytes)} · $summary") }
     }
     screen.push("\r\n")
-    if rows > 19 || (rows == 19 && !s.scanned) { screen.push("\r\n") }
+    if rows > 19 || (rows == 19 && !current) { screen.push("\r\n") }
     for i in 0..s.items.len() {
         let item = s.items[i]
         let text = "${item.key}  ${item.title}"
-        let badge = if item.failed {
+        let badge = if item.stale {
+            if pt { "RELER" } else { "RESCAN" }
+        } else if item.failed {
             if pt { "FALHOU" } else { "FAILED" }
         } else if !item.inventory_only && tui_writable_category(item.category) && (item.count == 0 || item.review_bytes > 0) {
             if pt { "REVISAR" } else { "REVIEW" }
         } else if pt { "SÓ LEITURA" } else { "READ-ONLY" }
         let amount = if i > 0 && item.review_bytes > 0 { item.review_bytes } else { item.bytes }
-        let suffix = if s.scanned && item.count > 0 && !item.failed { "${gb(amount)}  $badge" } else { badge.clone() }
+        let suffix = if item.count > 0 && !item.failed && !item.stale { "${gb(amount)}  $badge" } else { badge.clone() }
         screen.push(if i == s.selected { "\x1b[1m▶ " } else { "  " })
         screen.push(text)
         screen.push(std.text.repeat(" ", std.u64.saturating_sub(width, 2 + std.text.str_width(text) + std.text.str_width(suffix))))
@@ -145,11 +150,14 @@ priv fn tui_home(mut screen: str, s: TuiState, width: u64, rows: u64) {
         screen.push("\x1b[0m\r\n")
     }
     let keys = if pt { "↑↓ mover · Enter abrir" } else { "↑↓ move · Enter open" }
-    if s.scanned { keys.push(if pt { " · v relatório" } else { " · v report" }) }
+    if current { keys.push(if pt { " · v relatório" } else { " · v report" }) }
     keys.push(if pt { " · R raízes · q sair · ?" } else { " · R roots · q quit · ?" })
     let status = if s.busy {
         if pt { "Concluindo varredura anterior…" } else { "Finishing previous scan…" }
     } else if !s.notice.is_empty() { s.notice.clone() }
+    else if s.items[s.selected].stale {
+        if pt { "Dados desatualizados. Enter para reler." } else { "Outdated results. Press Enter to rescan." }
+    }
     else if s.items[s.selected].failed {
         if pt { "Falha na varredura. Enter tenta de novo · v mostra erros" }
         else { "Scan failed. Enter retries · v shows errors" }

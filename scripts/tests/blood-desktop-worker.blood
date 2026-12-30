@@ -4,15 +4,15 @@ namespace devtrim_desktop
 // version probe, worker channels, confirmation reducer and response decoder.
 priv fn send_review(home: str, scenario: str, requests: std.sync.Channel<Request>,
                     replies: std.sync.Channel<Reply>) -> u8 {
-    let category = if scenario == "stale-all" { "all" } else { "caches" }
-    let preview = Request { path: home.clone(), largest: false, category: category.clone(), preview: true, revision: 1 }
+    let scope = if scenario == "stale-all" { "all" } else { "caches" }
+    let preview = Request { path: home.clone(), largest: false, category: scope.clone(), preview: true, revision: 1 }
     if requests.try_send(move preview) is .Err(_) { return 10 }
     let reply = replies.recv() catch { std.sync.ChannelClosed { .. } => return 11 }
     if !reply.preview || reply.revision != 1 || !reply.report.errors.is_empty() ||
         reply.findings.len() != 1 || reply.digest.is_none() || reply.selected == 0 ||
         reply.roots.len() != 1 || reply.roots[0] != "$home/example" { return 12 }
     let state = State {
-        pt: false, home: home.clone(), category, revision: 1
+        pt: false, home: home.clone(), category: scope, revision: 1
         phase: .Results, result: move reply
     }
     let cmds = ui.Cmds.new<Msg>()
@@ -22,6 +22,7 @@ priv fn send_review(home: str, scenario: str, requests: std.sync.Channel<Request
         return 0
     }
     if state.result.cli.is_none() { return 14 }
+    let reviewed_bytes = state.result.selected
     if scenario == "changed" {
         // Same trusted path and version, different identity at review time.
         let .Some(cli) = state.result.cli else { return 14 }
@@ -51,7 +52,8 @@ priv fn send_review(home: str, scenario: str, requests: std.sync.Channel<Request
         if state.result.outcome is .Refused(reason) && reason.contains("drifted") { return 0 }
     }
     if scenario == "changed" && state.result.outcome is .NotStarted { return 0 }
-    if scenario == "move" && state.result.outcome is .Completed { return 0 }
+    if scenario == "move" && state.result.outcome is .Completed { category, items, bytes } &&
+        category == "caches" && items == 1 && bytes == reviewed_bytes { return 0 }
     if scenario == "lost" && state.result.outcome is .Unknown { return 0 }
     19
 }

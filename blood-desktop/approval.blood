@@ -4,7 +4,12 @@ pub shareable extern service DesktopHost {
     fn executable(mut path: [u8]) -> i32 = "devtrim_desktop_executable"
 }
 
-priv enum Outcome { NotStarted, Refused(str), Unknown, Completed }
+priv enum Outcome {
+    NotStarted
+    Refused(str)
+    Unknown
+    Completed { category: str, items: u64, bytes: u64 }
+}
 
 // No path, shell text or display label from a finding can become an argument.
 priv struct Approval {
@@ -18,9 +23,7 @@ priv struct Approval {
 }
 
 priv fn whole_list(s: State) -> bool {
-    !s.outcome_unknown && !s.shred_preview && !s.explorer && s.review.position.is_none() && s.review.count == 0 &&
-        !filtered(s) && s.result.report.errors.is_empty() &&
-        !s.result.findings.is_empty()
+    s.review.position.is_none() && complete_scope(s)
 }
 
 priv fn clean_scope(category: str) -> bool {
@@ -136,5 +139,5 @@ priv fn dispatch_plan(home: str, ticket: Approval) -> Outcome
     }
     if !(output.status is .Code(0)) || !devtrim.desktop_confirmed(output.stdout.view_of(),
             ticket.category, ticket.paths, ticket.selected) { return .Unknown }
-    .Completed
+    .Completed { category: ticket.category.clone(), items: ticket.paths.len(), bytes: ticket.selected }
 }

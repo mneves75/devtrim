@@ -9,18 +9,29 @@ priv fn plan_view(s: State, mut v: ui.View<Msg>, p: Palette) {
         return
     }
     if s.phase is .Finished {
-        let message = match s.result.outcome {
-            .Completed => if pt { "Todos os itens do plano foram movidos para a Lixeira." }
-                else { "All items in the plan were moved to Trash." }
-            .NotStarted => if pt { "A operação não começou. Confira a instalação do aplicativo e da CLI da mesma versão." }
-                else { "Nothing started. Check the app and its matching CLI installation." }
-            .Refused(_) => if pt { "A CLI recusou o plano antes de mover os itens. Gere uma nova prévia para revisar as condições atuais." }
-                else { "The CLI refused the plan before moving any items. Generate a new preview to review current conditions." }
-            .Unknown => if pt { "Resultado incerto. Não repita a operação. Confira o histórico e a Lixeira." }
-                else { "Outcome unknown. Do not retry. Check History and Trash." }
+        let (message, completed) = match s.result.outcome {
+            .Completed { category, items, bytes } => {
+                let scope = if category == "free" {
+                    if pt { "Limpeza por meta de espaço" } else { "Space target cleanup" }
+                } else { category_label(category, pt) }
+                let size = devtrim.gb(bytes)
+                let summary = if pt { "$scope · Itens movidos para a Lixeira: $items · Tamanho estimado: $size" }
+                    else { "$scope · Items moved to Trash: $items · Estimated size: $size" }
+                (summary, true)
+            }
+            .NotStarted => (if pt { "A operação não começou. Confira a instalação do aplicativo e da CLI da mesma versão." }
+                else { "Nothing started. Check the app and its matching CLI installation." }, false)
+            .Refused(_) => (if pt { "A CLI recusou o plano antes de mover os itens. Gere uma nova prévia para revisar as condições atuais." }
+                else { "The CLI refused the plan before moving any items. Generate a new preview to review current conditions." }, false)
+            .Unknown => (if pt { "Resultado incerto. Não repita a operação. Confira o histórico e a Lixeira." }
+                else { "Outcome unknown. Do not retry. Check History and Trash." }, false)
         }
-        v.text_box("outcome", message, .Fill, .Hug, if s.result.outcome is .Completed { p.primary } else { p.warning })
+        v.text_box("outcome", message, .Fill, .Hug, if completed { p.primary } else { p.warning })
         v.describe_live_polite()
+        if completed {
+            v.text_box("recovery", if pt { "Os itens ainda ocupam espaço. Você pode restaurá-los pelo Finder enquanto estiverem na Lixeira." }
+                else { "These items still use disk space. You can restore them in Finder while they remain in Trash." }, .Fill, .Hug, p.secondary)
+        }
         if s.result.outcome is .Refused(reason) {
             v.scroll("refusal", ui.Box { h: .Fill }) { mut v =>
                 v.text_box("reason", devtrim.terminal_safe(reason), .Fill, .Hug, p.secondary)

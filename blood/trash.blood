@@ -72,6 +72,18 @@ priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<Protection>) 
         }
         moves = move audit.moves
     }
+    let notices: Vec<str> = []
+    let report = trash_inventory(home, only_devtrim, moves, protected, mut notices)
+    for message in move notices { std.sys.Stdio.eprintln(message) }
+    move report
+}
+
+// The TUI worker measures the whole Trash without journal or terminal access.
+priv fn trash_inventory(home: str, only_devtrim: bool, moves: Set<TrashMove>, protected: Vec<Protection>,
+                        mut notices: Vec<str>) -> Report needs { std.os.Libc, Volume } {
+    if !std.path.is_abs(home) || home == "/" || !std.path.is_normalized(home) {
+        return trash_failure("expected a normalized absolute home directory")
+    }
     let root = std.path.join(home, ".Trash")
     let dir = inspect_home_dir(home, ".Trash") catch {
         e => {
@@ -99,7 +111,7 @@ priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<Protection>) 
     for name in move names {
         let path = std.path.join(root, name)
         if builtin_protection(path, home).is_some() || protected_path(path, protected).is_some() {
-            std.sys.Stdio.eprintln("info skipping protected path: ${terminal_safe(path)}")
+            notices.push("info skipping protected path: ${terminal_safe(path)}")
             continue
         }
         let st = project_stat(dir, name, path, device) catch {
@@ -131,7 +143,7 @@ priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<Protection>) 
         })
     }
     if others > 0 {
-        std.sys.Stdio.eprintln("info leaving $others Trash item(s) devtrim did not move there")
+        notices.push("info leaving $others Trash item(s) devtrim did not move there")
     }
     Report { operation: "trash-empty", findings: walk.findings, errors: walk.report.errors }
 }

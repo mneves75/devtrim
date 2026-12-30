@@ -334,6 +334,8 @@ def exercise(cli, home):
     session.environment = dict(env, TERM="xterm-256color")
     with session as s:
         s.wait_for_screen("Caches")
+        s.send(b"1")
+        s.wait_for_screen("v report")
         s.send(b"2")
         s.wait_for_screen("Selected 2/2")
         s.send(b"a")
@@ -352,6 +354,15 @@ def exercise(cli, home):
         s.wait_for_screen("Stopping after the current item")
         hold.rename(home / "released")
         s.wait_for_screen("Stopped by you: 1 done, 1 not attempted.")
+        # A clean stop permits a new review but never resumes the old batch.
+        s.send(b"r")
+        s.wait_for_screen("Selected 1/1")
+        s.send(b"a")
+        s.wait_for_screen("Review selection", str(second), "Type ")
+        s.send(b"\x1b")
+        s.wait_for_screen("Selected 1/1")
+        s.send(b"b")
+        s.wait_for_screen("v report")
         s.quit(expected_status=1)
     check(first, identity)
     assert second.stat().st_ino == saved and (second / "payload").read_bytes() == data

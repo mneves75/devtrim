@@ -50,6 +50,26 @@ priv fn filtered(s: State) -> bool {
     !s.filter.is_empty() || s.review.only_marked || !s.review.cost.is_empty()
 }
 
+priv fn complete_scope(s: State) -> bool {
+    !s.outcome_unknown && !s.shred_preview && !s.explorer && s.review.count == 0 &&
+        !filtered(s) && s.result.report.errors.is_empty() && !s.result.findings.is_empty()
+}
+
+// A finding can suggest a category to scan, never a target to approve.
+priv fn inspector_category(s: State) -> Option<str> {
+    let .Some(position) = s.review.position else { return .None }
+    if !(s.phase is .Results) || s.result.preview || !complete_scope(s) ||
+        position >= s.result.findings.len() || !s.review.errors.is_empty() { return .None }
+    if s.review.explanation is .Some(doc) && !doc.errors.is_empty() { return .None }
+    let row = s.result.findings[position]
+    let .Some(category) = row.category else { return .None }
+    let .Some(path) = row.path else { return .None }
+    if category == "all" || !clean_scope(category) || (s.category != "all" && s.category != category) ||
+        row.action.kind != "trash" || row.danger > 8 || row.size_bytes == 0 ||
+        !path.starts_with("${s.home}/") || !std.path.is_normalized(path) { return .None }
+    .Some(category.clone())
+}
+
 priv fn source_index(s: State, position: u64) -> u64 {
     if filtered(s) { s.matches[position] } else { position }
 }
@@ -116,6 +136,14 @@ priv fn inspector(s: State, mut v: ui.View<Msg>, position: u64, p: Palette) {
             ui.kit.button(mut v, "explain", if pt { "Verificar proteções do caminho" } else { "Check path protections" },
                 ui.kit.ButtonStyle { fill: true }, p.kit, .Explain { revision: s.revision })
             v.key(.Char { ch: 101u32 }, ui.Mods { cmd: true }, .Explain { revision: s.revision })
+        }
+        if inspector_category(s) is .Some(category) {
+            let name = category_label(category, pt)
+            let label = if pt { "Ver prévia da categoria inteira" } else { "Preview entire category" }
+            ui.kit.button(mut v, "preview-category", label, ui.kit.ButtonStyle { fill: true }, p.kit, .PreviewCategory(s.revision))
+            v.describe_label("$label · $name")
+            v.text_box("preview-scope", if pt { "$name · Nova análise sem mover arquivos." }
+                else { "$name · Fresh scan without moving files." }, .Fill, .Hug, p.secondary)
         }
         for i in 0..s.review.errors.len() {
             v.text_box("error$i", devtrim.terminal_safe(s.review.errors[i]), .Fill, .Hug, p.warning)

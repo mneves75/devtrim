@@ -72,18 +72,19 @@ priv fn coverage_overlaps(coverage: ScanCoverage, path: str) -> bool {
     false
 }
 
-priv fn suggest_report(home: str, roots: Vec<str>, top: u64, settings: Settings) -> Report
-    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
-    let report = Report { operation: "suggest", findings: [], errors: [] }
-    let ranked = inventory(roots, true)
-    let scan = scan_with_settings(home, roots, "all", "scan", settings)
-    for message in move ranked.errors { report.errors.push(move message) }
-    for message in move scan.errors { report.errors.push(move message) }
+priv fn scan_coverage(findings: Vec<Finding>) -> ScanCoverage {
     let coverage = ScanCoverage {}
-    for finding in scan.findings {
+    for finding in findings {
         if finding.category is .None { continue }
         if finding.path is .Some(path) { coverage_record(mut coverage, path) }
     }
+    coverage
+}
+
+priv fn suggest_uncovered(home: str, top: u64, settings: Settings, coverage: ScanCoverage,
+                          move ranked: Inventory, move errors: Vec<str>) -> Report {
+    let report = Report { operation: "suggest", findings: [], errors: move ranked.errors }
+    report.errors.append_move(move errors)
     let limit = std.num.clamp(top, 1, 100)
     for row in ranked.rows {
         if row.partial || coverage_overlaps(coverage, row.path) { continue }
@@ -98,6 +99,14 @@ priv fn suggest_report(home: str, roots: Vec<str>, top: u64, settings: Settings)
         if report.findings.len() == limit { break }
     }
     report
+}
+
+priv fn suggest_report(home: str, roots: Vec<str>, top: u64, settings: Settings) -> Report
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
+    let ranked = inventory(roots, true)
+    let scan = scan_with_settings(home, roots, "all", "scan", settings)
+    let coverage = scan_coverage(scan.findings)
+    suggest_uncovered(home, top, settings, coverage, move ranked, move scan.errors)
 }
 
 pub fn suggest(home: str, roots: Vec<str>, top: u64, origin: str, json: bool, settings: Settings) -> u8

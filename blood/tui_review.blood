@@ -125,8 +125,7 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
     s.limit = 0
     s.draft = ""
     s.feedback = []
-    s.scanned = false
-    s.items = tui_menu(s.pt)
+    tui_invalidate(mut s)
     s.notice = ""
     let .Some(plan) = held else {
         s.apply_blocked = true
@@ -134,7 +133,7 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         s.feedback.push(if s.pt { "Resultado desconhecido. Consulte o histórico." } else { "Outcome unknown. Check history." })
         return
     }
-    let (receipt, connected) = tui_execute(home, opts, s, plan)
+    let (receipt, connected, requested_stop) = tui_execute(home, opts, s, plan)
     if !connected {
         s.incomplete = true
         s.apply_blocked = true
@@ -160,7 +159,8 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         let item = outcome.results[i]
         if !matches || item.finding != i || plan.findings[i].path != item.path ||
            outcome.findings[i].path != plan.findings[i].path || outcome.findings[i].action.kind != "trash" ||
-           outcome.findings[i].size_bytes != plan.findings[i].size_bytes || (item.status == "ok" && item.error.is_some()) {
+           outcome.findings[i].size_bytes != plan.findings[i].size_bytes ||
+           (item.status != "error" && item.error.is_some()) || (untried > 0 && item.status != "not_attempted") {
             unknown = true
             continue
         }
@@ -183,12 +183,14 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         details.push("$status · ${terminal_safe(item.path ?? "")}")
     }
     if count != outcome.summary.items_touched || bytes != outcome.summary.bytes_trashed_estimate { unknown = true }
-    let stopped = connected && outcome.errors.len() == 1 && outcome.errors[0].starts_with("stopped by you:") &&
+    let stopped = !unknown && connected && requested_stop && outcome.errors.len() == 1 &&
+        outcome.errors[0] == "stopped by you: $untried not attempted" &&
         untried > 0 && count + untried == plan.findings.len()
     if unknown {
         s.feedback.push(if s.pt { "Resultado desconhecido. Verifique o histórico e o Lixo." }
                         else { "Outcome unknown. Check history and Trash." })
     } else if stopped {
+        s.incomplete = true
         s.feedback.push(if s.pt { "Interrompido por você: $count concluídos, $untried não tentados." }
                         else { "Stopped by you: $count done, $untried not attempted." })
     } else {
@@ -199,7 +201,7 @@ priv fn tui_commit(mut s: TuiState, home: str, opts: Options)
         if (stopped || !connected) && error.starts_with("stopped by you:") { continue }
         s.feedback.push(terminal_safe(error))
     }
-    if unknown || count != plan.findings.len() || !outcome.errors.is_empty() {
+    if !stopped && (unknown || count != plan.findings.len() || !outcome.errors.is_empty()) {
         s.apply_blocked = true
         s.incomplete = true
         s.feedback.push(if s.pt { "Resultado incompleto. Consulte o histórico." } else { "Incomplete outcome. Check history." })

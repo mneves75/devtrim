@@ -32,8 +32,9 @@ priv fn delta_text(value: i64) -> str {
     "$sign${devtrim.gb(std.i64.unsigned_abs(value))}"
 }
 
-priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
+priv fn growth_view(details: devtrim.DesktopGrowth, mut v: ui.View<Msg>, pt: bool,
                     p: Palette) {
+    let trend = details.trend
     v.scroll("growth-report", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         let samples = trend.sample_count
         v.text_box("period", if pt { "Período de 7 dias · Amostras: $samples" }
@@ -60,6 +61,20 @@ priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
             v.text_box("estimate", if pt { "Neste ritmo, o disco ficará cheio em cerca de $estimate dias." }
                 else { "At this rate, the disk will fill in about $estimate days." }, .Fill, .Hug, p.warning)
         }
+        let count = details.snapshot_count
+        if !details.snapshot_errors.is_empty() {
+            v.text_box("snapshots", if pt { "Não foi possível ler os snapshots locais." }
+                else { "Could not read local snapshots." }, .Fill, .Hug, p.warning)
+            for i in 0..details.snapshot_errors.len() {
+                v.text_box("snapshot-error$i", devtrim.terminal_safe(details.snapshot_errors[i]), .Fill, .Hug, p.warning)
+            }
+        } else if count == 0 {
+            v.text_box("snapshots", if pt { "Nenhum snapshot local encontrado." }
+                else { "No local snapshots found." }, .Fill, .Hug, p.secondary)
+        } else {
+            v.text_box("snapshots", if pt { "Snapshots locais: $count. Eles podem manter espaço ocupado até expirarem." }
+                else { "Local snapshots: $count. They can hold disk space until they expire." }, .Fill, .Hug, p.primary)
+        }
         let supported = devtrim.inventory_categories()
         for i in 0..trend.categories.len() {
             let item = trend.categories[i]
@@ -77,6 +92,27 @@ priv fn growth_view(trend: devtrim.GrowthReport, mut v: ui.View<Msg>, pt: bool,
                         ui.kit.ButtonStyle { size: .Sm }, p.kit, .Category(item.category.clone()))
                 }
             }
+        }
+        ui.kit.divider_h(mut v, "folders-divider", p.kit)
+        v.text_box("folders-title", if pt { "Pastas sem categoria · Somente leitura" }
+            else { "Uncategorized folders · Read only" }, .Fill, .Hug, p.primary)
+        v.describe_heading()
+        if details.unexplained is .Some(report) {
+            for i in 0..report.errors.len() {
+                v.text_box("folder-error$i", devtrim.terminal_safe(report.errors[i]), .Fill, .Hug, p.warning)
+            }
+            if report.errors.is_empty() && report.findings.is_empty() {
+                v.text_box("folders-empty", if pt { "Nenhuma pasta sem categoria encontrada." }
+                    else { "No uncategorized folders found." }, .Fill, .Hug, p.secondary)
+            }
+            for i in 0..report.findings.len() {
+                let row = report.findings[i]
+                let path = devtrim.terminal_safe(row.path ?? "")
+                v.text_box("folder$i", "${devtrim.gb(row.size_bytes)} · $path", .Fill, .Hug, p.secondary)
+            }
+        } else {
+            v.text_box("folders-unavailable", if pt { "Lista indisponível porque faltam dados de categorias." }
+                else { "Folder list unavailable because category data is incomplete." }, .Fill, .Hug, p.warning)
         }
     }
 }

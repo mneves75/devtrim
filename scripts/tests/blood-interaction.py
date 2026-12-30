@@ -69,9 +69,31 @@ def scan_board(cli, home, environment, pt):
         s.wait_for_screen("cannot open parent")
         s.send(b"o")
         s.wait_for_screen("Sem categoria para revisar" if pt else "No category to review")
+        # Repair just Docker. Both the old diagnostic and the failed badge
+        # must disappear, and the previously measured pip row must remain.
+        blocked.rename(blocked.with_name("saved-link"))
+        s.send(b"b")
+        s.wait_for_screen("2  Caches")
+        s.send(b"7")
+        s.wait_for_screen("Docker Desktop VM disk image")
+        s.send(b"b")
+        s.wait_for_screen("7  Docker")
+        menu = render_screen(s.output, s.rows, s.columns)
+        assert all(failed not in line for line in menu if "7  Docker" in line), menu
+        s.send(b"v")
+        s.wait_for_screen("Docker Desktop VM disk image", "pip package cache")
+        assert "cannot open parent" not in screen_text(render_screen(s.output, s.rows, s.columns))
         s.quit(expected_status=1)
     assert image.read_bytes() == contents
     assert not (home / "state/devtrim/journal.jsonl").exists()
+    # Both keys are handled in one input frame. A synchronous Trash walk
+    # would finish before q, returning the status of the inspection instead.
+    session = Session(cli, home, rows=18, columns=64, arguments=["tui"])
+    session.environment = environment.copy()
+    with session as s:
+        s.wait_for_screen("2  Caches")
+        s.send(b"0q")
+        s.quit(expected_status=130)
 
 
 def owner_inventory(cli, home, language):

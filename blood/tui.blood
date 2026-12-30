@@ -9,10 +9,11 @@ priv struct TuiTally {
     count: u64 = 0
     issue: Option<str> = .None
     inventory_only: bool = false
+    errors: Vec<str> = []
 }
 
 priv struct TuiCandidate { original: Finding, identity: PlanIdentity }
-priv struct TuiInventory { report: Report, candidates: Vec<Option<TuiCandidate>> = [] }
+priv struct TuiInventory { report: Report, candidates: Vec<Option<TuiCandidate>> = [], skipped: u64 = 0 }
 priv enum TuiReply { Progress(TuiTally), Complete(TuiInventory) }
 
 priv struct TuiState {
@@ -71,6 +72,12 @@ priv fn tui_scan_failure(report: Report) -> Option<str> {
 priv fn tui_scan(home: str, opts: Options, category: str) -> TuiInventory
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     if category == "icloud" { return TuiInventory { report: icloud(home) } }
+    if category == "trash-empty" {
+        let moves: Set<TrashMove> = Set.new()
+        let notices: Vec<str> = []
+        let report = trash_inventory(home, false, moves, opts.settings.protect, mut notices)
+        return TuiInventory { report: move report, skipped: notices.len() }
+    }
     let settings = worker_settings(home, category, opts.settings)
     let scan = scan_with_settings(home, opts.roots, category, category, settings)
     let candidates: Vec<Option<TuiCandidate>> = []
@@ -90,8 +97,8 @@ priv fn tui_scan(home: str, opts: Options, category: str) -> TuiInventory
     TuiInventory { report: move scan, candidates: move candidates }
 }
 
-priv fn tui_progress(replies: std.sync.Channel<TuiReply>, name: str, part: Report) {
-    let tally = TuiTally { name: name.clone() }
+priv fn tui_tally(name: str, part: Report) -> TuiTally {
+    let tally = TuiTally { name: name.clone(), errors: part.errors.clone() }
     tally.issue = tui_scan_failure(part)
     tally.inventory_only = !part.errors.is_empty() && tally.issue.is_none()
     for row in part.findings {
@@ -99,7 +106,11 @@ priv fn tui_progress(replies: std.sync.Channel<TuiReply>, name: str, part: Repor
         tally.bytes = std.u64.saturating_add(tally.bytes, row.size_bytes)
         tally.count += 1
     }
-    let _ = replies.try_send(.Progress(move tally))
+    move tally
+}
+
+priv fn tui_progress(replies: std.sync.Channel<TuiReply>, name: str, part: Report) {
+    let _ = replies.try_send(.Progress(tui_tally(name, part)))
 }
 
 // Publish counts only. Keep the full findings in the worker until every
@@ -192,12 +203,62 @@ priv fn tui_review_category(s: TuiState) -> Option<u64> {
     .None
 }
 
+priv fn tui_covers(operation: str, name: str) -> bool {
+    operation == name || (operation == "purge" && (name == "artifacts" || name == "node-modules"))
+}
+
+// Keep unrelated category measurements. The aggregate and project shortcut
+// are derived views, so neither can be current while any member is stale.
+priv fn tui_invalidate(mut s: TuiState) {
+    if !s.scanned { return }
+    for i in 1..s.items.len() {
+        if tui_covers(s.report.operation, s.items[i].category) || tui_covers(s.items[i].category, s.report.operation) {
+            s.items[i].stale = true
+        }
+    }
+    s.items[0].stale = true
+}
+
+priv fn tui_update_tally(mut item: TuiItem, tally: TuiTally) {
+    item.failed = tally.issue.is_some()
+    item.inventory_only = tally.inventory_only
+    item.errors = tally.errors.clone()
+    item.stale = false
+}
+
+priv fn tui_refresh(mut s: TuiState, report: Report) {
+    let operation = report.operation
+    let empty: Vec<Finding> = []
+    let previous = std.mem.replace(mut s.full.findings, move empty)
+    for row in move previous {
+        if !tui_covers(operation, row.category ?? "") { s.full.findings.push(move row) }
+    }
+    for row in report.findings { s.full.findings.push(row.clone()) }
+    group_inventory(mut s.full)
+    sort_inventory(mut s.full)
+    s.full.errors = []
+    let seen: Set<str> = Set.new()
+    for i in 1..s.items.len() {
+        let name = s.items[i].category.clone()
+        if name == "purge" { continue }
+        if tui_covers(operation, name) { tui_update_tally(mut s.items[i], tui_tally(name, report)) }
+        // A shared project walk can attach the same error to both categories.
+        for error in s.items[i].errors {
+            if seen.insert(error.clone()) { s.full.errors.push(error.clone()) }
+        }
+    }
+}
+
 priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
     s.busy = false
     if !(s.view is .Scanning) { return }
     if !report.errors.is_empty() { s.incomplete = true }
     s.cursor = 0
     if s.selected != 0 {
+        if s.scanned && report.operation != "icloud" && report.operation != "trash-empty" {
+            tui_refresh(mut s, report)
+            tui_totals(mut s, home)
+        }
         tui_show(mut s, move report)
         return
     }
@@ -207,17 +268,41 @@ priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
     for tally in s.completed {
         for i in 1..s.items.len() {
             if s.items[i].category == tally.name {
-                s.items[i].failed = tally.issue.is_some()
-                s.items[i].inventory_only = tally.inventory_only
+                tui_update_tally(mut s.items[i], tally)
             }
+        }
+    }
+    tui_totals(mut s, home)
+    tui_suggest_category(mut s)
+}
+
+priv fn tui_totals(mut s: TuiState, home: str) {
+    let stale = false
+    let project_stale = false
+    let project_failed = false
+    for i in 0..s.items.len() {
+        s.items[i].count = 0
+        s.items[i].bytes = 0
+        s.items[i].review_bytes = 0
+        if i == 0 || s.items[i].category == "purge" { continue }
+        if s.items[i].stale { stale = true }
+        if tui_covers("purge", s.items[i].category) {
+            if s.items[i].stale { project_stale = true }
+            if s.items[i].failed { project_failed = true }
+        }
+    }
+    s.items[0].stale = stale
+    for i in 1..s.items.len() {
+        if s.items[i].category == "purge" {
+            s.items[i].stale = project_stale
+            s.items[i].failed = project_failed
         }
     }
     for row in s.full.findings {
         let offer = tui_scan_offer(home, row)
         let category = row.category ?? ""
-        let project = category == "node-modules" || category == "artifacts"
         for i in 0..s.items.len() {
-            if i == 0 || s.items[i].category == category || (s.items[i].category == "purge" && project) {
+            if i == 0 || tui_covers(s.items[i].category, category) {
                 let total = std.u64.saturating_add(s.items[i].bytes, row.size_bytes)
                 s.items[i].bytes = total
                 s.items[i].count += 1
@@ -228,6 +313,9 @@ priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
             }
         }
     }
+}
+
+priv fn tui_suggest_category(mut s: TuiState) {
     let largest: u64 = 0
     for i in 1..s.items.len() {
         if !s.items[i].failed && s.items[i].category != "purge" && s.items[i].review_bytes > largest {
@@ -268,6 +356,11 @@ priv fn tui_request(mut s: TuiState, home: str, key: str, page: u64) -> bool {
         .Menu => {
             if s.busy { return false }
             if key == "v" {
+                if s.items[0].stale {
+                    s.notice = if s.pt { "Dados desatualizados. Use 1 para reler tudo." }
+                               else { "Outdated report. Press 1 to scan again." }
+                    return false
+                }
                 if !s.scanned {
                     s.notice = if s.pt { "Use 1 para escanear tudo primeiro." } else { "No scan yet. Press 1 to scan everything." }
                     return false
@@ -365,11 +458,15 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
         loop {
             match replies.try_recv() {
                 .Ok(.Progress(tally)) => {
-                    if s.view is .Scanning { s.completed.push(tally.clone()); dirty = true }
+                    if s.view is .Scanning { s.completed.push(move tally); dirty = true }
                 }
                 .Ok(.Complete(inventory)) => {
-                    s.candidates = inventory.candidates.clone()
-                    tui_receive(mut s, home, inventory.report.clone())
+                    if s.view is .Scanning && inventory.skipped > 0 {
+                        let count = inventory.skipped
+                        s.notice = if pt { "Itens protegidos ignorados: $count" } else { "Protected items skipped: $count" }
+                    }
+                    s.candidates = move inventory.candidates
+                    tui_receive(mut s, home, move inventory.report)
                     dirty = true
                 }
                 .Err(.Closed) => return 1
@@ -483,10 +580,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                 s.started = std.sys.Clock.now()
                 s.elapsed = 0
                 s.completed = []
-                if category == "trash-empty" {
-                    let report = trash_report(home, false, opts.settings.protect)
-                    tui_receive(mut s, home, move report)
-                } else if requests.try_send(move category) is .Err(_) {
+                if requests.try_send(move category) is .Err(_) {
                     return 1
                 }
             }

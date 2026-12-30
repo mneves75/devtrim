@@ -37,6 +37,11 @@ def main():
             for src in (ROOT / package).iterdir():
                 if src.suffix in (".blood", ".c", ".h", ".m"):
                     shutil.copyfile(src, destination / src.name)
+        growth = work / "blood/growth.blood"
+        source = growth.read_text()
+        assert source.count("let local = snapshots()") == 1
+        growth.write_text(source.replace("let local = snapshots()",
+                                         r'let local = parse_snapshots("com.apple.TimeMachine.fixture\n")'))
         target = Path("blood-desktop/interaction_tests.blood")
         shutil.copyfile(Path(__file__).with_suffix(".blood"), work / target)
         env = dict(HOME=str(home), TMPDIR=str(base), PATH=os.environ["PATH"], SWIFTLY_HOME_DIR=str(swiftly),
