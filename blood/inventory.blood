@@ -1,0 +1,194 @@
+namespace devtrim
+
+@derive(std.Json)
+pub struct Row {
+    path: str
+    size_bytes: u64
+    directory: bool
+    partial: bool = false
+}
+
+pub struct Inventory {
+    rows: Vec<Row>
+    errors: Vec<str>
+}
+
+@derive(Copy, Eq, Hash)
+priv struct LinkId { dev: u64, ino: u64 }
+
+@derive(Copy)
+priv enum InventoryMode { Analyze, Largest, Cloud { relative_start: u64 } }
+
+priv struct Walk {
+    mode: InventoryMode
+    report: Inventory = Inventory { rows: [], errors: [] }
+    links: Set<LinkId> = Set.new()
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    findings: Vec<Finding> = []
+}
+
+// Use the raw cursor so invalid names cannot silently disappear in a UTF-8 listing.
+priv fn Walk.names(mut walk: Walk, dir: std.os.DirFd, path: str) -> Vec<str> needs { std.os.Libc } {
+    let cursor = std.os.DirCursor.new()
+    let names: Vec<str> = []
+    loop {
+        let item = cursor.next(dir, mut walk.buffer, 65536) catch {
+            e => {
+                walk.report.errors.push("cannot list $path (errno ${e.code})")
+                break
+            }
+        }
+        let .Some(entry) = item else { break }
+        let name = walk.buffer.to_str_range(entry.name_off, entry.name_off + entry.name_len) catch {
+            std.Malformed { .. } => {
+                walk.report.errors.push("skipped a non-UTF-8 name under $path")
+                continue
+            }
+        }
+        if name != "." && name != ".." { names.push(name) }
+    }
+    names.sort()
+    names
+}
+
+priv fn disk_allocation(st: std.sys.CStat) -> Option<u64> {
+    let blocks = std.sys.stat_blocks(st)
+    if blocks < 0 || blocks.to_u64() > std.u64.MAX / 512 {
+        return .None
+    }
+    .Some(blocks.to_u64() * 512)
+}
+
+priv fn Walk.allocated(mut walk: Walk, st: std.sys.CStat, path: str) -> u64 {
+    let .Some(bytes) = disk_allocation(st) else {
+        walk.report.errors.push("invalid allocated block count for $path")
+        return 0
+    }
+    if std.sys.stat_nlink(st) > 1 {
+        let id = LinkId { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) }
+        if !walk.links.insert(id) { return 0 }
+    }
+    bytes
+}
+
+priv fn Walk.descend(mut walk: Walk, dir: std.os.DirFd, name: str, path: str,
+                     st: std.sys.CStat, depth: u64) -> u64 needs { std.os.Libc } {
+    if depth > 256 {
+        walk.report.errors.push("directory depth limit reached at $path")
+        return 0
+    }
+    let child = dir.open_dir_at_nofollow(name) catch {
+        e => {
+            walk.report.errors.push("cannot open $path (errno ${e.code})")
+            return 0
+        }
+    }
+    defer std.os.DirFd.close_quiet(move child)
+    let opened = child.borrow().fstat() catch {
+        e => {
+            walk.report.errors.push("cannot inspect $path (errno ${e.code})")
+            return 0
+        }
+    }
+    if std.sys.stat_dev(opened) != std.sys.stat_dev(st) || std.sys.stat_ino(opened) != std.sys.stat_ino(st) {
+        walk.report.errors.push("directory changed while opening $path")
+        return 0
+    }
+    walk.measure(child, path, std.sys.stat_dev(st), depth)
+}
+
+priv fn Walk.measure(mut walk: Walk, dir: std.os.DirFd, path: str,
+                     device: u64, depth: u64) -> u64 needs { std.os.Libc } {
+    let names = walk.names(dir, path)
+    let mode = walk.mode
+    let total: u64 = 0
+    for name in move names {
+        let child = std.path.join(path, name)
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                walk.report.errors.push("cannot inspect $child (errno ${e.code})")
+                continue
+            }
+        }
+        let kind = std.sys.stat_meta(st).kind
+        let directory = kind is .Dir
+        let show = match mode {
+            .Largest => directory && depth < 2
+            .Analyze => depth == 0
+            .Cloud(_) => false
+        }
+        if !directory && !show {
+            if !(kind is .File) { continue }
+            if depth == 0 && mode is .Largest { continue }
+        }
+        let before = walk.report.errors.len()
+        let size = if std.sys.stat_dev(st) != device {
+            walk.report.errors.push("skipped another device at $child")
+            0
+        } else if directory {
+            walk.descend(dir, name, child, st, depth + 1)
+        } else if mode is .Cloud(start) {
+            record_icloud_file(mut walk, start, child, st)
+            continue
+        } else {
+            walk.allocated(st, child)
+        }
+        if show {
+            walk.report.rows.push(Row {
+                path: child
+                size_bytes: size
+                directory
+                partial: walk.report.errors.len() != before
+            })
+        }
+        if size > std.u64.MAX - total {
+            walk.report.errors.push("allocated size overflow under $path")
+        } else {
+            total += size
+        }
+    }
+    total
+}
+
+// O_NOFOLLOW protects only the final component of each open.
+priv fn walk_root(mut walk: Walk, path: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow(if std.path.is_abs(path) { "/" } else { "." })?
+    defer std.os.DirFd.close_quiet(move dir)
+    for part in std.text.split(path, "/") {
+        if part == "" || part == "." { continue }
+        let child = dir.open_dir_at_nofollow(part)?
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+    }
+    let st = dir.borrow().fstat()?
+    let _ = walk.measure(dir, path, std.sys.stat_dev(st), 0)
+}
+
+pub fn inventory(roots: Vec<str>, largest: bool) -> Inventory needs { std.os.Libc } {
+    let walk = Walk { mode: if largest { .Largest } else { .Analyze } }
+    let sorted = roots.clone()
+    sorted.sort()
+    let kept: Vec<str> = []
+    for root in sorted {
+        if root == "" {
+            walk.report.errors.push("empty inventory root")
+            continue
+        }
+        let covered = false
+        for parent in kept {
+            if root == parent || root.starts_with(if parent.ends_with("/") { parent.clone() } else { "$parent/" }) {
+                covered = true
+                break
+            }
+        }
+        if covered { continue }
+        kept.push(root.clone())
+        walk_root(mut walk, root) catch {
+            e => walk.report.errors.push("cannot open inventory root $root (errno ${e.code})")
+        }
+    }
+    walk.report.rows.sort_by { a, b =>
+        if a.size_bytes == b.size_bytes { a.path.cmp(b.path) } else { b.size_bytes.cmp(a.size_bytes) }
+    }
+    walk.report
+}

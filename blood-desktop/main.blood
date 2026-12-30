@@ -1,0 +1,124 @@
+namespace devtrim_desktop
+
+priv struct Request { path: str, largest: bool }
+
+priv enum Msg {
+    Language
+    Path(str)
+    Scan(bool)
+    Open { index: u64, revision: u64 }
+    Back
+    Poll
+    Page(u64)
+}
+
+priv enum Phase { Ready, Busy, Results, Invalid, Unavailable }
+
+priv struct State {
+    pt: bool
+    path: str = ""
+    history: Vec<Request> = []
+    largest: bool = false
+    phase: Phase = .Ready
+    revision: u64 = 0
+    offset: u64 = 0
+    report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
+}
+
+priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<devtrim.Inventory>) {
+    defer replies.close()
+    provide { std.os.Libc } {
+        loop {
+            let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
+            let roots: Vec<str> = [request.path.clone()]
+            let report = devtrim.inventory(roots, request.largest)
+            if replies.try_send(move report) is .Err(_) { break }
+        }
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
+               requests: std.sync.Channel<Request>, replies: std.sync.Channel<devtrim.Inventory>) {
+    if msg is .Language { s.pt = !s.pt; return }
+    if s.phase is .Busy {
+        if msg is .Poll {
+            match replies.try_recv() {
+                .Ok(report) => { s.report = move report; s.phase = .Results }
+                .Err(.Empty) => cmds.after(std.time.millis(80), .Poll)
+                .Err(.Closed) => s.phase = .Unavailable
+            }
+        }
+        return
+    }
+
+    match move msg {
+        .Language | .Poll => return
+        .Page(offset) => {
+            if offset < s.report.rows.len() + s.report.errors.len() { s.offset = offset }
+            return
+        }
+        .Path(text) => {
+            s.history.clear()
+            s.report = devtrim.Inventory { rows: [], errors: [] }
+            if std.text.escape_term_hazards(text) != text {
+                s.phase = .Invalid
+                s.path = ""
+            } else {
+                s.phase = .Ready
+                s.path = move text
+            }
+            return
+        }
+        .Open { index, revision } => {
+            if revision != s.revision || index >= s.report.rows.len() { return }
+            let row = s.report.rows[index]
+            if !can_open(row) { return }
+            s.history.push(Request { path: s.path.clone(), largest: s.largest })
+            s.path = row.path.clone()
+            s.largest = false
+        }
+        .Back => {
+            let previous = s.history.pop() catch { std.NotFound { .. } => return }
+            s.path = previous.path.clone()
+            s.largest = previous.largest
+        }
+        .Scan(largest) => s.largest = largest
+    }
+
+    s.revision += 1
+    s.offset = 0
+    s.report = devtrim.Inventory { rows: [], errors: [] }
+    if !std.path.is_abs(s.path) || std.text.escape_term_hazards(s.path) != s.path {
+        s.phase = .Invalid
+        return
+    }
+    let request = Request { path: s.path.clone(), largest: s.largest }
+    if requests.try_send(move request) is .Err(_) {
+        s.phase = .Unavailable
+        return
+    }
+    s.phase = .Busy
+    cmds.after(std.time.millis(80), .Poll)
+}
+
+priv fn can_open(row: devtrim.Row) -> bool {
+    row.directory && !row.partial && std.text.escape_term_hazards(row.path) == row.path
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let state = State { pt: devtrim.portuguese() }
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<devtrim.Inventory>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    provide { std.tasks.PoolTasks, ui.WindowHost } {
+        scope {
+            let worker = fork { scan_loop(requests, replies) }
+            let code = ui.app.run("devtrim", 800.0, 600.0, move state, draw,
+                { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds, requests, replies) })
+            requests.close()
+            std.tasks.Task.join_ok(move worker)
+            code
+        }
+    }
+}

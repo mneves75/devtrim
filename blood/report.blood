@@ -1,0 +1,117 @@
+namespace devtrim
+
+// Double literal backslashes first, so a control and its visible escape cannot coincide.
+pub fn terminal_safe(text: str) -> str {
+    std.text.escape_term_hazards(text.replace("\\", "\\\\"))
+}
+
+priv fn scaled(bytes: u64, unit: u64, precision: u64) -> u64 {
+    let whole = bytes / unit * precision
+    let fraction = bytes % unit * precision
+    let floor = whole + fraction / unit
+    let rest = fraction % unit
+    if rest * 2 > unit || (rest * 2 == unit && floor % 2 != 0) { floor + 1 } else { floor }
+}
+
+pub fn gb(bytes: u64) -> str {
+    if bytes >= 1073741824 {
+        let tenths = scaled(bytes, 1073741824, 10)
+        return "${tenths / 10}.${tenths % 10} GB"
+    }
+    if bytes >= 1048576 { return "${scaled(bytes, 1048576, 1)} MB" }
+    if bytes >= 1024 { return "${scaled(bytes, 1024, 1)} KB" }
+    "$bytes B"
+}
+
+@derive(std.Json)
+priv struct Info {
+    @std.Json(rename: "type") kind: str = "info"
+}
+
+@derive(std.Json)
+priv struct Finding {
+    label: str
+    path: Option<str>
+    size_bytes: u64
+    note: str
+    danger: u8 = 1
+    action: Info = Info {}
+}
+
+@derive(std.Json)
+priv struct Report {
+    operation: str
+    applied: bool = false
+    findings: Vec<Finding>
+    errors: Vec<str>
+}
+
+pub fn error_report(operation: str, message: str, code: u8, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json {
+        let report = Report { operation: operation.clone(), findings: [], errors: [message.clone()] }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
+    } else {
+        std.sys.Stdio.eprintln("devtrim: ${terminal_safe(message)}")
+    }
+    code
+}
+
+priv fn inventory_note(largest: bool, partial: bool) -> str {
+    if largest {
+        if partial { return "report-only; sizes are estimated allocated bytes and lower bounds: unreadable entries were skipped" }
+        return "report-only; sizes are estimated allocated bytes"
+    }
+    if partial { return "report-only; lower bound, some entries below this path were unreadable" }
+    "report-only; estimated allocated bytes"
+}
+
+pub fn inventory_json(operation: str, data: Inventory, top: u64) -> str {
+    let findings: Vec<Finding> = []
+    let largest = operation == "largest"
+    for i in 0..std.num.min(top, data.rows.len()) {
+        let row = data.rows[i]
+        let label = if largest { "large directory" } else if row.directory { "directory" } else { "file" }
+        findings.push(Finding {
+            label
+            path: .Some(row.path.clone())
+            size_bytes: row.size_bytes
+            note: inventory_note(largest, row.partial || (largest && !data.errors.is_empty()))
+        })
+    }
+    std.json.encode(Report { operation: operation.clone(), findings, errors: data.errors.clone() })
+}
+
+priv fn print_inventory(operation: str, data: Inventory, top: u64, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${inventory_json(operation, data, top)}\n")?
+    } else {
+        let text = "Estimated allocated space · report only\n"
+        for i in 0..std.num.min(top, data.rows.len()) {
+            let row = data.rows[i]
+            let prefix = if row.partial { "at least " } else { "" }
+            text.push("$prefix${gb(row.size_bytes)}  ${terminal_safe(row.path)}\n")
+        }
+        if data.rows.is_empty() && data.errors.is_empty() { text.push("No directories found.\n") }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        for message in data.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if data.errors.is_empty() { 0 } else { 1 }
+}
+
+priv fn print_report(report: Report, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
+    } else {
+        let text = "Report only · ${terminal_safe(report.operation)}\n"
+        for row in report.findings {
+            text.push("${terminal_safe(row.label)}  ${gb(row.size_bytes)}\n  ${terminal_safe(row.note)}\n")
+        }
+        if report.findings.is_empty() && report.errors.is_empty() { text.push("No findings.\n") }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if report.errors.is_empty() { 0 } else { 1 }
+}

@@ -1,0 +1,169 @@
+namespace devtrim
+
+priv const MCP_LIMIT: u64 = 4194304
+
+priv fn frame_error(message: str) -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: "MCP stdin: $message" }
+}
+
+priv fn take_frame(mut input: std.bytes.Bytes, count: u64) -> str fails { std.sys.IoError } {
+    let text = input.to_str_range(0, count) catch {
+        std.Malformed { .. } => fail frame_error("invalid UTF-8")
+    }
+    input.consume(count)
+    text
+}
+
+// Keep bytes read past a newline for the next message or Content-Length body.
+priv fn mcp_line(mut input: std.bytes.Bytes, limit: u64) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let start: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(input, start, input.len(), '\n')
+        if end >= limit { fail frame_error("line too long") }
+        if end < input.len() { return .Some(take_frame(mut input, end + 1)?) }
+        start = end
+        if std.sys.Stdio.read_in_max(mut input, std.num.min(8192, limit - end))? == 0 {
+            if end == 0 { return .None }
+            return .Some(take_frame(mut input, end)?)
+        }
+    }
+}
+
+priv fn mcp_message(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(line) = mcp_line(mut input, MCP_LIMIT)? else { return .None }
+    let text = std.text.trim(line)
+    if !text.starts_with("Content-Length:") && !text.starts_with("content-length:") {
+        return .Some(text)
+    }
+    let length = std.num.parse_u64(std.text.trim(text[15..])) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail frame_error("invalid Content-Length")
+    }
+    if length > MCP_LIMIT { fail frame_error("body too long") }
+    let count: u64 = 0
+    loop {
+        let .Some(header) = mcp_line(mut input, 8192)? else { fail frame_error("truncated headers") }
+        let field = std.text.trim(header)
+        if field == "" { break }
+        count += 1
+        if count > 32 || std.text.ascii_lower_str(field).starts_with("content-length:") {
+            fail frame_error("excess or duplicate headers")
+        }
+    }
+    while input.len() < length {
+        let remaining = length - input.len()
+        if std.sys.Stdio.read_in_max(mut input, std.num.min(8192, remaining))? == 0 {
+            fail frame_error("truncated body")
+        }
+    }
+    .Some(take_frame(mut input, length)?)
+}
+
+priv fn rpc_error(id: str, code: i32, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn rpc_result(id: str, result: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+priv fn mcp_tools() -> str {
+    let annotations = r#"{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}"#
+    let disk_schema = r#"{"type":"object","properties":{"warn_below":{"type":"string","description":"Optional size, e.g. 20GiB"}},"additionalProperties":false}"#
+    let largest_schema = r#"{"type":"object","properties":{"top":{"type":"integer","minimum":1,"maximum":100,"default":20}},"additionalProperties":false}"#
+    let space = "{\"name\":\"disk\",\"description\":\"Read available and total bytes on the home volume.\",\"inputSchema\":$disk_schema,\"annotations\":$annotations}"
+    let files = "{\"name\":\"largest\",\"description\":\"Measure the largest directories in the first two levels of the default project roots.\",\"inputSchema\":$largest_schema,\"annotations\":$annotations}"
+    "{\"tools\":[$space,$files]}"
+}
+
+priv fn mcp_failure(id: str, message: str) -> str {
+    rpc_result(id, "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(message)}}]}")
+}
+
+priv fn mcp_output(id: str, payload: str, structured_only: bool, failed: bool) -> str {
+    let content = if structured_only && !failed { "[]" } else {
+        "[{\"type\":\"text\",\"text\":${std.json.encode(payload)}}]"
+    }
+    rpc_result(id, "{\"isError\":$failed,\"content\":$content,\"structuredContent\":$payload}")
+}
+
+priv fn mcp_call(id: str, home: str, structured_only: bool, params: std.json.DocNode, empty: std.json.DocNode) -> str needs { std.os.Libc, Volume } {
+    let name = params.get("name") ?? empty
+    let .Some(tool) = name.as_str() else { return rpc_error(id, -32602, "tools/call requires a string name") }
+    let args = params.get("arguments") ?? empty
+    if !args.is_object() { return rpc_error(id, -32602, "arguments must be an object") }
+    if tool == "disk" {
+        let threshold: Option<u64> = .None
+        if args.len() > 0 {
+            let warn = args.get("warn_below") ?? empty
+            let .Some(size) = warn.as_str() else { return rpc_error(id, -32602, "expected warn_below size") }
+            if args.len() != 1 { return rpc_error(id, -32602, "unexpected disk arguments") }
+            threshold = parse_size(size)
+            if threshold is .None { return mcp_failure(id, "invalid warn_below size") }
+        }
+        let space = match free_space(home) {
+            .Ok(value) => value
+            .Err(reason) => return mcp_failure(id, reason)
+        }
+        let below = if threshold is .Some(limit) { std.json.encode(space.available < limit) } else { "null" }
+        let payload = "{\"operation\":\"disk\",\"available_bytes\":${space.available},\"total_bytes\":${space.total},\"below_threshold\":$below}"
+        return mcp_output(id, payload, structured_only, false)
+    }
+    if tool == "largest" {
+        let top: u64 = 20
+        if args.len() > 0 {
+            let limit = args.get("top") ?? empty
+            top = limit.as_u64() ?? 0
+            if args.len() != 1 || top < 1 || top > 100 {
+                return rpc_error(id, -32602, "expected top between 1 and 100")
+            }
+        }
+        let data = inventory(project_roots(home), true)
+        return mcp_output(id, inventory_json("largest", data, top), structured_only, data.errors.len() > 0)
+    }
+    mcp_failure(id, "unknown tool '$tool' (read-only server)")
+}
+
+priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str needs { std.os.Libc, Volume } {
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return rpc_error("null", -32700, "parse error")
+    }
+    let request = doc.root()
+    if !request.is_object() { return rpc_error("null", -32600, "expected JSON-RPC object") }
+    let empty = std.json.Doc.parse("{}") catch {
+        std.json.Bad { .. } => return rpc_error("null", -32603, "internal error")
+    }
+    let id_node = request.get("id") ?? empty.root()
+    let id = if id_node.is_number() || id_node.is_str() { std.json.encode(id_node.to_value()) } else { "null" }
+    let rpc = request.get("jsonrpc") ?? empty.root()
+    let method_node = request.get("method") ?? empty.root()
+    let method = method_node.as_str() ?? ""
+    if (rpc.as_str() ?? "") != "2.0" || !method_node.is_str() {
+        return rpc_error(id, -32600, "invalid request")
+    }
+    if request.get("id") is .None && method.starts_with("notifications/") { return "" }
+    if id == "null" { return rpc_error(id, -32600, "expected string or numeric id") }
+    let params = request.get("params") ?? empty.root()
+    if !params.is_object() { return rpc_error(id, -32602, "params must be an object") }
+    match method {
+        "initialize" => {
+            let requested = params.get("protocolVersion") ?? empty.root()
+            let version = if (requested.as_str() ?? "") == "2025-03-26" { "2025-03-26" } else { "2024-11-05" }
+            let info = "{\"name\":\"devtrim\",\"version\":${std.json.encode(VERSION)}}"
+            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$info,\"instructions\":\"Read-only. Use disk for volume space and largest for project usage.\"}")
+        }
+        "ping" => rpc_result(id, "{}")
+        "tools/list" => rpc_result(id, mcp_tools())
+        "tools/call" => mcp_call(id, home, structured_only, params, empty.root())
+        _ => rpc_error(id, -32601, "unknown method '$method'")
+    }
+}
+
+pub fn mcp(home: str, structured_only: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, Volume } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    loop {
+        let .Some(text) = mcp_message(mut input)? else { return 0 }
+        if std.text.trim(text) == "" { continue }
+        let reply = mcp_reply(text, home, structured_only)
+        if reply != "" { std.sys.Stdio.write_out("$reply\n")? }
+    }
+}

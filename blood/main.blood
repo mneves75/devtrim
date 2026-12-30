@@ -1,0 +1,165 @@
+namespace devtrim
+
+pub const VERSION: str = "0.29.0-alpha.1"
+
+priv struct Options {
+    command: str = ""
+    operand: Option<str> = .None
+    roots: Vec<str> = []
+    warn: Option<str> = .None
+    top: Option<u64> = .None
+    limit: Option<u64> = .None
+    structured_only: bool = false
+    json: bool = false
+}
+
+priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
+    if value.is_empty() && flag != "--warn-below" { return false }
+    match flag {
+        "--root" => opts.roots.push(value.clone())
+        "--warn-below" if opts.warn is .None => opts.warn = .Some(value.clone())
+        "--limit" if opts.limit is .None => {
+            let count = std.num.parse_u64(value) catch { _ => return false }
+            opts.limit = .Some(std.num.clamp(count, 1, 1000))
+        }
+        "--top" if opts.top is .None => {
+            let count = std.num.parse_u64(value) catch { _ => return false }
+            opts.top = .Some(std.num.clamp(count, 1, 100))
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--json" { continue }
+        if arg == "--structured-only" && !opts.structured_only {
+            opts.structured_only = true
+            continue
+        }
+        if arg.starts_with("--") {
+            let end = arg.find("=") ?? arg.len()
+            let flag = arg[0..end]
+            match flag {
+                "--root" | "--top" | "--limit" | "--warn-below" => {
+                    let value = if end < arg.len() {
+                        arg[end + 1..arg.len()].clone()
+                    } else {
+                        if i == args.len() || (flag != "--warn-below" && args[i].starts_with("-")) { return .Some("missing value for $flag") }
+                        i += 1
+                        args[i - 1].clone()
+                    }
+                    if !assign_value(mut opts, flag, value) { return .Some("invalid or duplicate value for $flag") }
+                    continue
+                }
+                "--apply" | "--yes" | "--yolo" | "--shred" | "--expect-digest" | "--allow-apply" =>
+                    return .Some("Blood preview is read-only. No cleanup was started.")
+                _ => return .Some("unknown option $flag")
+            }
+        }
+        if arg.starts_with("-") || arg.is_empty() { return .Some("invalid argument $arg") }
+        if opts.command.is_empty() {
+            opts.command = arg.clone()
+        } else if opts.operand is .None {
+            opts.operand = .Some(arg.clone())
+        } else {
+            return .Some("too many arguments")
+        }
+    }
+    if opts.command.is_empty() { opts.command = "tui" }
+    let cmd = opts.command
+    if opts.warn is .Some && cmd != "disk" { return .Some("--warn-below requires disk") }
+    if opts.top is .Some && cmd != "largest" { return .Some("--top requires largest") }
+    if opts.limit is .Some && cmd != "history" { return .Some("--limit requires history") }
+    if opts.structured_only && cmd != "mcp" { return .Some("--structured-only requires mcp") }
+    if !opts.roots.is_empty() && cmd != "largest" { return .Some("--root requires largest") }
+    if opts.operand is .Some && cmd != "analyze" && cmd != "completions" { return .Some("unexpected argument for $cmd") }
+    if opts.json && cmd != "analyze" && cmd != "largest" && cmd != "disk" && cmd != "history" && cmd != "icloud" && cmd != "snapshots" {
+        return .Some("$cmd does not accept --json")
+    }
+    .None
+}
+
+priv fn project_roots(home: str) -> Vec<str> needs { std.os.Libc } {
+    let names: Vec<str> = [
+        "dev", "Developer", "Development", "Projects", "Code", "GitHub", "Repos", "Workspace", "www",
+        ".codex/worktrees", ".t3/worktrees", ".local/share/opencode/worktree", ".windsurf/worktrees", ".cursor/worktrees"
+    ]
+    let roots: Vec<str> = []
+    for name in names {
+        let path = std.path.join(home, name)
+        let meta = std.os.lstat(path) catch {
+            err => {
+                if err.code != std.os.ENOENT { roots.push(path.clone()) }
+                continue
+            }
+        }
+        if !(std.sys.stat_meta(meta).kind is .File) { roots.push(path) }
+    }
+    roots
+}
+
+pub fn portuguese() -> bool needs { std.sys.Env } {
+    for key in ["DEVTRIM_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var(key) is .Some(value) {
+            if !value.is_empty() { return std.text.ascii_lower_str(value).starts_with("pt") }
+        }
+    }
+    false
+}
+
+priv fn run(opts: Options, home: str) -> u8
+    needs { std.os.Libc, Volume, Journal, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process }
+    fails { std.sys.IoError } {
+    match opts.command {
+        "disk" => disk(home, opts.warn, opts.json)?
+        "snapshots" => print_report(snapshots(), opts.json)?
+        "icloud" => print_report(icloud(home), opts.json)?
+        "history" => history(home, opts.limit ?? 20, opts.json)?
+        "largest" => {
+            let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            print_inventory("largest", inventory(roots, true), opts.top ?? 20, opts.json)?
+        }
+        "analyze" | "tui" => {
+            let root = opts.operand ?? home.clone()
+            if opts.json {
+                print_inventory("analyze", inventory([root.clone()], false), std.u64.MAX, true)?
+            } else {
+                explore(root, portuguese())?
+            }
+        }
+        "mcp" => mcp(home, opts.structured_only)?
+        _ => error_report(opts.command, "Unsupported command in the read-only Blood preview. Use --help.", 2, opts.json)?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process } fails { std.sys.IoError } {
+    let raw = std.os.args_bytes()
+    let args: Vec<str> = []
+    let malformed = false
+    for value in raw {
+        let arg = value.to_str() catch { _ => { malformed = true; continue } }
+        args.push(arg)
+    }
+    let opts = Options { json: args.contains("--json") }
+    if malformed { return error_report("unknown", "argument is not UTF-8", 2, opts.json)? }
+    if args.len() == 1 {
+        if args[0] == "--version" || args[0] == "-V" { return output("devtrim $VERSION\n")? }
+        if args[0] == "--help" || args[0] == "-h" || args[0] == "help" { return output(help())? }
+    }
+    if parse_args(args, mut opts) is .Some(message) {
+        return error_report(if opts.command.is_empty() { "unknown" } else { opts.command.clone() }, message, 2, opts.json)?
+    }
+    if opts.command == "skill" || opts.command == "manpage" || opts.command == "completions" {
+        return reference(opts.command, opts.operand)?
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") || home == "/" {
+        return error_report(opts.command, "HOME must name an absolute home directory", 1, opts.json)?
+    }
+    provide { std.os.Libc, Volume, Journal } { run(opts, home)? }
+}

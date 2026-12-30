@@ -1,0 +1,144 @@
+namespace devtrim
+
+// This linear handle wraps stdin. Return the descriptor without closing it.
+priv fn release_stdin(move fd: std.os.Fd) {
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn restore_terminal() needs { std.os.Libc } fails { std.sys.IoError } {
+    let code = std.os.term_exit_finish_for(1, 1)
+    if code != 0 { fail std.sys.io_of(code, "<terminal>") }
+}
+
+priv fn read_keys() -> str needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    // Register signal cleanup while waiting. Restore before scanning or rendering.
+    let code = std.os.term_exit_enter_raw(0, 1)
+    if code != 0 { fail std.sys.io_of(code, "<terminal>") }
+    defer restore_terminal()?
+    if std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return "q" }
+    input.to_str() ?? "?"
+}
+
+// Clip by rendered cells so composed accents, emoji and wide names stay intact.
+priv fn explorer_clip(text: str, width: u64) -> str {
+    if std.text.str_width(text) <= width { return text.clone() }
+    let offset: u64 = 0
+    let used: u64 = 0
+    while offset < text.len() {
+        let cluster = std.text.cluster_at(text, offset)
+        if used + cluster.width >= width { break }
+        used += cluster.width
+        offset = cluster.end
+    }
+    "${text[0..offset]}…"
+}
+
+priv fn explorer_screen(path: str, listing: Inventory, selected: u64, pt: bool,
+                        width: u64, page: u64) -> str {
+    let count = listing.rows.len()
+    let pos = if count == 0 { 0 } else { selected + 1 }
+    let label = if pt { "somente leitura" } else { "read only" }
+    let screen = "\x1b[H\x1b[2J\x1b[1mdevtrim  $label  $pos/$count\x1b[0m\n"
+    screen.push(explorer_clip(terminal_safe(path), width))
+    screen.push("\n")
+    let start = selected / page * page
+    for i in start..std.num.min(count, start + page) {
+        let row = listing.rows[i]
+        let name = std.path.file_name(row.path) ?? row.path.clone()
+        let suffix = if row.directory { "/" } else { "" }
+        let line = if i == selected { "> " } else { "  " }
+        line.push(if row.partial { "!" } else { " " })
+        line.push_pad_start(gb(row.size_bytes), 11, std.text.Char(32))
+        line.push("  ${terminal_safe(name)}$suffix")
+        if i == selected { screen.push("\x1b[7m") }
+        screen.push(explorer_clip(line, width))
+        if i == selected { screen.push("\x1b[0m") }
+        screen.push("\n")
+    }
+    if !listing.errors.is_empty() {
+        let msg = if pt { "! Parcial" } else { "! Partial" }
+        screen.push(explorer_clip("$msg (${listing.errors.len()}): ${terminal_safe(listing.errors[0])}", width))
+    } else if count == 0 {
+        screen.push(if pt { "Pasta vazia" } else { "Empty directory" })
+    } else {
+        screen.push(if pt { "Espaço alocado em disco" } else { "Allocated disk space" })
+    }
+    screen.push(if pt {
+        "\n↑↓ mover  ↵ abrir  h voltar  r reler  q sair"
+    } else {
+        "\n↑↓ move  ↵ open  h back  r refresh  q quit"
+    })
+    screen
+}
+
+pub fn explore(root: str, pt: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, std.sys.Tty } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.eprintln(if pt { "O explorador exige um terminal interativo." } else { "The explorer requires an interactive terminal." })
+        return 2
+    }
+    let fd = std.os.from_raw(0)
+    defer release_stdin(move fd)
+    let path = root.clone()
+    let history: Vec<str> = []
+    let anchor = ""
+    let incomplete = false
+    loop {
+        std.sys.Stdio.write_out(if pt { "\r\nMedindo…\n" } else { "\r\nMeasuring…\n" })?
+        let listing = inventory([path.clone()], false)
+        if !listing.errors.is_empty() { incomplete = true }
+        let count = listing.rows.len()
+        let selected: u64 = 0
+        for i in 0..count {
+            if listing.rows[i].partial { incomplete = true }
+            if listing.rows[i].path == anchor { selected = i }
+        }
+        let last = std.num.max(count, 1) - 1
+        loop {
+            let size = std.sys.Tty.winsize(fd)?
+            let cols = if size.cols == 0 { 80 } else { size.cols.to_u64() }
+            let rows = if size.rows == 0 { 24 } else { size.rows.to_u64() }
+            let small = cols < 46 || rows < 6
+            let page = std.num.max(rows, 6) - 5
+            if small {
+                std.sys.Stdio.write_out(if pt { "\x1b[H\x1b[2JAmplie para 46×6. q sair" } else { "\x1b[H\x1b[2JResize to 46×6. q quit" })?
+            } else {
+                std.sys.Stdio.write_out(explorer_screen(path, listing, selected, pt, cols - 1, page))?
+            }
+            let key = read_keys()?
+            if key.contains("q") || key.contains("\x03") || key.contains("\x04") {
+                std.sys.Stdio.write_out("\n")?
+                return if incomplete { 1 } else { 0 }
+            }
+            if small { continue }
+            match key {
+                "j" | "\x1b[B" => selected = std.num.min(last, selected + 1)
+                "k" | "\x1b[A" => selected = std.num.max(selected, 1) - 1
+                "g" | "\x1b[H" => selected = 0
+                "G" | "\x1b[F" => selected = last
+                "\x1b[5~" => selected = std.num.max(selected, page) - page
+                "\x1b[6~" => selected = std.num.min(last, selected + page)
+                "\r" | "\n" | "l" | "\x1b[C" => {
+                    if count > 0 && listing.rows[selected].directory {
+                        history.push(move path)
+                        path = listing.rows[selected].path.clone()
+                        anchor = ""
+                        break
+                    }
+                }
+                "b" | "h" | "\x1b" | "\x1b[D" | "\x7f" => {
+                    if history.try_pop() is .Some(parent) {
+                        anchor = move path
+                        path = parent.clone()
+                        break
+                    }
+                }
+                "r" => {
+                    if count > 0 { anchor = listing.rows[selected].path.clone() }
+                    break
+                }
+                _ => ()
+            }
+        }
+    }
+}

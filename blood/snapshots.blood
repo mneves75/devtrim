@@ -1,0 +1,61 @@
+namespace devtrim
+
+priv fn snapshot_owner(name: str) -> str {
+    if name.starts_with("com.bombich.ccc") { return "Carbon Copy Cloner" }
+    if name.starts_with("com.backblaze") { return "Backblaze" }
+    if name.starts_with("com.arqbackup") || name.starts_with("com.haystacksoftware.arq") { return "Arq" }
+    if name.starts_with("com.shirtpocket") { return "SuperDuper!" }
+    if name.starts_with("com.econtechnologies.chronosync") { return "ChronoSync" }
+    if name.starts_with("com.apple.TimeMachine") { return "Time Machine" }
+    if name.starts_with("com.apple.os.update") { return "macOS Update" }
+    "other application"
+}
+
+priv fn parse_snapshots(stdout: str) -> Vec<Finding> {
+    let findings: Vec<Finding> = []
+    for line in stdout.lines() {
+        let label = line.trim()
+        if label.is_empty() || label.starts_with("Snapshots for disk") { continue }
+        let owner = snapshot_owner(label)
+        findings.push(Finding {
+            label
+            path: .None
+            size_bytes: 0
+            note: "local APFS snapshot matching $owner naming convention (prefix hint; ownership unverified; report-only — APFS snapshots hold freed blocks until thinned or expired)"
+        })
+    }
+    findings
+}
+
+priv fn snapshot_failure(move message: str) -> Report {
+    Report { operation: "snapshots", findings: [], errors: [message] }
+}
+
+pub fn snapshots() -> Report needs { std.sys.Process } {
+    let command = std.sys.Command {
+        program: "/usr/bin/tmutil"
+        args: ["listlocalsnapshots", "/"]
+        cwd: "/"
+        env: .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 120_000_000_000
+    }
+    let output = std.sys.Process.run_status(command) catch {
+        e => return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: $e")
+    }
+    if output.timed_out {
+        return snapshot_failure("tmutil listlocalsnapshots timed out")
+    }
+    if !(output.status is .Code(0)) {
+        let message = "tmutil listlocalsnapshots failed with ${output.status}"
+        let detail = output.stderr.trim()
+        if !detail.is_empty() { message.push(": $detail") }
+        return snapshot_failure(move message)
+    }
+    // run_status decodes lossily. A replacement character makes the original name uncertain.
+    if output.stdout.contains("\u{fffd}") {
+        return snapshot_failure("tmutil returned ambiguous UTF-8 output")
+    }
+    Report { operation: "snapshots", findings: parse_snapshots(output.stdout), errors: [] }
+}

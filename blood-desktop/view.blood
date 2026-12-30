@@ -1,0 +1,135 @@
+namespace devtrim_desktop
+
+priv const PAGE_SIZE: u64 = 40
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let pt = s.pt
+    let busy = s.phase is .Busy
+    let compact = v.width() < 540.0
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(if compact { 12.0 } else { 24.0 }) })
+    let title = v.style(ui.Style { font: ui.Font.sized(21.0, ui.FACE_SEMIBOLD) })
+    let secondary = v.style(ui.Style { color: .Some(t.muted) })
+    let warning = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFFD280, 1.0)) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.row("header", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("brand", "devtrim", title)
+            v.describe_heading()
+            v.space()
+            v.text("scope", if pt { "Somente leitura" } else { "Read only" }, secondary)
+            ui.kit.button(mut v, "locale", if pt { "English" } else { "Português" },
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Language)
+        }
+        v.text("prompt", if pt { "Caminho absoluto da pasta" } else { "Full folder path" }, secondary)
+        if busy {
+            v.text_box("path", devtrim.terminal_safe(s.path), .Fill, .Fixed(34.0), ui.StyleId.none())
+        } else {
+            v.field("path", if pt { "Pasta" } else { "Folder" }, s.path, ui.FieldSpec {},
+                { move text => Msg.Path(move text) })
+            v.on_key(.Enter, ui.Mods {}, .Scan(false))
+        }
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let action = ui.kit.ButtonStyle { disabled: busy, size: if compact { .Sm } else { .Md } }
+            ui.kit.button(mut v, "scan", if pt { "Analisar" } else { "Analyze" },
+                ui.kit.ButtonStyle { kind: .Primary, ..action }, .Dark, .Scan(false))
+            ui.kit.button(mut v, "largest", if pt { "Maiores pastas" } else { "Largest folders" }, action, .Dark, .Scan(true))
+            if !s.history.is_empty() {
+                v.space()
+                ui.kit.button(mut v, "back", if pt { "Voltar" } else { "Back" }, action, .Dark, .Back)
+            }
+        }
+        ui.kit.divider_h(mut v, "line", .Dark)
+        match s.phase {
+            .Ready => v.text_box("hint", if pt { "Digite ou cole um caminho e pressione Enter." }
+                else { "Type or paste a folder path and press Enter." }, .Fill, .Hug, secondary)
+            .Busy => {
+                v.text("status", if pt { "Medindo o espaço em disco…" } else { "Measuring disk usage…" }, secondary)
+                v.describe_live_polite()
+            }
+            .Invalid => v.text_box("invalid", if pt { "Use um caminho absoluto sem caracteres de controle." }
+                else { "Use an absolute path without control characters." }, .Fill, .Hug, warning)
+            .Unavailable => v.text("error", if pt { "Falha na análise. Reabra o aplicativo." }
+                else { "Scan failed. Reopen the app." }, warning)
+            .Results => results(s, mut v, secondary, warning, compact)
+        }
+    }
+}
+
+priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: ui.StyleId, compact: bool) {
+    let pt = s.pt
+    let errors = s.report.errors.len()
+    let count = s.report.rows.len()
+    let total = count + errors
+    if total == 0 {
+        v.text("empty", if pt { "Nenhum item encontrado." } else { "No items found." }, secondary)
+        return
+    }
+    let heading = if s.largest {
+        if pt { "Maiores pastas" } else { "Largest folders" }
+    } else if pt { "Conteúdo da pasta" } else { "Folder contents" }
+    v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("count", "$heading · $count", ui.StyleId.none())
+        v.describe_live_polite()
+        v.space()
+        if errors > 0 {
+            v.text("partial", if pt { "Parcial · $errors" } else { "Partial · $errors" }, warning)
+        } else {
+            v.text("size", if pt { "Espaço em disco" } else { "On disk" }, secondary)
+        }
+    }
+    let t = ui.Theme.dark()
+    let card = v.style(ui.Style {
+        bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 9.0, clip_children: true
+    })
+    let link = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x8ECFFF, 1.0)), bg: .Some(t.surface)
+        hover_bg: .Some(t.border), pressed_bg: .Some(t.border), radius: 5.0, text_align: .Some(.Left)
+    })
+    let end = if total - s.offset > PAGE_SIZE { s.offset + PAGE_SIZE } else { total }
+    v.scroll("rows-${s.revision}-${s.offset}", ui.Box { h: .Fill, style: card, pad: ui.Insets.all(10.0) }) { mut v =>
+        for i in s.offset..end {
+            if i != s.offset { ui.kit.divider_h(mut v, "line$i", .Dark) }
+            if i < errors {
+                v.text_box("error$i", devtrim.terminal_safe(s.report.errors[i]), .Fill, .Hug, warning)
+                continue
+            }
+            let index = i - errors
+            let row = s.report.rows[index]
+            let name = if s.largest { row.path.clone() } else { std.path.file_name(row.path) ?? row.path.clone() }
+            let label = devtrim.terminal_safe(name)
+            let size = devtrim.gb(row.size_bytes)
+            v.row_ix(i, ui.Box { align: .Center, gap: 10.0, min_h: 42.0 }) { mut v =>
+                if can_open(row) {
+                    v.button_box("open", "$label  ›", .Fill, .Fixed(34.0), link,
+                        .Open { index, revision: s.revision })
+                    v.describe_click_label(if pt { "Abrir pasta" } else { "Open folder" })
+                } else {
+                    v.text_box("name", label, .Fill, .Hug, ui.StyleId.none())
+                }
+                if !compact && count > 0 && s.report.rows[0].size_bytes > 0 {
+                    let fraction = row.size_bytes.to_f32() / s.report.rows[0].size_bytes.to_f32()
+                    ui.kit.progress_bar(mut v, "bar", fraction, 105.0, .Dark)
+                }
+                if row.partial {
+                    v.text("size", if pt { "$size · parcial" } else { "$size · partial" }, warning)
+                } else {
+                    v.text("size", size, ui.StyleId.none())
+                }
+            }
+        }
+    }
+    if total > PAGE_SIZE {
+        v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            if s.offset > 0 {
+                ui.kit.button(mut v, "prev", if pt { "Anterior" } else { "Previous" },
+                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page(s.offset - PAGE_SIZE))
+            }
+            v.space()
+            v.text("range", "${s.offset + 1}–$end / $total", secondary)
+            if end < total {
+                ui.kit.button(mut v, "next", if pt { "Próxima" } else { "Next" },
+                    ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page(end))
+            }
+        }
+    }
+}

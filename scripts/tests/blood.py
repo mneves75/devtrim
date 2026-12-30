@@ -1,0 +1,125 @@
+"""Black-box checks of the Blood CLI with a throwaway home and no user configuration."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def exercise(binary, home):
+    env = {
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(home / ".state"),
+        "LANG": "C",
+        "PATH": "/usr/bin:/bin",
+    }
+
+    def run(*args, code=0, data=b""):
+        result = subprocess.run(
+            [binary, *args], cwd=home, env=env, input=data,
+            capture_output=True, timeout=20, check=False,
+        )
+        if result.returncode != code:
+            raise AssertionError((args, result.returncode, result.stdout[:512], result.stderr[:512]))
+        return result.stdout
+
+    def report(*args, code=0):
+        out = run(*args, "--json", code=code)
+        assert out.endswith(b"\n") and out.count(b"\n") == 1, out[:512]
+        value = json.loads(out)
+        assert bool(value["errors"]) == bool(code), value
+        return value
+
+    projects = home / "dev"
+    project = projects / "workspace"
+    build = project / "target"
+    build.mkdir(parents=True)
+    artifact = build / "name\n\x1b[31m"
+    artifact.write_bytes(os.urandom(16384))
+    os.link(artifact, build / "second")
+    outside = home / "private"
+    outside.mkdir()
+    (outside / "unrelated").write_bytes(os.urandom(65536))
+    (project / "link").symlink_to(outside)
+    (project / "cycle").symlink_to(project)
+    size = artifact.stat().st_blocks * 512
+    entries = report("analyze", build)["findings"]
+    assert [row["path"] for row in entries] == [str(artifact), str(build / "second")]
+    assert [row["size_bytes"] for row in entries] == [size, 0]
+    assert all(row["action"] == {"type": "info"} for row in entries)
+    assert not report("analyze", project / "link", code=1)["findings"]
+    assert not report("analyze", project / "cycle" / "target", code=1)["findings"]
+    ranked = report("largest", "--root", project, "--root", projects, "--top=2")
+    assert [r["path"] for r in ranked["findings"]] == [str(project), str(build)]
+    assert [r["size_bytes"] for r in ranked["findings"]] == [size, size]
+    assert not ranked["applied"]
+
+    cloud = home / "Library/Mobile Documents/com~apple~CloudDocs"
+    cloud.mkdir(parents=True)
+    with (cloud / "sparse").open("wb") as stream:
+        stream.truncate(100 * 1024**2)
+    (cloud / "alias").symlink_to(cloud / "sparse")
+    cloud_report = report("icloud")["findings"]
+    assert [(r["path"], r["size_bytes"]) for r in cloud_report] == [
+        (str(cloud / "sparse"), 100 * 1024**2)
+    ]
+
+    disk = report("disk", "--warn-below", "1.25GiB")
+    assert disk["warn_below_bytes"] == 5 * 1024**3 // 4
+    assert 0 <= disk["available_bytes"] <= disk["total_bytes"]
+    assert disk["below"] == (disk["available_bytes"] < disk["warn_below_bytes"])
+    report("disk", "--warn-below", "18446744073709551616", code=2)
+
+    journal = home / ".state/devtrim/journal.jsonl"
+    assert not report("history")["entries"] and not journal.parent.exists()
+    journal.parent.mkdir(parents=True)
+    attempt = dict(id="ce-01", ts=1, phase="attempt", op="artifacts",
+                   action="trash", target=str(artifact), size_bytes=size)
+    outcome = dict(attempt, ts=2, phase="result", status="ok")
+    journal.with_suffix(".jsonl.1").write_text(json.dumps(attempt) + "\n")
+    journal.write_text(json.dumps(outcome) + "\n")
+    assert report("history")["entries"] == [outcome]
+    with journal.open("ab") as stream:
+        stream.write(b"{bad}\n")
+    assert report("history", code=1)["entries"] == [outcome]
+    os.link(journal, home / "alias")
+    assert not report("history", code=1)["entries"]
+
+    requests = [
+        ("initialize", {}),
+        ("tools/list", {}),
+        ("tools/call", {"name": "largest", "arguments": {"top": 1}}),
+        ("tools/call", {"name": "largest", "arguments": {"root": str(outside)}}),
+        ("tools/call", {"name": "apply", "arguments": {}}),
+    ]
+    payload = b""
+    for index, (method, params) in enumerate(requests):
+        frame = json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=index)).encode()
+        payload += b"Content-Length: %d\r\n\r\n" % len(frame) + frame if index == 0 else frame + b"\n"
+    replies = list(map(json.loads, run("mcp", "--structured-only", data=payload).splitlines()))
+    assert [v["id"] for v in replies] == list(range(len(requests)))
+    assert replies[0]["result"]["serverInfo"]["name"] == "devtrim"
+    tools = replies[1]["result"]["tools"]
+    assert {t["name"] for t in tools} == {"disk", "largest"}
+    assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    result = replies[2]["result"]
+    assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
+    for reply in replies[3:]:
+        assert "error" in reply or reply["result"]["isError"]
+
+    before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
+    for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
+                 ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
+        refusal = report(*args, code=2)
+        assert not refusal["applied"] and not refusal["findings"]
+    assert before == {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions must be enabled")
+    with tempfile.TemporaryDirectory(prefix="devtrim-blood-") as folder:
+        exercise(Path(sys.argv[1]).resolve(strict=True), Path(folder).resolve())
+    print("Blood CLI contracts passed")
