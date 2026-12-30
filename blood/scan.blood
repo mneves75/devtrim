@@ -212,6 +212,7 @@ pub fn scan_with_settings(home: str, roots: Vec<str>, category: str, operation: 
 // Join before ranking or issuing a digest.
 priv fn cli_inventory(home: str, roots: Vec<str>, category: str, operation: str, mut settings: Settings) -> Report
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio, Volume, std.tasks.Tasks } {
+    if category == "all" || category == "docker" { prepare_docker(home, mut settings) }
     if settings.environment.probe_simulators && category == "all" {
         let protected = settings.protect.clone()
         let (local, devices) = scope {
@@ -242,7 +243,10 @@ priv fn local_inventory(home: str, roots: Vec<str>, category: str, operation: st
         append_report(mut report, cache_report(home, settings))
     }
     if category == "all" || category == "agents" { append_report(mut report, agent_report(home, settings)) }
-    if category == "all" || category == "docker" { append_report(mut report, docker_report(home)) }
+    if category == "all" || category == "docker" {
+        if settings.docker is .Some(inventory) { append_report(mut report, inventory.report.clone()) }
+        else { append_report(mut report, docker_report(home)) }
+    }
     if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" || category == "leftovers" {
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
         if category == "all" || category == "leftovers" { append_report(mut report, leftover_report(home, projects, settings)) }

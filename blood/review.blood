@@ -2,7 +2,7 @@ namespace devtrim
 
 // Preview data never carries a writable handle. A command preview cannot
 // supply a filesystem identity to the Trash mover.
-priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(SimulatorApproval), Disclosure }
+priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(SimulatorApproval), Docker(DockerApproval), Disclosure }
 
 priv struct ReviewItem {
     finding: Finding
@@ -25,6 +25,7 @@ priv fn review_entry(item: ReviewItem) -> PlanEntry {
             entry.identity = .Some(id)
             if item.finding.action.kind == "shred" { entry.action = .Shred }
         }
+        .Docker(approval) => entry.action = .Command(docker_action(approval))
         .Simulator(device) => entry.action = .Command(PlanCommand {
             program: "xcrun", args: ["simctl", "delete", device.udid.clone()], binding: .DeleteSimulator(device.udid.clone())
         })
@@ -99,6 +100,7 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
 priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings)
     -> Option<ReviewItem> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
     if row.category is .Some("simulators") { return review_simulator(row, settings) }
+    if row.category is .Some("docker") { return review_docker(row, settings) }
     let .Some(path) = row.path else { return .None }
     if row.size_bytes == 0 || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
         !std.path.is_normalized(path) || !path.starts_with("$home/") || home == "/" ||
@@ -212,7 +214,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     -> Result<ReviewedPlan, str> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     if !scan.errors.is_empty() { return .Err(scan.errors[0].clone()) }
     if (scan.operation == "docker" || scan.operation == "clean" || scan.operation == "free") &&
-        !growth_helpers_absent(["docker"], settings.environment.cache_search_path) {
+        settings.docker.is_none() && !growth_helpers_absent(["docker"], settings.environment.cache_search_path) {
         return .Err("Docker daemon storage has not been verified. Inspect host disk images with scan.")
     }
     if (scan.operation == "caches" || scan.operation == "clean" || scan.operation == "free") &&

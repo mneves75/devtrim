@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.11"
+pub const VERSION: str = "0.29.0-alpha.12"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -166,6 +166,7 @@ pub fn run_cli() -> u8
         return apply_reviewed(home, opts)?
     }
     let queries: Vec<str> = ["growth", "suggest", "explain"]
+    if queries.contains(opts.command) { prepare_docker(home, mut opts.settings) }
     if opts.settings.environment.probe_simulators && queries.contains(opts.command) {
         opts.settings.simulators = .Some(simulator_cli(home, opts.settings.protect))
     }

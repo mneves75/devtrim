@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <string.h>
 #include <unistd.h>
@@ -13,6 +14,19 @@
 #elif defined(__linux__)
 #include <sys/xattr.h>
 #endif
+
+int32_t devtrim_docker_socket(int32_t fd, uint64_t dev, uint64_t ino, int64_t sec, int64_t nsec) {
+#ifdef __APPLE__
+    struct stat st;
+    return fstatat(fd, "docker.sock", &st, AT_SYMLINK_NOFOLLOW) ||
+           !S_ISSOCK(st.st_mode) || st.st_uid != geteuid() ||
+           (uint64_t)st.st_dev != dev || st.st_ino != ino ||
+           st.st_ctimespec.tv_sec != sec || st.st_ctimespec.tv_nsec != nsec;
+#else
+    (void)fd; (void)dev; (void)ino; (void)sec; (void)nsec;
+    return -1;
+#endif
+}
 
 int32_t devtrim_account_home(const char *home) {
 #ifdef __APPLE__

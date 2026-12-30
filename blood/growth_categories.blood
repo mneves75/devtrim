@@ -59,7 +59,8 @@ priv fn growth_total(name: str, rows: Vec<Finding>, home: str, roots: Vec<str>, 
     if name == "caches" && !settings.cache_layout_verified { return .None }
     if name != "installers" && name != "caches" && name != "xcode" &&
         name != "artifacts" && name != "node-modules" && name != "toolchains" && name != "agents" &&
-        !(name == "simulators" && settings.simulators.is_some()) {
+        !(name == "simulators" && settings.simulators.is_some()) &&
+        !(name == "docker" && settings.docker.is_some()) {
         for row in rows {
             if row.category is .Some(category) && category == name && row.action.kind != "none" { return .None }
         }

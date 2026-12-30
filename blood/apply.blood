@@ -192,6 +192,7 @@ priv fn dispatch_reviewed(home: str, state: str, operation: str, roots: Vec<str>
     match source {
         .Filesystem(id) => move_reviewed(home, state, operation, roots, row, id, stop, mut item)?
         .Simulator(device) => dispatch_simulator(home, state, device, mut item)?
+        .Docker(approval) => dispatch_docker(home, state, approval, mut item)?
         .Disclosure => fail HistoryError { message: "informational finding cannot be applied" }
     }
 }
@@ -217,6 +218,9 @@ priv fn run_targets(home: str, state: str, operation: str, roots: Vec<str>, move
                 out.summary.items_touched += 1
                 if target.source is .Simulator(device) {
                     out.summary.notes.push("deleted unavailable simulator device ${device.udid}")
+                } else if target.source is .Docker(approval) {
+                    let action = docker_action(approval)
+                    out.summary.notes.push("`docker ${std.text.join(action.args, " ")}` completed")
                 }
                 if row.action.kind == "trash" { out.summary.bytes_trashed_estimate += row.size_bytes }
                 out.summary.bytes_freed_estimate += row.size_bytes
@@ -275,6 +279,14 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
         }
         if row.size_bytes > std.u64.MAX - bytes { return false }
         bytes += row.size_bytes
+        if plan.sources[i] is .Docker(approval) {
+            let canonical = docker_finding(approval)
+            canonical.category = .None
+            if mode == .Trash || (plan.operation != "docker" && plan.operation != "clean" && plan.operation != "free") ||
+                std.json.encode(row) != std.json.encode(canonical) || !paths.insert(canonical.label.clone()) ||
+                !docker_current(home, approval) { return false }
+            continue
+        }
         if plan.sources[i] is .Simulator(device) {
             if mode == .Trash || (plan.operation != "simulators" && plan.operation != "clean" && plan.operation != "free") ||
                 !simulator_matches(row, device) || !paths.insert(device.udid.clone()) ||
@@ -408,6 +420,13 @@ priv fn apply_reviewed(home: str, opts: Options) -> u8
             if !opts.json {
                 std.sys.Stdio.eprintln("${gb(row.size_bytes)}  Permanently delete unavailable simulator ${terminal_safe(device.udid)}")
             }
+        } else if plan.sources[i] is .Docker(approval) {
+            commands = true
+            if !opts.json {
+                let action = docker_action(approval)
+                std.sys.Stdio.eprintln("${gb(row.size_bytes)}  docker ${terminal_safe(std.text.join(action.args, " "))}")
+                std.sys.Stdio.eprintln("  ${terminal_safe(row.note)}")
+            }
         } else if !opts.json { std.sys.Stdio.eprintln("${gb(row.size_bytes)}  ${terminal_safe(row.path ?? "")}") }
     }
     if !opts.json {
@@ -424,7 +443,7 @@ priv fn apply_reviewed(home: str, opts: Options) -> u8
             return refuse_plan(plan, "non-interactive run: re-run with -y to confirm danger-${plan.plan_danger} operations", opts.json)?
         }
         if commands {
-            std.sys.Stdio.eprintln("Apply this plan, including permanent simulator deletion? [y/N]")
+            std.sys.Stdio.eprintln("Apply this plan, including the irreversible commands shown above? [y/N]")
         } else { std.sys.Stdio.eprintln("Move ${gb(plan.actionable_bytes)} to Trash? [y/N]") }
         let answer = std.bytes.Bytes.new()
         let n = std.sys.Stdio.read_in_max(mut answer, 8)?

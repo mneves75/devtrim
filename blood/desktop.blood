@@ -14,8 +14,9 @@ pub fn desktop_journal_path(root: str) -> Result<str, str> {
 }
 
 priv fn worker_settings(home: str, category: str, settings: Settings) -> Settings
-    needs { std.os.Libc, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Process, Volume } {
     let config = settings.clone()
+    if category == "all" || category == "docker" { prepare_docker(home, mut config) }
     if category == "all" || category == "caches" {
         config.cache_layout_verified = settings.environment.default_cache_paths && cache_locations_clear(home, settings.environment.cache_search_path)
     }

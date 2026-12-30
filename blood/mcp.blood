@@ -322,6 +322,12 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
     if tool == "plan" || tool == "free_plan" || tool == "apply" {
         return mcp_preview(id, home, roots, move config, structured_only, allow_apply, !flags.is_empty(), tool, args, empty)
     }
+    let with_docker: Vec<str> = ["overview", "growth", "suggest", "explain_path"]
+    let selected = args.get("category") ?? empty
+    if with_docker.contains(tool) || ((tool == "scan" || tool == "list_findings") &&
+        (args.get("category") is .None || (selected.as_str() ?? "") == "docker")) {
+        prepare_docker(home, mut config)
+    }
     if config.environment.probe_simulators {
         let category = args.get("category") ?? empty
         let inventory = (tool == "scan" || tool == "list_findings") &&
