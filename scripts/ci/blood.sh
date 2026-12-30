@@ -22,3 +22,34 @@ for binary in target/blood/release/{devtrim,devtrim-desktop}; do
   lipo -verify_arch arm64 "$binary"
   otool -l "$binary" | grep -A 5 LC_BUILD_VERSION
 done
+
+# A separate name keeps the development build out of the stable CLI's path.
+preview=0.29.0-alpha.1
+name="devtrim-blood-$preview-macos-arm64"
+bundle="$work/$name"
+app="$bundle/devtrim Blood.app"
+mkdir -p "$app/Contents/MacOS" target/blood/preview
+install -m 755 target/blood/release/devtrim "$bundle/devtrim-blood"
+install -m 755 target/blood/release/devtrim-desktop "$app/Contents/MacOS/devtrim-desktop"
+cp LICENSE docs/blood.md "$bundle/"
+plist="$app/Contents/Info.plist"
+plutil -create xml1 "$plist"
+plutil -insert CFBundleName -string "devtrim Blood" "$plist"
+plutil -insert CFBundleIdentifier -string "com.mneves75.devtrim.blood.preview" "$plist"
+plutil -insert CFBundlePackageType -string APPL "$plist"
+plutil -insert CFBundleExecutable -string devtrim-desktop "$plist"
+plutil -insert CFBundleShortVersionString -string "${preview%%-*}" "$plist"
+plutil -insert CFBundleVersion -string "1" "$plist"
+plutil -insert LSMinimumSystemVersion -string 15.0 "$plist"
+plutil -lint "$plist"
+codesign --force --sign - "$app"
+out="$PWD/target/blood/preview"
+ditto -c -k --keepParent "$bundle" "$out/$name.zip"
+ditto -x -k "$out/$name.zip" "$work/extracted"
+codesign --verify --strict "$work/extracted/$name/devtrim Blood.app"
+[[ "$("$work/extracted/$name/devtrim-blood" --version)" == "devtrim $preview" ]]
+(
+  cd "$out"
+  shasum -a 256 "$name.zip" > SHA256SUMS.txt
+  shasum -a 256 -c SHA256SUMS.txt
+)

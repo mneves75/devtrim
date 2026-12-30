@@ -82,23 +82,30 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     let cmd = opts.command
     if opts.all && cmd != "scan" { return .Some("--all requires scan") }
     if opts.warn is .Some && cmd != "disk" { return .Some("--warn-below requires disk") }
-    if opts.top is .Some && cmd != "largest" { return .Some("--top requires largest") }
+    if opts.top is .Some && cmd != "largest" && cmd != "suggest" { return .Some("--top requires largest or suggest") }
     if opts.limit is .Some && cmd != "history" { return .Some("--limit requires history") }
     if opts.structured_only && cmd != "mcp" { return .Some("--structured-only requires mcp") }
     if !opts.roots.is_empty() {
         match cmd {
-            "scan" | "clean" | "purge" | "app-storage" | "largest" => ()
+            "scan" | "clean" | "purge" | "app-storage" | "largest" | "suggest" | "explain" => ()
             _ => return .Some("unexpected --root for $cmd")
         }
     }
-    if opts.operand is .Some && cmd != "analyze" && cmd != "clean" && cmd != "completions" { return .Some("unexpected argument for $cmd") }
+    if cmd == "explain" && opts.operand is .None { return .Some("explain requires a path") }
+    if opts.operand is .Some && cmd != "analyze" && cmd != "clean" && cmd != "completions" && cmd != "explain" { return .Some("unexpected argument for $cmd") }
     if opts.json {
         match cmd {
-            "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "disk" | "history" | "icloud" | "snapshots" | "status" => ()
+            "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "suggest" | "explain" | "disk" | "history" | "icloud" | "snapshots" | "status" => ()
             _ => return .Some("$cmd does not accept --json")
         }
     }
     .None
+}
+
+priv fn expand_home(path: str, home: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") { return "$home${path[1..]}" }
+    path.clone()
 }
 
 priv fn project_roots(home: str) -> Vec<str> needs { std.os.Libc } {
@@ -140,12 +147,14 @@ priv fn run(opts: Options, home: str) -> u8
         "snapshots" => print_report(snapshots(), opts.json)?
         "icloud" => print_report(icloud(home), opts.json)?
         "history" => history(home, opts.limit ?? 20, opts.json)?
-        "largest" => {
+        "largest" | "suggest" | "explain" => {
             let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            if opts.command == "suggest" { return suggest(home, roots, opts.top ?? 15, opts.json)? }
+            if opts.command == "explain" { return explain(home, roots, expand_home(opts.operand ?? "", home), opts.json)? }
             print_inventory("largest", inventory(roots, true), opts.top ?? 20, opts.json)?
         }
         "analyze" | "tui" => {
-            let root = opts.operand ?? home.clone()
+            let root = expand_home(opts.operand ?? home.clone(), home)
             if opts.json {
                 print_inventory("analyze", inventory([root.clone()], false), std.u64.MAX, true)?
             } else {
@@ -185,6 +194,19 @@ pub fn run_cli() -> u8
     }
     if Volume.metadata_only() != 0 {
         return error_report(opts.command, "cannot disable file downloads during inspection", 1, opts.json)?
+    }
+    for i in 0..opts.roots.len() {
+        let root = expand_home(opts.roots[i], home)
+        if root.split("/").contains("..") {
+            return error_report(opts.command, "root cannot contain parent components", 2, opts.json)?
+        }
+        let absolute = if std.path.is_abs(root) { root.clone() } else {
+            let cwd = std.sys.Fs.resolve(".") catch {
+                std.sys.IoError { .. } => return error_report(opts.command, "cannot resolve current directory", 1, opts.json)?
+            }
+            std.path.join(cwd, root)
+        }
+        opts.roots[i] = std.path.normalize(absolute)
     }
     run(opts, home)?
 }

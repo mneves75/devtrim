@@ -14,7 +14,7 @@ Git, Python 3.10+ and [Blood 0.0.26](https://github.com/anomalyco/blood/releases
 on PATH. Verify the macOS arm64 archive against SHA-256
 `d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`.
 The workspace pin and the committed package lock select the toolchain and
-the exact sources of all 11 UI dependencies.
+the exact sources of the 11 UI dependencies and the TOML parser.
 
 ```sh
 ./init.sh
@@ -32,6 +32,19 @@ and process names without storing them. `./init.sh release` selects optimized ou
 architecture and minimum OS of both executables on a Mac before distributing
 a build. Treat Linux results as portability checks only.
 
+## Apple Silicon test archive
+
+Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
+for five days. Unpack that download and run `shasum -a 256 -c SHA256SUMS.txt`
+next to the inner zip before extracting it. The archive contains the
+`devtrim-blood` CLI, `devtrim Blood.app`, these instructions and the license.
+After extraction, run `./devtrim-blood --version` from its folder. Keep the
+existing `devtrim` command in place.
+
+The app has an ad hoc signature for testing. It has no Developer ID signature
+or [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+If macOS blocks the download, use the source build above. Leave Gatekeeper enabled.
+
 ## Scope
 
 | Surface | Behavior in this build |
@@ -39,12 +52,13 @@ a build. Treat Linux results as portability checks only.
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
 | `status` | One sample of macOS system metrics. Missing values are listed in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `analyze`, `largest`, `tui` | Directory inspection, allocated sizes, ranked project directories and interactive traversal. Use `--json` for noninteractive analysis. |
+| `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
 | `scan`, `clean [category]`, `purge` | Size inventory only. The text scan shows the largest five items in categories with more than eight findings. Use `scan --all` or `scan --json` for all rows. No action plan or reclaim estimate is produced. |
 | `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
 | `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
 | `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
-| `mcp` | Stdio only. `disk` and `largest` have closed argument schemas. Explicit roots and writes are unavailable to clients. |
+| `mcp` | Stdio only. `disk`, `largest`, `history` and `snapshots` have closed argument schemas. History accepts limits of 1 through 200. Explicit roots and writes are unavailable to clients. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
 | Desktop | Blood UI in English or Brazilian Portuguese. Enter an absolute directory and request a scan. Results arrive from a worker. |
 
@@ -59,6 +73,11 @@ installer files aged at least 30 days under Downloads and Desktop.
 Docker, agent state and leftovers are outside the category set.
 The aggregate rows can overlap. Do not sum the results to predict free space.
 
+Use `--root` to set project roots explicitly. The default discovery list
+does not use config overrides. Protection matching checks whole path components
+with simple Unicode case folding. It cannot resolve every name alias on APFS.
+Missing coverage in `suggest` or `explain` never establishes that a path can be removed.
+
 The CLI exits with 1 on incomplete measurements and 2 on unsupported
 arguments. Check the exit status and the JSON errors array (`unavailable` for `status`). Paths are
 untrusted data. Never send a path from a report to a deletion command.
@@ -66,14 +85,15 @@ The walker opens directory components without following symlinks, checks
 device and inode when descending and bounds recursion. On macOS both executables set and verify the process [file materialization
 policy](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h)
 before scanning. Directory listings are live observations and can change.
-On close, Desktop requests cancellation between entries. A pending filesystem
-call can still delay exit. APFS clones can share blocks.
+On close, Desktop requests cancellation between entries. If the read-only
+worker is still waiting after a 50 ms grace period, Desktop exits without
+waiting on the blocked call. APFS clones can share blocks.
 
 ## Release criteria
 
 - Compare every CLI verb, flag, exit status, JSON contract, locale, TUI flow,
   MCP tool and Desktop workflow with 0.28.0. Include config and environment
-  overrides, worktrees, growth, status --watch, dashboard, explain, suggest, free,
+  overrides, worktrees, growth, status --watch, dashboard, alias resolution, free,
   uninstall, optimize and Trash workflows.
 - Restore all ten categories with the original ownership, liveness, retention
   and Git checks. Match the exact plan digest, confirmation, write-ahead

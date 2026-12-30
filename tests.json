@@ -28,6 +28,27 @@
         "findings": 0
       },
       {
+        "name": "Workspace service wiring",
+        "result": "pass",
+        "scope": "Linux blood check --frozen on the split packages, before the Desktop exit timeout and TOML dependency"
+      },
+      {
+        "name": "Apple Silicon workspace lint at 85df3cb",
+        "result": "fail",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52664598030/job/162980991148",
+        "diagnostic": "blocking_sleep_in_task, corrected in e6b1f7c"
+      },
+      {
+        "name": "Status with complete, partial and absent macOS inputs",
+        "result": "pass",
+        "scope": "Isolated Linux CLI from 85df3cb with fixed probe fixtures. Also checked the snapshot header."
+      },
+      {
+        "name": "Read-only CLI, TOML and MCP contracts",
+        "result": "pass",
+        "scope": "Linux --dev, 12 pinned dependencies in full workspace. CLI-only lint: zero findings. Includes contention, project error cap, config failures, four MCP tools, PTY function and Alt keys, split sequences and restoration."
+      },
+      {
         "name": "Compact scan, --all and status with simulated macOS utilities",
         "result": "pass",
         "scope": "Linux dev CLI before package split. Complete status exited 0, invalid Data volume sample exited 1."

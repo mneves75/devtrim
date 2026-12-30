@@ -77,9 +77,13 @@ priv fn mcp_tools() -> str {
     let annotations = r#"{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}"#
     let disk_schema = r#"{"type":"object","properties":{"warn_below":{"type":"string","description":"Optional size, e.g. 20GiB"}},"additionalProperties":false}"#
     let largest_schema = r#"{"type":"object","properties":{"top":{"type":"integer","minimum":1,"maximum":100,"default":20}},"additionalProperties":false}"#
+    let history_schema = r#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#
+    let empty_schema = r#"{"type":"object","properties":{},"additionalProperties":false}"#
     let space = "{\"name\":\"disk\",\"description\":\"Read available and total bytes on the home volume.\",\"inputSchema\":$disk_schema,\"annotations\":$annotations}"
     let files = "{\"name\":\"largest\",\"description\":\"Measure the largest directories in the first two levels of the default project roots.\",\"inputSchema\":$largest_schema,\"annotations\":$annotations}"
-    "{\"tools\":[$space,$files]}"
+    let journal = "{\"name\":\"history\",\"description\":\"Read recent apply entries from devtrim's write-ahead journal (read-only).\",\"inputSchema\":$history_schema,\"annotations\":$annotations}"
+    let local_snapshots = "{\"name\":\"snapshots\",\"description\":\"List local APFS / Time Machine snapshots with owner attribution (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
+    "{\"tools\":[$space,$files,$journal,$local_snapshots]}"
 }
 
 priv fn mcp_failure(id: str, message: str) -> str {
@@ -93,7 +97,8 @@ priv fn mcp_output(id: str, payload: str, structured_only: bool, failed: bool) -
     rpc_result(id, "{\"isError\":$failed,\"content\":$content,\"structuredContent\":$payload}")
 }
 
-priv fn mcp_call(id: str, home: str, structured_only: bool, params: std.json.DocNode, empty: std.json.DocNode) -> str needs { std.os.Libc, Volume } {
+priv fn mcp_call(id: str, home: str, structured_only: bool, params: std.json.DocNode, empty: std.json.DocNode) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process } {
     let name = params.get("name") ?? empty
     let .Some(tool) = name.as_str() else { return rpc_error(id, -32602, "tools/call requires a string name") }
     let args = params.get("arguments") ?? empty
@@ -127,10 +132,31 @@ priv fn mcp_call(id: str, home: str, structured_only: bool, params: std.json.Doc
         let data = inventory(project_roots(home), true)
         return mcp_output(id, inventory_json("largest", data, top), structured_only, data.errors.len() > 0)
     }
+    if tool == "history" {
+        let limit: u64 = 20
+        if args.len() > 0 {
+            let value = args.get("limit") ?? empty
+            limit = value.as_u64() ?? 0
+            if args.len() != 1 || limit < 1 || limit > 200 {
+                return rpc_error(id, -32602, "expected limit between 1 and 200")
+            }
+        }
+        let data = read_history(home, limit) catch {
+            HistoryError { message } => return mcp_failure(id, message)
+        }
+        return mcp_output(id, std.json.encode(data), structured_only, false)
+    }
+    if tool == "snapshots" {
+        if args.len() != 0 { return rpc_error(id, -32602, "unexpected snapshots arguments") }
+        let data = snapshots()
+        let payload = "{\"operation\":\"snapshots\",\"findings\":${std.json.encode(data.findings)},\"errors\":${std.json.encode(data.errors)}}"
+        return mcp_output(id, payload, structured_only, false)
+    }
     mcp_failure(id, "unknown tool '$tool' (read-only server)")
 }
 
-priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str needs { std.os.Libc, Volume } {
+priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process } {
     let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
         std.json.Bad { .. } => return rpc_error("null", -32700, "parse error")
     }
@@ -156,7 +182,7 @@ priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str needs { st
             let requested = params.get("protocolVersion") ?? empty.root()
             let version = if (requested.as_str() ?? "") == "2025-03-26" { "2025-03-26" } else { "2024-11-05" }
             let info = "{\"name\":\"devtrim\",\"version\":${std.json.encode(VERSION)}}"
-            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$info,\"instructions\":\"Read-only. Use disk for volume space and largest for project usage.\"}")
+            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$info,\"instructions\":\"Read-only. Use disk for volume space, largest for project usage, history for recent applies and snapshots for local APFS snapshots.\"}")
         }
         "ping" => rpc_result(id, "{}")
         "tools/list" => rpc_result(id, mcp_tools())
@@ -165,7 +191,8 @@ priv fn mcp_reply(text: str, home: str, structured_only: bool) -> str needs { st
     }
 }
 
-pub fn mcp(home: str, structured_only: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, Volume } fails { std.sys.IoError } {
+pub fn mcp(home: str, structured_only: bool) -> u8
+    needs { std.sys.Stdio, std.os.Libc, Volume, std.sys.Env, Journal, std.sys.Process } fails { std.sys.IoError } {
     let input = std.bytes.Bytes.new()
     loop {
         let .Some(text) = mcp_message(mut input)? else { return 0 }

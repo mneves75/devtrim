@@ -88,13 +88,13 @@ def exercise(binary, home):
     with journal.open("ab") as stream:
         stream.write(b"{bad}\n")
     assert report("history", code=1)["entries"] == [outcome]
-    os.link(journal, home / "alias")
-    assert not report("history", code=1)["entries"]
-
     requests = [
         ("initialize", {}),
         ("tools/list", {}),
         ("tools/call", {"name": "largest", "arguments": {"top": 1}}),
+        ("tools/call", {"name": "history", "arguments": {"limit": 1}}),
+        ("tools/call", {"name": "history", "arguments": {"limit": 999}}),
+        ("tools/call", {"name": "snapshots", "arguments": {"root": "/"}}),
         ("tools/call", {"name": "largest", "arguments": {"root": str(outside)}}),
         ("tools/call", {"name": "apply", "arguments": {}}),
     ]
@@ -106,12 +106,16 @@ def exercise(binary, home):
     assert [v["id"] for v in replies] == list(range(len(requests)))
     assert replies[0]["result"]["serverInfo"]["name"] == "devtrim"
     tools = replies[1]["result"]["tools"]
-    assert {t["name"] for t in tools} == {"disk", "largest"}
+    assert {t["name"] for t in tools} == {"disk", "largest", "history", "snapshots"}
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     result = replies[2]["result"]
     assert not result["content"] and result["structuredContent"]["findings"] == ranked["findings"][:1]
-    for reply in replies[3:]:
+    history = replies[3]["result"]
+    assert not history["content"] and history["structuredContent"]["entries"] == [outcome]
+    for reply in replies[4:]:
         assert "error" in reply or reply["result"]["isError"]
+    os.link(journal, home / "alias")
+    assert not report("history", code=1)["entries"]
 
     # A worktree marker supplies context without reading or trusting its pointer.
     (project / ".git").write_text("gitdir: /unreachable\n")
@@ -128,6 +132,27 @@ def exercise(binary, home):
     withheld = report("clean", "node-modules", "--root", package)["findings"]
     assert len(withheld) == 1 and "DISK_SPACE_KEEP" in withheld[0]["note"]
     assert withheld[0]["size_bytes"] == 0 and withheld[0]["action"] == {"type": "info"}
+
+    # Exercise the same protection file through both commands. The limit applies
+    # after filtering, even if a larger protected path sorts ahead of the result.
+    unclassified = home / "other"
+    small = unclassified / "kept-result"
+    small.mkdir(parents=True)
+    (small / "data").write_bytes(os.urandom(4096))
+    protected = unclassified / "protected"
+    protected.mkdir()
+    (protected / "data").write_bytes(os.urandom(65536))
+    config = home / ".config/devtrim.toml"
+    config.parent.mkdir(mode=0o700)
+    config.write_text('protect = ["~/other/protected"]\n')
+    suggested = report("suggest", "--root", "~/other", "--top", "1")
+    assert [row["path"] for row in suggested["findings"]] == [str(small)]
+    explained = report("explain", protected / "data")
+    assert explained["protected"]["config"] == str(protected)
+    assert not report("explain", project / "link", code=1)["findings"]
+    config.write_text("protect = [")
+    assert not report("suggest", "--root", unclassified, code=1)["findings"]
+    assert not report("explain", protected, code=1)["findings"]
 
     pnpm = home / "Library/Caches/pnpm/v10"
     for name in ("metadata", "store"):
@@ -188,6 +213,8 @@ def exercise(binary, home):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Assertions must be enabled")
-    with tempfile.TemporaryDirectory(prefix="devtrim-blood-") as folder:
-        exercise(Path(sys.argv[1]).resolve(strict=True), Path(folder).resolve())
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    # /private/var and /var are intentionally never eligible for suggestions.
+    with tempfile.TemporaryDirectory(prefix="devtrim-blood-", dir=binary.parent) as folder:
+        exercise(binary, Path(folder).resolve())
     print("Blood CLI contracts passed")

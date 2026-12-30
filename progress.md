@@ -18,6 +18,14 @@
   and expanded scan checks. Simulated Mac tools produced a complete report
   and returned exit 1 for invalid volume data. The original terminal parser
   mistook an SS3 function key for Back in a pseudo-terminal.
+- The split workspace passed `blood check --frozen`. At `85df3cb` the Mac
+  linter rejected a blocking sleep in the Desktop shutdown path. `e6b1f7c`
+  uses the task scheduler's cancellation-aware timer. The terminal replay,
+  project permission errors, journal lock contention and all three sets of
+  simulated status inputs passed in the Linux sandbox.
+- The compiler verified the TOML parser at the same pinned revision. The
+  Linux CLI passed the updated `suggest`, `explain`, MCP history and snapshot
+  checks. The Apple Silicon job now builds a separate temporary test archive.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.

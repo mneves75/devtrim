@@ -1,0 +1,97 @@
+namespace devtrim
+
+priv fn suggest_under(path: str, base: str) -> bool {
+    path == base || base == "/" || path.starts_with("$base/")
+}
+
+// Keep the case-sensitive Library exceptions aligned with src/safety.rs.
+priv fn managed_library_path(path: str, home: str) -> bool {
+    for relative in [
+        "Developer/Toolchains", "Developer/Xcode/iOS DeviceSupport",
+        "Developer/Xcode/watchOS DeviceSupport", "Developer/Xcode/tvOS DeviceSupport",
+        "Developer/Xcode/visionOS DeviceSupport", "Developer/Xcode/DerivedData",
+        "Caches/Homebrew", "Caches/pypoetry/cache/repositories", "Caches/pypoetry/artifacts",
+        "Caches/ms-playwright", "Caches/com.microsoft.VSCode.ShipIt", "Caches/com.microsoft.VSCode",
+        "Caches/org.swift.swiftpm", "Caches/pip", "Caches/pnpm", "Caches/go-build",
+        "Caches/CocoaPods", "Caches/typescript", "Caches/mise", "Caches/Yarn"
+    ] {
+        if suggest_under(path, "$home/Library/$relative") { return true }
+    }
+    false
+}
+
+priv fn builtin_protection(path: str, home: str) -> Option<str> {
+    let folded = std.text.ascii_lower_str(path)
+    let user = std.text.ascii_lower_str(home)
+    if suggest_under(user, folded) {
+        return .Some("the home folder and every folder above it are protected")
+    }
+    if folded == "$user/.trash" { return .Some("the Trash folder itself is protected") }
+    for base in [
+        "/System", "/bin", "/sbin", "/usr", "/etc", "/var", "/private/etc",
+        "/private/var", "/Applications", "/Library", "/boot", "/dev", "/Volumes"
+    ] {
+        if suggest_under(folded, std.text.ascii_lower_str(base)) {
+            return .Some("$base is a protected system folder")
+        }
+    }
+    for name in [".ssh", ".gnupg"] {
+        if suggest_under(folded, "$user/$name") { return .Some("~/$name is protected") }
+    }
+    if suggest_under(folded, "$user/library") && !managed_library_path(path, home) {
+        return .Some("~/Library is protected outside the caches devtrim manages")
+    }
+    .None
+}
+
+// Inventory coverage only. Neither a measured path nor its ancestors are action targets.
+priv struct ScanCoverage {
+    measured: Set<str> = Set.new()
+    ancestors: Set<str> = Set.new()
+}
+
+priv fn ScanCoverage.record(mut coverage: ScanCoverage, path: str) {
+    let _ = coverage.measured.insert(path.clone())
+    for i in 1..path.len() {
+        if path.byte(i) == '/' { let _ = coverage.ancestors.insert_str_view(path[0..i]) }
+    }
+}
+
+priv fn ScanCoverage.overlaps(coverage: ScanCoverage, path: str) -> bool {
+    if coverage.measured.contains(path) || coverage.ancestors.contains(path) { return true }
+    for i in 1..path.len() {
+        if path.byte(i) == '/' && coverage.measured.contains_str(path[0..i]) { return true }
+    }
+    false
+}
+
+pub fn suggest(home: str, roots: Vec<str>, top: u64, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let report = Report { operation: "suggest", findings: [], errors: [] }
+    let protected = configured_protection(home, mut report.errors)
+    if !report.errors.is_empty() { return print_report(report, json)? }
+    let ranked = inventory(roots, true)
+    let scan = collect_scan(home, roots, "all", "scan")
+    for message in move ranked.errors { report.errors.push(move message) }
+    for message in move scan.errors { report.errors.push(move message) }
+    let coverage = ScanCoverage {}
+    for finding in scan.findings {
+        if finding.category is .None { continue }
+        if finding.path is .Some(path) { coverage.record(path) }
+    }
+    let limit = std.num.clamp(top, 1, 100)
+    for row in ranked.rows {
+        if row.partial || coverage.overlaps(row.path) { continue }
+        if builtin_protection(row.path, home) is .Some { continue }
+        if protected_path(row.path, protected) is .Some { continue }
+        report.findings.push(Finding {
+            label: "unexplained large directory"
+            path: .Some(row.path.clone())
+            size_bytes: row.size_bytes
+            note: "report-only; large directory not covered by the Blood category inventory"
+        })
+        if report.findings.len() == limit { break }
+    }
+    print_report(report, json)?
+}

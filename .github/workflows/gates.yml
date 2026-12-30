@@ -183,6 +183,14 @@ jobs:
       - name: Release build leaves the checkout clean
         run: scripts/ci/clean-checkout.sh
 
+      - name: Save the separate read-only Blood preview for testing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devtrim-blood-macos-arm64-test-${{ github.run_attempt }}
+          path: target/blood/preview/
+          if-no-files-found: error
+          retention-days: 5
+
   # The planted-violation table, split so its tests run side by side. Two shards and the
   # three jobs above are five macOS jobs, the most GitHub runs at once outside Enterprise
   # plans, so a third shard would queue. release-policy.sh requires shards 1/N to N/N, each once.

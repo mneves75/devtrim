@@ -1,0 +1,119 @@
+namespace devtrim
+
+// Only the read-only reports use this loader. Refuse linked config files and
+// linked protect entries until their aliases can be represented as a pair.
+priv fn config_trusted(st: std.sys.CStat) -> bool {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    let owner = std.sys.stat_uid(st)
+    (owner == 0 || owner == uid) && (std.sys.stat_mode(st) & 0o022u16) == 0
+}
+
+priv fn config_bytes(home: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = open_inventory_root(std.path.join(home, ".config"), true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes("devtrim.toml", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if !(std.sys.stat_meta(st).kind is .File) || !config_trusted(st) || !config_trusted(dir.borrow().fstat()?) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    let size = std.sys.stat_size(st)
+    if size < 0 || size > 1048576 { fail std.os.Errno { code: std.os.EINVAL } }
+    // One extra byte distinguishes EOF from a file growing after fstat.
+    let cap = size.to_u64() + 1
+    let bytes = std.bytes.Bytes.zeroed(cap)
+    let used: u64 = 0
+    while used < cap {
+        let chunk: [u8] = bytes.slice_mut(used, cap)
+        let n = fd.read(mut chunk)?
+        if n == 0 { break }
+        used += n
+    }
+    let before = std.sys.stat_ctime(st)
+    let after = std.sys.stat_ctime(fd.fstat()?)
+    if used != size.to_u64() || before.sec != after.sec || before.nsec != after.nsec {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    bytes.truncate(used)
+    bytes
+}
+
+priv fn config_unlinked(path: str) -> bool needs { std.os.Libc } {
+    if path == "/" { return true }
+    let parent = std.path.parent(path) catch { std.NotFound {} => return false }
+    let leaf = std.path.file_name(path) catch { std.NotFound {} => return false }
+    let dir = open_inventory_root(parent, true) catch {
+        e => return e.code == std.os.ENOENT
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => return e.code == std.os.ENOENT
+    }
+    !(std.sys.stat_meta(st).kind is .Symlink)
+}
+
+priv fn config_values(doc: toml.Value, home: str) -> Option<Vec<str>> needs { std.os.Libc } {
+    let .Table(entries) = doc else { return .None }
+    let result: Vec<str> = []
+    for entry in entries {
+        let key = entry.key
+        if key == "active_days" || key == "retain_days" {
+            let .Int(days) = entry.value else { return .None }
+            if days < 0 || days > 4294967295i64 { return .None }
+            continue
+        }
+        if key != "protect" && key != "roots" && key != "codex_homes" { return .None }
+        let .Array(items) = entry.value else { return .None }
+        for item in items {
+            let .Str(raw) = item else { return .None }
+            if raw.contains("\u{0}") { return .None }
+            if key != "protect" { continue }
+            let path = expand_home(raw, home)
+            if !std.path.is_abs(path) || path.split("/").contains("..") { return .None }
+            let clean = std.path.normalize(path)
+            if !config_unlinked(clean) { return .None }
+            result.push(move clean)
+        }
+    }
+    .Some(move result)
+}
+
+priv fn configured_protection(home: str, mut errors: Vec<str>) -> Vec<str>
+    needs { std.os.Libc } {
+    let bytes = config_bytes(home) catch {
+        e => {
+            if e.code != std.os.ENOENT {
+                errors.push("cannot safely read ~/.config/devtrim.toml (regular file, maximum 1 MiB, errno ${e.code})")
+            }
+            return []
+        }
+    }
+    let doc = toml.parse_bytes(bytes.view_of()) catch {
+        e => {
+            errors.push("invalid ~/.config/devtrim.toml at line ${e.line}, column ${e.col}")
+            return []
+        }
+    }
+    let .Some(paths) = config_values(doc, home) else {
+        errors.push("invalid ~/.config/devtrim.toml settings or unsupported protect path (expected absolute paths without links or ..)")
+        return []
+    }
+    paths
+}
+
+// A protected descendant also prevents recommending its enclosing directory.
+priv fn protected_path(path: str, protected: Vec<str>) -> Option<str> {
+    if protected.is_empty() { return .None }
+    let normalized = std.path.normalize(path)
+    let parts = normalized.split("/")
+    for entry in protected {
+        if entry == "/" || path == "/" { return .Some(entry.clone()) }
+        let target = entry.split("/")
+        let matches = for i in 0..std.num.min(parts.len(), target.len()) {
+            if !std.text.eq_fold(parts[i], target[i]) { break false }
+        } else { true }
+        if matches { return .Some(entry.clone()) }
+    }
+    .None
+}

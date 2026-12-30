@@ -154,21 +154,27 @@ priv fn print_scan(report: Report, all: bool) -> u8
 priv fn scan(home: str, opts: Options) -> u8
     needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let category = if opts.command == "purge" { "purge" } else { opts.operand ?? "all" }
-    let report = Report { operation: opts.command.clone(), findings: [], errors: [] }
     match category {
         "all" | "caches" | "artifacts" | "node-modules" | "xcode" | "simulators" | "toolchains" | "installers" => ()
         "purge" if opts.command == "purge" => ()
         _ => return error_report(opts.command, "Unsupported category in the Blood inventory. Use --help.", 2, opts.json)?
     }
+    let report = collect_scan(home, opts.roots, category, opts.command)
+    if opts.command == "scan" && !opts.json { return print_scan(report, opts.all)? }
+    print_report(report, opts.json)?
+}
+
+priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str) -> Report
+    needs { std.os.Libc, std.sys.Clock } {
+    let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" { append_report(mut report, cache_report(home)) }
     if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" {
-        let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
-        append_report(mut report, project_output(roots, if category == "all" { "purge" } else { category }))
+        let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+        append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
     }
     append_report(mut report, developer_storage(home, category))
     report.findings.sort_by { a, b =>
         if a.size_bytes == b.size_bytes { (a.path ?? "").cmp(b.path ?? "") } else { b.size_bytes.cmp(a.size_bytes) }
     }
-    if opts.command == "scan" && !opts.json { return print_scan(report, opts.all)? }
-    print_report(report, opts.json)?
+    report
 }

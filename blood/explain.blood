@@ -1,0 +1,139 @@
+namespace devtrim
+
+@derive(std.Json)
+priv struct ExplainProtection {
+    builtin: bool
+    config: Option<str> = .None
+    project_keep: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Explanation {
+    operation: str = "explain"
+    path: str
+    protected: ExplainProtection
+    findings: Vec<Finding> = []
+    errors: Vec<str> = []
+}
+
+priv fn explain_under(path: str, root: str) -> bool {
+    root == "/" || path == root || path.starts_with("$root/")
+}
+
+// Match project discovery's conservative ancestor rule without following
+// links or opening a file as a directory. A marker never ends validation.
+priv fn explain_markers(path: str) -> Option<str> needs { std.os.Libc } fails { DirectoryError } {
+    let dir = open_inventory_root("/", false) catch {
+        e => fail DirectoryError { message: "cannot open filesystem root (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let prefix = "/"
+    let marker: Option<str> = .None
+    for part in path.split("/") {
+        if part == "" { continue }
+        if project_marker(dir, "DISK_SPACE_KEEP")? is .Some {
+            marker = .Some(std.path.join(prefix, "DISK_SPACE_KEEP"))
+        }
+        prefix = std.path.join(prefix, part)
+        let .Some(kind) = project_marker(dir, part)? else {
+            fail DirectoryError { message: "cannot find $prefix" }
+        }
+        if kind is .File && prefix == path { return marker }
+        if !(kind is .Dir) {
+            fail DirectoryError { message: "refusing a symlink, special file or non-directory ancestor at $prefix" }
+        }
+        let child = dir.open_dir_at_nofollow(part) catch {
+            e => fail DirectoryError { message: "cannot open $prefix (errno ${e.code})" }
+        }
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+    }
+    if project_marker(dir, "DISK_SPACE_KEEP")? is .Some {
+        marker = .Some(std.path.join(prefix, "DISK_SPACE_KEEP"))
+    }
+    marker
+}
+
+priv fn explain_relation(target: str, path: str) -> Option<str> {
+    if target == path { return .Some("this path") }
+    if explain_under(path, target) { return .Some("holds this path") }
+    if explain_under(target, path) { return .Some("inside this path") }
+    .None
+}
+
+priv fn explain_matches(row: Finding, subject: str) -> bool {
+    let .Some(target) = row.path else { return false }
+    explain_relation(target, subject).is_some()
+}
+
+priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str) -> str {
+    let text = "explain ${terminal_safe(doc.path)} · report only\n"
+    if builtin_protection(doc.path, home) is .Some(reason) {
+        text.push("  built-in protection: ${terminal_safe(reason)}\n")
+    } else {
+        text.push("  No built-in protection matched the path spelling.\n")
+    }
+    if doc.protected.config is .Some(entry) {
+        text.push("  configured protect: ${terminal_safe(entry)}\n")
+    }
+    if doc.protected.project_keep is .Some(marker) {
+        text.push("  project cleanup: kept by ${terminal_safe(marker)}\n")
+    }
+    for row in doc.findings {
+        let .Some(target) = row.path else { continue }
+        let .Some(relation) = explain_relation(target, doc.path) else { continue }
+        let category = row.category ?? "Not measured"
+        text.push("  ${terminal_safe(category)}: ${terminal_safe(target)} ($relation)\n")
+        text.push("    ${gb(row.size_bytes)} · ${terminal_safe(row.note)}\n")
+    }
+    if doc.findings.is_empty() && doc.errors.is_empty() {
+        text.push("  No matching paths in the supported inventory categories.\n")
+        for root in roots {
+            if explain_relation(root, doc.path) is .Some { return text }
+        }
+        text.push("  Outside every project scan root.\n")
+    }
+    text
+}
+
+pub fn explain(home: str, roots: Vec<str>, path: str, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || path.split("/").contains("..") {
+        return error_report("explain", "Expected a nonempty path without parent components.", 2, json)?
+    }
+    let absolute = if std.path.is_abs(path) { path.clone() } else {
+        let cwd = std.sys.Fs.resolve(".") catch {
+            std.sys.IoError { .. } => return error_report("explain", "Cannot resolve current directory.", 1, json)?
+        }
+        std.path.join(cwd, path)
+    }
+    let subject = std.path.normalize(absolute)
+    let doc = Explanation {
+        path: subject.clone()
+        protected: ExplainProtection { builtin: builtin_protection(subject, home).is_some() }
+    }
+    let entries = configured_protection(home, mut doc.errors)
+    if doc.errors.is_empty() {
+        doc.protected.config = protected_path(subject, entries)
+        doc.protected.project_keep = explain_markers(subject) catch {
+            DirectoryError { message } => {
+                doc.errors.push(move message)
+                .None
+            }
+        }
+    }
+    if doc.errors.is_empty() {
+        let report = collect_scan(home, roots, "all", "scan")
+        for row in move report.findings {
+            if explain_matches(row, subject) { doc.findings.push(move row) }
+        }
+        doc.errors = report.errors
+    }
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
+    } else {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(explain_text(doc, roots, home))?
+        for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if doc.errors.is_empty() { 0 } else { 1 }
+}

@@ -7,7 +7,8 @@ workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (B
 Use pinned Blood 0.0.26, `./init.sh` and [the port contract](docs/blood.md).
 The alpha accepts informational findings only. Never derive deletion authority
 from a path, a displayed row or an inventory result. Update all three package versions
-and `blood/main.blood` together. Keep production packaging on the Rust line
+and `blood/main.blood` and the preview in `scripts/ci/blood.sh` together.
+Keep production packaging on the Rust line
 until the documented release criteria have been verified.
 
 macOS Rust CLI for inspecting disk use and cleaning closed categories of developer output via exact previews and Trash (`NSFileManager`) by default.

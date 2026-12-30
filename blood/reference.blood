@@ -1,6 +1,6 @@
 namespace devtrim
 
-priv const COMMANDS: str = "scan clean purge app-storage analyze largest status disk icloud snapshots history tui mcp skill manpage completions"
+priv const COMMANDS: str = "scan clean purge app-storage analyze largest suggest explain status disk icloud snapshots history tui mcp skill manpage completions"
 
 priv fn output(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
@@ -18,6 +18,8 @@ priv fn help() -> str {
     text.push("  analyze [PATH] [--json]      Inspect a folder, starting at HOME by default\n")
     text.push("  largest [--root DIR]...      Rank project directories by allocated bytes\n")
     text.push("          [--top N] [--json]   Show 1–100 results (default 20)\n")
+    text.push("  suggest [--top N]            List uncovered directories (default 15)\n")
+    text.push("  explain PATH                 Show matching inventory rows and protections\n")
     text.push("  disk [--warn-below SIZE]     Check free space on the home volume\n")
     text.push("  status                       Report macOS system metrics once\n")
     text.push("  icloud                       Report large iCloud Drive files from metadata\n")
