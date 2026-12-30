@@ -284,12 +284,10 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
         .Ok(value) => value
         .Err(message) => return mcp_failure(id, "configuration error: $message")
     }
-    config.probe_simulators = can_probe_simulators()
-    config.swiftly_home = swiftly_environment()
-    config.cache_search_path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
+    config.environment = scan_environment(home)
     let previews: Vec<str> = ["plan", "free_plan", "apply", "overview", "scan", "list_findings", "explain_path"]
     if previews.contains(tool) {
-        config.cache_layout_verified = cache_layout_clear(home)
+        config.cache_layout_verified = config.environment.default_cache_paths && cache_locations_clear(home, config.environment.cache_search_path)
     }
     let roots = if flags.is_empty() { config.roots.clone() } else { flags.clone() }
     for i in 0..roots.len() {
@@ -301,7 +299,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, par
     if tool == "plan" || tool == "free_plan" || tool == "apply" {
         return mcp_preview(id, home, roots, move config, structured_only, tool, args, empty)
     }
-    if config.probe_simulators {
+    if config.environment.probe_simulators {
         let category = args.get("category") ?? empty
         let inventory = (tool == "scan" || tool == "list_findings") &&
             (args.get("category") is .None || (category.as_str() ?? "") == "simulators")

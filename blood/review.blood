@@ -34,7 +34,7 @@ priv fn review_entry(item: ReviewItem) -> PlanEntry {
 
 priv struct ReviewedPlan {
     operation: str
-    identities: Vec<PlanIdentity> = []
+    identities: Vec<Option<PlanIdentity>> = []
     actionable_bytes: u64
     plan_danger: u8
     plan_digest: str
@@ -76,13 +76,17 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
     -> Option<Finding> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
     if row.category is .Some("caches") {
         if !settings.cache_layout_verified { return .None }
+        if path == "$home/go/pkg/mod" { return review_package_cache(home, path, row, settings) }
         if path.starts_with("$home/.gradle/") { return review_gradle(home, path, row.size_bytes) }
         if path.starts_with("$home/Library/Caches/pnpm/") { return review_pnpm(home, path, row.size_bytes) }
         return cache_rule(home, path, row.size_bytes)
     }
     if row.category is .Some("xcode") { return review_xcode(home, path, row, settings) }
     if row.category is .Some("toolchains") { return review_toolchain(home, path, row, settings) }
-    if row.category is .Some("agents") { return review_agent_cache(home, path, row.size_bytes, settings) }
+    if row.category is .Some("agents") {
+        if review_agent_cache(home, path, row.size_bytes, settings) is .Some(cache) { return .Some(move cache) }
+        return review_codex_release(home, path, row, settings)
+    }
     review_project(home, path, row, roots, settings)
 }
 
@@ -119,7 +123,7 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     let .Some(finding) = review_rule(home, path, row, roots, settings) else { return .None }
     if row.category is .Some("caches") && static_cache_label(relative).is_some() &&
         !safe_cache_tree(dir, path, settings) { return .None }
-    let size = if row.category is .Some("caches") {
+    let size = if row.category is .Some("caches") && relative != "go/pkg/mod" {
         cache_review_size(dir, path, identity.dev, home)
     } else { project_review_size(dir, path, identity.dev) }
     if size != .Some(row.size_bytes) { return .None }
@@ -186,7 +190,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     -> Result<ReviewedPlan, str> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     if !scan.errors.is_empty() { return .Err(scan.errors[0].clone()) }
     if (scan.operation == "docker" || scan.operation == "clean" || scan.operation == "free") &&
-        !growth_helpers_absent(["docker"], settings.cache_search_path) {
+        !growth_helpers_absent(["docker"], settings.environment.cache_search_path) {
         return .Err("Docker daemon storage has not been verified. Inspect host disk images with scan.")
     }
     if (scan.operation == "caches" || scan.operation == "clean" || scan.operation == "free") &&
@@ -215,19 +219,20 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         }
     }
     let entries: Vec<PlanEntry> = []
-    let identities: Vec<PlanIdentity> = []
+    let identities: Vec<Option<PlanIdentity>> = []
     let findings: Vec<Finding> = []
     let total: u64 = 0
     let danger: u8 = 1
     for item in move items {
         if goal is .Some(target) && total >= target { break }
         if item.source is .Disclosure {
+            identities.push(.None)
             item.finding.category = .None
             findings.push(move item.finding)
             continue
         }
         let entry = review_entry(item)
-        if entry.identity is .Some(id) { identities.push(id) }
+        identities.push(entry.identity)
         entries.push(move entry)
         let row = move item.finding
         if row.size_bytes > std.u64.MAX - total { return .Err("preview size overflow") }

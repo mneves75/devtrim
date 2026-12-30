@@ -73,7 +73,7 @@ priv fn coverage_overlaps(coverage: ScanCoverage, path: str) -> bool {
 }
 
 priv fn suggest_report(home: str, roots: Vec<str>, top: u64, settings: Settings) -> Report
-    needs { std.os.Libc, std.sys.Clock } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     let report = Report { operation: "suggest", findings: [], errors: [] }
     let ranked = inventory(roots, true)
     let scan = scan_with_settings(home, roots, "all", "scan", settings)
@@ -101,7 +101,7 @@ priv fn suggest_report(home: str, roots: Vec<str>, top: u64, settings: Settings)
 }
 
 pub fn suggest(home: str, roots: Vec<str>, top: u64, origin: str, json: bool, settings: Settings) -> u8
-    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock }
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Process, Volume }
     fails { std.sys.IoError } {
     if !json { std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}") }
     print_report(suggest_report(home, roots, top, settings), json)?

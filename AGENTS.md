@@ -20,7 +20,11 @@ Preserve declaration order for plans and rank only the free-space selection.
 The CLI can preview `--shred` but never execute it. Metadata-only history
 inspection must never read transcript contents. Include disclosures in
 category reports without counting them toward a goal or digest. The
-windowless Desktop test uses real scene events and a simulated worker reply.
+windowless Desktop tests exercise scene events with fixture replies and
+the real Swiftly worker in a throwaway home. Capture ScanEnvironment at
+the entry point and pass it intact to workers. Never run a package helper
+from a caller-controlled path. Codex release inspection requires synchronized
+installer evidence, a validated current package and a process mapping check.
 Reject incomplete selections. Test state writes only in disposable profiles.
 Test the installer and rollback in a throwaway HOME before selecting the CLI.
 Keep `inventory_categories()` in `blood/scan.blood` as the shared category

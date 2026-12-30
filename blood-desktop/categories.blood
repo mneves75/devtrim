@@ -18,6 +18,7 @@ priv fn category_label(name: str, pt: bool) -> str {
         "growth" => if pt { "Crescimento" } else { "Growth" }
         "history" => if pt { "Histórico" } else { "History" }
         "status" => if pt { "Sistema" } else { "Vitals" }
+        "settings" => if pt { "Configurações" } else { "Settings" }
         _ => devtrim.terminal_safe(name)
     }
 }
@@ -45,7 +46,7 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
         v.text_box("history-scope", hint, .Fill, .Hug, secondary)
         return
     }
-    if s.category == "growth" || s.category == "status" { return }
+    if s.category == "growth" || s.category == "status" || s.category == "settings" { return }
     if s.category == "free" {
         let goal = devtrim.terminal_safe(s.goal)
         let summary = if busy {
@@ -105,8 +106,10 @@ priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.S
             ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, .Dark, .Category("growth"))
             ui.kit.button(mut v, "history", category_label("history", s.pt), style, .Dark, .Category("history"))
         }
-        ui.kit.button(mut v, "status", if s.pt { "Sistema e processos" } else { "Vitals and processes" },
-            style, .Dark, .Category("status"))
+        v.row("system", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "status", category_label("status", s.pt), style, .Dark, .Category("status"))
+            ui.kit.button(mut v, "settings", category_label("settings", s.pt), style, .Dark, .Category("settings"))
+        }
         v.text("group", if s.pt { "Categorias" } else { "Categories" }, secondary)
         v.describe_heading()
         for i in 0..names.len() {

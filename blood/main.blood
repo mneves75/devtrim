@@ -154,22 +154,21 @@ pub fn run_cli() -> u8
             warn_named_root(opts.roots[i], home)
         }
     }
+    opts.settings.environment = scan_environment(home)
     if opts.command == "clean" || opts.command == "free" || opts.command == "scan" {
-        opts.settings.cache_layout_verified = cache_layout_clear(home)
+        opts.settings.cache_layout_verified = opts.settings.environment.default_cache_paths &&
+            cache_locations_clear(home, opts.settings.environment.cache_search_path)
     }
     if opts.apply {
-        // The fixed-cache writer keeps the stricter absence requirement
-        // even though previews can inspect the default Gradle layout.
-        opts.settings.cache_layout_verified = opts.settings.cache_layout_verified &&
-            growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"])
+        if !growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"]) {
+            return cli_failure("caches", "Gradle is preview-only. This build cannot apply a cache plan when Gradle folders exist or cannot be checked.", 1, opts.json)?
+        }
+        opts.settings.cache_layout_verified = cache_layout_clear(home)
         return apply_caches(home, opts)?
     }
     opts.settings.preview_shred = opts.shred
-    opts.settings.cache_search_path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
     let queries: Vec<str> = ["growth", "suggest", "explain"]
-    opts.settings.probe_simulators = can_probe_simulators()
-    opts.settings.swiftly_home = swiftly_environment()
-    if opts.settings.probe_simulators && queries.contains(opts.command) {
+    if opts.settings.environment.probe_simulators && queries.contains(opts.command) {
         opts.settings.simulators = .Some(simulator_cli(home, opts.settings.protect))
     }
     run(opts, home)?

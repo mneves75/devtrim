@@ -139,16 +139,18 @@ priv fn move_cache(home: str, state: str, row: Finding, expected: PlanIdentity, 
     }
 }
 
-priv fn run_caches(home: str, state: str, plan: ReviewedPlan) -> CacheOutcome
+priv struct ReviewedCache { finding: Finding, identity: PlanIdentity }
+
+priv fn run_caches(home: str, state: str, move targets: Vec<ReviewedCache>) -> CacheOutcome
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock } {
-    let out = CacheOutcome { findings: plan.findings.clone() }
+    let out = CacheOutcome { findings: [] }
     let before = free_space(home)
     let stopped = false
-    for i in 0..plan.findings.len() {
-        let row = plan.findings[i]
-        let item = CacheResult { finding: i, path: (row.path ?? "").clone() }
+    for target in move targets {
+        let row = move target.finding
+        let item = CacheResult { finding: out.findings.len(), path: (row.path ?? "").clone() }
         if !stopped {
-            move_cache(home, state, row, plan.identities[i], mut item) catch {
+            move_cache(home, state, row, target.identity, mut item) catch {
                 HistoryError { message } => {
                     stopped = true
                     out.errors.push(message.clone())
@@ -161,6 +163,7 @@ priv fn run_caches(home: str, state: str, plan: ReviewedPlan) -> CacheOutcome
             }
             if item.error is .Some(message) { out.errors.push(message.clone()) }
         }
+        out.findings.push(move row)
         out.results.push(move item)
     }
     if out.summary.items_touched > 0 && before is .Ok(a) && free_space(home) is .Ok(b) {
@@ -200,11 +203,16 @@ priv fn apply_caches(home: str, opts: Options) -> u8
     if !std.path.is_normalized(state) || !state.starts_with("$home/") || plan.plan_danger > 8 {
         return refuse_cache(plan, "unsafe state path or unsupported confirmation requirement", opts.json)?
     }
+    let targets: Vec<ReviewedCache> = []
     for i in 0..plan.findings.len() {
+        let .Some(identity) = plan.identities[i] else {
+            return refuse_cache(plan, "missing filesystem identity in the reviewed cache plan", opts.json)?
+        }
         if !cache_authorized(home, plan.findings[i], state) ||
-            !outside_cache(home, state, plan.identities[i]) {
+            !outside_cache(home, state, identity) {
             return refuse_cache(plan, "only fixed cache directories can be moved to Trash", opts.json)?
         }
+        targets.push(ReviewedCache { finding: plan.findings[i].clone(), identity })
     }
     if !std.os.macos() { return refuse_cache(plan, "moving caches to Trash requires macOS", opts.json)? }
     if !opts.yes && !opts.yolo {
@@ -220,7 +228,7 @@ priv fn apply_caches(home: str, opts: Options) -> u8
         }
         if value != "y\n" && value != "Y\n" { return refuse_cache(plan, "cancelled", opts.json)? }
     }
-    let out = run_caches(home, state, plan)
+    let out = run_caches(home, state, move targets)
     if opts.json { let _ = output("${std.json.encode(out)}\n")? }
     else {
         std.sys.Stdio.eprintln("Moved ${out.summary.items_touched} item(s) to Trash (${gb(out.summary.bytes_trashed_estimate)}).")

@@ -31,6 +31,12 @@ def exercise(cli, home):
         return doc
 
     first = invoke()["plan_digest"]
+    # Even a Gradle layout with no measured files must keep the writer closed.
+    gradle = home / ".gradle/wrapper/dists"
+    gradle.mkdir(parents=True)
+    refused = invoke("--apply", "--expect-digest", first, "-y", code=1)
+    assert "Gradle" in refused["errors"][0] and not journal.parent.exists()
+    gradle.rename(home / "inactive-dists")
     retired = home / "old"
     cache.rename(retired)
     cache.mkdir()

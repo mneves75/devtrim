@@ -4,7 +4,9 @@ namespace devtrim
 // Refuse redirects instead of running an executable found in the caller's PATH.
 priv fn cache_layout_clear(home: str) -> bool needs { std.os.Libc, std.sys.Env } {
     let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
-    cache_environment_clear(home) && cache_locations_clear(home, path)
+    // Even a verified module cache is a preview. Keep the writer closed
+    // whenever an owner query would be needed.
+    cache_environment_clear(home) && growth_helpers_absent(["go"], path) && cache_locations_clear(home, path)
 }
 
 priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
@@ -22,11 +24,11 @@ priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
         let value = std.sys.Env.var_strict(name) catch { std.Malformed { .. } => return false }
         if value is .Some(actual) && actual != expected { return false }
     }
-    true
+    package_cache_environment(home)
 }
 
 priv fn cache_locations_clear(home: str, path: Option<str>) -> bool needs { std.os.Libc } {
-    if !growth_helpers_absent(["npm", "brew", "go"], path) ||
+    if !growth_helpers_absent(["npm", "brew"], path) ||
         !growth_sources_absent(home, [".npmrc"]) { return false }
     for relative in [".npm", ".cache/npm", ".cache/pnpm", "Library/Caches/pnpm", ".gradle"] {
         let dir = inspect_home_dir(home, relative) catch {

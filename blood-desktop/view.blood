@@ -16,6 +16,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         if !busy {
             v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, .Section(false))
             v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, .Section(true))
+            if !s.explorer { v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Category("settings")) }
             if s.explorer && !s.history.is_empty() { v.key(.Escape, ui.Mods {}, .Back) }
             if s.explorer { v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Scan(s.largest)) }
             if !s.category.is_empty() {
@@ -64,6 +65,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             .Busy => {
                 let message = if s.review.position.is_some() {
                     if pt { "Verificando proteções do caminho…" } else { "Checking path protections…" }
+                } else if s.category == "settings" {
+                    if pt { "Lendo as configurações…" } else { "Reading settings…" }
                 } else if s.category == "history" {
                     if pt { "Lendo o histórico…" } else { "Reading history…" }
                 } else if s.category == "status" {
@@ -175,6 +178,8 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
             v.text("partial", if pt { "Parcial · $errors" } else { "Partial · $errors" }, warning)
         } else if s.category == "icloud" {
             v.text("size", if pt { "Tamanho lógico" } else { "Logical size" }, secondary)
+        } else if s.category == "settings" {
+            v.text("language", if pt { "Português (pt-BR)" } else { "English (en-US)" }, secondary)
         } else if s.category != "history" {
             v.text("size", if pt { "Espaço em disco" } else { "On disk" }, secondary)
         }
@@ -196,6 +201,10 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
                 continue
             }
             let index = i - errors
+            if s.category == "settings" {
+                setting_row(s.result.settings[index], mut v, i, pt, secondary)
+                continue
+            }
             if s.category == "history" {
                 journal_entry(s.result.entries[index], mut v, i, pt, secondary, warning)
                 continue
@@ -245,5 +254,48 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
                     ui.kit.ButtonStyle { size: .Sm }, .Dark, .Page { offset: end, revision: s.revision })
             }
         }
+    }
+}
+
+priv fn day_count(days: u64, pt: bool) -> str {
+    if days == 1 { return if pt { "1 dia" } else { "1 day" } }
+    if pt { "$days dias" } else { "$days days" }
+}
+
+priv fn setting_row(item: Setting, mut v: ui.View<Msg>, index: u64, pt: bool, secondary: ui.StyleId) {
+    let (label, value) = match item {
+        .Activity(days) => (
+            if pt { "Atividade dos projetos" } else { "Project activity" },
+            day_count(days, pt)
+        )
+        .Retention(days) => (
+            if pt { "Retenção do histórico e dos instaladores" } else { "History and installer retention" },
+            day_count(days, pt)
+        )
+        .Journal(path) => (if pt { "Diário de operações" } else { "Journal" }, devtrim.terminal_safe(path))
+        .Root { path, configured } => {
+            let title = if configured {
+                if pt { "Raiz configurada" } else { "Configured root" }
+            } else if pt { "Raiz detectada" } else { "Detected root" }
+            (title, devtrim.terminal_safe(path))
+        }
+        .NoRoots => (
+            if pt { "Raízes de projetos" } else { "Project roots" },
+            if pt { "Nenhuma pasta detectada" } else { "No folders detected" }
+        )
+        .Protected(entry) => {
+            let path = devtrim.terminal_safe(entry.literal)
+            let detail = if entry.literal == entry.resolved { path.clone() }
+                else { "$path → ${devtrim.terminal_safe(entry.resolved)}" }
+            (if pt { "Caminho protegido" } else { "Protected path" }, detail)
+        }
+        .NoProtectionRules => (
+            if pt { "Proteções" } else { "Protections" },
+            if pt { "Nenhuma regra adicional configurada" } else { "No additional rules configured" }
+        )
+    }
+    v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 8.0) }) { mut v =>
+        v.text_box("label", label, .Fill, .Hug, secondary)
+        v.text_box("value", value, .Fill, .Hug, ui.StyleId.none())
     }
 }

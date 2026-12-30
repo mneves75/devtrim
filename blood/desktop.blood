@@ -1,23 +1,25 @@
 namespace devtrim
 
-// Environment access is confined to the window thread. The worker must
-// check the filesystem again on each request, including repeated previews.
-pub fn desktop_settings(home: str, settings: Settings) -> Settings needs { std.sys.Env } {
-    let result = settings.clone()
-    result.cache_search_path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
-    result.cache_layout_verified = cache_environment_clear(home)
-    result.probe_simulators = can_probe_simulators()
-    result.swiftly_home = swiftly_environment()
-    result
+// The settings screen uses the same fallback as collect_scan. A configured
+// root remains visible even if the directory has since disappeared.
+pub fn desktop_roots(home: str, roots: Vec<str>) -> Vec<str> needs { std.os.Libc } {
+    if roots.is_empty() { project_roots(home) } else { roots.clone() }
+}
+
+pub fn desktop_journal_path(root: str) -> Result<str, str> {
+    if !std.path.is_abs(root) || root.split("/").contains("..") {
+        return .Err("journal path must not contain parent components")
+    }
+    .Ok(journal_file(std.path.normalize("$root/devtrim"), 0))
 }
 
 priv fn worker_settings(home: str, category: str, settings: Settings) -> Settings
     needs { std.os.Libc, std.sys.Process } {
     let config = settings.clone()
     if category == "all" || category == "caches" {
-        config.cache_layout_verified = settings.cache_layout_verified && cache_locations_clear(home, settings.cache_search_path)
+        config.cache_layout_verified = settings.environment.default_cache_paths && cache_locations_clear(home, settings.environment.cache_search_path)
     }
-    if config.probe_simulators && config.simulators.is_none() && (category == "all" || category == "simulators") {
+    if config.environment.probe_simulators && config.simulators.is_none() && (category == "all" || category == "simulators") {
         config.simulators = .Some(simulator_inventory(home, config.protect).report)
     }
     config

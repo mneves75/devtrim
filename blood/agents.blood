@@ -35,10 +35,9 @@ priv fn review_agent_cache(home: str, path: str, bytes: u64, settings: Settings)
     .None
 }
 
-priv fn agent_report(home: str, settings: Settings) -> Report needs { std.os.Libc, std.sys.Clock } {
+priv fn agent_report(home: str, settings: Settings) -> Report needs { std.os.Libc, std.sys.Clock, Volume } {
     let report = Report { operation: "agents", findings: [], errors: [] }
     // src/ops/agents.rs::REGENERABLE, CODEX_RELEASES and CLAUDE_VERSIONS_RELATIVE.
-    // Inventory whole release directories without consulting active-version links.
     let roots = agent_caches(home, settings)
     let profiles: Vec<str> = [".codex"]
     let prefix = "$home/"
@@ -57,10 +56,6 @@ priv fn agent_report(home: str, settings: Settings) -> Report needs { std.os.Lib
         }
         std.os.DirFd.close_quiet(move dir)
         profiles.push(move relative)
-    }
-    for profile in profiles {
-        let suffix = if profile == ".codex" { "" } else { " (~/$profile)" }
-        roots.push(("$profile/packages/standalone/releases", "Codex standalone releases$suffix"))
     }
     for (relative, label) in roots {
         let path = std.path.join(home, relative)
@@ -94,6 +89,26 @@ priv fn agent_report(home: str, settings: Settings) -> Report needs { std.os.Lib
             size_bytes: bytes
             note: "Allocated space estimate. May include active installations or cache files in use."
         })
+    }
+    for profile in profiles {
+        let stage = ""
+        let rows = codex_releases(home, profile, .None, mut stage) catch {
+            e => {
+                let suffix = if profile == ".codex" { "" } else { " (~/$profile)" }
+                let note = "Codex release cleanup refused: $stage (errno ${e.code})"
+                report.errors.push(note.clone())
+                report.findings.push(Finding {
+                    category: .Some("agents")
+                    label: "Codex standalone releases unavailable$suffix"
+                    path: .None
+                    size_bytes: 0
+                    note: move note
+                    danger: 5
+                })
+                continue
+            }
+        }
+        report.findings.append_move(move rows)
     }
     claude_versions(mut report, home)
     agent_history(mut report, home, settings)

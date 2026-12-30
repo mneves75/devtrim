@@ -1,0 +1,148 @@
+namespace devtrim
+
+priv struct LeftoverSearch {
+    objects: Set<LinkId> = Set.new()
+    repositories: Set<LinkId> = Set.new()
+    candidates: Vec<ScratchRepository> = []
+}
+
+priv struct ScratchRepository { root: str, identity: SnapshotIdentity }
+
+@derive(Eq)
+priv struct ScratchEvidence {
+    root: SnapshotIdentity
+    scratch: SnapshotIdentity
+    git: SnapshotIdentity
+    config: SnapshotIdentity
+    index: SnapshotIdentity
+    head: SnapshotIdentity
+    ignore: Option<SnapshotIdentity>
+    exclude: Option<SnapshotIdentity>
+}
+
+priv fn scratch_optional_file(dir: std.os.DirFd, name: str, dev: u64) -> Option<SnapshotIdentity>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let id = tagged_file(dir, name, dev) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    .Some(id)
+}
+
+// Repositories created without a template need not have .git/info.
+priv fn scratch_exclude(git: std.os.DirFd, dev: u64) -> Option<SnapshotIdentity>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let info = worktree_directory(git, "info", dev) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move info)
+    scratch_optional_file(info, "exclude", dev)?
+}
+
+// Refuse redirected metadata, alternate stores, external config includes,
+// symlinks in Git's object/ref stores and non-regular ignore files before Git.
+priv fn scratch_evidence(home: str, candidate: ScratchRepository) -> ScratchEvidence
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let root = candidate.root.clone()
+    let repo = standalone_checkout(home, root)?
+    defer std.os.DirFd.close_quiet(move repo)
+    let id = tagged_directory(repo, root)?
+    if id != candidate.identity { fail std.os.Errno { code: std.os.EINVAL } }
+    let scratch = worktree_directory(repo, ".scratch", id.dev)?
+    defer std.os.DirFd.close_quiet(move scratch)
+    let git = worktree_directory(repo, ".git", id.dev)?
+    defer std.os.DirFd.close_quiet(move git)
+    let config = tagged_file(git, "config", id.dev)?
+    tagged_metadata(git, config)?
+    let _ = worktree_head(worktree_line(git, "HEAD", id.dev)?)?
+    let _ = scratch_optional_file(git, "packed-refs", id.dev)?
+    let _ = scratch_optional_file(scratch, ".gitignore", id.dev)?
+    let buffer = std.bytes.Bytes.new()
+    for name in ["refs", "objects"] {
+        let dir = worktree_directory(git, name, id.dev)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let target = "$root/.git/$name"
+        let expected = tagged_directory(dir, target)?
+        if !cache_directory_safe(dir, target, expected, 0, mut buffer)? {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    ScratchEvidence {
+        root: id
+        scratch: tagged_directory(scratch, "$root/.scratch")?
+        git: tagged_directory(git, "$root/.git")?
+        config
+        index: tagged_file(git, "index", id.dev)?
+        head: tagged_file(git, "HEAD", id.dev)?
+        ignore: scratch_optional_file(repo, ".gitignore", id.dev)?
+        exclude: scratch_exclude(git, id.dev)?
+    }
+}
+
+priv fn scratch_ignored(root: str) -> bool needs { std.sys.Process } fails { DirectoryError } {
+    let result = tagged_git_status(root, [
+        "-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null",
+        "-c", "core.sparseCheckout=false", "check-ignore", "-q", "--", ".scratch/"
+    ], true)?
+    result is .Some("")
+}
+
+// Check both staged and committed paths so a staged removal cannot turn
+// committed data into an untracked scratch folder.
+priv fn scratch_untracked(root: str) -> bool needs { std.sys.Process } fails { DirectoryError } {
+    let index = tagged_git(root, ["ls-files", "--cached", "-z"])?
+    tagged_untracked(index, ".scratch") catch { DirectoryError { .. } => return false }
+    let tree = tagged_git(root, ["ls-tree", "-z", "--name-only", "HEAD"])?
+    tagged_untracked(tree, ".scratch") catch { DirectoryError { .. } => return false }
+    true
+}
+
+priv fn scratch_rows(mut walk: Walk, home: str, candidate: ScratchRepository, settings: Settings)
+    needs { std.os.Libc, std.sys.Process, Volume } fails { DirectoryError } {
+    let root = candidate.root.clone()
+    let path = "$root/.scratch"
+    if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) || !root.starts_with("$home/") ||
+        builtin_protection(path, home).is_some() || protected_path(path, settings.protect).is_some() ||
+        explain_markers(path)? is .Some { return }
+    let before = scratch_evidence(home, candidate) catch {
+        e => fail DirectoryError { message: "unverified Git metadata (errno ${e.code})" }
+    }
+    if !scratch_ignored(root)? { return }
+    let head = tagged_git(root, ["rev-parse", "--verify", "HEAD"])?
+    if head.is_empty() || !scratch_untracked(root)? { return }
+    let dir = open_inventory_root(path, true) catch {
+        e => fail DirectoryError { message: "cannot open scratch folder (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let id = tagged_directory(dir, path) catch {
+        e => fail DirectoryError { message: "cannot inspect scratch folder (errno ${e.code})" }
+    }
+    if id != before.scratch || project_marker(dir, "DISK_SPACE_KEEP")? is .Some { return }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut walk.buffer, mut errors)
+    if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
+    let start = walk.findings.len()
+    errdefer walk.findings.truncate(start)
+    for name in move names {
+        let child = "$path/$name"
+        let .Some(opened) = leftover_child(mut walk, dir, name, child, id.dev, true) else { continue }
+        defer std.os.DirFd.close_quiet(move opened)
+        if project_marker(opened, "DISK_SPACE_KEEP")? is .Some { continue }
+        let label = if project_marker(opened, ".git")? is .Some(.File) {
+            "possible linked worktree in .scratch `$name`"
+        } else { "repository scratch `$name`" }
+        leftover_row(mut walk, opened, child, id.dev, label, "review manually; ignored files are still your data", false)
+    }
+    if head != tagged_git(root, ["rev-parse", "--verify", "HEAD"])? || explain_markers(path)? is .Some {
+        fail DirectoryError { message: "checkout changed during scratch review" }
+    }
+    let after = scratch_evidence(home, candidate) catch {
+        e => fail DirectoryError { message: "cannot recheck Git metadata (errno ${e.code})" }
+    }
+    if before != after { fail DirectoryError { message: "scratch evidence changed during review" } }
+}

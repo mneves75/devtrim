@@ -42,12 +42,15 @@ priv fn agent_history_stats(parent: std.os.DirFd, name: str, path: str, st: std.
                             depth: u64, days: u64, mut buffer: std.bytes.Bytes)
     -> Option<AgentHistoryStats> needs { std.os.Libc, std.sys.Clock } fails { DirectoryError } {
     if !history_owned(st) { return .None }
-    let .Some(age) = installer_age(st, days) else { return .None }
     let dev = std.sys.stat_dev(st)
     let kind = std.sys.stat_meta(st).kind
-    let result = AgentHistoryStats { bytes: 0, days: age }
+    // Like Rust dir_stats, age a session by its newest file. Archiving
+    // a transcript can touch its parent without changing the transcript.
+    let result = AgentHistoryStats { bytes: 0, days: std.u64.MAX }
     if kind is .File {
         if std.sys.stat_nlink(st) != 1 { return .None }
+        let .Some(age) = retained_file_age(st, days) else { return .None }
+        result.days = age
         let .Some(bytes) = disk_allocation(st) else {
             fail DirectoryError { message: "invalid allocation for $path" }
         }

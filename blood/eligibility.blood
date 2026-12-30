@@ -3,6 +3,16 @@ namespace devtrim
 // Only metadata for a review. No result here grants filesystem authority.
 priv fn tagged_git(root: str, move query: Vec<str>) -> str
     needs { std.sys.Process } fails { DirectoryError } {
+    let .Some(text) = tagged_git_status(root, move query, false)? else {
+        fail DirectoryError { message: "Git did not answer the query" }
+    }
+    text
+}
+
+// check-ignore returns 1 for a clean miss. No other command has this
+// exception, and even a single byte of diagnostic output is a refusal.
+priv fn tagged_git_status(root: str, move query: Vec<str>, allow_miss: bool) -> Option<str>
+    needs { std.sys.Process } fails { DirectoryError } {
     let ceiling = std.path.parent(root) catch {
         std.NotFound {} => fail DirectoryError { message: "missing Git ceiling" }
     }
@@ -30,12 +40,17 @@ priv fn tagged_git(root: str, move query: Vec<str>) -> str
     let output = std.sys.run_bytes(command, 1048576) catch {
         e => fail DirectoryError { message: "cannot inspect Git activity: $e" }
     }
-    if output.timed_out || output.truncated || !(output.status is .Code(0)) || output.stderr.len() != 0 {
+    if output.timed_out || output.truncated || output.stderr.len() != 0 {
         fail DirectoryError { message: "incomplete or unsuccessful Git inspection" }
     }
-    std.bytes.to_str(output.stdout.view_of()) catch {
+    if allow_miss && output.status is .Code(1) && output.stdout.len() == 0 { return .None }
+    if !(output.status is .Code(0)) {
+        fail DirectoryError { message: "incomplete or unsuccessful Git inspection" }
+    }
+    let text = std.bytes.to_str(output.stdout.view_of()) catch {
         std.Malformed { .. } => fail DirectoryError { message: "invalid UTF-8 from Git" }
     }
+    .Some(move text)
 }
 
 priv fn tagged_day(text: str) -> std.time.Date fails { DirectoryError } {

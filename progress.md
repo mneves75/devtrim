@@ -2,6 +2,18 @@
 
 ## Blood parity with Rust 0.28.0 (2026-12-30)
 
+- Optimized alpha.6 on the Mac mini matched 44/44 populated comparisons.
+  General parity was 70/106 with matching exits and stderr throughout.
+  The remaining differences affect references, MCP metadata and live metrics.
+  Three native Desktop checks passed, including real worker verification
+  of a custom Swiftly location. Linux passed the five CLI suites against
+  the earlier a94f02d binary after isolating PATH from host Docker.
+- The second review identified missing Swiftly settings, incomplete Codex
+  coverage and misleading Gradle errors. A single environment snapshot
+  is now shared. The cache writer refuses missing identities and pairs
+  each fixed-cache finding with its reviewed identity before dispatch.
+  The current Codex package and older releases are checked while holding
+  the installer lock. Git scratch review checks both HEAD and the index.
 - The pre-bump candidate matched 37 of 37 populated comparisons against
   Rust on the Mac mini. Added coverage includes higher-risk previews, scan
   JSON, sparse Docker images, local model stores, Gradle, agent caches,

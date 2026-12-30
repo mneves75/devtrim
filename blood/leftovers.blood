@@ -62,8 +62,8 @@ priv fn supergoal_rows(mut walk: Walk, mut visited: Set<str>, dir: std.os.DirFd,
 }
 
 // The shallow .supergoal and agent hints are independent of repository
-// discovery. Repository .scratch remains withheld without ignore and tracked-file evidence.
-priv fn leftover_root(mut walk: Walk, mut visited: Set<str>, mut stores: Set<LinkId>, root: str) needs { std.os.Libc } {
+// discovery. Git evidence for repository .scratch is checked separately.
+priv fn leftover_root(mut walk: Walk, mut visited: Set<str>, mut search: LeftoverSearch, root: str) needs { std.os.Libc } {
     if !std.path.is_abs(root) || root == "/" || !std.path.is_normalized(root) {
         walk_error(mut walk, "expected a normalized absolute project directory: $root")
         return
@@ -90,7 +90,7 @@ priv fn leftover_root(mut walk: Walk, mut visited: Set<str>, mut stores: Set<Lin
         supergoal_rows(mut walk, mut visited, dir, root, device)
         return
     }
-    leftover_git_root(mut walk, mut stores, root, snapshot_identity(st)) catch {
+    leftover_git_root(mut walk, mut search, root, snapshot_identity(st)) catch {
         DirectoryError { message } => walk_error(mut walk, message)
     }
     let errors: Vec<str> = []
@@ -115,7 +115,8 @@ priv fn leftover_root(mut walk: Walk, mut visited: Set<str>, mut stores: Set<Lin
     }
 }
 
-priv fn leftover_report(home: str, roots: Vec<str>) -> Report needs { std.os.Libc } {
+priv fn leftover_report(home: str, roots: Vec<str>, settings: Settings) -> Report
+    needs { std.os.Libc, std.sys.Process, Volume } {
     let walk = Walk { mode: .Totals }
     let models: Vec<(str, str)> = [
         (".ollama/models", "Ollama local models"),
@@ -144,9 +145,14 @@ priv fn leftover_report(home: str, roots: Vec<str>) -> Report needs { std.os.Lib
     sorted.dedup()
     // Each explicit root adds a level of coverage, including roots inside another one.
     let visited: Set<str> = Set.new()
-    let stores: Set<LinkId> = Set.new()
+    let search = LeftoverSearch {}
     for root in sorted {
-        leftover_root(mut walk, mut visited, mut stores, root)
+        leftover_root(mut walk, mut visited, mut search, root)
+    }
+    for candidate in search.candidates {
+        scratch_rows(mut walk, home, candidate, settings) catch {
+            DirectoryError { message } => walk_error(mut walk, "${candidate.root}/.scratch: $message")
+        }
     }
     // An explicit root can also be a measured scratch folder under another
     // root. Its aggregate already includes any nested Git or evidence rows.

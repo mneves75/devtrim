@@ -1,0 +1,193 @@
+namespace devtrim
+
+// The caller also checks npm, GOPATH and GOMODCACHE against their canonical
+// locations. Other configuration sources can override the presumed owner.
+priv fn package_cache_environment(home: str) -> bool needs { std.sys.Env } {
+    for name in ["GOENV", "GOROOT", "NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig"] {
+        let value = std.sys.Env.var_strict(name) catch { std.Malformed { .. } => return false }
+        if value.is_some() { return false }
+    }
+    let brew = std.sys.Env.var_strict("HOMEBREW_CACHE") catch { std.Malformed { .. } => return false }
+    brew.is_none() || brew == .Some("$home/Library/Caches/Homebrew")
+}
+
+// PATH only identifies whether an owner needs checking. An unreadable or
+// ambiguous search is not absence.
+priv fn package_helper(path: Option<str>, name: str) -> Result<Option<str>, str> needs { std.os.Libc } {
+    let problem = "Cannot verify $name search path"
+    let .Some(value) = path else { return .Err(problem) }
+    if value.is_empty() || value.len() > 16384 { return .Err(problem) }
+    let entries = value.split(":")
+    if entries.len() > 256 { return .Err(problem) }
+    for root in entries {
+        if !std.path.is_abs(root) || !std.path.is_normalized(root) { return .Err(problem) }
+        let candidate = std.path.join(root, name)
+        let _ = std.os.lstat(candidate) catch {
+            e => {
+                if e.code == std.os.ENOENT { continue }
+                return .Err(problem)
+            }
+        }
+        return .Ok(.Some(move candidate))
+    }
+    .Ok(.None)
+}
+
+// Only a native, administrator-installed Go tool in a fixed directory can
+// answer a query. Reject symlinks, group-writable ancestors and extended ACLs.
+priv fn trusted_go_binary(program: str) -> Option<SnapshotIdentity>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if program != "/usr/local/go/bin/go" && program != "/usr/bin/go" { return .None }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = std.path.parent(program) catch { std.NotFound {} => return .None }
+    for part in parent.split("/") {
+        if !part.is_empty() {
+            let child = dir.open_dir_at_nofollow(part)?
+            let old = std.mem.replace(mut dir, move child)
+            std.os.DirFd.close_quiet(move old)
+        }
+        let st = dir.borrow().fstat()?
+        if std.sys.stat_uid(st) != 0 || config_permission_error(dir.borrow(), st, "tool directory", parent, false)? is .Some {
+            return .None
+        }
+    }
+    let named = dir.fstatat("go", std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(named).kind is .File) || std.sys.stat_uid(named) != 0 ||
+        std.sys.stat_nlink(named) != 1 || (std.sys.stat_mode(named) & 0o6001u16) != 1 { return .None }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = dir.open_at_bytes("go", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if snapshot_identity(st) != snapshot_identity(named) ||
+        config_permission_error(fd.borrow(), st, "Go binary", program, false)? is .Some { return .None }
+    let magic = std.bytes.Bytes.zeroed(4)
+    let header: [u8] = magic.slice_mut(0, 4)
+    if fd.read(mut header)? != 4 { return .None }
+    if std.os.linux() {
+        if magic.byte(0) != 0x7f || magic.byte(1) != 'E' || magic.byte(2) != 'L' || magic.byte(3) != 'F' { return .None }
+    } else if magic.byte(0) != 0xcf || magic.byte(1) != 0xfa || magic.byte(2) != 0xed || magic.byte(3) != 0xfe {
+        return .None
+    }
+    .Some(snapshot_identity(st))
+}
+
+priv fn go_owner(home: str, program: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume, std.sys.Process } {
+    let .Some(pin) = settings.environment.go_module_cache else { return false }
+    if pin != "$home/go/pkg/mod" || !settings.cache_layout_verified ||
+        !std.path.is_abs(home) || !std.path.is_normalized(home) || home == "/" ||
+        pin.contains("\n") || pin.contains("\r") { return false }
+    let before = trusted_go_binary(program) catch { std.os.Errno { .. } => return false }
+    if before.is_none() { return false }
+    let command = std.sys.Command {
+        program: if program == "/usr/bin/go" { "/usr/bin/go" } else { "/usr/local/go/bin/go" }
+        args: ["env", "GOMODCACHE"]
+        cwd: "/"
+        env: .Some([
+            "HOME=/dev/null", "XDG_CONFIG_HOME=/dev/null", "PATH=/usr/bin:/bin", "LC_ALL=C",
+            "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off",
+            "GOTELEMETRY=off", "GOMODCACHE=$pin"
+        ])
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 3000000000
+    }
+    let output = std.sys.run_bytes(command, 8192) catch { std.sys.IoError { .. } => return false }
+    if output.timed_out || output.truncated || !(output.status is .Code(0)) || output.stderr.len() != 0 { return false }
+    let text = std.bytes.to_str(output.stdout.view_of()) catch { std.Malformed { .. } => return false }
+    let after = trusted_go_binary(program) catch { std.os.Errno { .. } => return false }
+    before == after && text == "$pin\n"
+}
+
+// Require the real download subtree on the same device and no enclosing
+// repository or pause marker. Neither a path nor the Go answer alone suffices.
+priv fn go_layout(home: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = open_inventory_root(home, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let device = std.sys.stat_dev(dir.borrow().fstat()?)
+    let path = home.clone()
+    for part in ["go", "pkg", "mod"] {
+        for marker in [".git", "DISK_SPACE_KEEP"] {
+            let _ = dir.fstatat(marker, std.os.AT_SYMLINK_NOFOLLOW) catch {
+                e => {
+                    if e.code == std.os.ENOENT { continue }
+                    return false
+                }
+            }
+            return false
+        }
+        let child = dir.open_dir_at_nofollow(part)?
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+        path = std.path.join(path, part)
+        let identity = tagged_directory(dir, path)?
+        if identity.dev != device { return false }
+    }
+    let st = dir.borrow().fstat()?
+    if (std.sys.stat_mode(st) & 0o300u16) != 0o300u16 { return false }
+    let cache = dir.open_dir_at_nofollow("cache")?
+    defer std.os.DirFd.close_quiet(move cache)
+    let download = cache.open_dir_at_nofollow("download")?
+    defer std.os.DirFd.close_quiet(move download)
+    if std.sys.stat_dev(cache.borrow().fstat()?) != device ||
+       std.sys.stat_dev(download.borrow().fstat()?) != device { return false }
+    safe_cache_tree(dir, path, settings)
+}
+
+priv fn package_cache_report(home: str, settings: Settings) -> Report
+    needs { std.os.Libc, Volume, std.sys.Process } {
+    let report = Report { operation: "caches", findings: [], errors: [] }
+    let owners: Vec<(str, str, str)> = [
+        ("npm", ".npm/_cacache", "npm package cache"),
+        ("brew", "Library/Caches/Homebrew", "homebrew downloads cache"),
+        ("go", "go/pkg/mod", "Go module cache")
+    ]
+    for (name, relative, label) in owners {
+        let program = match package_helper(settings.environment.cache_search_path, name) {
+            .Err(message) => { report.errors.push(message.clone()); continue }
+            .Ok(.None) => continue
+            .Ok(.Some(found)) => found.clone()
+        }
+        // npm and brew are scripts. Inventory only the conventional location
+        // and disclose that an owner's actual location was not established.
+        let verified = name == "go" && go_owner(home, program, settings)
+        if !verified { report.errors.push("Cannot verify $name cache location. Inventory only.") }
+        let path = std.path.join(home, relative)
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code != std.os.ENOENT { report.errors.push("cannot open cache $path (errno ${e.code})") }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = dir.borrow().fstat() catch {
+            e => { report.errors.push("cannot inspect cache $path (errno ${e.code})"); continue }
+        }
+        if verified {
+            let safe = go_layout(home, settings) catch { std.os.Errno { .. } => false }
+            if !safe { report.errors.push("Cannot confirm the Go module cache layout. Inventory only.") }
+        }
+        measure_cache(mut report, dir, path, std.sys.stat_dev(st), label)
+    }
+    report
+}
+
+priv fn review_package_cache(home: str, path: str, row: Finding, settings: Settings) -> Option<Finding>
+    needs { std.os.Libc, Volume, std.sys.Process } {
+    if path != "$home/go/pkg/mod" || row.size_bytes == 0 || settings.preview_shred { return .None }
+    let .Ok(.Some(program)) = package_helper(settings.environment.cache_search_path, "go") else { return .None }
+    if !go_owner(home, program, settings) { return .None }
+    let safe = go_layout(home, settings) catch { std.os.Errno { .. } => false }
+    if !safe { return .None }
+    .Some(Finding {
+        category: .Some("caches")
+        label: "Go module cache"
+        path: .Some(path.clone())
+        size_bytes: row.size_bytes
+        note: "Go downloads modules again on next build; moved to the Trash, `devtrim trash-empty` frees it; Go keeps the cache read-only, so permanent removal in place is refused (`go clean -modcache` is Go's own way)"
+        danger: review_danger(3, row.size_bytes)
+        action: Info { kind: "trash" }
+    })
+}

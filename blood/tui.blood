@@ -313,7 +313,7 @@ priv fn tui(home: str, opts: Options, pt: bool) -> u8
     let replies = std.sync.Channel.new<Report>(1)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
-    let config = Options { roots: opts.roots.clone(), settings: desktop_settings(home, opts.settings) }
+    let config = Options { roots: opts.roots.clone(), settings: opts.settings.clone() }
     scope {
         let worker = fork { tui_worker(home, config, requests, replies) }
         let outcome = try tui_terminal(home, opts, pt, requests, replies)

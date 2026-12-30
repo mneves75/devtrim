@@ -14,11 +14,15 @@ import time
 
 
 def exercise(binary, home, external):
+    # Host Docker and package managers vary across machines. Introduce
+    # owner tools only in the cases that are explicitly checking them.
+    tools = home / "tools"
+    tools.mkdir(mode=0o700)
     env = {
         "HOME": str(home),
         "XDG_STATE_HOME": str(home / ".state"),
         "LANG": "C",
-        "PATH": "/usr/bin:/bin",
+        "PATH": str(tools),
     }
 
     def run(*args, code=0, data=b""):
@@ -430,6 +434,22 @@ def exercise(binary, home, external):
     for name in ("metadata", "store"):
         (pnpm / name).mkdir(parents=True)
         (pnpm / name / "data").write_bytes(os.urandom(4096))
+    # Owner discovery must never execute a helper supplied on PATH.
+    helpers = home / "untrusted"
+    helpers.mkdir()
+    for tool, relative in (("npm", ".npm/_cacache"), ("brew", "Library/Caches/Homebrew"),
+                           ("go", "go/pkg/mod")):
+        program = helpers / tool
+        program.write_text('#!/bin/sh\necho called > "$HOME/unexpected-owner-call"\n')
+        program.chmod(0o755)
+        folder = home / relative
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "payload").write_bytes(os.urandom(4096))
+    env = dict(original, PATH=str(helpers), GOMODCACHE=str(home / "go/pkg/mod"))
+    untrusted = report("clean", "caches", code=1)
+    assert all(any(tool in error for error in untrusted["errors"]) for tool in ("go", "brew", "npm"))
+    assert "plan_digest" not in untrusted and not (home / "unexpected-owner-call").exists()
+    assert any(row["path"] == str(home / "go/pkg/mod") for row in untrusted["findings"])
     # A closed cache preview binds identity even if name and size stay equal.
     env = dict(original, PATH=str(empty))
     preview = report("clean", "caches")

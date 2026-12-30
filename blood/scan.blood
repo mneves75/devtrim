@@ -60,7 +60,7 @@ priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, retai
         let before = walk.issue_count
         let bytes = if source is .Installer {
             if !(kind is .File) { continue }
-            if installer_age(st, retain_days).is_none() { continue }
+            if retained_file_age(st, retain_days).is_none() { continue }
             let .Some(size) = disk_allocation(st) else {
                 walk_error(mut walk, "invalid allocation at $path")
                 continue
@@ -167,7 +167,7 @@ priv fn scan(home: str, opts: Options) -> u8
         }
     }
     let settings = opts.settings.clone()
-    if settings.probe_simulators && (category == "all" || category == "simulators") {
+    if settings.environment.probe_simulators && (category == "all" || category == "simulators") {
         settings.simulators = .Some(simulator_cli(home, settings.protect))
     }
     let report = collect_scan(home, opts.roots, category, operation, settings)
@@ -209,21 +209,24 @@ priv fn scan(home: str, opts: Options) -> u8
 }
 
 pub fn scan_with_settings(home: str, roots: Vec<str>, category: str, operation: str, settings: Settings) -> Report
-    needs { std.os.Libc, std.sys.Clock } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     let report = collect_scan(home, roots, category, operation, settings)
     sort_inventory(mut report)
     report
 }
 
 priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str, settings: Settings) -> Report
-    needs { std.os.Libc, std.sys.Clock } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
-    if category == "all" || category == "caches" { append_report(mut report, cache_report(home)) }
+    if category == "all" || category == "caches" {
+        append_report(mut report, cache_report(home))
+        append_report(mut report, package_cache_report(home, settings))
+    }
     if category == "all" || category == "agents" { append_report(mut report, agent_report(home, settings)) }
     if category == "all" || category == "docker" { append_report(mut report, docker_report(home)) }
     if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" || category == "leftovers" {
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
-        if category == "all" || category == "leftovers" { append_report(mut report, leftover_report(home, projects)) }
+        if category == "all" || category == "leftovers" { append_report(mut report, leftover_report(home, projects, settings)) }
         if category != "leftovers" {
             append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
         }

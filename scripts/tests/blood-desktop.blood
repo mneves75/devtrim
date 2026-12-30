@@ -62,7 +62,9 @@ test "Desktop compares marked findings across pages and preserves original paths
     let .Ok(request) = requests.try_recv() else { assert false; return }
     // terminal_safe doubles the backslash. The worker must receive the original path.
     assert request.category == "explain" && request.path == "/fixture/cache\\row-$PAGE_SIZE"
-    assert replies.try_send(Reply { report: devtrim.Inventory { rows: [], errors: ["fixture unavailable"] } }) is .Ok(_)
+    assert replies.try_send(Reply {
+        revision: request.revision, report: devtrim.Inventory { rows: [], errors: ["fixture unavailable"] }
+    }) is .Ok(_)
     update(mut state, .Poll, mut cmds, requests, replies)
     assert state.review.explanation.is_none() && state.review.errors.len() == 1
     assert state.result.report.errors.is_empty() && state.review.count == 2
@@ -75,4 +77,77 @@ test "Desktop compares marked findings across pages and preserves original paths
     assert !state.review.only_marked && result_count(state) == PAGE_SIZE + 1
     interact(mut scene, mut shell, mut state, .Activate { id: root.child("review").child("reset") }, requests, replies)
     assert state.review.count == 0 && !state.review.marked[0] && !state.review.marked[PAGE_SIZE]
+}
+
+test "Desktop settings display effective scope and reject stale data after refresh" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", pt: false }
+    let scene = ui.Scene.open<Msg>(1024, 800.0, 820.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let root = ui.key("root")
+    let button = root.child("category-list").child("system").child("settings")
+    interact(mut scene, mut shell, mut state, .Activate { id: button }, requests, replies)
+    let .Ok(first) = requests.try_recv() else { assert false; return }
+    assert first.category == "settings" && first.path == state.home
+    let env = Inputs {
+        home: state.home.clone(), state_root: .Ok("/fixture/state"), environment: devtrim.ScanEnvironment {}
+    }
+    let config = devtrim.Settings {
+        active_days: 14, retain_days: 45
+        protect: [devtrim.Protection { literal: "/fixture/a\tb", resolved: "/fixture/real" }]
+    }
+    let reply = provide { std.os.Libc } { settings_reply(env, config, ["/fixture/projects"]) }
+    reply.revision = first.revision
+    assert replies.try_send(move reply) is .Ok(_)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, .Poll, mut cmds, requests, replies)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let rows = root.child("rows-${first.revision}-0")
+    assert scene.a11y.speak(rows.index(0).child("value")).contains("14 days")
+    assert scene.a11y.speak(rows.index(1).child("value")).contains("45 days")
+    assert scene.a11y.speak(rows.index(2).child("value")).contains("/fixture/state/devtrim/journal.jsonl")
+    assert scene.a11y.speak(rows.index(3).child("value")).contains("/fixture/projects")
+    // ui.Access.speak replaces each non-ASCII byte of the arrow with '?'.
+    let paths = scene.a11y.speak(rows.index(4).child("value"))
+    assert paths.contains("/fixture/a\\tb ") && paths.contains(" /fixture/real")
+    interact(mut scene, mut shell, mut state, .Key { key: .Char { ch: 114u32 }, mods: ui.Mods { cmd: true } }, requests, replies)
+    let .Ok(next) = requests.try_recv() else { assert false; return }
+    assert next.revision != first.revision && state.result.settings.is_empty()
+    assert replies.try_send(Reply { revision: first.revision, settings: [.Activity(99)] }) is .Ok(_)
+    update(mut state, .Poll, mut cmds, requests, replies)
+    assert state.phase is .Busy && state.result.settings.is_empty()
+    assert replies.try_send(Reply {
+        revision: next.revision, report: devtrim.Inventory { rows: [], errors: ["invalid configuration"] }
+    }) is .Ok(_)
+    update(mut state, .Poll, mut cmds, requests, replies)
+    assert state.phase is .Results && state.result.settings.is_empty()
+    scene.invalidate()
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(root.child("rows-${next.revision}-0").child("error0")).contains("invalid configuration")
+}
+
+test "Desktop worker preserves the configured Swiftly owner and current toolchain" {
+    let home = provide { std.sys.SystemEnv } { std.sys.Env.var("HOME") ?? "" }
+    assert home.starts_with("/private/tmp/devtrim-worker-")
+    let env = provide { std.sys.SystemEnv } { inputs(home) }
+    let request = Request { category: "toolchains", largest: false, path: home.clone() }
+    let stop = std.sync.Atomic.new<bool>(false)
+    let reply = provide { std.os.Libc, devtrim.Volume, devtrim.Journal,
+                          std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
+        measure(request, stop, env)
+    }
+    assert reply.report.errors.is_empty() && reply.findings.len() == 2
+    for row in reply.findings {
+        let .Some(path) = row.path else { assert false; return }
+        if path.ends_with("/swift-6.1-RELEASE.xctoolchain") {
+            assert row.action.kind == "none"
+        } else {
+            assert path.ends_with("/swift-6.0-RELEASE.xctoolchain") && row.action.kind == "trash"
+        }
+    }
 }

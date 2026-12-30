@@ -63,7 +63,7 @@ priv fn growth_total(name: str, rows: Vec<Finding>, home: str, roots: Vec<str>, 
         for row in rows {
             if row.category is .Some(category) && category == name && row.action.kind != "none" { return .None }
         }
-        return if growth_empty(home, name, settings.cache_search_path) { .Some(0) } else { .None }
+        return if growth_empty(home, name, settings.environment.cache_search_path) { .Some(0) } else { .None }
     }
     let total: u64 = 0
     for row in rows {

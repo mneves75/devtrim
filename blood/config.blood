@@ -182,12 +182,30 @@ priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.by
 
 pub struct Protection { literal: str, resolved: str }
 
-pub struct Settings {
-    preview_shred: bool = false
+pub struct ScanEnvironment {
     probe_simulators: bool = false
-    cache_layout_verified: bool = false
+    default_cache_paths: bool = false
     cache_search_path: Option<str> = .None
+    go_module_cache: Option<str> = .None
     swiftly_home: Option<str> = .Some("")
+}
+
+// Capture once at the command, MCP request or window boundary. Workers
+// recheck paths on every scan without consulting the process environment.
+pub fn scan_environment(home: str) -> ScanEnvironment needs { std.sys.Env } {
+    ScanEnvironment {
+        cache_search_path: std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
+        go_module_cache: std.sys.Env.var_strict("GOMODCACHE") catch { std.Malformed { .. } => .None }
+        default_cache_paths: cache_environment_clear(home)
+        probe_simulators: can_probe_simulators()
+        swiftly_home: swiftly_environment()
+    }
+}
+
+pub struct Settings {
+    environment: ScanEnvironment = ScanEnvironment {}
+    preview_shred: bool = false
+    cache_layout_verified: bool = false
     simulators: Option<Report> = .None
     roots: Vec<str> = []
     protect: Vec<Protection> = []

@@ -155,7 +155,9 @@ priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64, settings: Setti
     let root = journal_root(home) catch {
         HistoryError { message } => return .Err(message.clone())
     }
-    growth_report_at(home, since, root, roots, desktop_settings(home, settings))
+    let config = settings.clone()
+    config.environment = scan_environment(home)
+    growth_report_at(home, since, root, roots, config)
 }
 
 pub fn growth_report_at(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
@@ -214,7 +216,7 @@ priv fn growth(home: str, roots: Vec<str>, since: u64, record: bool, json: bool,
     let root = journal_root(home) catch {
         HistoryError { message } => return error_report("growth", message, 1, json)?
     }
-    let report = match current_growth(home, since, root, roots, desktop_settings(home, settings)) {
+    let report = match current_growth(home, since, root, roots, settings) {
         .Ok(value) => value
         .Err(reason) => return error_report("growth", reason, 1, json)?
     }

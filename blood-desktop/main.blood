@@ -1,14 +1,12 @@
 namespace devtrim_desktop
 
-priv struct Request { path: str, largest: bool, category: str = "", target: u64 = 0 }
+priv struct Request { path: str, largest: bool, category: str = "", target: u64 = 0, revision: u64 = 0 }
 
 // std.sys.Env belongs to the main thread. Keep the worker's inputs immutable.
 priv struct Inputs {
     home: str
     state_root: Result<str, str>
-    path: Option<str>
-    probe_simulators: bool
-    cache_layout_verified: bool
+    environment: devtrim.ScanEnvironment
 }
 
 priv fn journal_path(home: str) -> Result<str, str> needs { std.sys.Env } {
@@ -20,14 +18,12 @@ priv fn journal_path(home: str) -> Result<str, str> needs { std.sys.Env } {
 
 priv fn inputs(home: str) -> Inputs needs { std.sys.Env } {
     let state_root = journal_path(home)
-    let settings = devtrim.desktop_settings(home, devtrim.Settings {})
-    Inputs {
-        home: home.clone(), state_root, path: settings.cache_search_path
-        probe_simulators: settings.probe_simulators, cache_layout_verified: settings.cache_layout_verified
-    }
+    Inputs { home: home.clone(), state_root, environment: devtrim.scan_environment(home) }
 }
 
 priv struct Reply {
+    revision: u64 = 0
+    settings: Vec<Setting> = []
     report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
     findings: Vec<devtrim.Finding> = []
     volume: Option<devtrim.FreeSpace> = .None
@@ -38,6 +34,38 @@ priv struct Reply {
     complete: bool = false
     selected: u64 = 0
     explanation: Option<devtrim.Explanation> = .None
+}
+
+priv enum Setting {
+    Activity(u64)
+    Retention(u64)
+    Journal(str)
+    Root { path: str, configured: bool }
+    NoRoots
+    Protected(devtrim.Protection)
+    NoProtectionRules
+}
+
+priv fn settings_reply(env: Inputs, settings: devtrim.Settings, roots: Vec<str>) -> Reply needs { std.os.Libc } {
+    let reply = Reply {}
+    reply.settings.push(.Activity(settings.active_days))
+    reply.settings.push(.Retention(settings.retain_days))
+    let journal: Result<str, str> = match env.state_root {
+        .Ok(root) => devtrim.desktop_journal_path(root)
+        .Err(message) => .Err(message.clone())
+    }
+    match journal {
+        .Ok(path) => reply.settings.push(.Journal(path.clone()))
+        .Err(message) => reply.report.errors.push(message.clone())
+    }
+    let paths = devtrim.desktop_roots(env.home, roots)
+    if paths.is_empty() { reply.settings.push(.NoRoots) }
+    for path in paths {
+        reply.settings.push(.Root { path: path.clone(), configured: !roots.is_empty() })
+    }
+    if settings.protect.is_empty() { reply.settings.push(.NoProtectionRules) }
+    for entry in settings.protect { reply.settings.push(.Protected(entry.clone())) }
+    reply
 }
 
 priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> Reply
@@ -63,16 +91,15 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
             .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
         }
     }
+    if request.category == "settings" { return settings_reply(env, settings, roots) }
     if request.category.is_empty() {
         return Reply { report: devtrim.inventory_until([request.path.clone()], request.largest, stop) }
     }
     if request.category == "status" {
-        let (text, complete) = devtrim.status_snapshot(env.path)
+        let (text, complete) = devtrim.status_snapshot(env.environment.cache_search_path)
         return Reply { vitals: .Some(text), complete }
     }
-    settings.probe_simulators = env.probe_simulators
-    settings.cache_layout_verified = env.cache_layout_verified
-    settings.cache_search_path = env.path.clone()
+    settings.environment = env.environment.clone()
     if request.category == "explain" {
         return Reply { explanation: .Some(devtrim.explain_report(env.home, roots, request.path, settings)) }
     }
@@ -193,6 +220,7 @@ priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel
         let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
         if stop.load(.Acquire) { break }
         let report = measure(request, stop, env)
+        report.revision = request.revision
         if stop.load(.Acquire) { break }
         if replies.try_send(move report) is .Err(_) { break }
     }
@@ -212,6 +240,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         if msg is .Poll {
             match replies.try_recv() {
                 .Ok(report) => {
+                    if report.revision != s.revision {
+                        cmds.after(std.time.millis(80), .Poll)
+                        return
+                    }
                     if s.review.position.is_some() {
                         s.review.explanation = report.explanation.clone()
                         s.review.errors = report.report.errors.clone()
@@ -292,7 +324,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             let row = s.result.findings[source_index(s, position)]
             let .Some(path) = row.path else { return }
             if !std.path.is_abs(path) { return }
-            let request = Request { path: path.clone(), largest: false, category: "explain" }
+            s.revision += 1
+            let request = Request { path: path.clone(), largest: false, category: "explain", revision: s.revision }
             if requests.try_send(move request) is .Err(_) {
                 s.phase = .Unavailable
                 return
@@ -371,7 +404,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         return
     }
     let target = if s.category == "free" { devtrim.parse_size(s.goal) ?? 0 } else { 0 }
-    let request = Request { path, largest: s.largest, category: s.category.clone(), target }
+    let request = Request { path, largest: s.largest, category: s.category.clone(), target, revision: s.revision }
     if requests.try_send(move request) is .Err(_) {
         s.phase = .Unavailable
         return
@@ -383,6 +416,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
 priv fn result_count(s: State) -> u64 {
     if s.explorer { return s.result.report.rows.len() }
     if s.category == "history" { return s.result.entries.len() }
+    if s.category == "settings" { return s.result.settings.len() }
     if !s.filter.is_empty() || s.review.only_marked { return s.matches.len() }
     s.result.findings.len()
 }

@@ -1,0 +1,418 @@
+namespace devtrim
+
+// A manifest cannot extend the allowlist in src/ops/agents.rs::CODEX_VOICE_FILES.
+priv fn codex_voice_files() -> Vec<str> {
+    [
+        "codex-resources/voice/bin/codex-voice-host",
+        "codex-resources/voice/plugins/libgstapp.dylib",
+        "codex-resources/voice/plugins/libgstaudioconvert.dylib",
+        "codex-resources/voice/plugins/libgstaudioresample.dylib",
+        "codex-resources/voice/plugins/libgstcoreelements.dylib",
+        "codex-resources/voice/plugins/libgstopus.dylib",
+        "codex-resources/voice/plugins/libgstrtp.dylib",
+        "codex-resources/voice/plugins/libgstrtpmanager.dylib",
+        "codex-resources/voice/lib/libffi.8.dylib",
+        "codex-resources/voice/lib/libgio-2.0.0.dylib",
+        "codex-resources/voice/lib/libglib-2.0.0.dylib",
+        "codex-resources/voice/lib/libgmodule-2.0.0.dylib",
+        "codex-resources/voice/lib/libgobject-2.0.0.dylib",
+        "codex-resources/voice/lib/libgstapp-1.0.0.dylib",
+        "codex-resources/voice/lib/libgstaudio-1.0.0.dylib",
+        "codex-resources/voice/lib/libgstbase-1.0.0.dylib",
+        "codex-resources/voice/lib/libgstnet-1.0.0.dylib",
+        "codex-resources/voice/lib/libgstpbutils-1.0.0.dylib",
+        "codex-resources/voice/lib/libgstreamer-1.0.0.dylib",
+        "codex-resources/voice/lib/libgstrtp-1.0.0.dylib",
+        "codex-resources/voice/lib/libgsttag-1.0.0.dylib",
+        "codex-resources/voice/lib/libgstvideo-1.0.0.dylib",
+        "codex-resources/voice/lib/libintl.8.dylib",
+        "codex-resources/voice/lib/libopus.0.dylib",
+        "codex-resources/voice/lib/libpcre2-8.0.dylib",
+        "codex-resources/voice/lib/libz.1.dylib",
+        "codex-resources/voice/runtime.json",
+        "codex-resources/voice/NOTICE.md",
+        "codex-resources/voice/sources.json",
+        "codex-resources/voice/licenses/LGPL-2.1.txt",
+        "codex-resources/voice/licenses/Opus.txt",
+        "codex-resources/voice/licenses/PCRE2.md",
+        "codex-resources/voice/licenses/libffi.txt",
+        "codex-resources/voice/licenses/proxy-libintl.txt",
+        "codex-resources/voice/licenses/sljit.txt",
+        "codex-resources/voice/licenses/zlib.txt"
+    ]
+}
+
+@derive(Copy)
+priv struct CodexCore { major: u64, minor: u64, patch: u64 }
+
+priv fn codex_core(version: str) -> Option<CodexCore> {
+    let fields = version.split("-")
+    if fields.len() != 1 && fields.len() != 2 { return .None }
+    if fields.len() == 2 {
+        let tags = fields[1].split(".")
+        if tags.is_empty() || (tags[0] != "alpha" && tags[0] != "beta") ||
+            tags.len() > 3 || (tags.len() == 3 && tags[0] != "alpha") { return .None }
+        for i in 1..tags.len() {
+            if !cache_digits(tags[i]) || (tags[i].len() > 1 && tags[i].starts_with("0")) { return .None }
+        }
+    }
+    let parts = fields[0].split(".")
+    if parts.len() != 3 { return .None }
+    let .Some(major) = claude_number(parts[0]) else { return .None }
+    let .Some(minor) = claude_number(parts[1]) else { return .None }
+    let .Some(patch) = claude_number(parts[2]) else { return .None }
+    .Some(CodexCore { major, minor, patch })
+}
+
+priv fn codex_older(candidate: CodexCore, current: CodexCore) -> bool {
+    if candidate.major != current.major { return candidate.major < current.major }
+    if candidate.minor != current.minor { return candidate.minor < current.minor }
+    candidate.patch < current.patch
+}
+
+priv fn codex_names(dir: std.os.DirFd, path: str) -> Vec<str>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let buffer = std.bytes.Bytes.new()
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut buffer, mut errors)
+    if !errors.is_empty() { fail std.os.Errno { code: std.os.EINVAL } }
+    names
+}
+
+priv fn codex_file(dir: std.os.DirFd, name: str, expected: SnapshotIdentity) -> std.os.Fd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    errdefer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if !(std.sys.stat_meta(st).kind is .File) || snapshot_identity(st) != expected {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    fd
+}
+
+priv fn codex_manifest(dir: std.os.DirFd, name: str, dev: u64, limit: i64)
+    -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_dev(st) != dev || std.sys.stat_size(st) > limit {
+        return .None
+    }
+    let fd = codex_file(dir, name, snapshot_identity(st))?
+    defer std.os.close_quiet(move fd)
+    let data = read_stable_file(fd, st, limit)?
+    let text = std.bytes.to_str(data.view_of()) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+    .Some(move text)
+}
+
+priv fn codex_digest(dir: std.os.DirFd, name: str, st: std.sys.CStat, digest: str) -> bool
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let initial = snapshot_identity(st)
+    let fd = codex_file(dir, name, initial)?
+    defer std.os.close_quiet(move fd)
+    let hash = std.crypto.Sha256.new()
+    let buffer = std.bytes.Bytes.zeroed(65536)
+    let remaining = std.sys.stat_size(st)
+    if remaining < 0 { return false }
+    while remaining > 0 {
+        let chunk: [u8] = buffer.slice_mut(0, 65536)
+        let count = fd.read(mut chunk)?
+        if count == 0 || count > remaining.to_u64() { return false }
+        hash.update(chunk[0..count])
+        remaining -= count.to_i64()
+    }
+    snapshot_identity(fd.fstat()?) == initial && std.enc.hex_32(hash.finish()).eq_ignore_ascii_case(digest)
+}
+
+priv struct CodexLayout {
+    files: Vec<str> = ["codex-package.json", "codex", "bin/codex", "bin/codex-code-mode-host",
+                       "codex-path/rg", "codex-resources/voice/manifest.json"]
+    hashes: Map<str, str> = Map.new()
+    verified: u64 = 0
+}
+
+priv fn codex_json_object(root: std.json.DocNode) -> bool {
+    if !root.is_object() { return false }
+    let keys: Set<str> = Set.new()
+    let fields = root.fields()
+    loop {
+        let .Some(field) = fields.next(root) else { break }
+        if !keys.insert(field.key_str()) { return false }
+    }
+    true
+}
+
+priv fn codex_field(root: std.json.DocNode, name: str) -> str {
+    let .Some(node) = root.get(name) else { return "" }
+    node.as_str() ?? ""
+}
+
+priv fn codex_layout(mut layout: CodexLayout, package: str, manifest: str, name: str)
+    -> Option<CodexCore> fails { std.os.Errno } {
+    let doc = std.json.Doc.parse_with(package, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let root = doc.root()
+    if !codex_json_object(root) { return .None }
+    let version = codex_field(root, "version")
+    let target = codex_field(root, "target")
+    let .Some(core) = codex_core(version) else { return .None }
+    let .Some(format) = root.get("layoutVersion") else { return .None }
+    if name != "$version-$target" || (target != "aarch64-apple-darwin" && target != "x86_64-apple-darwin") ||
+        format.as_u64() != .Some(1) || codex_field(root, "variant") != "codex" ||
+        codex_field(root, "entrypoint") != "bin/codex" || codex_field(root, "resourcesDir") != "codex-resources" ||
+        codex_field(root, "pathDir") != "codex-path" { return .None }
+    let voice = std.json.Doc.parse_with(manifest, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let info = voice.root()
+    if !codex_json_object(info) { return .None }
+    let .Some(schema) = info.get("schemaVersion") else { return .None }
+    if schema.as_u64() != .Some(1) || codex_field(info, "appVersion") != version ||
+        codex_field(info, "appTarget") != target || codex_field(info, "voiceTarget") != target { return .None }
+    let .Some(files) = info.get("sha256") else { return .None }
+    if !codex_json_object(files) || files.get("bin/codex").is_none() { return .None }
+    let allowed = codex_voice_files()
+    let fields = files.fields()
+    loop {
+        let .Some(field) = fields.next(files) else { break }
+        let key = field.key_str()
+        let .Some(digest) = field.value.as_str() else { return .None }
+        if digest.len() != 64 { return .None }
+        for i in 0..64 {
+            if !std.text.is_ascii_hexdigit(digest.byte(i)) { return .None }
+        }
+        if key != "bin/codex" {
+            if !allowed.contains(key) { return .None }
+            layout.files.push(key.clone())
+        }
+        layout.hashes.insert(move key, move digest)
+    }
+    .Some(core)
+}
+
+// Walk only manifest-approved prefixes from the pinned package. The fixed
+// launcher link is compared as text and is never followed.
+priv fn codex_tree(mut layout: CodexLayout, dir: std.os.DirFd, prefix: str, dev: u64)
+    -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let initial = snapshot_identity(dir.borrow().fstat()?)
+    if initial.dev != dev { return false }
+    let names = codex_names(dir, prefix)?
+    for name in move names {
+        let relative = "$prefix$name"
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_dev(st) != dev { return false }
+        let kind = std.sys.stat_meta(st).kind
+        if kind is .Dir {
+            let sub = "$relative/"
+            let known = for file in layout.files {
+                if file.starts_with(sub) { break true }
+            } else { false }
+            if !known { return false }
+            let child = dir.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move child)
+            if snapshot_identity(child.borrow().fstat()?) != snapshot_identity(st) ||
+                !codex_tree(mut layout, child, sub, dev)? { return false }
+            continue
+        }
+        if !layout.files.contains(relative) { return false }
+        if relative == "codex" {
+            if !(kind is .Symlink) || link_target(dir, name, st)? != "bin/codex" { return false }
+        } else {
+            if !(kind is .File) { return false }
+            if relative == "bin/codex" || relative == "bin/codex-code-mode-host" ||
+                relative == "codex-path/rg" || relative == "codex-resources/zsh/bin/zsh" {
+                if std.sys.stat_size(st) <= 0 || (std.sys.stat_mode(st) & 0o111u16) != 0o111u16 { return false }
+            }
+            if layout.hashes.get_view(relative) is .Some(digest) {
+                if !codex_digest(dir, name, st, digest)? { return false }
+            }
+        }
+        layout.verified += 1
+    }
+    snapshot_identity(dir.borrow().fstat()?) == initial
+}
+
+priv fn codex_package(dir: std.os.DirFd, name: str, dev: u64)
+    -> Option<CodexCore> needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(package) = codex_manifest(dir, "codex-package.json", dev, 4096)? else { return .None }
+    let resources = dir.open_dir_at_nofollow("codex-resources") catch {
+        e => {
+            if e.code == std.os.ENOENT || e.code == std.os.ELOOP || e.code == std.os.ENOTDIR { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move resources)
+    if std.sys.stat_dev(resources.borrow().fstat()?) != dev { return .None }
+    let voice = resources.open_dir_at_nofollow("voice") catch {
+        e => {
+            if e.code == std.os.ENOENT || e.code == std.os.ELOOP || e.code == std.os.ENOTDIR { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move voice)
+    if std.sys.stat_dev(voice.borrow().fstat()?) != dev { return .None }
+    let .Some(manifest) = codex_manifest(voice, "manifest.json", dev, 65536)? else { return .None }
+    let layout = CodexLayout {}
+    let .Some(core) = codex_layout(mut layout, package, manifest, name)? else { return .None }
+    let zsh = project_marker(resources, "zsh") catch { DirectoryError { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+    if zsh.is_some() { layout.files.push("codex-resources/zsh/bin/zsh") }
+    if !codex_tree(mut layout, dir, "", dev)? || layout.verified != layout.files.len() { return .None }
+    if codex_manifest(dir, "codex-package.json", dev, 4096)? != .Some(package) ||
+        codex_manifest(voice, "manifest.json", dev, 65536)? != .Some(manifest) { return .None }
+    .Some(core)
+}
+
+priv fn codex_lock_valid(dir: std.os.DirFd, expected: SnapshotIdentity) -> bool
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let lock = dir.fstatat("install.lock", std.os.AT_SYMLINK_NOFOLLOW)?
+    if snapshot_identity(lock) != expected { return false }
+    let _ = dir.fstatat("install.lock.d", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return true }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    false
+}
+
+priv fn codex_current(dir: std.os.DirFd, root: str) -> str
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let st = dir.fstatat("current", std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(st).kind is .Symlink) { fail std.os.Errno { code: std.os.EINVAL } }
+    let target = link_target(dir, "current", st)?
+    let local = std.text.strip_prefix(target, "./") ?? target.clone()
+    let name = std.text.strip_prefix(local, "releases/") ?? (std.text.strip_prefix(local, "$root/") ?? "")
+    if name.is_empty() || name == "." || name == ".." || name.contains("/") { fail std.os.Errno { code: std.os.EINVAL } }
+    name
+}
+
+priv fn codex_releases(home: str, profile: str, only: Option<str>, mut stage: str)
+    -> Vec<Finding> needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let relative = "$profile/packages/standalone"
+    let root = "$home/$relative/releases"
+    stage = "cannot inspect $root"
+    let standalone = inspect_home_dir(home, relative) catch {
+        e => {
+            if e.code == std.os.ENOENT { return [] }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move standalone)
+    let initial = snapshot_identity(standalone.borrow().fstat()?)
+    let entry = standalone.fstatat("releases", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return [] }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    let release_id = snapshot_identity(entry)
+    if release_id.dev != initial.dev || !(std.sys.stat_meta(entry).kind is .Dir) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    stage = "cannot verify Codex installer lock at $home/$relative/install.lock"
+    let lock_st = standalone.fstatat("install.lock", std.os.AT_SYMLINK_NOFOLLOW)?
+    let lock_id = snapshot_identity(lock_st)
+    if lock_id.dev != initial.dev || !(std.sys.stat_meta(lock_st).kind is .File) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let lock = codex_file(standalone, "install.lock", lock_id)?
+    std.os.flock(lock, .SharedNonBlocking) catch {
+        e => { std.os.close_quiet(move lock); fail std.os.Errno { code: e.code } }
+    }
+    defer close_snapshot_lock(move lock)
+    stage = "installer lock changed or install.lock.d exists at $home/$relative"
+    if !codex_lock_valid(standalone, lock_id)? { fail std.os.Errno { code: std.os.EINVAL } }
+    let releases = standalone.open_dir_at_nofollow("releases")?
+    defer std.os.DirFd.close_quiet(move releases)
+    if snapshot_identity(releases.borrow().fstat()?) != release_id { fail std.os.Errno { code: std.os.EINVAL } }
+
+    stage = "cannot verify the current Codex release at $home/$relative/current"
+    let current = codex_current(standalone, root)?
+    let names = codex_names(releases, root)?
+    if !names.contains(current) { fail std.os.Errno { code: std.os.EINVAL } }
+    let active = releases.open_dir_at_nofollow(current)?
+    defer std.os.DirFd.close_quiet(move active)
+    let active_id = snapshot_identity(active.borrow().fstat()?)
+    if active_id.dev != initial.dev { fail std.os.Errno { code: std.os.EXDEV } }
+    let .Some(core) = codex_package(active, current, initial.dev)? else { fail std.os.Errno { code: std.os.EINVAL } }
+    let suffix = if profile == ".codex" { "" } else { " (~/$profile)" }
+    let rows: Vec<Finding> = []
+    for name in move names {
+        if name == current { continue }
+        let path = "$root/$name"
+        if only is .Some(wanted) && path != wanted { continue }
+        stage = "cannot verify Codex release $path"
+        let st = releases.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+        let id = snapshot_identity(st)
+        if id.dev != initial.dev { fail std.os.Errno { code: std.os.EXDEV } }
+        if id.ino == active_id.ino { continue }
+        let dir = releases.open_dir_at_nofollow(name)?
+        defer std.os.DirFd.close_quiet(move dir)
+        if snapshot_identity(dir.borrow().fstat()?) != id { fail std.os.Errno { code: std.os.EINVAL } }
+        let .Some(candidate) = codex_package(dir, name, initial.dev)? else { continue }
+        if !codex_older(candidate, core) { continue }
+        stage = "cannot verify whether running processes execute files in $path"
+        let mapped = Volume.codex_mapped(dir.borrow().raw_fd())
+        if mapped == 1 { continue }
+        if mapped != 0 { fail std.os.Errno { code: std.os.EINVAL } }
+        // A fresh descriptor starts at the beginning after the layout walk.
+        stage = "cannot measure or recheck Codex release $path"
+        let size_dir = releases.open_dir_at_nofollow(name)?
+        defer std.os.DirFd.close_quiet(move size_dir)
+        if snapshot_identity(size_dir.borrow().fstat()?) != id { fail std.os.Errno { code: std.os.EINVAL } }
+        let walk = Walk { mode: .Totals }
+        let bytes = inventory_total(mut walk, size_dir, path, initial.dev)
+        if walk.issue_count != 0 || snapshot_identity(releases.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != id {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+        if bytes == 0 { continue }
+        rows.push(Finding {
+            category: .Some("agents")
+            label: "Codex standalone release$suffix $name"
+            path: .Some(path)
+            size_bytes: bytes
+            note: "reinstallable previous release; close Codex first; Trash does not free disk space until purged"
+            danger: review_danger(3, bytes)
+        })
+    }
+    stage = "Codex installation changed during inspection of $root"
+    let again = inspect_home_dir(home, relative)?
+    defer std.os.DirFd.close_quiet(move again)
+    if snapshot_identity(again.borrow().fstat()?) != initial || !codex_lock_valid(again, lock_id)? ||
+        snapshot_identity(again.fstatat("releases", std.os.AT_SYMLINK_NOFOLLOW)?) != release_id ||
+        codex_current(again, root)? != current ||
+        snapshot_identity(releases.fstatat(current, std.os.AT_SYMLINK_NOFOLLOW)?) != active_id {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    rows
+}
+
+priv fn review_codex_release(home: str, path: str, row: Finding, settings: Settings)
+    -> Option<Finding> needs { std.os.Libc, Volume } {
+    let profiles: Vec<str> = [".codex"]
+    for configured in settings.codex_homes {
+        if !configured.starts_with("$home/") || !std.path.is_normalized(configured) { return .None }
+        profiles.push(configured[home.len() + 1..].clone())
+    }
+    for profile in profiles {
+        if !path.starts_with("$home/$profile/packages/standalone/releases/") { continue }
+        let stage = ""
+        let rows = codex_releases(home, profile, .Some(path.clone()), mut stage) catch {
+            std.os.Errno { .. } => return .None
+        }
+        for candidate in move rows {
+            if candidate.label != row.label || candidate.size_bytes != row.size_bytes { return .None }
+            candidate.action = Info { kind: "trash" }
+            candidate.rebuild_cost = .Some("none")
+            candidate.rebuild_hint = .Some("reinstallable Codex release")
+            return .Some(move candidate)
+        }
+    }
+    .None
+}

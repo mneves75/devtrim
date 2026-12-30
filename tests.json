@@ -6,6 +6,20 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha6": {
+      "platform":"mac-mini, macOS arm64, optimized Blood 0.0.27, minimum macOS 15.0",
+      "source_a94f02d":{"cli_sha256":"962bb25b119f67fb35ee43477d47bc5dbe087bc14182fa904e52be71bc03f3f2","desktop_sha256":"3982b1df1afb11b92a2c22109b0d25d380e0596ac6148f72d235da9d4ca89e4b","general":[71,106],"populated":[37,37]},
+      "owner_checks":{
+        "cli_sha256":"64b191be6272fc2dadc5ddf7890eea5fea3893b0d2e5f9a6e799ffb5f991598d",
+        "desktop_sha256":"a1c71237993afe296268e2d7f94dec5355b7959dcc0105e71cf8236befb5428c",
+        "commands":["bash ./init.sh release","blood-plan-parity.py","blood-parity.py","--headless-render in en_US and pt_BR"],
+        "init":"pass, zero lint findings, CLI, PTY, cache guards, status, install/rollback, APFS harness, three native Desktop checks",
+        "renders":"1600x1200 in both locales",
+        "populated":{"matched":44,"total":44,"report_sha256":"f00bfb8a41097217071c379855386c1c2e211a2388607cac48e939a39b0b694b"},
+        "general":{"matched":70,"total":106,"exit_mismatches":0,"stderr_mismatches":0,"missing_witnesses":0,"stdout_differences":{"help":26,"completions":3,"manpage":1,"skill":1,"mcp":2,"status":1,"growth":2},"report_sha256":"da1a3bc3d7ad05e375b705381980a911fe0f671fd576082561ba7e89e55e34be","result":"fail"},
+        "comparison":{"fixture":"seeded pnpm cache with 2048 extra 4096-byte files, 64 directories, alternating order, two warmups, 12 measured repetitions per binary, includes /usr/bin/time -l","order":["rust","blood"],"median_ms":{"clean caches":[28.412,12.8195],"scan":[82.4155,85.74],"free 1GiB":[82.9565,85.6025]},"median_peak_rss_bytes":{"clean caches":[6176768,5439488],"scan":[11198464,11182080],"free 1GiB":[11198464,11173888]},"stdout_bytes":{"clean caches":449,"scan":366,"free 1GiB":447},"fixture_unchanged":true}
+      }
+    },
     "parity_work": {
       "base": "fe01515520c24fa314db4a5d4cbe2299f386b669",
       "status": "in_progress",

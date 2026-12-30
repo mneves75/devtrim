@@ -1,6 +1,7 @@
 """Compare populated CLI and MCP previews with devtrim 0.28.0 on one Mac."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -191,6 +192,81 @@ def git_cases(binaries, home):
     return [compare(binaries, home, "clean leftovers --root ./example --json", None, expected, info=expected)]
 
 
+def scratch_cases(binaries, home):
+    COMMON["seed"](home, "tagged")
+    root = home / "example"
+    scratch = root / ".scratch"
+    build = scratch / "build"
+    build.mkdir(parents=True)
+    payload = build / "output"
+    payload.write_bytes(os.urandom(8192))
+    (scratch / "loose").write_text("private")
+    (scratch / "alias").symlink_to(home / "example/folder")
+    command = "clean leftovers --root ./example --json"
+    cases = [compare(binaries, home, command, None, [])]
+    (root / ".gitignore").write_text("/.scratch/\n")
+    cases.append(compare(binaries, home, command, None, [str(build)], info=[str(build)]))
+    env = dict(COMMON["environment"](home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+    subprocess.run(["/usr/bin/git", "add", "-f", "--", ".scratch/build/output"],
+                   cwd=root, env=env, check=True, timeout=20, capture_output=True)
+    cases.append(compare(binaries, home, command, None, []))
+    return cases
+
+
+def codex_cases(binaries, home):
+    standalone = home / ".codex/packages/standalone"
+    target = "aarch64-apple-darwin"
+    folders = []
+    for version in ("0.155.1", "0.156.1", "0.157.0"):
+        release = standalone / "releases" / f"{version}-{target}"
+        folders.append(release)
+        for name in ("bin/codex", "bin/codex-code-mode-host", "codex-path/rg"):
+            path = release / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"binary")
+            path.chmod(0o755)
+        (release / "codex").symlink_to("bin/codex")
+        voice = release / "codex-resources/voice"
+        voice.mkdir(parents=True)
+        (voice / "runtime.json").write_bytes(b"{}")
+        hashes = {name: hashlib.sha256((release / name).read_bytes()).hexdigest()
+                  for name in ("bin/codex", "codex-resources/voice/runtime.json")}
+        (voice / "manifest.json").write_text(json.dumps(dict(
+            schemaVersion=1, appVersion=version, appTarget=target, voiceTarget=target, sha256=hashes)))
+        (release / "codex-package.json").write_text(json.dumps(dict(
+            layoutVersion=1, version=version, target=target, variant="codex",
+            entrypoint="bin/codex", resourcesDir="codex-resources", pathDir="codex-path")))
+    old, current, _newer = folders
+    (standalone / "current").symlink_to(current)
+    lock = standalone / "install.lock"
+    lock.touch()
+    command = "clean agents --json"
+    cases = [compare(binaries, home, command, None, [str(old)])]
+    cases.append(compare(binaries, home, "mcp --structured-only",
+                         ("plan", {"operation": "agents"}), [str(old)]))
+
+    def require_withheld():
+        before = COMMON["snapshot"](home)
+        proc = subprocess.run([binaries[1], *command.split()], env=COMMON["environment"](home),
+                              cwd=home, capture_output=True, timeout=30, check=False)
+        doc = json.loads(proc.stdout)
+        if (proc.returncode not in (0, 1) or "plan_digest" in doc or
+                any(f["action"]["type"] != "info" for f in doc["findings"]) or
+                not (doc["errors"] or doc["findings"]) or COMMON["snapshot"](home) != before):
+            raise AssertionError("Codex inventory failed to disclose an unverified release")
+
+    with lock.open("rb") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require_withheld()
+    # A changed previous binary is no longer a vendor package. The active
+    # package is essential to the comparison and cannot be skipped.
+    (old / "bin/codex").write_bytes(b"changed")
+    cases.append(compare(binaries, home, command, None, []))
+    (current / "bin/codex").write_bytes(b"changed")
+    require_withheld()
+    return cases
+
+
 def agent_cases(binaries, home):
     caches = [
         ".claude/cache", ".codex/cache", ".codex-work/cache", ".pi/web-search-cache", ".cache/opencode",
@@ -219,6 +295,8 @@ def agent_cases(binaries, home):
     previews.append(compare(binaries, home, "clean agents --json", None, expected))
     previews.append(compare(binaries, home, "mcp --structured-only", ("plan", {"operation": "agents"}), expected))
     compare_growth(binaries, home, ("agents",))
+    os.utime(home / ".codex/sessions/2025/01/11", None)
+    previews.append(compare(binaries, home, "clean agents --json", None, expected))
     (home / ".codex/sessions/2025/01/11/recent.jsonl").write_bytes(os.urandom(4096))
     expected.remove(str(home / ".codex/sessions/2025/01/11"))
     previews.append(compare(binaries, home, "clean agents --json", None, expected))
@@ -320,6 +398,10 @@ def main():
         results.extend(gradle_cases(binaries, Path(tmp)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         results.extend(git_cases(binaries, Path(tmp)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(scratch_cases(binaries, Path(tmp)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        results.extend(codex_cases(binaries, Path(tmp)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         home = Path(tmp)
         disk = home / "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"

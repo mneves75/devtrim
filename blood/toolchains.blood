@@ -176,7 +176,7 @@ priv fn toolchain_references(dir: std.os.DirFd, home: str, path: str, settings: 
     if !refs.linked.contains(toolchain_target(dir, path, latest, initial.dev)?) {
         fail std.os.Errno { code: std.os.EINVAL }
     }
-    if swiftly_config(home, settings.swiftly_home)? is .Some(text) {
+    if swiftly_config(home, settings.environment.swiftly_home)? is .Some(text) {
         swiftly_owners(mut refs, dir, path, initial.dev, text)?
     }
     if snapshot_identity(dir.borrow().fstat()?) != initial { fail std.os.Errno { code: std.os.EINVAL } }

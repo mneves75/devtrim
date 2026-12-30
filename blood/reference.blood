@@ -86,7 +86,7 @@ priv fn option_help(cmd: str) -> str {
     match cmd {
         "scan" => text.push("      --all                     List every finding instead of the largest few in each category\n")
         "clean" => {
-            text.push("      --apply                   Move reviewed fixed caches to Trash on macOS\n")
+            text.push("      --apply                   Move reviewed fixed caches to Trash on macOS (unavailable with Gradle cache directories)\n")
             text.push("      --expect-digest <SHA256>  Require the exact digest from clean caches --json\n")
             text.push("  -y, --yes                     Confirm the reviewed cache plan\n")
             text.push("      --yolo                    Skip prompts for eligible reviewed caches\n")

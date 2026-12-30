@@ -17,6 +17,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - Desktop can compare marked findings across pages, inspect protections and
   preview a free-space goal. Terminal search preserves selections. Offline
   reports support local search, sorting and switching languages.
+- Blood Desktop displays effective settings and passes Swiftly ownership
+  to the worker. Stale replies cannot replace a refreshed view. Codex
+  packages, ignored repository scratch folders and pinned Go module caches
+  have additional read-only ownership checks.
 
 - Blood 0.29.0-alpha.5 pairs a reviewed cache plan with an explicit digest,
   the identity of each directory and a write-ahead journal. A missing result

@@ -87,6 +87,14 @@ The seven additional plans and two populated project previews matched.
 Neither interactive command produced an identical raw terminal stream in
 either language. The two machines sampled different live system values.
 
+The optimized alpha.6 build for the Mac mini passed 44 paired populated
+comparisons. These include the scan JSON, guarded CLI and MCP previews,
+history retention, Codex packages, Git exclusions and free-space selection.
+The general comparison matched 70 of 106 cases. Exit codes and stderr
+matched throughout. The remaining differences were in help, integrations,
+MCP capabilities, the reported version and live status and growth readings.
+Those differences still block a release.
+
 ## Apple Silicon test archive
 
 Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
@@ -143,13 +151,17 @@ to restore the previous selection. It retains versioned binaries.
 | `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
 | `mcp` | Discovery lists 12 read-only tools over stdio. They are `overview`, `scan`, `list_findings`, `explain_path`, `growth`, `snapshots`, `suggest`, `history`, `disk`, `plan`, `free_plan` and `apply`. Only dry runs are available. History accepts limits of 1 through 200. |
 | `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
-| Desktop | Inspect folders and categories, mark items for comparison, review costs and preview a free-space goal. Use ⌘E on a finding to check its protections. The worker also reads growth, history and system metrics. |
+| Desktop | Inspect folders and categories, mark items for comparison, review costs and preview a free-space goal. Use ⌘E on a finding to check protections. From Overview, ⌘, shows the effective scan roots, retention, protection rules and journal path. Refresh with ⌘R. |
 
 The project inventory recognizes local Git directories and regular gitfiles,
 project manifests and pause markers. It never reads a gitfile pointer to infer
 permission to clean. A withheld path shows the reason and zero measured bytes.
 Cache coverage includes fixed tool locations and selected pnpm
-metadata. Dynamic package-manager locations remain outside this build.
+metadata. Go module previews require an explicit default `GOMODCACHE`,
+a verified native Go installation and the expected download tree. npm
+and Homebrew helpers are never executed. If either is present, Blood can
+inventory its conventional cache and reports incomplete cache coverage.
+This also blocks aggregate previews and recording a growth sample.
 Xcode previews separate build output from SwiftPM checkouts and never offer
 Archives. Uncertain Xcode process activity withholds DerivedData. An unavailable
 simulator can show a command preview, which cannot be executed. Toolchain
@@ -163,18 +175,26 @@ The three additional inventories have narrower coverage than Rust.
 
 - `clean docker` measures allocated blocks in the fixed Docker Desktop and
   OrbStack sparse VM images. It never contacts a daemon, reads container
-  files or estimates the space a guest prune might release.
+  files or estimates the space a guest prune might release. A Docker CLI
+  on PATH blocks Docker, aggregate cleanup and free-space plans until the
+  daemon and its builders can be verified. Individual other categories
+  can still be inspected.
 - `clean agents` previews selected Claude Code, Codex, Pi and OpenCode caches.
   Session history is irreplaceable. The inventory measures metadata, including
-  the most recent file and directory timestamps, without reading transcripts.
-  History with linked or recent entries stays out. Old Claude Code versions
-  are for manual review. Unverified Codex release folders block the plan.
+  the newest file timestamp, without reading transcripts. History with
+  linked, writable-by-others or recent entries stays out. Old Claude Code
+  versions are for manual review. On macOS, a Codex standalone preview
+  requires an installer lock, a validated current package and an older
+  package with corroborating manifest hashes. Running releases stay out.
+  Unknown process activity or a missing active version blocks the plan.
 - `clean leftovers` reports local Ollama and LM Studio model stores, recognized
   scratch names directly under each project root, and Supergoal evidence
   and performance directories under the root or its immediate children.
   Temporary Git object directories and packs appear for manual review in
-  local stores. A matching name cannot establish staleness. Repository
-  `.scratch` directories still require Git ownership checks.
+  local stores. A matching name cannot establish staleness. For a local
+  standalone checkout, the system Git must confirm that `.scratch/` is
+  ignored and untracked in both the index and HEAD. This never authorizes
+  deletion.
 
 The aggregate rows can overlap. Do not sum the results to predict free space.
 
@@ -219,9 +239,10 @@ name when retrying. Never use a dashboard as a recovery record.
 file owned by the current user, at most 4 MiB. Invalid records suppress the
 forecast. Missing history leaves it unmeasured. Samples less than an hour apart
 give a change in bytes only. Rust samples count bytes eligible for cleanup.
-Blood counts nonzero cache and installer totals only after the same review
-used for cleanup previews. Leftovers are informational and contribute zero.
-Other categories currently require evidence of zero eligible bytes. Unknown
+Blood uses the preview checks for caches, installers, Xcode, project output,
+toolchains, agent data and simulator commands. The estimate includes
+eligible irreplaceable history. Leftovers and excluded rows contribute
+zero. Docker requires evidence of zero eligible bytes. Unknown
 totals appear in `errors` and the command exits with status 1. A storage
 inventory alone cannot establish eligibility.
 
@@ -303,7 +324,8 @@ The supported subset covers 18 fixed cache locations, pnpm metadata and
 corroborated outputs directly under eligible standalone Git checkouts.
 On macOS a default Gradle cache requires a real dependency cache or Wrapper
 distribution. Running Java or Gradle processes and uncertain activity block
-the preview. Gradle cache discovery does not expand the writer's scope.
+the preview. The cache writer refuses the entire plan if either Gradle
+cache directory is present or cannot be checked, even when empty.
 The planner checks protection, ownership, directory identity and allocation.
 For tagged caches it also checks Git activity, tracked files, pause markers
 and build processes. It withholds a plan when it cannot establish eligibility,

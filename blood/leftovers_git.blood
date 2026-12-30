@@ -65,12 +65,23 @@ priv fn leftover_objects(mut walk: Walk, mut stores: Set<LinkId>, repo: std.os.D
     leftover_packs(mut walk, pack, "$base/pack", device)
 }
 
-priv fn leftover_repositories(mut walk: Walk, mut stores: Set<LinkId>, dir: std.os.DirFd, path: str,
+priv fn leftover_repositories(mut walk: Walk, mut search: LeftoverSearch, dir: std.os.DirFd, path: str,
                              device: u64, depth: u64)
     needs { std.os.Libc } fails { DirectoryError } {
     if project_marker(dir, "DISK_SPACE_KEEP")? is .Some { return }
     if project_marker(dir, ".git")? is .Some(kind) {
-        if kind is .Dir { leftover_objects(mut walk, mut stores, dir, path, device)? }
+        if kind is .Dir {
+            leftover_objects(mut walk, mut search.objects, dir, path, device)?
+            if project_marker(dir, ".scratch")? is .Some(.Dir) {
+                let st = dir.borrow().fstat() catch {
+                    e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+                }
+                let id = snapshot_identity(st)
+                if search.repositories.insert(LinkId { dev: id.dev, ino: id.ino }) {
+                    search.candidates.push(ScratchRepository { root: path.clone(), identity: id })
+                }
+            }
+        }
         return
     }
     let errors: Vec<str> = []
@@ -96,14 +107,14 @@ priv fn leftover_repositories(mut walk: Walk, mut stores: Set<LinkId>, dir: std.
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
         defer std.os.DirFd.close_quiet(move opened)
-        leftover_repositories(mut walk, mut stores, opened, child, device, depth + 1) catch {
+        leftover_repositories(mut walk, mut search, opened, child, device, depth + 1) catch {
             DirectoryError { message } => walk_error(mut walk, message)
         }
     }
 }
 
 // An explicit nested scan root must not bypass a paused ancestor.
-priv fn leftover_git_root(mut walk: Walk, mut stores: Set<LinkId>, root: str, expected: SnapshotIdentity)
+priv fn leftover_git_root(mut walk: Walk, mut search: LeftoverSearch, root: str, expected: SnapshotIdentity)
     needs { std.os.Libc } fails { DirectoryError } {
     let dir = open_inventory_root("/", false) catch {
         e => fail DirectoryError { message: "cannot open filesystem root (errno ${e.code})" }
@@ -124,5 +135,5 @@ priv fn leftover_git_root(mut walk: Walk, mut stores: Set<LinkId>, root: str, ex
     if snapshot_identity(st) != expected {
         fail DirectoryError { message: "project root changed while inspecting $root" }
     }
-    leftover_repositories(mut walk, mut stores, dir, root, expected.dev, 0)?
+    leftover_repositories(mut walk, mut search, dir, root, expected.dev, 0)?
 }
