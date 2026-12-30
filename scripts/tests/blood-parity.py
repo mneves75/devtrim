@@ -75,7 +75,7 @@ def environment(home):
     return dict(HOME=str(home), TMPDIR=str(home), XDG_STATE_HOME=str(home / ".state"),
                 XDG_CONFIG_HOME=str(home / ".config"), CARGO_HOME=str(home / ".cargo"),
                 NPM_CONFIG_CACHE=str(home / ".npm"), UV_CACHE_DIR=str(home / ".cache/uv"),
-                UV_TOOL_DIR=str(home / ".local/share/uv/tools"), PATH="/usr/bin:/bin", LANG="C")
+                UV_TOOL_DIR=str(home / ".local/share/uv/tools"), PATH=f"{home}/.fixture-bin:/bin", LANG="C")
 
 
 def seed(home, fixture):
@@ -124,6 +124,10 @@ def seed(home, fixture):
             line = 'roots = ["~/other"]' if fixture == "config-root" else 'protect = ["~/other/protected"]'
             (home / ".config/devtrim.toml").write_text(line + "\n")
         elif fixture == "tagged":
+            # Git is the only /usr/bin helper the project fixture needs.
+            tools = home / ".fixture-bin"
+            tools.mkdir(mode=0o700)
+            (tools / "git").symlink_to("/usr/bin/git")
             (target / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
             old = "2020-01-01T00:00:00+0000"
             env = dict(environment(home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
@@ -166,10 +170,22 @@ def request(fixture):
 
 def run(binary, command, home, fixture=None):
     data = request(fixture) if command.split()[0] == "mcp" and "--help" not in command else b""
+    env = environment(home)
+    argv = ["devtrim", *command.split()]
+    if argv[1] == "status":
+        env["PATH"] = "/usr/bin:/bin"
+    if argv[1] == "snapshots" and "--help" not in argv:
+        # Compare the real executables' refusal paths without asking Time
+        # Machine for this host's snapshots. Success uses the fixture parser.
+        profile = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/tmutil"))'
+        argv = ["/usr/bin/sandbox-exec", "-p", profile, str(binary), *argv[1:]]
+        binary = argv[0]
     result = subprocess.run(
-        ["devtrim", *command.split()], executable=binary, env=environment(home), cwd=home,
+        argv, executable=binary, env=env, cwd=home,
         input=data, capture_output=True, timeout=45, check=False,
     )
+    if argv[0] == "/usr/bin/sandbox-exec" and (result.returncode != 1 or b"tmutil" not in result.stdout + result.stderr):
+        raise AssertionError("expected an explicit snapshot probe refusal")
     return result.returncode, result.stdout, result.stderr
 
 

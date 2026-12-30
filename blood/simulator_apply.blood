@@ -37,6 +37,5 @@ priv fn dispatch_simulator(home: str, state: str, device: SimulatorApproval, mut
         item.status = "unknown"
         item.error = command_failure(command, std.text.join(argv, " "))?
     }
-    item.status = if item.error.is_none() { "ok" } else { "error" }
-    let _ = journal_finish(ticket, item.error, .None)?
+    finish_attempt(ticket, mut item, .None)?
 }

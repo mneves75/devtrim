@@ -157,8 +157,8 @@ priv fn dispatch_maintenance(home: str, state: str, task: MaintenanceTask, mut i
     // Leave the durable attempt pending when the child outcome is uncertain.
     item.status = "unknown"
     item.error = command_failure(command, display)?
-    item.status = if item.error.is_none() { "ok" } else { "error" }
     let _ = journal_finish(ticket, item.error, .None)?
+    item.status = if item.error.is_none() { "ok" } else { "error" }
 }
 
 // An ordinary exit can close the journal pair. An ambiguous child outcome

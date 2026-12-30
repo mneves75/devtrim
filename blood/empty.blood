@@ -201,9 +201,8 @@ priv fn empty_one(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
     let ticket = journal_shred_begin(state, "trash-empty", path, item.finding.size_bytes)?
     defer journal_close(ticket)
     if !empty_current(home, ticket.dir, root, item, fd.borrow()) {
-        result.status = "error"
         result.error = .Some("Trash item changed or is protected after journaling: $path")
-        let _ = journal_finish(ticket, result.error, .None)?
+        finish_attempt(ticket, mut result, .None)?
         return
     }
     let status = provide { std.mem.Arena } {
@@ -214,17 +213,14 @@ priv fn empty_one(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
         EmptyWriter.dispatch(fd.borrow().raw_fd(), base, target, item.identity.dev, item.identity.ino,
                              item.identity.generation, dir.borrow().raw_fd())
     }
-    if status == 0 {
-        result.status = "ok"
-    } else if status == 1 || status == 2 {
-        result.status = "error"
+    if status == 1 || status == 2 {
         result.error = .Some("unsafe or unsupported Trash item: $path")
-    } else {
+    } else if status != 0 {
         // Leave the durable attempt pending. A retry cannot assume failure.
         result.status = "unknown"
         fail HistoryError { message: "purge outcome unknown for $path; inspect .devtrim-quarantine-* in Trash and check history. Do not retry." }
     }
-    let _ = journal_finish(ticket, result.error, .None)?
+    finish_attempt(ticket, mut result, .None)?
 }
 
 priv fn empty_run(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,

@@ -48,6 +48,8 @@ pub fn snapshots() -> Report needs { std.sys.Process } {
     }
     let output = std.sys.run_bytes(command, 268435456) catch {
         std.sys.IoError { kind: .NotFound, .. } => return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: No such file or directory (os error 2)")
+        std.sys.IoError { kind: .NotPermitted, .. } => return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: Operation not permitted (os error 1)")
+        std.sys.IoError { kind: .Denied, .. } => return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: Permission denied (os error 13)")
         e => return snapshot_failure("cannot run `/usr/bin/tmutil listlocalsnapshots /`: $e")
     }
     if output.timed_out {

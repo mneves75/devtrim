@@ -59,6 +59,61 @@ def prepare(work, home):
     source.write_text(text.replace(literal, f'path.split(":").contains({json.dumps(str(folder))})'))
 
 
+def buildx_fixtures(home, host, prefix, context):
+    # Match the checked bundle layout without providing executable code.
+    plugin = home / "bundle/docker-buildx"
+    plugin.write_bytes(bytes.fromhex("cffaedfe 0c000001 00000000 02000000"))
+    plugin.chmod(0o755)
+    instances = home / ".docker/buildx/instances"
+    instances.mkdir(parents=True, mode=0o700)
+    # alpha and zeta identify the same workers through different node names,
+    # node order and ID order. The selected alias still binds its own nodes.
+    workers = {
+        "zeta": [("zeta1", ["worker-z", "worker-b", "worker-z"]), ("zeta0", ["worker-d"])],
+        "idle": [("idle0", ["worker-i"])],
+        "middle": [("middle0", ["worker-m"])],
+        "alpha": [("alpha1", ["worker-d"]), ("alpha0", ["worker-b", "worker-z"])],
+    }
+    for name, nodes in workers.items():
+        instance = dict(Name=name, Driver="docker-container", Dynamic=False,
+                        Nodes=[dict(Name=node, Endpoint=host) for node, _ in nodes])
+        (instances / name).write_text(json.dumps(instance))
+
+    for current in (True, False):
+        # Rust sees the current alias in ls. Blood reconstructs it from
+        # the pinned selection without exposing that file to the client.
+        selection = dict(Key=host, Name="zeta" if current else "", Global=False)
+        (instances.parent / "current").write_text(json.dumps(selection))
+        listing = []
+        for name, nodes in workers.items():
+            status = "stopped" if name == "idle" else "running"
+            listing.append(json.dumps(dict(
+                Name=name, Driver="docker-container", Current=current and name == "zeta",
+                Nodes=[dict(Name=node, Endpoint=host, Status=status, IDs=ids) for node, ids in nodes])))
+            # A templated ls may print the same builder for each of its nodes.
+            if current:
+                listing.extend([listing[-1]] * len(nodes))
+        output = DOCKER["OTHER"]
+        commands = []
+        if not current:
+            output = DOCKER["IMAGES"] + output + DOCKER["CACHE"]
+            commands.extend(prefix + [kind, "prune", "-a", "-f"] for kind in ("image", "builder"))
+        calls = [(prefix + ["version"], "Fixture version\n", 0),
+                 (prefix + ["system", "df", "--format", DOCKER["FORMAT"]], output, 0),
+                 (prefix + ["buildx", "ls", "--format", "{{json .}}"], "\n".join(listing) + "\n", 0)]
+        # Rust prefers Current, then the lexical alias, and probes winners
+        # by name. No du query may reach the losing alias or stopped worker.
+        for name in (("middle", "zeta") if current else ("alpha", "middle")):
+            reclaimable = "1GB" if name == "middle" else "500MB"
+            usage = f"Reclaimable: {reclaimable}\nTotal: 1GB\n"
+            calls.append((prefix + ["buildx", "du", "--builder", name], usage, 0))
+            commands.append(prefix + ["buildx", "prune", "--builder", name, "-a", "-f"])
+        rust = [(["docker", "context", "inspect"], context, 0), *calls]
+        cmd, lines, status = calls[2]
+        calls[2] = cmd, lines.replace('"Current": true', '"Current": false'), status
+        yield "docker", "buildx-current" if current else "buildx-mixed", rust, calls, commands
+
+
 def fixtures(home, host):
     prefix = ["docker", "--host", host]
     context = json.dumps([{"Endpoints": {"docker": {"Host": host}}}])
@@ -71,6 +126,8 @@ def fixtures(home, host):
                 (buildx, "" if builder else "unknown command: buildx\n", 0 if builder else 1)]
         commands = [prefix + [kind, "prune", "-a", "-f"] for kind in (["image", "builder"] if builder else ["image"])]
         yield "docker", "image-build" if builder else "no-buildx", rust, common, commands
+
+    yield from buildx_fixtures(home, host, prefix, context)
 
     devices = []
     for udid in (SIM["OLD"], SIM["LIVE"]):

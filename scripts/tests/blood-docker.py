@@ -69,6 +69,7 @@ def prepare(work, home, fake):
         ('"/usr/local/bin/docker"', json.dumps(str(home / "bin/docker")), 1),
         ('"/usr/local/bin"', json.dumps(str(home / "bin")), 1),
         ('"/Applications/Docker.app/Contents/Resources/bin"', json.dumps(str(home / "bundle")), 1),
+        ('"/Applications/Docker.app/Contents/Resources/cli-plugins"', json.dumps(str(home / "bundle")), 1),
         (json.dumps(CLIENT), json.dumps(str(home / "bundle/docker")), 1),
         ('program: docker_program()', "program: " + json.dumps(str(fake)), 1),
         ('account_home_matches(home)', "(home == " + json.dumps(str(home)) + ")", 1),
@@ -191,6 +192,9 @@ def exercise(cli, home):
 
     success, events = invoke(apply, dispatch=(image, builder))
     assert success["summary"]["items_touched"] == 2 and not success["errors"], success
+    # Both estimates come from one coherent df observation in each of
+    # preview and preflight. Each journaled command then gets a fresh pair.
+    assert [args for args, records in events if not records] == [version, df] * 2, events
     assert len(rows()) == 4
     for offset, command in ((0, image), (2, builder)):
         pair(offset, command, "ok")

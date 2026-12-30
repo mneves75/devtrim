@@ -2,8 +2,8 @@ namespace devtrim
 
 // Parsed observations only. A socket spelling or builder name cannot establish
 // ownership, daemon identity, or permission to invoke Docker.
-@derive(Copy, Eq)
-priv enum DockerEstimateKind { Images, BuildCache }
+@derive(Eq)
+priv enum DockerEstimateKind { Images, BuildCache, Buildx(PlanBuildx) }
 
 @derive(Eq)
 priv struct DockerEstimate {

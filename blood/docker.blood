@@ -79,7 +79,7 @@ priv fn prepare_docker(home: str, mut settings: Settings)
         if protected_path("$home/.docker/run/docker.sock", settings.protect).is_some() {
             result.report.errors.push("Docker socket is protected")
         } else {
-            match docker_client(home, env.cache_search_path, env.docker_host, result.report.findings) {
+            match docker_client(home, env.cache_search_path, env.docker_host, result.report.findings, .None) {
                 .Err(message) => result.report.errors.push(move message)
                 .Ok(.None) => result.report.errors.push("Docker installation changed during inventory")
                 .Ok(.Some(observed)) => {
