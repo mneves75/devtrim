@@ -280,6 +280,39 @@ priv fn codex_lock_valid(dir: std.os.DirFd, expected: SnapshotIdentity) -> bool
     false
 }
 
+priv fn codex_release_path(relative: str) -> bool {
+    let parts = relative.split("/")
+    if parts.len() != 5 || !codex_store_name(parts[0]) || parts[1] != "packages" ||
+        parts[2] != "standalone" || parts[3] != "releases" { return false }
+    let name = parts[4]
+    for target in ["-aarch64-apple-darwin", "-x86_64-apple-darwin"] {
+        if name.ends_with(target) { return codex_core(name[0..name.len() - target.len()]).is_some() }
+    }
+    false
+}
+
+// A preview has its own short-lived shared lock. Hold this descriptor across
+// the independent post-journal review, native dispatch and receipt checks.
+priv fn codex_dispatch_lock(home: str, path: str, dev: u64) -> std.os.Fd
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let relative = path[home.len() + 1..].clone()
+    if !codex_release_path(relative) { fail std.os.Errno { code: std.os.EINVAL } }
+    let profile = relative.split("/")[0].clone()
+    let base = "$profile/packages/standalone"
+    let dir = inspect_home_dir(home, base)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let owner = tagged_directory(dir, base)?
+    if owner.dev != dev { fail std.os.Errno { code: std.os.EXDEV } }
+    let identity = tagged_file(dir, "install.lock", dev)?
+    let lock = codex_file(dir, "install.lock", identity)?
+    errdefer std.os.close_quiet(move lock)
+    std.os.flock(lock, .SharedNonBlocking)?
+    if !codex_lock_valid(dir, identity)? ||
+        config_permission_error(lock.borrow(), lock.fstat()?, "installer lock", base, false)?.is_some() ||
+        tagged_directory(dir, base)? != owner { fail std.os.Errno { code: std.os.EINVAL } }
+    move lock
+}
+
 priv fn codex_current(dir: std.os.DirFd, root: str) -> str
     needs { std.os.Libc } fails { std.os.Errno } {
     let st = dir.fstatat("current", std.os.AT_SYMLINK_NOFOLLOW)?

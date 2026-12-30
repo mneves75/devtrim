@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED, MOVE_BUSY = 5 };
-enum SnapshotPolicy { STANDARD_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_TREE, BREW_TRASH_TREE };
+enum SnapshotPolicy { STANDARD_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_TREE, BREW_TRASH_TREE, CODEX_TREE };
 
 #ifdef __APPLE__
 #include <dirent.h>
@@ -90,7 +90,7 @@ enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TA
                       AGENT_CACHE = 5, XCODE_DIRECTORY = 6, UV_CACHE = 7, GRADLE_CACHE = 8, INSTALLER = 9,
                       TRASH_CHILD = 10, /* internal only, never accepted by move_in_home */
                       TOOLCHAIN = 11, NPM_STORE = 12, BREW_CACHE = 13, BREW_ENTRY = 14, GO_MODULES = 15,
-                      HISTORY_FILE = 16, SESSION_DAY = 17 };
+                      HISTORY_FILE = 16, SESSION_DAY = 17, CODEX_RELEASE = 18 };
 
 static int package_cache(enum TrashAuthority authority) {
     return authority == NPM_STORE || authority == BREW_CACHE || authority == BREW_ENTRY ||
@@ -344,6 +344,17 @@ static const char *codex_store(const char *path) {
     return slash + 1;
 }
 
+static int codex_release_name(const char *name) {
+    static const char *const platforms[] = { "-aarch64-apple-darwin", "-x86_64-apple-darwin" };
+    size_t n = strlen(name);
+    if (*name < '0' || *name > '9' || strchr(name, '/') || !safe_component(name, n)) return 0;
+    for (size_t i = 0; i < sizeof platforms / sizeof *platforms; ++i) {
+        size_t len = strlen(platforms[i]);
+        if (n > len && !strcmp(name + n - len, platforms[i])) return 1;
+    }
+    return 0;
+}
+
 static int history_shape(enum TrashAuthority authority, const char *path) {
     const char *store = codex_store(path);
     if (authority == SESSION_DAY) {
@@ -391,6 +402,12 @@ static int non_project_shape(enum TrashAuthority authority, const char *relative
     case XCODE_DIRECTORY: return to_trash && xcode_output(relative);
     case HISTORY_FILE:
     case SESSION_DAY: return to_trash && history_shape(authority, relative);
+    case CODEX_RELEASE: {
+        static const char prefix[] = "packages/standalone/releases/";
+        const char *store = codex_store(relative);
+        return to_trash && store && !strncmp(store, prefix, sizeof prefix - 1) &&
+               codex_release_name(store + sizeof prefix - 1);
+    }
     case AGENT_CACHE: {
         const char *store = codex_store(relative);
         return to_trash && (!strcmp(relative, ".claude/cache") || (store && !strcmp(store, "cache")) ||
@@ -636,7 +653,7 @@ static int open_removable(int parent, const char *name, const struct stat *expec
     return -1;
 }
 
-enum MarkerPolicy { STRICT_MARKERS, PACKAGE_MARKERS, BREW_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
+enum MarkerPolicy { STRICT_MARKERS, PACKAGE_MARKERS, BREW_MARKERS, CODEX_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
                     UV_TRASH_UNTAGGED, UV_TRASH_ROOT, UV_WHEELS };
 
 static int uv_bucket(const char *name, const char *prefix) {
@@ -674,6 +691,16 @@ static int check_uv_lock_entry(int dir, const char *name, const struct stat *obs
     return !close(fd) && valid;
 }
 
+static int unchanged_link(int dir, const char *name, const struct stat *expected) {
+    struct stat now;
+    return !fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) && S_ISLNK(now.st_mode) &&
+           now.st_uid == expected->st_uid && now.st_nlink == 1 &&
+           now.st_dev == expected->st_dev && now.st_ino == expected->st_ino &&
+           now.st_gen == expected->st_gen && now.st_size == expected->st_size &&
+           now.st_ctimespec.tv_sec == expected->st_ctimespec.tv_sec &&
+           now.st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
+}
+
 static int cache_link(int dir, const char *name, const struct stat *expected,
                       unsigned depth, enum MarkerPolicy markers) {
     if (markers == UV_WHEELS && !strcmp(name, ".lock")) return 0;
@@ -683,7 +710,9 @@ static int cache_link(int dir, const char *name, const struct stat *expected,
     ssize_t n = readlinkat(dir, name, link, sizeof link);
     if (n <= 0 || (size_t)n >= sizeof link) return 0;
     link[n] = '\0';
-    if (markers == BREW_MARKERS) {
+    if (markers == CODEX_MARKERS) {
+        if (depth || strcmp(name, "codex") || strcmp(link, "bin/codex")) return 0;
+    } else if (markers == BREW_MARKERS) {
         const char *file = !strncmp(link, "downloads/", 10) ? link + 10 : link;
         if (*file == '.' || !strcasecmp(file, "_npx") || !safe_component(file, strlen(file)) ||
             !removable_name(file)) return 0;
@@ -700,20 +729,15 @@ static int cache_link(int dir, const char *name, const struct stat *expected,
         if (!uv_bucket(bucket, "archive-v") || !*leaf || strlen(leaf) > 255 ||
             strspn(leaf, allowed) != strlen(leaf)) return 0;
     } else return 0;
-    struct stat now;
-    return !fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) && S_ISLNK(now.st_mode) &&
-           now.st_uid == expected->st_uid && now.st_nlink == 1 &&
-           now.st_dev == expected->st_dev && now.st_ino == expected->st_ino &&
-           now.st_gen == expected->st_gen && now.st_size == expected->st_size &&
-           now.st_ctimespec.tv_sec == expected->st_ctimespec.tv_sec &&
-           now.st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
+    return unchanged_link(dir, name, expected);
 }
 
 static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode **head,
                          unsigned depth, unsigned *remaining, enum MarkerPolicy markers) {
     int uv_trash = markers == UV_TRASH_UNTAGGED || markers == UV_TRASH_ROOT || markers == UV_WHEELS;
     int package = markers == PACKAGE_MARKERS || markers == BREW_MARKERS;
-    if (depth > 64 || !removable_fd(fd, expected) || (head && (uv_trash || markers == BREW_MARKERS))) return 0;
+    int allow_link = markers == UV_WHEELS || markers == BREW_MARKERS || markers == CODEX_MARKERS;
+    if (depth > 64 || !removable_fd(fd, expected) || (head && (uv_trash || allow_link))) return 0;
     if (S_ISREG(expected->st_mode)) return 1;
     int listing = openat(fd, ".", dir_flags);
     if (listing < 0) return 0;
@@ -744,7 +768,7 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
             if (depth >= 64 || !check_uv_lock_entry(fd, name, &observed, markers != UV_TRASH_UNTAGGED)) break;
             continue;
         }
-        if ((markers == UV_WHEELS || markers == BREW_MARKERS) && S_ISLNK(observed.st_mode)) {
+        if (allow_link && S_ISLNK(observed.st_mode)) {
             if (depth >= 64 || !cache_link(fd, name, &observed, depth, markers)) break;
             continue;
         }
@@ -871,6 +895,7 @@ static int permanent_snapshot(int fd, const char *leaf, const struct stat *expec
     enum MarkerPolicy markers = policy == UV_TRASH_TREE ? UV_TRASH_UNTAGGED : STRICT_MARKERS;
     if (policy == PACKAGE_TREE) markers = PACKAGE_MARKERS;
     if (policy == BREW_TRASH_TREE) markers = BREW_MARKERS;
+    if (policy == CODEX_TREE) markers = CODEX_MARKERS;
     if (tagged) markers = policy == UV_TRASH_TREE ? UV_TRASH_ROOT : UV_TAGGED_ROOT;
     return snapshot_tree(fd, expected, children, 0, &remaining, markers) && at_path(fd, path) &&
            (!tagged || tagged_output(fd, "uv", expected->st_dev));
@@ -1024,6 +1049,40 @@ static int shred_entry(int parent, const char *parent_path, const char *leaf, in
 typedef int (*TrashDispatch)(const char *, char *, const struct stat *);
 enum Disposition { TO_TRASH, PERMANENT };
 
+// The package validator checks manifests and process mappings in Blood.
+// Confirm that its lock still names the installer lock and the current
+// link still names a different direct child. Never follow that symlink.
+static int codex_release_guard(int releases, const char *base, int lock, const struct stat *target) {
+    struct stat held, parent, ref, after;
+    if (lock < 0 || !checked_item(lock, 0, 1, &held) || held.st_dev != target->st_dev ||
+        flock(lock, LOCK_SH | LOCK_NB) || !at_path(releases, base)) return 0;
+    int owner = openat(releases, "..", dir_flags);
+    if (owner < 0) return 0;
+    int ok = 0;
+    char link[PATH_MAX];
+    if (!checked_dir(owner, 0, &parent) || parent.st_dev != target->st_dev ||
+        !still_named(owner, "install.lock", lock, &held) || !absent(owner, "install.lock.d") ||
+        fstatat(owner, "current", &ref, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(ref.st_mode) ||
+        ref.st_nlink != 1 || ref.st_uid != geteuid()) goto done;
+    ssize_t n = readlinkat(owner, "current", link, sizeof link);
+    if (n <= 0 || (size_t)n >= sizeof link) goto done;
+    link[n] = '\0';
+    const char *name = !strncmp(link, "./", 2) ? link + 2 : link;
+    if (!strncmp(name, "releases/", 9)) name += 9;
+    else if (!strncmp(name, base, strlen(base)) && name[strlen(base)] == '/') name += strlen(base) + 1;
+    else goto done;
+    if (!codex_release_name(name)) goto done;
+    int active = checked_child(releases, name, target->st_dev);
+    if (active < 0) goto done;
+    ok = !fstat(active, &after) && after.st_ino != target->st_ino &&
+         marker(active, "codex-package.json", target->st_dev) && still_named(releases, name, active, &after) &&
+         unchanged_link(owner, "current", &ref) &&
+         !fstat(owner, &after) && unchanged(&parent, &after);
+    if (close(active)) ok = 0;
+done:
+    return !close(owner) && ok;
+}
+
 static int move_in_home(int fd, const char *home, const char *path, uint64_t dev, uint64_t ino,
                         uint32_t generation, enum TrashAuthority authority, int checkout,
                         int64_t *changed_secs, int64_t *changed_nanos,
@@ -1037,7 +1096,8 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     const char *last = strrchr(relative, '/');
     if (!last || last == relative || !last[1]) return MOVE_REFUSED;
     int project = authority == NAMED_OUTPUT || authority == NODE_MODULES || authority == TAGGED_OUTPUT;
-    if (!project && (checkout != -1 || !non_project_shape(authority, relative, disposition == TO_TRASH)))
+    if (!project && ((authority != CODEX_RELEASE && checkout != -1) ||
+        !non_project_shape(authority, relative, disposition == TO_TRASH)))
         return MOVE_REFUSED;
     struct stat expected, st, named;
     int file = authority == INSTALLER || authority == HISTORY_FILE;
@@ -1074,6 +1134,10 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         (!project && !file &&
          !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
         (authority == SESSION_DAY && !permanent_snapshot(fd, leaf, &expected, NULL, STANDARD_TREE)) ||
+        (authority == CODEX_RELEASE &&
+         (!marker(fd, "codex-package.json", expected.st_dev) ||
+          !permanent_snapshot(fd, leaf, &expected, NULL, CODEX_TREE) ||
+          !codex_release_guard(parent, parent_path, checkout, &expected))) ||
         (package && disposition == TO_TRASH &&
          !permanent_snapshot(fd, leaf, &expected, NULL, tree)) ||
         (package && !package_evidence(cache_home, parent, authority, relative, &expected)) ||
@@ -1101,6 +1165,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     if (status == MOVE_REFUSED) goto done;
     result = MOVE_UNKNOWN;
     if (authority == UV_CACHE && !uv_lock_current(fd, &lock)) goto done;
+    if (authority == CODEX_RELEASE && !codex_release_guard(parent, parent_path, checkout, &expected)) goto done;
     if (status == MOVE_FAILED) {
         if (at_path(fd, path) && at_path(parent, parent_path) &&
             !fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) &&

@@ -109,7 +109,13 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
     let .Some(checked) = checked_target(home, roots, row, expected, dir) else {
         fail HistoryError { message: "target changed, protected or busy; re-preview before applying: $path" }
     }
-    if row.project is .Some(root) {
+    if checked.scope == .CodexRelease {
+        let lock = codex_dispatch_lock(home, path, expected.dev) catch {
+            std.os.Errno { .. } => fail HistoryError { message: "cannot secure the Codex installer lock: $path" }
+        }
+        defer close_snapshot_lock(move lock)
+        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, lock.borrow().raw_fd(), stop, mut item)?
+    } else if row.project is .Some(root) {
         let parent = standalone_checkout(home, root) catch {
             std.os.Errno { .. } => fail HistoryError { message: "cannot pin the reviewed project: $root" }
         }
@@ -126,7 +132,7 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
 
 priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, row: Finding,
                       expected: PlanIdentity, fd: std.os.BorrowedFd, checked: CheckedTarget,
-                      parent_fd: i32, stop: std.sync.Atomic<bool>, mut item: CacheResult)
+                      witness_fd: i32, stop: std.sync.Atomic<bool>, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
     let .Some(path) = item.path else { fail HistoryError { message: "missing filesystem path" } }
@@ -156,10 +162,10 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
         }
         if permanent {
             TrashWriter.permanent(fd.raw_fd(), base, target, expected.dev, expected.ino,
-                                  expected.generation, target_scope_code(checked.scope), parent_fd)
+                                  expected.generation, target_scope_code(checked.scope), witness_fd)
         } else {
             TrashWriter.dispatch(fd.raw_fd(), base, target, expected.dev, expected.ino,
-                                 expected.generation, target_scope_code(checked.scope), parent_fd, mut seconds, mut nanos)
+                                 expected.generation, target_scope_code(checked.scope), witness_fd, mut seconds, mut nanos)
         }
     }
     if outcome == 0 {

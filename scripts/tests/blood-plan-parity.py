@@ -234,7 +234,7 @@ def scratch_cases(binaries, home):
     return cases
 
 
-def codex_cases(binaries, home):
+def seed_codex(home):
     standalone = home / ".codex/packages/standalone"
     target = "aarch64-apple-darwin"
     folders = []
@@ -257,10 +257,14 @@ def codex_cases(binaries, home):
         (release / "codex-package.json").write_text(json.dumps(dict(
             layoutVersion=1, version=version, target=target, variant="codex",
             entrypoint="bin/codex", resourcesDir="codex-resources", pathDir="codex-path")))
-    old, current, _newer = folders
-    (standalone / "current").symlink_to(current)
+    (standalone / "current").symlink_to(folders[1])
     lock = standalone / "install.lock"
     lock.touch()
+    return folders, lock
+
+
+def codex_cases(binaries, home):
+    (old, current, _newer), lock = seed_codex(home)
     command = "clean agents --json"
     cases = [compare(binaries, home, command, None, [str(old)])]
     cases.append(compare(binaries, home, "mcp --structured-only",

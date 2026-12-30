@@ -8,7 +8,7 @@ priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> boo
 }
 
 @derive(Copy, Eq)
-priv enum LinkPolicy { Strict, PackageStore, BrewTrash, MoveProject, MoveAgentCache, UvRoot, UvTrash, UvBucket, UvWheels }
+priv enum LinkPolicy { Strict, PackageStore, BrewTrash, MoveProject, MoveAgentCache, UvRoot, UvTrash, UvBucket, UvWheels, CodexRelease }
 
 priv fn cache_policy(uv: bool, permanent: bool, store: Option<TargetScope>) -> LinkPolicy {
     if !permanent && (store == .Some(.BrewEntry) || store == .Some(.BrewCache)) { return .BrewTrash }
@@ -137,6 +137,10 @@ priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIde
                 if name.ends_with(".lock") || std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
                     std.sys.stat_nlink(before) != 1 ||
                     !uv_wheel_pointer(link_target(dir, name, before)?, depth) { return false }
+            }
+            .Symlink if links == .CodexRelease => {
+                if depth != 0 || name != "codex" || std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    std.sys.stat_nlink(before) != 1 || link_target(dir, name, before)? != "bin/codex" { return false }
             }
             .Symlink if links == .BrewTrash => {
                 if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
