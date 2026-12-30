@@ -147,11 +147,31 @@
         "minimum_macos": "15.0"
       },
       {
+        "name": "Packaged executable comparison after documentation changes",
+        "commit": "d9ee3a624c3abba65d970738be838879d8445152",
+        "result": "pass",
+        "command": "bash scripts/ci/blood.sh, sha256sum -c SHA256SUMS.txt, unzip -tq and cmp",
+        "expected": "Both executable files match 937556e and the release archive passes verification.",
+        "scope": "Six hosted jobs passed. The inner ZIP differs in timestamp metadata. The payload files and both locale screenshots matched the prior build.",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52674341810",
+        "artifact_id": 18208724723,
+        "artifact_sha256": "cf3e14ed54444de0133e612cfd1980a6863ad1067f05521d16b073d85c909470",
+        "zip_sha256": "bb4a2d7c853bc1b08e90ed4f820071dc1ee5ac61d4934e5be452e65c215c0e77"
+      },
+      {
+        "name": "Read-only growth and Trash inspection",
+        "result": "pass",
+        "command": "blood lint --frozen && python3 -B scripts/tests/blood.py <devtrim>",
+        "lint_findings": 0,
+        "expected": "Choose the nearest earlier snapshot, withhold rates for short intervals, withhold forecasts on errors and omit unsafe Trash items. Reject record, provenance filtering and removal.",
+        "scope": "Blood 0.0.26 Linux dev build passed ordinary and simulated /Volumes homes. Additional isolated probes covered future and duplicate timestamps, invalid UTF-8, trailing JSON, impossible capacity, the 4 MiB limit, a hard-linked snapshot, linked and missing Trash roots, and invalid options. No physical APFS claim."
+      },
+      {
         "name": "Physical M5 and external SSD",
         "result": "blocked",
         "command": "Verify the downloaded arm64 package on the external APFS test volume",
         "expected": "The package hash matches, both signatures verify and the CLI refuses protected paths.",
-        "scope": "External storage was mounted with over 20 GiB available. The server stopped during two pending requests for read-only checks of the ca0ccad package. Neither request provided evidence of extraction or execution. The older 26caf1a source had been staged separately."
+        "scope": "External storage was mounted with over 20 GiB available. Two interrupted requests for ca0ccad provided no evidence of extraction or execution. The 937556e verification needs local approval on the Mac. The older 26caf1a source had been staged separately."
       },
       {
         "name": "Chromium interaction checks",
@@ -169,7 +189,7 @@
       }
     ],
     "remaining": [
-      "Full CLI, MCP and Desktop parity",
+      "Dashboard, free, category growth, sample recording, and full CLI, MCP and Desktop parity",
       "Verified destructive path and recovery on APFS",
       "Signed distribution and rollback"
     ]

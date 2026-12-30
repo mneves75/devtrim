@@ -1,0 +1,84 @@
+namespace devtrim
+
+priv fn trash_failure(move message: str) -> Report {
+    Report { operation: "trash-empty", findings: [], errors: [message] }
+}
+
+// A protected or unmeasurable descendant invalidates the whole top-level item.
+priv fn trash_size(mut walk: Walk, dir: std.os.DirFd, name: str, path: str, device: u64, depth: u64) -> u64
+    needs { std.os.Libc } fails { DirectoryError } {
+    if name.eq_ignore_ascii_case(".git") {
+        fail DirectoryError { message: "skipping Git metadata in Trash: $path" }
+    }
+    let st = project_stat(dir, name, path, device)?
+    let kind = std.sys.stat_meta(st).kind
+    let bytes = if kind is .Dir {
+        let child = inventory_child(dir, name, path, st, depth)?
+        defer std.os.DirFd.close_quiet(move child)
+        let errors: Vec<str> = []
+        let names = inventory_names(child, path, mut walk.buffer, mut errors)
+        for message in move errors { walk_error(mut walk, move message) }
+        let total: u64 = 0
+        for entry in move names {
+            let nested = std.path.join(path, entry)
+            let size = trash_size(mut walk, child, entry, nested, device, depth + 1)?
+            if size > std.u64.MAX - total {
+                fail DirectoryError { message: "allocated size overflow under $path" }
+            }
+            total += size
+        }
+        total
+    } else if kind is .File {
+        allocated_file(mut walk, st, path)
+    } else {
+        fail DirectoryError { message: "skipping link or special file in Trash: $path" }
+    }
+    let current = project_stat(dir, name, path, device)?
+    let first = std.sys.stat_ctime(st)
+    let last = std.sys.stat_ctime(current)
+    if std.sys.stat_ino(current) != std.sys.stat_ino(st) || first.sec != last.sec || first.nsec != last.nsec {
+        fail DirectoryError { message: "Trash item changed during inspection: $path" }
+    }
+    bytes
+}
+
+priv fn trash_report(home: str) -> Report needs { std.os.Libc } {
+    if !std.path.is_abs(home) || home == "/" || !std.path.is_normalized(home) {
+        return trash_failure("expected a normalized absolute home directory")
+    }
+    let root = std.path.join(home, ".Trash")
+    let dir = inspect_home_dir(home, ".Trash") catch {
+        e => return trash_failure("cannot open $root (errno ${e.code})")
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = dir.borrow().fstat() catch {
+        e => return trash_failure("cannot inspect $root (errno ${e.code})")
+    }
+    let .Some(uid) = std.os.current_euid() else { return trash_failure("cannot verify Trash ownership") }
+    if std.sys.stat_uid(parent) != uid || (std.sys.stat_mode(parent) & 0o077u16) != 0 {
+        return trash_failure("expected a private Trash directory owned by the current user: $root")
+    }
+    let device = std.sys.stat_dev(parent)
+    let walk = Walk { mode: .Totals }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, root, mut walk.buffer, mut errors)
+    for message in move errors { walk_error(mut walk, move message) }
+    for name in move names {
+        let path = std.path.join(root, name)
+        // Failed measurements must not consume another item's hard links.
+        walk.links = Set.new()
+        let before = walk.issue_count
+        let bytes = trash_size(mut walk, dir, name, path, device, 1) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        if before != walk.issue_count { continue }
+        walk.findings.push(Finding {
+            label: "Trash item: $name"
+            path: .Some(path)
+            size_bytes: bytes
+            note: "Estimated allocation per item. Items can share blocks. No removal is authorized."
+            danger: 9
+        })
+    }
+    Report { operation: "trash-empty", findings: walk.findings, errors: walk.report.errors }
+}

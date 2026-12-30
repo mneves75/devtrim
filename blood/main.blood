@@ -10,6 +10,7 @@ priv struct Options {
     warn: Option<str> = .None
     top: Option<u64> = .None
     limit: Option<u64> = .None
+    since: Option<u64> = .None
     all: bool = false
     watch: bool = false
     structured_only: bool = false
@@ -22,6 +23,14 @@ priv fn assign_value(mut opts: Options, flag: str, value: str) -> bool {
         "--root" => opts.roots.push(value.clone())
         "--task" => opts.tasks.push(value.clone())
         "--warn-below" if opts.warn is .None => opts.warn = .Some(value.clone())
+        "--since" if opts.since is .None => {
+            let days = std.num.parse_u64(value) catch {
+                std.Malformed { .. } => return false
+                std.Overflow {} => return false
+            }
+            if days > 4294967295 { return false }
+            opts.since = .Some(std.num.clamp(days, 1, 365))
+        }
         "--limit" if opts.limit is .None => {
             let count = std.num.parse_u64(value) catch {
                 std.Malformed { .. } => return false
@@ -57,7 +66,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
             let end = arg.find("=") ?? arg.len()
             let flag = arg[0..end]
             match flag {
-                "--root" | "--task" | "--top" | "--limit" | "--warn-below" => {
+                "--root" | "--task" | "--top" | "--limit" | "--since" | "--warn-below" => {
                     let value = if end < arg.len() {
                         arg[end + 1..arg.len()].clone()
                     } else {
@@ -68,6 +77,8 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                     if !assign_value(mut opts, flag, value) { return .Some("invalid or duplicate value for $flag") }
                     continue
                 }
+                "--only-devtrim" => return .Some("Cannot verify Trash item provenance in this build. No items were listed.")
+                "--record" => return .Some("Blood preview cannot record growth snapshots.")
                 "--apply" | "--yes" | "--yolo" | "--shred" | "--expect-digest" | "--allow-apply" =>
                     return .Some("Blood preview is read-only. No cleanup was started.")
                 _ => return .Some("unknown option $flag")
@@ -89,6 +100,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     if opts.warn is .Some && cmd != "disk" { return .Some("--warn-below requires disk") }
     if opts.top is .Some && cmd != "largest" && cmd != "suggest" { return .Some("--top requires largest or suggest") }
     if opts.limit is .Some && cmd != "history" { return .Some("--limit requires history") }
+    if opts.since is .Some && cmd != "growth" { return .Some("--since requires growth") }
     if !opts.tasks.is_empty() && cmd != "optimize" { return .Some("--task requires optimize") }
     if opts.structured_only && cmd != "mcp" { return .Some("--structured-only requires mcp") }
     if !opts.roots.is_empty() {
@@ -107,7 +119,8 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     if opts.json {
         match cmd {
             "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "suggest" | "explain"
-            | "disk" | "history" | "icloud" | "snapshots" | "status" | "uninstall" | "worktrees" | "optimize" => ()
+            | "disk" | "history" | "icloud" | "snapshots" | "status" | "uninstall" | "worktrees" | "optimize"
+            | "trash-empty" | "growth" => ()
             _ => return .Some("$cmd does not accept --json")
         }
     }
@@ -153,6 +166,8 @@ priv fn run(opts: Options, home: str) -> u8
     fails { std.sys.IoError } {
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
+        "growth" => growth(home, opts.since ?? 7, opts.json)?
+        "trash-empty" => print_report(trash_report(home), opts.json)?
         "status" if opts.watch => watch_status()?
         "status" => status(opts.json)?
         "scan" | "clean" | "purge" => scan(home, opts)?

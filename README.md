@@ -13,7 +13,9 @@ This source tree and its packaged documentation describe devtrim v0.28.0.
 **Blood development build** · 0.28.0 is the final Rust line. The
 [0.29.0-alpha.1 source and build instructions](docs/blood.md) cover a separate
 read-only CLI and Desktop for Apple Silicon. The CLI inventories ten categories,
-including Docker VM images and local agent storage. [Test archives](docs/blood.md#apple-silicon-test-archive)
+including Docker VM images and local agent storage. It can also compare free
+space with existing snapshots and inspect Trash without emptying it.
+[Test archives](docs/blood.md#apple-silicon-test-archive)
 use a separate executable name. Cleanup still requires the Rust
 release. The Homebrew instructions below remain for that release.
 

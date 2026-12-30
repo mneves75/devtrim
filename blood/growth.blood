@@ -1,0 +1,171 @@
+namespace devtrim
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct GrowthSnapshot {
+    ts: u64
+    free_bytes: u64
+    total_bytes: u64
+    categories: Map<str, u64>
+}
+
+@derive(std.Json)
+priv struct GrowthReport {
+    operation: str = "growth"
+    since_days: u64
+    recorded: bool = false
+    sample_count: u64 = 0
+    baseline_ts: Option<u64> = .None
+    current: GrowthSnapshot
+    free_delta_bytes: Option<i64> = .None
+    daily_burn_bytes: Option<i64> = .None
+    days_until_full: Option<f64> = .None
+    categories: Vec<str> = []
+    category_note: str = "Category forecast unavailable: report-only totals differ from recorded actionable bytes."
+    errors: Vec<str> = []
+}
+
+priv fn snapshot_bytes(path: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    for part in std.text.split(path, "/") {
+        if part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+    }
+    let dir = open_inventory_root(path, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes("snapshots.jsonl", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_uid(st) != uid || std.sys.stat_nlink(st) != 1 {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    read_stable_file(fd, st, 4194304)?
+}
+
+priv fn growth_delta(current: u64, older: u64) -> i64 {
+    let limit = std.i64.MAX.to_u64()
+    if current >= older { return std.num.min(current - older, limit).to_i64() }
+    if older - current > limit { return std.i64.MIN }
+    -(older - current).to_i64()
+}
+
+priv fn growth_burn(rate: f64) -> i64 {
+    let rounded = std.f64.round(rate)
+    if rounded >= std.i64.MAX.to_f64() { return std.i64.MAX }
+    if rounded <= std.i64.MIN.to_f64() { return std.i64.MIN }
+    rounded.to_i64()
+}
+
+priv fn forecast(mut report: GrowthReport, ts: u64, free: u64) {
+    let elapsed = report.current.ts - ts
+    let delta = growth_delta(report.current.free_bytes, free)
+    report.baseline_ts = .Some(ts)
+    report.free_delta_bytes = .Some(delta)
+    if elapsed < 3600 { return }
+    let rate = -delta.to_f64() / (elapsed.to_f64() / 86400.0)
+    report.daily_burn_bytes = .Some(growth_burn(rate))
+    if rate > 1.0 && report.current.free_bytes > 0 {
+        report.days_until_full = .Some(std.f64.round(report.current.free_bytes.to_f64() / rate * 10.0) / 10.0)
+    }
+}
+
+// Keep only the closest prior sample. On ties prefer the earlier timestamp,
+// matching the stable timestamp sort in the original reader.
+priv fn scan_snapshots(mut report: GrowthReport, data: [u8]) -> Option<str> {
+    let now = report.current.ts
+    let target = now - std.num.min(now, report.since_days * 86400)
+    let distance = std.u64.MAX
+    let ts: u64 = 0
+    let free: u64 = 0
+    let count: u64 = 0
+    let line: u64 = 0
+    let at: u64 = 0
+    while at < data.len {
+        line += 1
+        let start = at
+        let blank = true
+        while at < data.len && data[at] != '\n' {
+            if data[at] != ' ' && data[at] != '\r' && data[at] != '\t' { blank = false }
+            at += 1
+        }
+        let end = at
+        if at < data.len { at += 1 }
+        if blank { continue }
+        let parser = std.json.Pull.with_surrogates(data[start..end], .Reject)
+        let sample: GrowthSnapshot = parser.decode() catch {
+            std.json.Bad { .. } => return .Some("malformed snapshot record in snapshots.jsonl line $line")
+        }
+        if !parser.at_end() || sample.total_bytes == 0 || sample.free_bytes > sample.total_bytes {
+            return .Some("invalid snapshot record in snapshots.jsonl line $line")
+        }
+        count += 1
+        if sample.ts >= now { continue }
+        let diff = if sample.ts >= target { sample.ts - target } else { target - sample.ts }
+        if diff < distance || (diff == distance && sample.ts < ts) {
+            distance = diff
+            ts = sample.ts
+            free = sample.free_bytes
+        }
+    }
+    report.sample_count = count
+    if distance != std.u64.MAX { forecast(mut report, ts, free) }
+    .None
+}
+
+priv fn growth_history(mut report: GrowthReport, home: str) needs { std.os.Libc, std.sys.Env } {
+    let state = std.sys.Env.var_strict("XDG_STATE_HOME") catch {
+        std.Malformed { .. } => {
+            report.errors.push("invalid XDG_STATE_HOME")
+            return
+        }
+    }
+    let root = match state {
+        .Some(path) if std.path.is_abs(path) => path.clone()
+        _ => "$home/.local/state"
+    }
+    let bytes = snapshot_bytes("$root/devtrim") catch {
+        e => {
+            if e.code != std.os.ENOENT {
+                report.errors.push("cannot safely read snapshots.jsonl (owned single-link regular file, maximum 4 MiB, errno ${e.code})")
+            }
+            return
+        }
+    }
+    if scan_snapshots(mut report, bytes.view_of()) is .Some(reason) { report.errors.push(reason.clone()) }
+}
+
+priv fn growth(home: str, since: u64, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, Volume } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if now <= 0 { return error_report("growth", "invalid system time", 1, json)? }
+    let space = match free_space(home) {
+        .Ok(value) => value
+        .Err(reason) => return error_report("growth", "cannot read the home volume: $reason", 1, json)?
+    }
+    let report = GrowthReport {
+        since_days: std.num.clamp(since, 1, 365)
+        current: GrowthSnapshot {
+            ts: now.to_u64()
+            free_bytes: space.available
+            total_bytes: space.total
+            categories: Map.new()
+        }
+    }
+    growth_history(mut report, home)
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
+    } else {
+        let text = "growth (window: ${report.since_days}d, samples: ${report.sample_count}, free: ${gb(space.available)} / ${gb(space.total)})\n"
+        if report.free_delta_bytes is .Some(delta) {
+            text.push("  free space change: $delta bytes\n")
+        } else if report.errors.is_empty() {
+            text.push("  no prior snapshot available\n")
+        }
+        if report.daily_burn_bytes is .Some(rate) { text.push("  estimated daily burn: $rate bytes/day\n") }
+        if report.days_until_full is .Some(days) { text.push("  estimated time until full at this rate: $days days\n") }
+        text.push("  ${report.category_note}\n")
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        for err in report.errors { std.sys.Stdio.eprintln("error: ${terminal_safe(err)}") }
+    }
+    if report.errors.is_empty() { 0 } else { 1 }
+}

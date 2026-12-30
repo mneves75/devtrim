@@ -1,6 +1,6 @@
 # Progress
 
-## Blood 0.29.0-alpha.1 development (2026-12-29)
+## Blood 0.29.0-alpha.1 development (2026-12-30)
 
 - The Rust line ends at 0.28.0. [ADR-0002](docs/adr/0002-blood-workspace.md)
   records the same-repository decision and separate release boundary.
@@ -70,6 +70,14 @@
   Desktop renders matched the earlier reviewed frames byte for byte.
   [Package hashes](tests.json) identify this specific development build.
   It has an ad hoc signature and has not been notarized.
+- [All six jobs at `d9ee3a6`](https://github.com/mneves75/devtrim/actions/runs/52674341810)
+  passed. The extracted files and localized screenshots matched `937556e`.
+- The CLI now accepts 23 of the 25 Rust command names. `growth` compares
+  available space with existing snapshots. `trash-empty` inspects private
+  Trash items and withholds unsafe subtrees. Both are read-only. The Linux
+  suite passed in an ordinary home and under a simulated `/Volumes` path.
+  The command count measures entry points only. `dashboard`, `free`, recording
+  and cleanup remain unavailable.
 - The M5 confirmed a mounted external SSD. Two interrupted sessions produced
   no receipts for the packaged app. Keep the physical Mac result open until
   the package has been verified there.

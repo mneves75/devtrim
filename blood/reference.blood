@@ -1,6 +1,6 @@
 namespace devtrim
 
-priv const COMMANDS: str = "scan clean purge app-storage worktrees uninstall optimize analyze largest suggest explain status disk icloud snapshots history tui mcp skill manpage completions"
+priv const COMMANDS: str = "scan clean purge trash-empty app-storage worktrees uninstall optimize analyze largest suggest explain status disk growth icloud snapshots history tui mcp skill manpage completions"
 
 priv fn output(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
@@ -14,6 +14,7 @@ priv fn help() -> str {
     text.push("  scan [--all]                 Show highlights or every measured item\n")
     text.push("  clean [CATEGORY]             Inspect one category or all supported categories\n")
     text.push("  purge                        Inspect project artifacts and node_modules\n")
+    text.push("  trash-empty                  Inspect Trash items without emptying Trash\n")
     text.push("  app-storage [--root DIR]...  Measure WhatsApp and Screen Studio storage\n")
     text.push("  worktrees [--root DIR]...    Measure possible worktrees by Git markers\n")
     text.push("  uninstall APP                Inspect paths matching an app's bundle ID\n")
@@ -25,6 +26,7 @@ priv fn help() -> str {
     text.push("  suggest [--top N]            List uncovered directories (default 15)\n")
     text.push("  explain PATH                 Show matching inventory rows and protections\n")
     text.push("  disk [--warn-below SIZE]     Check free space on the home volume\n")
+    text.push("  growth [--since DAYS]        Compare free space with recorded samples (default 7 days)\n")
     text.push("  status [--watch]             Sample macOS metrics once or refresh until q\n")
     text.push("  icloud                       Report large iCloud Drive files from metadata\n")
     text.push("  snapshots                    List local APFS snapshots with tmutil\n")

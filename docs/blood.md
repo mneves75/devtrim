@@ -56,6 +56,8 @@ If macOS blocks the download, use the source build above. Leave Gatekeeper enabl
 | Surface | Behavior in this build |
 | --- | --- |
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
+| `growth [--since DAYS]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. The preview never records a sample. |
+| `trash-empty` | Estimate the allocated bytes of each item in the current user's private `~/.Trash`. No item can be removed. |
 | `status` | Sample macOS metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `analyze`, `largest`, `tui` | Directory inspection, allocated sizes, ranked project directories and interactive traversal. Use `--json` for noninteractive analysis. |
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
@@ -106,6 +108,20 @@ It checks the [bundle identifier](https://developer.apple.com/documentation/bund
 against directory entries with exact spelling. Group containers are excluded.
 The process check refuses a known running app or a failed probe. A successful
 probe does not prove the app will stay closed.
+
+`growth` reads the existing `devtrim/snapshots.jsonl` under an absolute
+`XDG_STATE_HOME` or `~/.local/state`. The file must be a single-link regular
+file owned by the current user, at most 4 MiB. Invalid records suppress the
+forecast. Missing history leaves it unmeasured. Samples less than an hour apart
+give a change in bytes only. The CLI cannot compare category totals because
+Rust recorded bytes eligible for cleanup and Blood measures storage in use.
+It rejects `--record`.
+
+`trash-empty` reports estimates per top-level item. Hard links count once
+within each item, so adding rows can overstate usage. A link, Git metadata,
+a mount crossing or a failed measurement withholds the affected item and
+returns status 1. The preview refuses `--only-devtrim` because it cannot
+verify which items were moved by devtrim. It also refuses `--apply`.
 
 `status --watch` refreshes two seconds after each sample. Press q or Escape to
 quit. The terminal reports a partial sample even when the rows do not fit.

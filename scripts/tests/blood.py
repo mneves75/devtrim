@@ -8,6 +8,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def exercise(binary, home):
@@ -82,7 +83,59 @@ def exercise(binary, home):
 
     journal = home / ".state/devtrim/journal.jsonl"
     assert not report("history")["entries"] and not journal.parent.exists()
+    initial = report("growth")
+    assert initial["sample_count"] == 0 and initial["baseline_ts"] is None
+    assert initial["daily_burn_bytes"] is None and not journal.parent.exists()
     journal.parent.mkdir(parents=True)
+    snapshots = journal.with_name("snapshots.jsonl")
+    now = int(time.time())
+    baseline = now - 2 * 86400
+    capacity = disk["total_bytes"]
+    samples = [dict(ts=ts, free_bytes=capacity, total_bytes=capacity, categories={"caches": 1234})
+               for ts in (now + 86400, baseline, now - 86400)]
+    rows = "".join(json.dumps(sample) + "\n" for sample in samples)
+    snapshots.write_text(rows)
+    snapshots.chmod(0o600)
+    trend = report("growth", "--since", "2")
+    assert trend["baseline_ts"] == baseline and trend["since_days"] == 2 and not trend["recorded"]
+    assert trend["free_delta_bytes"] == trend["current"]["free_bytes"] - capacity
+    assert trend["daily_burn_bytes"] > 0
+    assert snapshots.read_text() == rows
+    snapshots.write_text(json.dumps(dict(samples[0], ts=now - 60)))
+    recent = report("growth")
+    assert recent["baseline_ts"] == now - 60 and recent["free_delta_bytes"] is not None
+    assert recent["daily_burn_bytes"] is None and recent["days_until_full"] is None
+    snapshots.write_text(rows + "{bad}\n")
+    invalid = report("growth", code=1)
+    assert invalid["baseline_ts"] is None and invalid["days_until_full"] is None
+    linked = snapshots.rename(journal.parent / "other-snapshots")
+    linked.write_text(rows)
+    snapshots.symlink_to(linked)
+    assert report("growth", code=1)["baseline_ts"] is None
+    report("growth", "--since=4294967296", code=2)
+
+    trash = home / ".Trash"
+    trash.mkdir(mode=0o700)
+    item = trash / "example"
+    item.mkdir()
+    (item / "value").write_bytes(os.urandom(8192))
+    os.link(item / "value", item / "other")
+    preview = report("trash-empty")
+    assert not preview["applied"] and len(preview["findings"]) == 1
+    row = preview["findings"][0]
+    assert row["path"] == str(item) and row["action"] == {"type": "info"}
+    assert row["size_bytes"] == (item / "value").stat().st_blocks * 512
+    (trash / "alias").symlink_to(outside)
+    (trash / ".git").mkdir()
+    incomplete = trash / "incomplete"
+    incomplete.mkdir()
+    (incomplete / "alias").symlink_to(item)
+    partial_trash = report("trash-empty", code=1)
+    assert partial_trash["findings"] == [row] and len(partial_trash["errors"]) == 3
+    trash.chmod(0o755)
+    assert not report("trash-empty", code=1)["findings"]
+    trash.chmod(0o700)
+
     attempt = dict(id="ce-01", ts=1, phase="attempt", op="artifacts",
                    action="trash", target=str(artifact), size_bytes=size)
     outcome = dict(attempt, ts=2, phase="result", status="ok")
@@ -295,6 +348,7 @@ def exercise(binary, home):
 
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
+                 ("growth", "--record"), ("trash-empty", "--only-devtrim"), ("trash-empty", "--apply"),
                  ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]

@@ -19,6 +19,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   and MCP share the ten category names. These reports authorize no cleanup.
 - The Blood CLI can inspect potential worktrees, look up application data by
   bundle identifier and explain selected macOS maintenance tasks.
+- Blood `growth --since DAYS` compares home volume free space with existing
+  snapshots. `trash-empty` lists per-item allocation estimates. The preview
+  refuses to record samples or remove files.
 
 ### Fixed
 
