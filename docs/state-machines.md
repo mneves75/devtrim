@@ -1,6 +1,6 @@
 # State machines
 
-This page maps nineteen devtrim protocols. For each it
+This page maps 21 devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -34,6 +34,7 @@ tracked invariants, evidence, and limits.
 | 18. Desktop worker delivery | explicit (`WorkerState` and `ConfirmPhase`) | `formal/DesktopWorker.tla` |
 | 19. Blood aggregate TUI scan | explicit messages, view and busy flag | `formal/BloodTuiScan.tla` |
 | 20. Blood guarded Trash request | review, journal, move, paired reply and restart | `formal/BloodGuardedMove.tla` |
+| 21. Blood uv cache lock | journal admission, lock, validation and receipt | `formal/BloodUvLock.tla` |
 
 ---
 
@@ -630,6 +631,36 @@ installer moves fall outside this model. The model takes the native receipt and 
 inputs. It cannot establish filesystem identity, crash durability, concurrent
 writer behavior or the correctness of Foundation.
 
+## 21. Blood uv cache lock
+
+The model covers one Trash attempt against one cache and one possible
+competing lock holder. The journal and path checks in `blood/apply.blood`
+precede the native lock in `blood/trash_move.c`. A normal preview creates
+no lock file. The base configuration reached 34 distinct states.
+
+| Starting point | Observation | Next step |
+| --- | --- | --- |
+| Admission | Journal or target check refused | Stop before creating a file |
+| Open | The lock file is missing | Create it exclusively in the pinned directory |
+| Acquire | A shared holder is present | Record a refusal and stop the batch |
+| Inspect | The lock changed or the marker is unsafe | Refuse before dispatch |
+| Dispatch | Valid snapshot and exclusive lock | Move once and inspect the receipt while still locked |
+| Receipt | Missing, wrong destination or different lock identity | Leave the attempt pending and report an unknown outcome |
+| Receipt | Destination and lock both match | Release the lock and finish the result record |
+
+Five deliberate faults violate five separate invariants. Creating the
+lock on denied admission leaves a side effect. Ignoring contention enters
+inspection with a busy lock. Skipping inspection dispatches with invalid
+evidence. Unlocking after dispatch leaves receipt processing unprotected.
+Trusting a mismatched receipt reports false success. Three positive
+controls reach success with a new lock, refusal with a competing reader
+and an unknown outcome when the lock changes after dispatch.
+
+The model treats identity comparisons and the lock as inputs. It omits
+kernel scheduling, permanent removal and failure to persist the result.
+The native harness exercises the lock against a second file descriptor
+on a temporary APFS volume or directory.
+
 ## Coverage boundaries
 
 The finding, Trash matching, Buildx, uv and snapshot protocols still depend
@@ -669,7 +700,7 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-30, all 125 configurations across 19 models
+**Local verification.** On 2026-12-30, all 134 configurations across 20 models
 gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
 

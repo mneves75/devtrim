@@ -47,6 +47,11 @@ checkout on external storage. The CLI suite uses separate private and
 checkout fixtures. Run `scripts/tests/blood-parity.py` against the pinned
 0.28.0 executable and the exact candidate digest as documented in the
 port contract. Keep raw output mismatches visible, including live metrics.
+Keep disclosure rows out of the dispatch queue. Only a journaled uv attempt
+may create its lock. Recheck the exact marker under exclusive ownership.
+Gradle requires a verified layout and an idle process check. Swift toolchain
+moves require current link, Swiftly and process evidence. Only permanent
+removal retains a native tree snapshot through quarantine.
 Keep production packaging on the Rust line
 until the documented release criteria have been verified.
 
@@ -71,7 +76,7 @@ rustup run 1.88.0 cargo test --locked --all-targets --all-features   # MSRV chec
 ast-grep test --skip-snapshot-tests && ast-grep scan --config sgconfig.yml
 scripts/tests/shellcheck-tracked.sh && bash scripts/tests/release-policy.sh && actionlint
 python3 -B scripts/site/csp.py --check index.html MANUAL.html       # --write after inline HTML edits
-python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 19 bounded models, 125 configurations
+python3 -B scripts/formal/check.py <everystate-package>             # pinned everystate 0.4.13 WASM, 20 bounded models, 134 configurations
 python3 -B scripts/perf/site.py <chrome>             # portable CI requires each cold load and LCP below 1 s
 python3 -B scripts/tests/planted-violations.py && python3 -B scripts/tests/planted-violations-controls.py
 scripts/release.sh <version>-beta<N>                 # staging immutable tag; scripts/release.sh <version> promotes + Homebrew

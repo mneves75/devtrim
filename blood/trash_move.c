@@ -602,19 +602,28 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         if (!strcasecmp(name, "HEAD")) bare |= 1;
         if (!strcasecmp(name, "objects")) bare |= 2;
         if (!strcasecmp(name, "refs")) bare |= 4;
-        struct ShredNode *node = calloc(1, sizeof *node + strlen(name) + 1);
-        if (!node) break;
-        memcpy(node->name, name, strlen(name) + 1);
-        node->next = *head;
-        *head = node;
-        if (fstatat(fd, name, &node->expected, AT_SYMLINK_NOFOLLOW) ||
-            node->expected.st_dev != expected->st_dev ||
-            (sentinel && (!S_ISREG(node->expected.st_mode) || node->expected.st_size != 0))) break;
-        int child = open_removable(fd, name, &node->expected);
+        struct stat observed;
+        if (fstatat(fd, name, &observed, AT_SYMLINK_NOFOLLOW) ||
+            observed.st_dev != expected->st_dev ||
+            (sentinel && (!S_ISREG(observed.st_mode) || observed.st_size != 0))) break;
+        // Only the destructive pass reuses this snapshot. Validation alone
+        // needs the current ancestry, independent of the number of files.
+        struct ShredNode **children = NULL;
+        if (head) {
+            size_t size = strlen(name) + 1;
+            struct ShredNode *node = calloc(1, sizeof *node + size);
+            if (!node) break;
+            memcpy(node->name, name, size);
+            node->expected = observed;
+            node->next = *head;
+            *head = node;
+            children = &node->child;
+        }
+        int child = open_removable(fd, name, &observed);
         if (child < 0) break;
         enum MarkerPolicy next = markers == UV_TAGGED_ROOT && depth == 0 && uv_bucket(name)
             ? UV_SDIST_BUCKET : STRICT_MARKERS;
-        int safe = snapshot_tree(child, &node->expected, &node->child, depth + 1, remaining, next);
+        int safe = snapshot_tree(child, &observed, children, depth + 1, remaining, next);
         if (close(child) || !safe) break;
     }
     struct stat now;
@@ -833,12 +842,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     if (authority == UV_CACHE) {
         int acquired = acquire_uv_lock(fd, &expected, &lock);
         if (acquired != MOVE_OK) { result = acquired; goto done; }
-        if (disposition == TO_TRASH) {
-            struct ShredNode *children = NULL;
-            int safe = permanent_snapshot(fd, leaf, &expected, &children, 1);
-            free_tree(children);
-            if (!safe) goto done;
-        }
+        if (disposition == TO_TRASH && !permanent_snapshot(fd, leaf, &expected, NULL, 1)) goto done;
         if (!at_path(fd, path) || !at_path(parent, parent_path) || !at_path(trash, trash_path) ||
             fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named) ||
             !uv_lock_current(fd, &lock)) goto done;
@@ -943,10 +947,7 @@ static int32_t permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint3
         if (!S_ISDIR(expected.st_mode) || fcntl(fd, F_GETPATH, path) ||
             strlen(path) < sizeof suffix || strcmp(path + strlen(path) - (sizeof suffix - 1), suffix)) return 0;
     }
-    struct ShredNode *children = NULL;
-    int ok = permanent_snapshot(fd, NULL, &expected, &children, uv);
-    free_tree(children);
-    return ok;
+    return permanent_snapshot(fd, NULL, &expected, NULL, uv);
 #else
     (void)fd; (void)dev; (void)ino; (void)generation; (void)uv;
     return 0;
