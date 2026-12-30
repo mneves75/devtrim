@@ -11,7 +11,7 @@ against the same fixtures, threat model, CLI contracts and release history.
 Use separate manifests and output paths. The Blood executable does not invoke
 or link the Rust program.
 
-The first native version was 0.29.0-alpha.1. For 0.29.0-alpha.2, Blood 0.0.27 supplies the
+The first native version was 0.29.0-alpha.1. For 0.29.0-alpha.3, Blood 0.0.27 supplies the
 [compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.27),
 [UI](https://github.com/anomalyco/blood/tree/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/ui)
 and [target definitions](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/docs/targets.md).

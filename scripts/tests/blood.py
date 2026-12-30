@@ -288,7 +288,7 @@ def exercise(binary, home, external):
     config.rename(target)
     config.symlink_to("../dotfiles/settings.toml")
     target.write_text('protect = ["~/protected-alias"]\n')
-    assert report("explain", protected / "data")["protected"]["config"] == str(protected)
+    assert report("explain", protected / "data")["protected"]["config"] == str(alias)
     target.chmod(0o666)
     assert not report("disk", code=1)["findings"]
     target.chmod(0o600)
@@ -296,13 +296,13 @@ def exercise(binary, home, external):
         subprocess.run(["/bin/chmod", "+a", "everyone allow read", target], check=True)
         assert not report("disk", code=1)["findings"]
         subprocess.run(["/bin/chmod", "-N", target], check=True)
-        assert report("explain", protected)["protected"]["config"] == str(protected)
+        assert report("explain", protected)["protected"]["config"] == str(alias)
     target.rename(managed / "saved.toml")
     assert not report("disk", code=1)["findings"]
     (managed / "saved.toml").rename(target)
     config.parent.rename(home / "linked-config")
     config.parent.symlink_to("linked-config")
-    assert report("explain", protected)["protected"]["config"] == str(protected)
+    assert report("explain", protected)["protected"]["config"] == str(alias)
     installer = home / "Downloads/Old.dmg"
     installer.parent.mkdir(exist_ok=True)
     installer.write_bytes(os.urandom(8192))

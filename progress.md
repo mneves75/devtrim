@@ -23,6 +23,20 @@
   matched 64 cases. All exit codes and stderr matched. The 41 stdout
   differences include help for disabled operations and action-bearing
   previews. Dynamic samples can also vary between consecutive processes.
+- Added a thirteenth populated case for a linked configuration and a linked
+  protection. It exposed a display difference. Blood now tests both paths
+  and reports the configured spelling, matching Rust. On the final arm64
+  build, all 13 populated cases found their witnesses on both sides. Of
+  106 pairs, 64 matched exactly and 42 differed on stdout alone. No tested
+  command changed its fixture. See `tests.json` for digests and mismatches.
+- Optimized Apple Silicon and generic Linux builds passed the CLI, status
+  and reversible installer checks in disposable profiles. The Mac archive
+  passed integrity and ad hoc signature checks. In the Portuguese render
+  the iCloud action now fits at 800 × 600 alongside the ten categories.
+  A configuration error no longer blocks independent Desktop views.
+- The candidate does not implement the reviewed cleanup and recovery path,
+  growth recording, full terminal and Desktop workflows or MCP plan/apply.
+  There is no production tag or deployment of this version.
 - Keep the installed version separate from the development candidate.
   Any unverified feature or unsafe write blocks promotion and the next rollout.
 

@@ -180,9 +180,11 @@ priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.by
     bytes
 }
 
+pub struct Protection { literal: str, resolved: str }
+
 pub struct Settings {
     roots: Vec<str> = []
-    protect: Vec<str> = []
+    protect: Vec<Protection> = []
     codex_homes: Vec<str> = []
     active_days: u64 = 30
     retain_days: u64 = 30
@@ -195,8 +197,11 @@ priv fn config_codex_home(raw: str, home: str, others: Vec<str>, mut ids: Set<Li
         return .None
     }
     let clean = std.path.normalize(path)
-    if clean == home || protected_path(clean, ["$home/.codex"]).is_some() ||
-        protected_path(clean, others).is_some() { return .None }
+    let parts = clean.split("/")
+    if clean == home || overlaps_entry(parts, "$home/.codex") { return .None }
+    for other in others {
+        if overlaps_entry(parts, other) { return .None }
+    }
     let dir = open_inventory_root(clean, true) catch { std.os.Errno { .. } => return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
@@ -256,10 +261,9 @@ priv fn config_values(doc: toml.Value, home: str) -> Result<Settings, str> needs
             let alias = config_path(clean, false, false) catch {
                 e => return .Err("cannot resolve protect entry `$raw` (errno ${e.code})")
             }
-            result.protect.push(clean.clone())
             match alias {
                 .Err(reason) => return .Err(reason.clone())
-                .Ok(resolved) => if resolved.path != clean { result.protect.push(resolved.path.clone()) }
+                .Ok(resolved) => result.protect.push(Protection { literal: clean.clone(), resolved: resolved.path.clone() })
             }
         }
     }
@@ -269,6 +273,7 @@ priv fn config_values(doc: toml.Value, home: str) -> Result<Settings, str> needs
 
 // A home on a noowners volume can be inspected when there is no config.
 // Only a missing entry permits skipping the permission checks.
+@derive(Copy)
 priv enum ConfigProbe { Missing, Unknown, Present }
 
 priv fn config_probe(home: str) -> ConfigProbe needs { std.os.Libc } fails { std.os.Errno } {
@@ -287,7 +292,10 @@ priv fn config_probe(home: str) -> ConfigProbe needs { std.os.Libc } fails { std
 pub fn configured_settings(home: str) -> Result<Settings, str>
     needs { std.os.Libc, Volume } {
     let probe = config_probe(home) catch {
-        e => return .Err("cannot inspect $home/.config (errno ${e.code})")
+        e => {
+            if e.code == std.os.ENOENT { return .Ok(Settings {}) }
+            return .Err("cannot inspect $home/.config (errno ${e.code})")
+        }
     }
     if probe is .Missing { return .Ok(Settings {}) }
     let loaded = config_path("$home/.config/devtrim.toml", true, probe is .Present) catch {
@@ -329,17 +337,24 @@ priv fn warn_named_root(root: str, home: str) needs { std.os.Libc, std.sys.Stdio
 }
 
 // A protected descendant also prevents recommending its enclosing directory.
-priv fn protected_path(path: str, protected: Vec<str>) -> Option<str> {
+priv fn overlaps_entry(parts: Vec<str>, entry: str) -> bool {
+    if entry == "/" { return true }
+    let target = entry.split("/")
+    for i in 0..std.num.min(parts.len(), target.len()) {
+        if !std.text.eq_fold(parts[i], target[i]) { return false }
+    }
+    true
+}
+
+priv fn protected_path(path: str, protected: Vec<Protection>) -> Option<str> {
     if protected.is_empty() { return .None }
     let normalized = std.path.normalize(path)
     let parts = normalized.split("/")
     for entry in protected {
-        if entry == "/" || path == "/" { return .Some(entry.clone()) }
-        let target = entry.split("/")
-        let matches = for i in 0..std.num.min(parts.len(), target.len()) {
-            if !std.text.eq_fold(parts[i], target[i]) { break false }
-        } else { true }
-        if matches { return .Some(entry.clone()) }
+        if normalized == "/" || overlaps_entry(parts, entry.literal) ||
+            (entry.literal != entry.resolved && overlaps_entry(parts, entry.resolved)) {
+            return .Some(entry.literal.clone())
+        }
     }
     .None
 }

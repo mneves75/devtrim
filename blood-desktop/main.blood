@@ -36,9 +36,15 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
     if !std.path.is_abs(env.home) || env.home == "/" {
         return Reply { report: devtrim.Inventory { rows: [], errors: ["HOME must name an absolute home directory"] } }
     }
-    let settings = match devtrim.configured_settings(env.home) {
-        .Ok(value) => value
-        .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+    // Keep recovery and independent views available when a scan config fails.
+    let settings = if request.category.is_empty() || request.category == "icloud" ||
+        request.category == "history" || request.category == "status" {
+        devtrim.Settings {}
+    } else {
+        match devtrim.configured_settings(env.home) {
+            .Ok(value) => value
+            .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+        }
     }
     let roots: Vec<str> = []
     for raw in settings.roots {

@@ -54,6 +54,7 @@ PROBES = (
     ("tagged", "clean artifacts --root ./example --json"),
     ("config-root", "largest --top 1 --json"),
     ("config-protect", "explain ./other/protected/data --json"),
+    ("config-linked", "explain ./other/protected/data --json"),
     ("hardlinks", "analyze ./example --json"),
     ("cloud", "icloud --json"),
     ("growth", "growth --since 2 --json"),
@@ -65,7 +66,8 @@ CACHE = "Library/Caches/pnpm/v10/metadata"
 TARGETS = {
     "trash": ".Trash/item", "caches": CACHE, "cache-call": CACHE,
     "tagged": "example/cache", "config-root": "other/protected",
-    "config-protect": "other/protected", "cloud": "Library/Mobile Documents/com~apple~CloudDocs/blob",
+    "config-protect": "other/protected", "config-linked": "other/protected",
+    "cloud": "Library/Mobile Documents/com~apple~CloudDocs/blob",
 }
 
 
@@ -111,6 +113,12 @@ def seed(home, fixture):
         elif fixture == "trash":
             target.parent.chmod(0o700)
             os.link(target / "data", target / "alias")
+        elif fixture == "config-linked":
+            (home / "dotfiles").mkdir(mode=0o700)
+            (home / "dotfiles/settings").write_text('protect = ["~/alias"]\n')
+            (home / ".config").mkdir(mode=0o700)
+            (home / ".config/devtrim.toml").symlink_to("../dotfiles/settings")
+            (home / "alias").symlink_to("other/protected")
         elif fixture.startswith("config-"):
             (home / ".config").mkdir(mode=0o700)
             line = 'roots = ["~/other"]' if fixture == "config-root" else 'protect = ["~/other/protected"]'
@@ -180,8 +188,10 @@ def witnessed(fixture, doc, home):
         return entry["id"] == "ce-01" and entry["target"] == str(home / "example/a") and entry["status"] == "ok"
     if fixture == "growth":
         return doc["baseline_ts"] == 1700000000 and doc["recorded"] is False
-    if fixture == "config-protect":
-        return doc["protected"]["config"] == str(home / TARGETS[fixture])
+    if fixture in ("config-protect", "config-linked"):
+        configured = "alias" if fixture == "config-linked" else TARGETS[fixture]
+        return (doc["path"] == str(home / TARGETS[fixture] / "data")
+                and doc["protected"]["config"] == str(home / configured))
     if doc.get("applied"):
         return False
     paths = {item["path"] for item in doc["findings"] if item["size_bytes"] > 0}

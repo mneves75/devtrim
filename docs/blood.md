@@ -225,7 +225,10 @@ cannot override the scan roots in a tool request.
 the greater of 30 days and `active_days`. Zero means one day for either
 setting. The inventory includes caches and releases under validated
 `codex_homes` entries. The CLI, Desktop and MCP share retention and profile
-settings. Invalid settings fail ordinary commands.
+settings for category scans. The inventory does not decide eligibility
+based on `active_days` or `protect`. Invalid settings fail ordinary CLI
+commands. Desktop can still display history, system status, iCloud and
+the directory explorer when the scan configuration is invalid.
 `history`, `skill`, `manpage` and `completions` remain available for recovery
 and shell integration.
 

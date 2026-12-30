@@ -60,7 +60,7 @@ priv fn trash_size(mut walk: Walk, dir: std.os.DirFd, name: str, path: str, st: 
     bytes
 }
 
-priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<str>) -> Report
+priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<Protection>) -> Report
     needs { std.os.Libc, Volume, Journal, std.sys.Env, std.sys.Stdio } {
     if !std.path.is_abs(home) || home == "/" || !std.path.is_normalized(home) {
         return trash_failure("expected a normalized absolute home directory")
@@ -130,7 +130,7 @@ priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<str>) -> Repo
     Report { operation: "trash-empty", findings: walk.findings, errors: walk.report.errors }
 }
 
-priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<str>) -> u8
+priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<Protection>) -> u8
     needs { std.os.Libc, Volume, Journal, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let report = trash_report(home, only_devtrim, protected)
     if !json && report.findings.is_empty() && report.errors.is_empty() {

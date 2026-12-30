@@ -8,29 +8,57 @@
     "installed": false,
     "checks": [
       {
-        "command": "python3 -B scripts/tests/blood.py <candidate>",
-        "scope": "Initial arm64 development build, synthetic HOME and external APFS output refusal",
-        "cli_sha256": "67099ee06dd074953ece281530100be09cdf4f017c7b746178a4bb338791da9e",
-        "result": "pass"
+        "command": "bash scripts/ci/blood.sh",
+        "scope": "Apple Silicon, Blood 0.0.27, optimized CLI and Desktop, both locales with Metal, installer and rollback in a disposable home",
+        "result": "pass",
+        "cli_sha256": "436fe6b874b54209c6f7d86514966929897a6718c5259d391e91209f05210c75",
+        "desktop_sha256": "2b8a3e242671596a315f209abcc1d60c42b3444c2152afb011226d412002f825",
+        "archive_sha256": "b2a7b39e5b77ec55896d9f473c7b68bafb0655c6111f035ca9b32a1eabf16849"
       },
       {
-        "command": "bash scripts/ci/blood.sh",
-        "scope": "Apple Silicon optimized preview, Metal, installation and rollback, prior to the final layout adjustment",
-        "cli_sha256": "77a2c46c69aa4e73b01da9f2fb44f2882f97b4cea3d148cdcf9be73b4418aa18",
-        "result": "pass"
+        "command": "blood build devtrim_cli.main --dev --frozen followed by blood.py, blood-status.py and blood-install.py",
+        "scope": "Linux x86-64 generic, sandboxed compiler via QEMU, native execution",
+        "result": "pass",
+        "cli_sha256": "03080c80e0dbd47afb3d02dad714f5b8029e87aecd13c49adc967d1e1aaed676"
       },
       {
         "command": "python3 -B scripts/tests/blood-parity.py <reference> <candidate> --candidate-sha256 <digest> --parent <private-fixtures>",
-        "expected": "Both streams and the exit status match in every exercised case.",
-        "cli_sha256": "77a2c46c69aa4e73b01da9f2fb44f2882f97b4cea3d148cdcf9be73b4418aa18",
+        "expected": "Both streams and the exit status match in every exercised case. Each seeded case has a positive witness on both sides.",
         "result": "fail",
-        "cases": 105,
-        "seeded_witnesses_verified_on_both": 12,
+        "cli_sha256": "436fe6b874b54209c6f7d86514966929897a6718c5259d391e91209f05210c75",
+        "harness_sha256": "ccba035b84469d02e7cea66a7f9407bf7cddb6eb22f02e110e3c23b8c4bfee65",
+        "receipt_sha256": "ffcad3e04b4e4cc93346f2275e10ec82818ab4fb262da9fca2c8c23c2988368b",
+        "cases": 106,
         "exact": 64,
-        "stdout_differences": 41,
-        "stderr_differences": 0,
+        "seeded_witnesses_verified_on_both": 13,
+        "fixture_mutations": 0,
         "exit_differences": 0,
-        "fixture_mutations": 0
+        "stderr_differences": 0,
+        "stdout_differences": 42,
+        "stdout_mismatches": [
+          "optimize --json",
+          "completions bash",
+          "completions zsh",
+          "completions fish",
+          "skill",
+          "manpage",
+          "mcp --structured-only",
+          "status",
+          "status --json",
+          "growth",
+          "growth --json",
+          "trash-empty --json [trash]",
+          "clean caches --json [caches]",
+          "clean artifacts --root ./example --json [tagged]",
+          "mcp --structured-only [initialize]",
+          "mcp [cache-call]"
+        ],
+        "help_mismatches": 26
+      },
+      {
+        "command": "shellcheck init.sh scripts/install-blood.sh scripts/ci/blood.sh",
+        "scope": "ShellCheck 0.12.0 on M5",
+        "result": "pass"
       }
     ]
   },
