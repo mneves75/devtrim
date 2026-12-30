@@ -27,8 +27,10 @@ when any category is unmeasured. The [user installer](docs/blood.md#select-the-c
 can select Blood as `devtrim` and restore the previous command.
 The macOS alpha supports reviewed actions on fixed caches, pnpm metadata,
 eligible project outputs, old installers, selected Xcode output and agent
-caches. Its CLI also includes permanent operations
-and maintenance. Review the [execution limits](docs/blood.md#execution-and-recovery)
+caches. It checks for active uv and Gradle users before cleanup. It can
+also move an unreferenced Swift toolchain to Trash while keeping versions
+managed by Swiftly. Its CLI includes permanent operations and maintenance.
+Review the [execution limits](docs/blood.md#execution-and-recovery)
 before use. Keep Rust as the default during verification. The commands and Homebrew
 instructions below describe that release.
 

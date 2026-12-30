@@ -1,11 +1,169 @@
 {
   "blood_candidate": {
     "version": "0.29.0-alpha.11",
-    "base": "22edf1e67f2db9aac6a1a7c3c2d47990d5ea2147",
+    "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha11": {
+      "source": "2ea6101996ad96c5894589aab96cd0e2badff896",
+      "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",
+      "platform": "Apple Silicon Mac mini, Blood 0.0.27, macOS 15 minimum",
+      "cli_sha256": "05ed44b5a8beb2cd4afb7f7c2f125d9451656fc6c6cd9682b9fa6b479a509afd",
+      "desktop_sha256": "30cf8835f124551801abd28528b53343aa22a80093dd997a2f984bf2ce949627",
+      "zip_sha256": "674a968c8060147662816dcb58473dc9c28daf0abbfc413626d0204d4cd390bc",
+      "build": "Passed frozen check and lint, optimized CLI and Desktop, 8/8 scene checks, native worker, bilingual PTY, APFS harness, installer and rollback. Verified extracted ad hoc signature, sibling CLI and both 1600x1200 renders.",
+      "isolation": "Only the separate fixture build substituted the Trash call. No real account Trash, release, tag or default change.",
+      "receipt": "A lost receipt left the attempt pending. Another CLI plan and two opt-in MCP requests left the next inode and journal unchanged. The Desktop worker blocked reapproval after an unknown outcome.",
+      "stop": "Bilingual early stop and mid-batch stop preserved the second inode. Paste, bursts, resize and stale approval cancel review.",
+      "working_directory": {
+        "passed": 8,
+        "order": [
+          "idle",
+          "inside",
+          "deleted-inside",
+          "deleted-outside",
+          "deleted-tree",
+          "deleted-long",
+          "deleted-replaced",
+          "idle"
+        ],
+        "eligible": [
+          true,
+          false,
+          false,
+          true,
+          true,
+          false,
+          false,
+          true
+        ]
+      },
+      "models": {
+        "engine": "everystate 0.4.13 WASM",
+        "models": 20,
+        "configurations": 134,
+        "expected": 134,
+        "guarded_move_states": 32,
+        "scan_states": 2645,
+        "log_sha256": "df0374bb4c31a5463a2e0e8b8ba9bc8dba0292511ab7d08613d8f8fbf7a491f5",
+        "uv_lock_states": 34,
+        "uv_negative_controls": 5,
+        "uv_reachability_controls": 3
+      },
+      "linux": {
+        "mode": "Clang 23.1.5 -O0 x86-64, generic LLVM from same Blood sources",
+        "cli_sha256": "75b25a2e09e82d36aff05cc4adb67712f138f1446982a14b751082e6e0d0ede1",
+        "verified": "104 LLVM shards, all six C inputs and archive checksum",
+        "archive_sha256": "21e6accd0181046b3301f6a3ccd823eb93c78091d9d53960d8847670deba68de",
+        "passed": [
+          "blood.py",
+          "blood-interaction.py",
+          "blood-apply.py",
+          "blood-status.py",
+          "blood-install.py"
+        ]
+      },
+      "populated": {
+        "matched": 48,
+        "total": 48,
+        "report_sha256": "d4b4d4950ac5a9df3d12a23bf2111f7df9eb9840b30bb442ccc4a5187b628da1"
+      },
+      "general": {
+        "matched": 102,
+        "total": 106,
+        "exit_mismatches": 0,
+        "stderr_mismatches": 0,
+        "missing_witnesses": 0,
+        "stdout_differences": [
+          "manpage",
+          "status --json",
+          "growth --json",
+          "mcp --structured-only"
+        ],
+        "report_sha256": "b8439a07b980a66579eeedd832de9d0d0031ce92b374edfd791c0a8f605481d5",
+        "raw_exit": 1
+      },
+      "diagnostics": "Diagnostic repeat differed on top process fields and MCP version. Growth matched on repeat. Manual source differs in date, wrapping and version. mandoc -Tlint passed. All 14 parser probes matched byte for byte. Bash and Zsh syntax passed. Fish syntax was not checked.",
+      "performance": {
+        "report_sha256": "703606e877a278bb3eee6ffa60065718b9a5bcf72961790555ed2f36b69a3347",
+        "order": [
+          "Rust 0.28.0",
+          "Blood 0.29.0-alpha.11"
+        ],
+        "network_bytes": null,
+        "paired_samples": 12,
+        "commands": {
+          "clean caches --json": {
+            "stdout_bytes": 449,
+            "median_ms": [
+              26.201999999999998,
+              13.834
+            ],
+            "median_peak_rss_bytes": [6144000, 5488640],
+            "samples_ms_rss": [
+              [[27.865,6176768],[24.983,6111232],[25.485,6160384],[25.012,6144000],[26.116,6193152],[27.237,6144000],[24.928,6094848],[28.049,6144000],[26.691,6144000],[23.799,6144000],[26.288,6193152],[26.819,6144000]],
+              [[13.8,5505024],[13.297,5488640],[14.125,5488640],[13.242,5488640],[14.013,5488640],[13.243,5488640],[14.129,5488640],[13.188,5488640],[13.868,5488640],[13.491,5488640],[15.547,5488640],[14.188,5488640]]
+            ]
+          },
+          "scan --json": {
+            "stdout_bytes": 366,
+            "median_ms": [
+              82.828,
+              82.686
+            ],
+            "median_peak_rss_bytes": [11436032, 11419648],
+            "samples_ms_rss": [
+              [[82.172,11419648],[83.027,11419648],[82.884,11419648],[82.61,11436032],[84.261,11419648],[83.372,11436032],[82.92,11468800],[82.449,11452416],[82.772,11436032],[80.364,11436032],[82.028,11436032],[84.798,11419648]],
+              [[82.842,11403264],[82.298,11403264],[83.384,11419648],[82.243,11419648],[83.518,11485184],[84.031,11419648],[82.593,11452416],[82.677,11436032],[82.27,11452416],[82.695,11419648],[83.675,11419648],[82.292,11419648]]
+            ]
+          },
+          "free 1GiB --json": {
+            "stdout_bytes": 447,
+            "median_ms": [
+              82.5415,
+              83.20599999999999
+            ],
+            "median_peak_rss_bytes": [11419648, 11436032],
+            "samples_ms_rss": [
+              [[82.197,11452416],[83.822,11419648],[82.484,11419648],[82.599,11436032],[83.348,11419648],[81.629,11403264],[80.78,11419648],[83.078,11436032],[84.583,11386880],[80.988,11403264],[82.209,11403264],[86.359,11403264]],
+              [[83.407,11436032],[83.488,11436032],[83.864,11419648],[82.576,11419648],[84.407,11452416],[83.078,11386880],[82.649,11436032],[83.124,11452416],[88.639,11436032],[83.288,11419648],[82.579,11452416],[82.752,11436032]]
+            ]
+          }
+        }
+      },
+      "production_ready": false,
+      "build_log_sha256": "d4647a3c41a3b00c47658b50c37c58392f183acfc7beef452e0b40f2f6288f71",
+      "package_log_sha256": "a8beb0acdf603e0dec477ff9e72e2492048bf08aa89c58e18d3b36a628c2ca1c",
+      "preflight": {
+        "order": [
+          "c1ccef95b388ec7e38a1ee5286ed32a7a5dd338b",
+          "44dbc86bee7b38c5392bbd7d268ab5036f3678a7"
+        ],
+        "report_sha256": "2fcd3e52d2bd647b8511155690f649f09aebe9cc0dc023417f9ebaa30f947c2a",
+        "workload": "Native APFS tree preflight only. Both rejected the nonempty .git marker. No .lock was created.",
+        "files": 32768,
+        "samples_seconds_rss_bytes": [
+          [[0.45,10125312],[0.46,10125312],[0.45,10125312],[0.45,10125312],[0.45,10125312],[0.45,10108928],[0.46,10125312],[0.45,10125312]],
+          [[0.45,3751936],[0.45,3751936],[0.45,3751936],[0.45,3751936],[0.46,3751936],[0.46,3751936],[0.45,3751936],[0.46,3751936]]
+        ],
+        "median_peak_rss_bytes": [10125312, 3751936],
+        "median_seconds": [
+          0.45,
+          0.45
+        ]
+      },
+      "offline_wheel": {
+        "uv": "0.14.0",
+        "bytes": 28672,
+        "digest_matched": true,
+        "mode": "copy",
+        "fixture": "Local wheel, no index or network, throwaway macOS profile. Shared lock blocked the move. Release allowed one exclusive rename with the same inode. Installed module remained. Both journal results matched.",
+        "preview_log_sha256": "2cfcf90daec9db4317016bf6f93d235c832b9f1da232e3dc40481281b02c81a4",
+        "guard_log_sha256": "e0fc617774cfe667136414a07d64a9f6a3f2cf08e45a449adcc57cf675a1ea2c"
+      }
+    },
     "alpha10": {
       "source": "6f25d8226e2883b2a386b58fb188c5a228a2bf40",
       "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",

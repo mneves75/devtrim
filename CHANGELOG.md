@@ -6,6 +6,19 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.11 checks the uv lock and Gradle activity before
+  removing their caches. A tagged uv wheel cache can go to Trash with its
+  shared lock files and relative archive links intact. Desktop requires a
+  visible Swiftly configuration before it offers toolchain cleanup.
+  A protected Swiftly installation stays visible
+  in the inventory without blocking a separate, unreferenced toolchain.
+  Interactive macOS dashboards open after the private file is saved.
+  Use `--no-open` to keep the report on disk without launching a browser.
+- Native preflight now validates directory entries without retaining
+  a full tree in memory. A 32,768-file APFS fixture used 63% less median
+  peak memory for that check. Permanent removal still retains the exact
+  snapshot it needs to recheck every entry in quarantine.
+
 - Blood 0.29.0-alpha.10 binds terminal consent to eight digits of the
   reviewed digest. Paste, bulk input and resizing interrupt confirmation.
   Desktop pins the companion executable, forwards the reviewed roots and

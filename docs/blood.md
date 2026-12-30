@@ -72,7 +72,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.9 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.11 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -84,14 +84,14 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-On the Mac mini, alpha.10 at `6f25d82` matched all 46 populated cases and
+On the Mac mini, alpha.11 at `2ea6101` matched all 48 populated cases and
 102 of 106 general cases. All exits, stderr and required findings matched.
 The strict comparison exited 1. The generated manual has a valid date and
 wrapped source lines, and MCP reports the candidate version. A diagnostic
-repeat isolated differences in live disk and process readings in status
-JSON and current free bytes in growth JSON. The manual passed
-`mandoc -Tlint`. Its NAME through EXTRA sections matched after collapsing
-whitespace. These checks do not establish feature parity.
+repeat isolated the live process list in status JSON. The
+`growth --json` difference disappeared on repeat. The manual
+passed `mandoc -Tlint`. Past the title line, only the version token differed
+after collapsing whitespace. These checks do not establish feature parity.
 
 On macOS, point `RUST_CLI` at the verified 0.28.0 executable. The harness
 checks its SHA-256 against `tests.json`. Set `CANDIDATE_SHA256` to the
@@ -157,16 +157,23 @@ samples. Elapsed time includes the `/usr/bin/time -l` wrapper.
 
 | Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
 | --- | ---: | ---: | ---: |
-| `clean caches` | 26.46 ms | 14.07 ms | 6,135,808 / 5,554,176 |
-| `scan` | 84.15 ms | 84.40 ms | 11,411,456 / 11,419,648 |
-| `free 1GiB` | 84.22 ms | 85.33 ms | 11,427,840 / 11,419,648 |
+| `clean caches` | 26.20 ms | 13.83 ms | 6,144,000 / 5,488,640 |
+| `scan` | 82.83 ms | 82.69 ms | 11,436,032 / 11,419,648 |
+| `free 1GiB` | 82.54 ms | 83.21 ms | 11,419,648 / 11,436,032 |
 
-On this fixture the alpha.10 cache preview was 1.88 times as fast and used
-9.5% less median peak memory. It counts allocated bytes while validating
-single-link files. Apply still measures separately. Scan and free were
-0.25 ms and 1.11 ms slower, respectively. No network traffic was measured.
-The fixture, platform and candidate
-hashes are recorded in [tests.json](../tests.json).
+On this fixture the alpha.11 cache preview was 1.89 times as fast and used
+10.7% less median peak memory. It counts allocated bytes while validating
+single-link files. Apply still measures separately. Scan and free differed
+by less than one millisecond. No network traffic was measured.
+The fixture, platform and candidate hashes are in [tests.json](../tests.json).
+
+To compare just the native preflight check on two trusted source checkouts,
+run `python3 -B scripts/perf/blood-preflight.py PATH_TO_C1CCEF9 PATH_TO_44DBC86`
+on macOS. Both probes see the same 32,768 empty payload files, 32 markers
+and one cache tag. Across eight alternating pairs, median peak RSS fell from
+10,125,312 to 3,751,936 bytes. Both medians were 0.45 s. Both probes rejected
+a nonempty Git marker and left the lock absent. This measures the standalone
+preflight process. It does not time or measure the memory cost of deletion.
 
 ## Apple Silicon test archive
 
@@ -236,7 +243,7 @@ dismiss the result. Check history and Trash before doing anything else.
 | `growth [--since DAYS] [--record]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. Only an explicit `--record` can save a complete sample. |
 | `trash-empty [--only-devtrim]` | Estimate allocated bytes in the private Trash. The journal-filtered view is always read-only. Permanent purge of a nonempty Trash requires `--apply`, explicit size acknowledgment and consent. |
 | `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
-| `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, offline HTML report. The CSP permits only the embedded script and style with matching hashes. Open it manually. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
+| `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, offline HTML report. The CSP permits only the embedded script and style with matching hashes. An interactive Mac terminal opens it unless you pass `--no-open` or `--json`. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
 | `free SIZE` | Rank eligible items by recovery cost, danger and decreasing size. Select only the prefix needed for the goal. On incomplete review, exit 1 with zero selected bytes and the inventory. |
 | `analyze`, `largest`, `tui` | Explore directories, rank project folders or browse the interactive category menu in English or Brazilian Portuguese. Use `--json` for noninteractive analysis. |
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
@@ -394,8 +401,9 @@ Review every path and size before passing its exact `plan_digest` to
 to no. An automation caller must also explicitly confirm with `-y`.
 Automation requires an explicit digest. Interactive users can review the
 plan in the same invocation. The CLI supports `clean`, `purge` and `free`
-for fixed caches, pnpm metadata and eligible project output. Selected
-agent caches, Xcode output and installers support only Trash moves. The whole
+for fixed caches, uv, Gradle, pnpm metadata and eligible project output.
+Selected agent caches, Xcode output, Swift toolchains and installers
+support only Trash moves. The whole
 selection must pass preflight. Unsupported targets, unverified owner
 layouts and state directories outside the home block execution.
 The published Rust CLI remains the supported way to clean.
@@ -443,21 +451,51 @@ MCP `list_findings` tool for category names.
 
 The supported subset covers 18 fixed cache locations, pnpm metadata and
 corroborated outputs directly under eligible standalone Git checkouts.
-On macOS a default Gradle cache requires a real dependency cache or Wrapper
-distribution. Running Java or Gradle processes and uncertain activity block
-the preview. The cache writer refuses the entire plan if either Gradle
-cache directory is present or cannot be checked, even when empty.
+On macOS a default Gradle cache requires a real `modules-2` directory
+or a Gradle Wrapper distribution. Running Java or Gradle processes and
+uncertain activity block Gradle cleanup. An unrecognized Gradle layout
+blocks cache writes even if the directory is empty.
+
+An ordinary uv preview creates no `.lock`. After journaling the attempt,
+the writer takes an exclusive, nonblocking lock relative to the pinned
+`~/.cache/uv` directory. Contention stops the batch. An empty, single-link
+regular file named `.git` is allowed only directly inside `sdists-v<digits>`
+under a cache with a valid `CACHEDIR.TAG`. The writer rechecks the tree
+under lock and verifies the lock identity through the Trash receipt.
+A changed identity after dispatch leaves the outcome unknown. A newly
+created lock stays in place even after refusal. Removing the lock could
+leave another process waiting on the wrong inode.
+
+For a tagged uv cache, a Trash move also accepts empty, owned, single-link
+mode `0666` lock files at the root and in versioned wheel buckets. Wheel
+links must point back by exactly the directory depth to a single leaf in
+`archive-v<digits>`. The walker checks the link text without following it.
+Neither exception applies to permanent removal. An offline install of a
+local wheel with uv 0.14.0 produced both layouts on the Mac mini. Rust and
+Blood returned the same 28,672-byte plan and digest. The fixture writer
+refused while a shared lock was held, then moved the same directory after
+release. Both attempts had matching journal outcomes.
+
+Toolchain inventory includes Swiftly-managed installations for context.
+Review and execution exclude those rows. Blood checks every local link,
+including `swift-latest.xctoolchain`, and refuses a mapped or ambiguous
+target. A custom Swiftly home must be inside HOME and outside the target.
+Finder may omit `SWIFTLY_HOME_DIR`. Desktop withholds approval when it
+cannot see the owner configuration. Review the plan from a terminal with
+the correct `SWIFTLY_HOME_DIR` in that case.
+Activity and Swiftly configuration can still change after the last check.
+
 The planner checks protection, ownership, directory identity and allocation.
 For tagged caches it also checks Git activity, tracked files, pause markers
 and build processes. It withholds a plan when it cannot establish eligibility,
 including configurations that need package-manager discovery or Gradle inspection.
-Any symlink or multiply linked file in a fixed cache withholds the complete
+Outside the uv exception, a link in a fixed cache withholds the complete
 plan. This can affect model stores and browser caches. Use `scan --all` to
 inspect the remaining rows without receiving an incomplete digest.
 The digest binds the operation, raw paths, project, identities, actions, danger
 and size using the Rust v1 format. A project Trash move can carry an
 owned symlink or hard link inside a directory. The walker never follows
-the symlink. Permanent deletion and fixed-cache moves reject linked files.
+the symlink. Permanent deletion always rejects linked files.
 After an interrupted permanent action, inspect the original parent for
 `.devtrim-quarantine-*` and check the journal before attempting recovery.
 

@@ -1,5 +1,35 @@
 # Progress
 
+## Blood 0.29.0-alpha.11 (2026-12-30)
+
+- Verified `2ea6101` on Apple Silicon and Linux x86-64. All 48 populated
+  previews matched Rust 0.28.0. The strict comparison exited 1 with
+  102/106 matches. The manual and MCP version differ. The status sample
+  captured different processes. Growth matched on repeat. All exits,
+  stderr, required findings and 14 additional parser cases matched.
+- Fixed a false refusal by installing a local wheel offline with uv 0.14.0
+  in a fresh Mac profile. Both binaries measured 28,672 bytes and returned
+  the same digest. A shared lock prevented dispatch. After release the
+  fixture moved the exact inode and kept the installed package. The
+  journal showed the refusal and success. The tag, empty lock and relative
+  wheel pointer exceptions remain narrowly scoped. Permanent removal
+  accepts neither shared modes nor links.
+- Checked Gradle layout and activity, Swiftly ownership and link changes,
+  dashboard launch suppression, eight Desktop scenes and the paired CLI
+  worker. The optimized release suite, ad hoc package, two Metal renders
+  and five portable Linux suites passed. All 134 configurations of 20
+  bounded models produced their expected outcomes.
+- Measured a 62.9% reduction in median peak RSS for a 32,768-file
+  preflight at `44dbc86` versus `c1ccef9`. Both medians were 450 ms. The
+  final cache preview took 13.83 ms versus Rust's 26.20 ms. Full scan
+  and free-space planning were within 1 ms. See `tests.json` for samples.
+- Keep the candidate separate from the Rust release. The Mac used an
+  exclusive rename in disposable fixtures. The hosted Foundation probe
+  remains unverified locally. Docker and simulator commands, owner-managed
+  stores, category coverage and interactive equivalence remain open.
+  An independent reviewer inspected metadata in an existing uv cache.
+  No cleanup was performed there. The reproduction used a fresh profile.
+
 ## Blood 0.29.0-alpha.10 (2026-12-30)
 
 - Verified source `6f25d82` on the Mac mini and Linux x86-64. See
