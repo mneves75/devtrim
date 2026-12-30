@@ -3,6 +3,15 @@ namespace devtrim
 @derive(Copy)
 priv enum TuiView { Menu, Roots, Scanning, Results, Detail }
 
+priv struct TuiTally {
+    name: str
+    bytes: u64 = 0
+    count: u64 = 0
+    issue: Option<str> = .None
+}
+
+priv enum TuiReply { Progress(TuiTally), Complete(Report) }
+
 priv struct TuiState {
     pt: bool
     items: Vec<TuiItem>
@@ -17,6 +26,7 @@ priv struct TuiState {
     busy: bool = false
     started: u64 = 0
     elapsed: u64 = 0
+    completed: Vec<TuiTally> = []
     help: bool = false
     incomplete: bool = false
     notice: str = ""
@@ -43,13 +53,45 @@ priv fn tui_scan(home: str, opts: Options, category: str) -> Report
     scan
 }
 
-priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, replies: std.sync.Channel<Report>)
+priv fn tui_progress(replies: std.sync.Channel<TuiReply>, name: str, part: Report) {
+    let tally = TuiTally { name: name.clone() }
+    if !part.errors.is_empty() { tally.issue = .Some(part.errors[0].clone()) }
+    for row in part.findings {
+        if (row.category ?? "") != name { continue }
+        tally.bytes = std.u64.saturating_add(tally.bytes, row.size_bytes)
+        tally.count += 1
+    }
+    let _ = replies.try_send(.Progress(move tally))
+}
+
+// Publish counts only. Keep the full findings in the worker until every
+// category finishes. Both project categories share one filesystem walk.
+priv fn tui_all(home: str, opts: Options, replies: std.sync.Channel<TuiReply>) -> Report
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
+    let full = Report { operation: "all", findings: [], errors: [] }
+    for name in inventory_categories() {
+        if name == "artifacts" || name == "node-modules" { continue }
+        let config = worker_settings(home, name, opts.settings)
+        let part = collect_scan(home, opts.roots, name, name, config)
+        tui_progress(replies, name, part)
+        append_report(mut full, move part)
+    }
+    let projects = collect_scan(home, opts.roots, "purge", "purge", opts.settings)
+    tui_progress(replies, "artifacts", projects)
+    tui_progress(replies, "node-modules", projects)
+    append_report(mut full, move projects)
+    group_inventory(mut full)
+    sort_inventory(mut full)
+    full
+}
+
+priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, replies: std.sync.Channel<TuiReply>)
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     defer replies.close()
     loop {
         let category = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
-        let report = tui_scan(home, opts, category)
-        if replies.try_send(move report) is .Err(_) { break }
+        let report = if category == "all" { tui_all(home, opts, replies) } else { tui_scan(home, opts, category) }
+        if replies.try_send(.Complete(move report)) is .Err(_) { break }
     }
 }
 
@@ -214,7 +256,7 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
     }
 }
 
-priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Channel<str>, replies: std.sync.Channel<Report>) -> u8
+priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Channel<str>, replies: std.sync.Channel<TuiReply>) -> u8
     needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, Volume, Journal } fails { std.sys.IoError } {
     let s = TuiState { pt, items: tui_menu(pt), space: tui_space(home, pt) }
     let fd = std.os.from_raw(0)
@@ -229,13 +271,18 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
     let cols: u64 = 0
     let rows: u64 = 0
     loop {
-        match replies.try_recv() {
-            .Ok(report) => {
-                tui_receive(mut s, report.clone())
-                dirty = true
+        loop {
+            match replies.try_recv() {
+                .Ok(.Progress(tally)) => {
+                    if s.view is .Scanning { s.completed.push(tally.clone()); dirty = true }
+                }
+                .Ok(.Complete(report)) => {
+                    tui_receive(mut s, report.clone())
+                    dirty = true
+                }
+                .Err(.Closed) => return 1
+                .Err(.Empty) => break
             }
-            .Err(.Closed) => return 1
-            .Err(.Empty) => ()
         }
         let size = std.sys.Tty.winsize(fd)?
         if s.view is .Scanning {
@@ -295,6 +342,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                 s.busy = true
                 s.started = std.sys.Clock.now()
                 s.elapsed = 0
+                s.completed = []
                 if category == "trash-empty" {
                     let report = trash_report(home, false, opts.settings.protect)
                     tui_receive(mut s, move report)
@@ -310,7 +358,8 @@ priv fn tui(home: str, opts: Options, pt: bool) -> u8
     needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal }
     fails { std.sys.IoError } {
     let requests = std.sync.Channel.new<str>(1)
-    let replies = std.sync.Channel.new<Report>(1)
+    // At most one request is in flight, with one tally per category and a final result.
+    let replies = std.sync.Channel.new<TuiReply>(inventory_categories().len() + 1)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
     let config = Options { roots: opts.roots.clone(), settings: opts.settings.clone() }

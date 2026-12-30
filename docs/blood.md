@@ -95,6 +95,34 @@ matched throughout. The remaining differences were in help, integrations,
 MCP capabilities, the reported version and live status and growth readings.
 Those differences still block a release.
 
+### Reproduce the Mac mini measurements
+
+Build with `./init.sh release`. Check the candidate SHA-256 against the
+artifact under evaluation, then run this from the workspace root.
+
+```sh
+python3 -B scripts/perf/blood.py "$RUST_CLI" target/blood/release/devtrim \
+  --candidate-sha256 "$CANDIDATE_SHA256"
+```
+
+The script pins the Rust binary, rejects an incorrect candidate hash and
+requires matching populated previews. It adds 2,048 files of 4 KiB each
+across 64 directories to a disposable pnpm cache. It alternates which
+binary goes first, discards two warmups, times twelve runs of each binary
+per command and checks the fixture afterward. The output includes the raw
+samples. Elapsed time includes the `/usr/bin/time -l` wrapper.
+
+| Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
+| --- | ---: | ---: | ---: |
+| `clean caches` | 28.27 ms | 13.03 ms | 6,209,536 / 5,472,256 |
+| `scan` | 84.44 ms | 83.81 ms | 11,190,272 / 11,182,080 |
+| `free 1GiB` | 84.18 ms | 83.30 ms | 11,190,272 / 11,182,080 |
+
+On this fixture the cache preview was 2.17 times as fast and used 11.9%
+less peak memory. The sub-millisecond gaps for the other commands may be
+noise. No network traffic was measured. The fixture, platform and candidate
+hashes are recorded in [tests.json](../tests.json).
+
 ## Apple Silicon test archive
 
 Successful arm64 jobs save a `devtrim-blood-macos-arm64-test-*` artifact
@@ -130,6 +158,17 @@ regular files are never replaced. Run `scripts/install-blood.sh --rollback`
 to restore the previous selection. It retains versioned binaries.
 
 ## Scope
+
+In the TUI, press `1` to watch each category finish. Counts describe disk
+usage and can include exclusions. Project artifacts and node_modules share
+one walk. Press Escape to return to the menu. A scan already in progress
+finishes in the background and its result is discarded. A new scan can
+start after it finishes. Use `v` for the last completed report, then `r`
+to refresh it. At least 64 columns and 18 rows are required.
+
+On Desktop, choose a category with Tab and Return or enter a target such
+as `1.5GiB` and press Return to preview a plan. A zero or invalid target
+disables Preview. Command-comma shows the effective settings.
 
 | Surface | Behavior in this build |
 | --- | --- |

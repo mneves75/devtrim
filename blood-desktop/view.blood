@@ -2,6 +2,30 @@ namespace devtrim_desktop
 
 priv const PAGE_SIZE: u64 = 40
 
+priv fn input_spec(mut v: ui.View<Msg>, key: str) -> ui.FieldSpec {
+    let t = ui.Theme.dark()
+    let style = v.style(ui.Style {
+        bg: .Some(t.surface), color: .Some(t.text), border_w: 1.0, radius: 6.0
+        border: .Some(ui.Color.from_rgb(0x676B76, 1.0)), focus_for: v.scope_id().child(key)
+    })
+    ui.FieldSpec { style }
+}
+
+// The kit's primary and danger buttons both use red on the dark theme.
+// Keep the overview's read-only actions visually distinct from a warning.
+priv fn scan_button(mut v: ui.View<Msg>, key: str, label: str, width: ui.Sizing, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1064D6, 1.0))
+        hover_bg: .Some(ui.Color.from_rgb(0x166BDE, 1.0))
+        pressed_bg: .Some(ui.Color.from_rgb(0x094DAF, 1.0))
+        color: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)), radius: 7.0
+        pad: ui.Insets.xy(14.0, 6.0), font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+        focus_for: id
+    })
+    v.button_box(key, label, width, .Fixed(34.0), style, move msg)
+}
+
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let pt = s.pt
     let busy = s.phase is .Busy
@@ -99,14 +123,16 @@ priv fn explorer_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
         if busy {
             v.text_box("path", devtrim.terminal_safe(s.path), .Fill, .Fixed(34.0), ui.StyleId.none())
         } else {
-            v.field("path", if pt { "Pasta" } else { "Folder" }, s.path, ui.FieldSpec {},
+            let field = input_spec(mut v, "path")
+            v.field("path", if pt { "Pasta" } else { "Folder" }, s.path, field,
                 { move text => Msg.Path(move text) })
             v.on_key(.Enter, ui.Mods {}, .Scan(false))
         }
         v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             let action = ui.kit.ButtonStyle { disabled: busy, size: if compact { .Sm } else { .Md } }
-            ui.kit.button(mut v, "scan", if pt { "Analisar" } else { "Analyze" },
-                ui.kit.ButtonStyle { kind: .Primary, ..action }, .Dark, .Scan(false))
+            let title = if pt { "Analisar" } else { "Analyze" }
+            if busy { ui.kit.button(mut v, "scan", title, action, .Dark, .Scan(false)) }
+            else { scan_button(mut v, "scan", title, .Hug, .Scan(false)) }
             ui.kit.button(mut v, "largest", if pt { "Maiores pastas" } else { "Largest folders" }, action, .Dark, .Scan(true))
             if !s.history.is_empty() {
                 v.space()
@@ -142,8 +168,9 @@ priv fn results(s: State, mut v: ui.View<Msg>, secondary: ui.StyleId, warning: u
     if !s.result.findings.is_empty() {
         v.row("search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.text("filter-label", if pt { "Filtrar" } else { "Filter" }, secondary)
+            let field = input_spec(mut v, "filter")
             v.field("filter", if pt { "Filtrar por categoria, nome, caminho ou dica" }
-                else { "Filter by category, label, path or rebuild hint" }, s.filter, ui.FieldSpec {},
+                else { "Filter by category, label, path or rebuild hint" }, s.filter, field,
                 { move text => Msg.Filter(move text) })
             if !s.filter.is_empty() {
                 ui.kit.button(mut v, "clear", if pt { "Limpar" } else { "Clear" },

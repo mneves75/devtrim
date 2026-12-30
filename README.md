@@ -16,8 +16,9 @@ CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save a sortable offline dashboard. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
-Desktop can preview a free-space goal and compare marked items. The TUI
-supports search and a selection total. Incomplete plans return an error.
+Desktop can preview a free-space goal, compare marked items and inspect
+effective settings. In the TUI, press `1` to watch all ten categories,
+then `v` to open the report or `/` in results to search. Incomplete plans return an error.
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.

@@ -1,15 +1,44 @@
 """Exercise public terminal flows and a real linked checkout, only in disposable homes."""
 
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import termios
 
 from tui import Session
+
+
+def scan_board(cli, home, environment, pt):
+    session = Session(cli, home, rows=17, columns=64, arguments=["tui"])
+    session.environment = environment.copy()
+    with session as s:
+        s.wait_for_screen("64×18")
+        s.rows = 18
+        fcntl.ioctl(s.slave, termios.TIOCSWINSZ, struct.pack("HHHH", s.rows, s.columns, 0, 0))
+        s.wait_for_screen("Caches")
+        for key in (b"1", b"r"):
+            start = len(s.output)
+            s.send(key)
+            s.wait_for_screen("v relatório" if pt else "v report", "2  Caches")
+            # The board and final menu can arrive in a single PTY read.
+            raw = s.output[start:].decode(errors="replace")
+            heading = "Escaneando tudo" if pt else "Scanning everything"
+            _, found, rest = raw.partition(heading)
+            assert found, (key, heading, raw[:1000])
+            initial = rest.partition("\x1b[2J")[0]
+            progress = "0 de 10 categorias concluídas" if pt else "0 of 10 categories done"
+            assert progress in initial, (key, progress, initial[:1000])
+            waiting = "node-modules aguardando" if pt else "node-modules waiting"
+            assert waiting in initial, (key, waiting, initial[:1000])
+            s.send(b"v")
+            s.wait_for_screen("pip package cache")
+        s.quit()
 
 
 def terminal(cli, home, language):
@@ -46,6 +75,7 @@ def terminal(cli, home, language):
         except termios.error as error:
             if error.args[0] != errno.ENOTTY:
                 raise
+    scan_board(cli, home, session.environment, pt)
     assert payload.read_bytes() == expected
 
 

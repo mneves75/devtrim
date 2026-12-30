@@ -21,6 +21,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   to the worker. Stale replies cannot replace a refreshed view. Codex
   packages, ignored repository scratch folders and pinned Go module caches
   have additional read-only ownership checks.
+- Blood shows live category progress in the terminal. Desktop has keyboard
+  access to each category and validates free-space goals before scanning.
+  Aggregate CLI scans can inspect local storage while querying simulators.
 
 - Blood 0.29.0-alpha.5 pairs a reviewed cache plan with an explicit digest,
   the identity of each directory and a write-ahead journal. A missing result

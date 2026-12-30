@@ -2,6 +2,19 @@
 
 ## Blood parity with Rust 0.28.0 (2026-12-30)
 
+- The optimized Mac mini build with the category progress board passed all
+  five native Desktop checks. Both terminal locales recovered after resize
+  and opened the populated report after each of two scans. The previous
+  binary failed the first-frame check. Command-line inspection overlaps
+  simulator discovery with local work. Both results arrive before review.
+- This build matched 44/44 populated comparisons and 70/106 general cases.
+  The 36 stdout differences include 26 help screens, five generated
+  references, two MCP responses, two status reports and one growth report.
+  Exits and stderr matched. The benchmark refused a wrong candidate hash.
+  The pnpm cache preview took 13.03 ms vs Rust's 28.27 ms. Aggregate scan
+  and goal planning differed by less than 1 ms. No wire savings are claimed.
+  Full write workflows and production distribution remain on Rust 0.28.0.
+
 - Optimized alpha.6 on the Mac mini matched 44/44 populated comparisons.
   General parity was 70/106 with matching exits and stderr throughout.
   The remaining differences affect references, MCP metadata and live metrics.

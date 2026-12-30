@@ -26,10 +26,18 @@ priv fn category_label(name: str, pt: bool) -> str {
 priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bool, secondary: ui.StyleId) {
     let pt = s.pt
     if s.category.is_empty() {
-        v.text_box("scope-note", if pt { "Confira o uso de espaço nos projetos e na pasta pessoal. Nenhum arquivo será removido." }
-            else { "Inspect storage in your projects and home folder. No files will be removed." }, .Fill, .Hug, secondary)
-        ui.kit.button(mut v, "all", if pt { "Analisar todas as categorias" } else { "Scan all categories" },
-            ui.kit.ButtonStyle { kind: .Primary, fill: true, size: .Lg }, .Dark, .Category("all"))
+        let heading = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+        let label = if pt { "Analisar tudo" } else { "Scan all categories" }
+        v.row("overview", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.col("intro", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text_box("title", if pt { "Uso do disco" } else { "Disk usage" }, .Fill, .Hug, heading)
+                v.describe_heading()
+                v.text_box("scope-note", if pt { "Confira seus projetos e sua pasta pessoal sem remover arquivos." }
+                    else { "Check your projects and home folder without removing files." }, .Fill, .Hug, secondary)
+            }
+            if !compact { scan_button(mut v, "all", label, .Hug, .Category("all")) }
+        }
+        if compact { scan_button(mut v, "all", label, .Fill, .Category("all")) }
         return
     }
     v.row("toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -81,32 +89,79 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
     }
 }
 
+priv fn category_symbol(name: str) -> str {
+    match name {
+        "caches" => "externaldrive"
+        "node-modules" => "shippingbox"
+        "artifacts" => "hammer"
+        "simulators" => "iphone"
+        "xcode" => "wrench.and.screwdriver"
+        "docker" => "cube.box"
+        "toolchains" => "swift"
+        "installers" => "arrow.down.circle"
+        "agents" => "terminal"
+        "leftovers" => "tray.full"
+        _ => "folder"
+    }
+}
+
+priv fn category_link(mut v: ui.View<Msg>, key: str, name: str, pt: bool, compact: bool) {
+    let t = ui.Theme.dark()
+    let title = category_label(name, pt)
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(if compact { 44.0 } else { 38.0 }) }) { mut v =>
+        let id = v.scope_id().child("open")
+        let style = v.style(ui.Style {
+            bg: .Some(t.surface), hover_bg: .Some(t.border), pressed_bg: .Some(ui.Color.from_rgb(0x234778, 1.0))
+            radius: 7.0, focus_for: id
+        })
+        v.button_box("open", "", .Fill, .Fill, style, .Category(name.clone()))
+        v.describe_label(title)
+        v.row("label", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 10.0 }) { mut v =>
+            v.decorative()
+            let ink = ui.Color.from_rgb(0x8EC4FF, 1.0)
+            v.system_symbol("symbol", category_symbol(name), 18.0, 15.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: ink })
+            v.text_box("title", title, .Fill, .Hug, ui.StyleId.none())
+            v.system_symbol("chevron", "chevron.right", 12.0, 10.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: t.muted })
+        }
+    }
+}
+
 priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.StyleId) {
     let names = devtrim.inventory_categories()
     let columns: u64 = if compact { 1 } else { 2 }
     let style = ui.kit.ButtonStyle { fill: true, size: if compact { .Lg } else { .Md } }
     v.scroll("category-list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         let valid = (devtrim.parse_size(s.goal) ?? 0) > 0
-        v.text_box("goal-label", if s.pt { "Quanto espaço deseja liberar? Apenas prévia." }
-            else { "How much space do you want to free? Preview only." }, .Fill, .Hug, secondary)
+        let goal_label = if s.pt { "Quanto espaço deseja liberar?" } else { "How much space do you need?" }
+        let help = if s.pt { "Use um valor positivo, como 10GiB." }
+            else { "Enter a positive size, like 10GiB." }
+        if valid { v.text_box("goal-label", goal_label, .Fill, .Hug, secondary) }
+        else {
+            let warning = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFFD280, 1.0)) })
+            v.text_box("goal-error", help, .Fill, .Hug, warning)
+            v.describe_live_polite()
+        }
         v.row("goal-controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.field("goal", if s.pt { "Meta de espaço" } else { "Space goal" }, s.goal, ui.FieldSpec {},
+            let field = input_spec(mut v, "goal")
+            v.field("goal", if s.pt { "Meta de espaço" } else { "Space goal" }, s.goal, field,
                 { move text => Msg.Goal(move text) })
             if valid { v.on_key(.Enter, ui.Mods {}, .Category("free")) }
             ui.kit.button(mut v, "preview", if s.pt { "Ver prévia" } else { "Preview" },
                 ui.kit.ButtonStyle { disabled: !valid }, .Dark, .Category("free"))
         }
-        if !valid {
-            v.text_box("goal-error", if s.pt { "Digite um valor positivo, como 500MiB ou 10GiB." }
-                else { "Enter a positive size such as 500MiB or 10GiB." }, .Fill, .Hug, secondary)
-            v.describe_live_polite()
-        }
         ui.kit.divider_h(mut v, "reports-divider", .Dark)
-        v.row("reports", ui.Box { gap: 8.0 }) { mut v =>
-            ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, .Dark, .Category("growth"))
-            ui.kit.button(mut v, "history", category_label("history", s.pt), style, .Dark, .Category("history"))
+        let wide = v.width() >= 650.0
+        if !wide {
+            v.row("reports", ui.Box { gap: 8.0 }) { mut v =>
+                ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, .Dark, .Category("growth"))
+                ui.kit.button(mut v, "history", category_label("history", s.pt), style, .Dark, .Category("history"))
+            }
         }
         v.row("system", ui.Box { gap: 8.0 }) { mut v =>
+            if wide {
+                ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, .Dark, .Category("growth"))
+                ui.kit.button(mut v, "history", category_label("history", s.pt), style, .Dark, .Category("history"))
+            }
             ui.kit.button(mut v, "status", category_label("status", s.pt), style, .Dark, .Category("status"))
             ui.kit.button(mut v, "settings", category_label("settings", s.pt), style, .Dark, .Category("settings"))
         }
@@ -116,14 +171,16 @@ priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, secondary: ui.S
             if i % columns != 0 { continue }
             v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
                 for j in i..std.num.min(i + columns, names.len()) {
-                    ui.kit.button(mut v, "category$j", category_label(names[j], s.pt), style, .Dark, .Category(names[j].clone()))
+                    category_link(mut v, "category$j", names[j], s.pt, compact)
                 }
             }
         }
         ui.kit.divider_h(mut v, "cloud-divider", .Dark)
-        v.text_box("cloud-hint", if s.pt { "Consulta separada, sem baixar arquivos" }
-            else { "Separate inspection without downloading files" }, .Fill, .Hug, secondary)
-        ui.kit.button(mut v, "icloud", "iCloud Drive", style, .Dark, .Category("icloud"))
+        v.row("cloud", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "icloud", "iCloud Drive", ui.kit.ButtonStyle {}, .Dark, .Category("icloud"))
+            v.text_box("cloud-hint", if s.pt { "Consulta separada, sem baixar arquivos" }
+                else { "Inspect separately without downloading files" }, .Fill, .Hug, secondary)
+        }
     }
 }
 

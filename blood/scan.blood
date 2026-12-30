@@ -91,12 +91,8 @@ priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, retai
 
 priv fn developer_storage(home: str, category: str, settings: Settings) -> Report needs { std.os.Libc, std.sys.Clock } {
     let walk = Walk { mode: .Totals }
-    let dev = "$home/Library/Developer"
     if category == "xcode" || category == "all" {
         xcode_inventory(mut walk, home)
-    }
-    if (category == "simulators" || category == "all") && settings.simulators.is_none() {
-        list_source(mut walk, "$dev/CoreSimulator/Devices", .Simulator, "Simulator data", 0)
     }
     if category == "toolchains" || category == "all" {
         toolchain_inventory(mut walk, home, settings) catch {
@@ -149,7 +145,7 @@ priv fn print_scan(report: Report, all: bool) -> u8
 }
 
 priv fn scan(home: str, opts: Options) -> u8
-    needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Volume, std.sys.Process } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Volume, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let category = if opts.command == "purge" { "purge" } else { opts.operand ?? "all" }
     if category != "all" && opts.command != "purge" && !inventory_categories().contains(category) {
         return error_report(opts.command, "Unsupported category in the Blood inventory. Use --help.", 2, opts.json)?
@@ -167,10 +163,7 @@ priv fn scan(home: str, opts: Options) -> u8
         }
     }
     let settings = opts.settings.clone()
-    if settings.environment.probe_simulators && (category == "all" || category == "simulators") {
-        settings.simulators = .Some(simulator_cli(home, settings.protect))
-    }
-    let report = collect_scan(home, opts.roots, category, operation, settings)
+    let report = cli_inventory(home, opts.roots, category, operation, mut settings)
     if opts.command == "scan" {
         qualify_inventory(mut report, home, opts.roots, settings)
         if !opts.json {
@@ -215,7 +208,34 @@ pub fn scan_with_settings(home: str, roots: Vec<str>, category: str, operation: 
     report
 }
 
+// Aggregate commands can overlap local inspection with the device query.
+// Join before ranking or issuing a digest.
+priv fn cli_inventory(home: str, roots: Vec<str>, category: str, operation: str, mut settings: Settings) -> Report
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio, Volume, std.tasks.Tasks } {
+    if settings.environment.probe_simulators && category == "all" {
+        let protected = settings.protect.clone()
+        let (local, devices) = scope {
+            let pending = fork { simulator_inventory(home, protected) }
+            let rows = local_inventory(home, roots, category, operation, settings)
+            (move rows, std.tasks.Task.join_ok(move pending))
+        }
+        for message in devices.diagnostics { std.sys.Stdio.eprintln("info ${terminal_safe(message)}") }
+        settings.simulators = .Some(move devices.report)
+        return finish_inventory(home, category, settings, move local)
+    }
+    if settings.environment.probe_simulators && category == "simulators" {
+        settings.simulators = .Some(simulator_cli(home, settings.protect))
+    }
+    collect_scan(home, roots, category, operation, settings)
+}
+
 priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str, settings: Settings) -> Report
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
+    let local = local_inventory(home, roots, category, operation, settings)
+    finish_inventory(home, category, settings, move local)
+}
+
+priv fn local_inventory(home: str, roots: Vec<str>, category: str, operation: str, settings: Settings) -> Report
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" {
@@ -231,10 +251,22 @@ priv fn collect_scan(home: str, roots: Vec<str>, category: str, operation: str, 
             append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
         }
     }
-    if category == "all" || category == "simulators" {
-        if settings.simulators is .Some(devices) { append_report(mut report, devices.clone()) }
-    }
     append_report(mut report, developer_storage(home, category, settings))
+    report
+}
+
+priv fn finish_inventory(home: str, category: str, settings: Settings, move report: Report) -> Report
+    needs { std.os.Libc, std.sys.Clock } {
+    if category == "all" || category == "simulators" {
+        if settings.simulators is .Some(devices) {
+            append_report(mut report, devices.clone())
+        } else {
+            let walk = Walk { mode: .Totals }
+            list_source(mut walk, "$home/Library/Developer/CoreSimulator/Devices", .Simulator, "Simulator data", 0)
+            report.findings.append_move(move walk.findings)
+            report.errors.append_move(move walk.report.errors)
+        }
+    }
     if category == "all" { group_inventory(mut report) }
     report
 }

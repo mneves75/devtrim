@@ -326,6 +326,42 @@ priv fn tui_roots(s: TuiState, width: u64) -> Vec<str> {
     lines
 }
 
+priv fn tui_board(mut screen: str, s: TuiState, width: u64) {
+    let names = inventory_categories()
+    let total = names.len()
+    let done = s.completed.len()
+    let seconds = s.elapsed
+    if s.pt {
+        screen.push("Escaneando tudo\r\n$seconds s decorridos · $done de $total categorias concluídas\r\n")
+    } else {
+        screen.push("Scanning everything\r\n$seconds s elapsed · $done of $total categories done\r\n")
+    }
+    for name in names {
+        let status = if s.pt { "aguardando" } else { "waiting" }
+        for tally in s.completed {
+            if tally.name != name { continue }
+            if tally.issue is .Some(message) {
+                let error = terminal_safe(message)
+                status = if s.pt { "falha: $error" } else { "failed: $error" }
+            } else {
+                let amount = gb(tally.bytes)
+                let count = tally.count
+                let noun = if s.pt {
+                    if count == 1 { "item" } else { "itens" }
+                } else {
+                    if count == 1 { "finding" } else { "findings" }
+                }
+                status = "$amount · $count $noun"
+            }
+            break
+        }
+        let padding = std.text.repeat(" ", std.u64.saturating_sub(13, name.len()))
+        screen.push(explorer_clip("$name$padding$status", width))
+        screen.push("\r\n")
+    }
+    screen.push(if s.pt { "Espaço ocupado · Esc voltar · q sair" } else { "Disk usage · Esc back · q quit" })
+}
+
 priv fn tui_draw(mut s: TuiState, cols: u64, rows: u64) -> str {
     let screen = "\x1b[H\x1b[2J"
     if cols < 64 || rows < 18 { return terminal_small(s.pt, cols, rows) }
@@ -337,9 +373,11 @@ priv fn tui_draw(mut s: TuiState, cols: u64, rows: u64) -> str {
     match s.view {
         .Menu => tui_home(mut screen, s, width, rows)
         .Scanning => {
-            let name = if s.selected == 0 {
-                if s.pt { "tudo" } else { "everything" }
-            } else { s.title.clone() }
+            if s.selected == 0 {
+                tui_board(mut screen, s, width)
+                return screen
+            }
+            let name = s.title.clone()
             let seconds = s.elapsed
             if s.pt {
                 screen.push("Escaneando $name\r\n$seconds s decorridos · Esc voltar · q sair")

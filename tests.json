@@ -8,6 +8,27 @@
     "installed": false,
     "alpha6": {
       "platform":"mac-mini, macOS arm64, optimized Blood 0.0.27, minimum macOS 15.0",
+      "scan_board": {
+        "cli_sha256":"0df9479652726f3b494f90de4cb17dfd3de832a1e38155a26535b748b7c233a8",
+        "desktop_sha256":"f047dc8bcd989fc80429d74b2cb38bcddbcae3847dacf55b5daabc2c4ca3d291",
+        "init":"bash ./init.sh release passed including lint, CLI, terminal, guards, status, install/rollback, APFS injected rename and Desktop",
+        "desktop":{"passed":5,"total":5,"scene_widths_pt":[390,800],"locales":["en-US","pt-BR"],"renders_px":[1600,1200],"en_US_sha256":"ea69f0f47b9306719179e7fa4ba78f598668b53f1d53cb0c136aef404d9fefc7","pt_BR_sha256":"47a9f6977d1cb9a4f2155a925ac2cbfa4f8e63faf49aab439dc1ab7b4eb282e1"},
+        "terminal":"64x17 to 64x18, two scans and populated report per locale. Previous Linux binary missed the first progress frame.",
+        "populated":{"matched":44,"total":44,"report_sha256":"0b7bd1c88c23a2d933ec7a8df4fb229374b5bda9f619b7b3c5476b056ef79480"},
+        "general":{"matched":70,"total":106,"exit_mismatches":0,"stderr_mismatches":0,"missing_witnesses":0,"stdout_differences":{"help":26,"completions":3,"manpage":1,"skill":1,"mcp":2,"status":2,"growth":1},"report_sha256":"51221ccb2d7c192cd6f504ecf69d2eb3245bb29dd986b13bf1b5d2659868cf92","result":"fail"},
+        "comparison":{
+          "command":"python3 -B scripts/perf/blood.py $RUST_CLI target/blood/release/devtrim --candidate-sha256 $CANDIDATE_SHA256",
+          "fixture":"seeded pnpm cache plus 64 directories of 32 4096-byte files, unchanged after timing",
+          "warmups":2,"samples_per_binary":12,"alternating":true,"order":["rust","blood"],
+          "wrong_candidate_digest_exit":2,
+          "median_ms":{"clean caches":[28.266,13.026],"scan":[84.4385,83.808],"free 1GiB":[84.1845,83.3035]},
+          "median_peak_rss_bytes":{"clean caches":[6209536,5472256],"scan":[11190272,11182080],"free 1GiB":[11190272,11182080]},
+          "stdout_bytes":{"clean caches":449,"scan":366,"free 1GiB":447},
+          "network_bytes":null,
+          "report_sha256":"42cbbce68d33eaa30c5d250cf143a67fc8e5ad00acd1d0fa6ae5c867224cde42"
+        },
+        "probe_overlap_trial":{"order":["serial","concurrent"],"median_ms":{"scan":[85.464,81.9915],"free 1GiB":[85.426,81.807]},"peak_rss_bytes":[11173888,11173888],"report_sha256":"df797073695198231fc0cbb01dd8a7ac7cc77fa3a34b9132ac83cabdd02069d8"}
+      },
       "source_a94f02d":{"cli_sha256":"962bb25b119f67fb35ee43477d47bc5dbe087bc14182fa904e52be71bc03f3f2","desktop_sha256":"3982b1df1afb11b92a2c22109b0d25d380e0596ac6148f72d235da9d4ca89e4b","general":[71,106],"populated":[37,37]},
       "owner_checks":{
         "cli_sha256":"64b191be6272fc2dadc5ddf7890eea5fea3893b0d2e5f9a6e799ffb5f991598d",

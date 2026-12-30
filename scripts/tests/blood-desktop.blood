@@ -14,6 +14,58 @@ priv fn row_actions(state: State, source: u64) -> ui.Id {
     ui.key("root").child("rows-${state.revision}-${state.offset}").index(source).child("actions")
 }
 
+test "Desktop category links announce their names and open the focused category in both layouts" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    for compact in [false, true] {
+        let state = State { home: "/fixture", pt: compact }
+        let width: f32 = if compact { 390.0 } else { 800.0 }
+        let scene = ui.Scene.open<Msg>(1024, width, 900.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        let list = ui.key("root").child("category-list")
+        let caches = list.index(0).child("category0").child("open")
+        let devices = list.index(if compact { 3 } else { 2 }).child("category3").child("open")
+        assert scene.a11y.speak(caches).contains(if compact { "Caches de ferramentas" } else { "Tool caches" })
+        assert scene.a11y.speak(devices).contains(if compact { "Simuladores" } else { "Simulators" })
+        let .Some(button) = scene.a11y.node(devices) else { assert false; return }
+        assert button.role is .Button
+        interact(mut scene, mut shell, mut state, .Focus { id: devices }, requests, replies)
+        interact(mut scene, mut shell, mut state, .Key { key: .Enter }, requests, replies)
+        let .Ok(request) = requests.try_recv() else { assert false; return }
+        assert state.phase is .Busy && request.category == "simulators" && request.path == state.home
+    }
+}
+
+test "Desktop refuses a zero goal and previews the corrected size from the keyboard" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", pt: false, goal: "0GiB" }
+    let scene = ui.Scene.open<Msg>(1024, 390.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let list = ui.key("root").child("category-list")
+    let controls = list.child("goal-controls")
+    let field = controls.child("goal")
+    assert scene.a11y.speak(list.child("goal-error")).contains("positive size")
+    interact(mut scene, mut shell, mut state, .Activate { id: controls.child("preview") }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Focus { id: field }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Key { key: .Enter }, requests, replies)
+    assert state.phase is .Ready && requests.try_recv() is .Err(.Empty)
+    interact(mut scene, mut shell, mut state, .Focus { id: field }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Key { key: .Char { ch: 97u32 }, mods: ui.Mods { cmd: true } }, requests, replies)
+    interact(mut scene, mut shell, mut state, .Commit { text: "1.5GiB" }, requests, replies)
+    assert state.goal == "1.5GiB" && scene.a11y.node(list.child("goal-error")).is_none()
+    interact(mut scene, mut shell, mut state, .Key { key: .Enter }, requests, replies)
+    let .Ok(request) = requests.try_recv() else { assert false; return }
+    assert state.phase is .Busy && request.category == "free" && request.path == state.home
+    assert request.target == 1610612736 && request.revision == state.revision
+}
+
 test "Desktop compares marked findings across pages and preserves original paths in the inspector" {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
