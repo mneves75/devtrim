@@ -58,23 +58,26 @@ priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain
     .Some(ReviewItem { source: .Filesystem(identity), finding: move finding })
 }
 
-priv fn retained_file_witness(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope) -> bool
+priv fn retained_file_witness(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope) -> Option<u64>
     needs { std.os.Libc, std.sys.Clock, Volume } {
-    let .Some(path) = row.path else { return false }
+    let .Some(path) = row.path else { return .None }
     if row.action.kind != "trash" || row.project.is_some() || target_scope(home, row) != .Some(scope) {
-        return false
+        return .None
     }
-    let .Ok(settings) = configured_settings(home) else { return false }
-    if protected_path(path, settings.protect).is_some() { return false }
-    if scope == .HistoryFile { return history_witness(home, path, row, expected, settings) }
-    if scope != .Installer { return false }
+    let .Ok(settings) = configured_settings(home) else { return .None }
+    if protected_path(path, settings.protect).is_some() { return .None }
+    if scope == .HistoryFile {
+        if history_witness(home, path, row, expected, settings) { return .Some(settings.retain_days) }
+        return .None
+    }
+    if scope != .Installer { return .None }
     let item = review_installer(home, path[home.len() + 1..], path, row.size_bytes, settings.retain_days) catch {
-        std.os.Errno { .. } => return false
+        std.os.Errno { .. } => return .None
     }
-    let .Some(reviewed) = item else { return false }
-    let .Filesystem(identity) = reviewed.source else { return false }
+    let .Some(reviewed) = item else { return .None }
+    let .Filesystem(identity) = reviewed.source else { return .None }
     reviewed.finding.category = .None
-    identity == expected && std.json.encode(reviewed.finding) == std.json.encode(row)
+    if identity == expected && std.json.encode(reviewed.finding) == std.json.encode(row) { .Some(0) } else { .None }
 }
 
 priv fn checked_retained_file(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope, fd: std.os.BorrowedFd)
@@ -82,14 +85,15 @@ priv fn checked_retained_file(home: str, row: Finding, expected: PlanIdentity, s
     let before = fd.fstat() catch { std.os.Errno { .. } => return .None }
     if !(std.sys.stat_meta(before).kind is .File) || std.sys.stat_nlink(before) != 1 ||
         std.sys.stat_dev(before) != expected.dev || std.sys.stat_ino(before) != expected.ino ||
-        Volume.plan_generation(fd.raw_fd()) != expected.generation.to_u64().to_i64() ||
-        !retained_file_witness(home, row, expected, scope) { return .None }
+        Volume.plan_generation(fd.raw_fd()) != expected.generation.to_u64().to_i64() { return .None }
+    let .Some(days) = retained_file_witness(home, row, expected, scope) else { return .None }
     let after = fd.fstat() catch { std.os.Errno { .. } => return .None }
     let .Some(birth) = std.sys.stat_birth(after) else { return .None }
     if snapshot_identity(before) != snapshot_identity(after) { return .None }
     .Some(CheckedTarget {
         identity: TrashIdentity { dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec }
         scope: scope
+        history_days: days
         project: .None
     })
 }

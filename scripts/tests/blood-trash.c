@@ -46,6 +46,8 @@ static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT,
 #define WHEEL WHEEL_DIR "/0.1-py3-none-any"
 #define ARCHIVE_LINK "../../../../archive-v0/j8aa3przpo3ow7oh1pt910pw"
 static const char *const trash_only_dirs[] = {
+    ".codex", ".codex/sessions", ".codex/sessions/2025", ".codex/sessions/2025/01",
+    ".codex/sessions/2025/01/11", ".codex/shell_snapshots",
     ".claude", ".claude/cache", ".claude/projects", "Downloads", "Downloads/folder.pkg",
     "Library/Developer", XCODE, XCODE "/iOS DeviceSupport", XCODE "/iOS DeviceSupport/18.1",
     XCODE "/Archives", XCODE "/Archives/Example", XCODE "/DerivedData", BUILD_ROOT, BUILD_ROOT "/Build",
@@ -73,6 +75,7 @@ static void fixture_cleanup(void) {
             ".cache/uv/.lock", ".cache/uv/saved", ".cache/uv/CACHEDIR.TAG",
             ".cache/uv/sdists-v9/.git", ".cache/uv/sdists-v9/nested/.git",
             ".Trash/uv/.lock", ".Trash/uv/saved", ".Trash/uv/CACHEDIR.TAG", ".Trash/uv/sdists-v9/.git",
+            ".codex/sessions/2025/01/11/rollout.jsonl", ".codex/shell_snapshots/fixture.sh",
             ".claude/cache/DISK_SPACE_KEEP", "Downloads/tool.dmg", "Downloads/link.dmg",
             "Downloads/review.txt",
             ".Trash/first", ".Trash/gh/caf\xc3\xa9",
@@ -167,7 +170,7 @@ static void attempt(const struct stat *plan, int status, unsigned dispatches) {
     calls = 0;
     int64_t secs = -1, nanos = -1;
     int got = move_in_home(target_fd, test_home, source_path, (uint32_t)plan->st_dev,
-                           plan->st_ino, plan->st_gen, FIXED_CACHE, -1, &secs, &nanos, TO_TRASH, fake_dispatch);
+                           plan->st_ino, plan->st_gen, FIXED_CACHE, -1, 0, &secs, &nanos, TO_TRASH, fake_dispatch);
     if (got != status || calls != dispatches) {
         fprintf(stderr, "expected status %d and %u calls, got %d and %u\n",
                 status, dispatches, got, calls);
@@ -221,19 +224,20 @@ static int count_dispatch(const char *path, char receipt[PATH_MAX], const struct
 static void check_scope(const char *relative, enum TrashAuthority authority, int checkout, unsigned allowed) {
     char path[PATH_MAX];
     fixture_path(path, relative);
-    int fd = openat(home_fd, relative, (authority == INSTALLER || authority == BREW_ENTRY)
+    int fd = openat(home_fd, relative, (authority == INSTALLER || authority == HISTORY_FILE || authority == BREW_ENTRY)
                     ? dir_flags & ~O_DIRECTORY : dir_flags);
     struct stat plan;
     CHECK(fd >= 0 && fstat(fd, &plan) == 0);
     calls = 0;
     int64_t secs = -1, nanos = -1;
     CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
-                       authority, checkout, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
+                       authority, checkout, 60, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
     CHECK(calls == allowed && secs == -1 && nanos == -1);
     if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY ||
+                    authority == HISTORY_FILE || authority == SESSION_DAY ||
                     authority == INSTALLER || authority == TOOLCHAIN || authority == GO_MODULES))
         CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
-                           authority, checkout, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
+                           authority, checkout, 0, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
     CHECK(close(fd) == 0);
 }
 
@@ -273,7 +277,7 @@ static void uv_attempt(int fd, enum Disposition disposition, int status, unsigne
     calls = 0;
     int64_t secs = -1, nanos = -1;
     CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
-                       UV_CACHE, -1, &secs, &nanos, disposition, uv_dispatch) == status);
+                       UV_CACHE, -1, 0, &secs, &nanos, disposition, uv_dispatch) == status);
     CHECK(calls == dispatches);
     if (status != MOVE_OK) CHECK(secs == -1 && nanos == -1);
 }
@@ -414,7 +418,7 @@ static void cache_permanent(const char *relative, enum TrashAuthority authority,
     CHECK(fd >= 0 && !fstat(fd, &st));
     int64_t secs = -1, nanos = -1;
     CHECK(move_in_home(fd, test_home, path, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
-                       authority, -1, &secs, &nanos, PERMANENT, NULL) == status);
+                       authority, -1, 0, &secs, &nanos, PERMANENT, NULL) == status);
     if (status == MOVE_OK) CHECK(absent(home_fd, relative));
     else CHECK(still_named(home_fd, relative, fd, &st));
     CHECK(!close(fd));
@@ -538,7 +542,7 @@ static void check_package_caches(void) {
     int64_t secs = -1, nanos = -1;
     calls = 0;
     CHECK(move_in_home(redirect, test_home, alias, (uint32_t)st.st_dev, st.st_ino, st.st_gen,
-                       BREW_ENTRY, -1, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
+                       BREW_ENTRY, -1, 0, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
     CHECK(!calls && !close(redirect));
     check_scope(BREW_CLONE, BREW_ENTRY, -1, 0);
     check_scope(BREW_DIR "/nested", BREW_ENTRY, -1, 0);
@@ -566,6 +570,20 @@ static void check_package_caches(void) {
 static void check_trash_only_scopes(void) {
     for (size_t i = 0; i < sizeof trash_only_dirs / sizeof *trash_only_dirs; ++i)
         CHECK(!mkdirat(home_fd, trash_only_dirs[i], 0700));
+    const char *day = ".codex/sessions/2025/01/11";
+    const char *transcript = ".codex/sessions/2025/01/11/rollout.jsonl";
+    const char *shell = ".codex/shell_snapshots/fixture.sh";
+    create_proof(transcript, "sample");
+    create_proof(shell, "text");
+    check_scope(day, SESSION_DAY, -1, 0);
+    check_scope(shell, HISTORY_FILE, -1, 0);
+    const struct timespec old[2] = {{1, 0}, {1, 0}};
+    CHECK(!utimensat(home_fd, transcript, old, AT_SYMLINK_NOFOLLOW));
+    CHECK(!utimensat(home_fd, shell, old, AT_SYMLINK_NOFOLLOW));
+    check_scope(day, SESSION_DAY, -1, 1);
+    check_scope(shell, HISTORY_FILE, -1, 1);
+    CHECK(!utimensat(home_fd, transcript, NULL, AT_SYMLINK_NOFOLLOW));
+    check_scope(day, SESSION_DAY, -1, 0);
     check_scope(".claude/cache", AGENT_CACHE, -1, 1);
     CHECK(non_project_shape(AGENT_CACHE, ".codex-work/cache", 1));
     CHECK(!non_project_shape(AGENT_CACHE, ".codex-work/cache", 0));
@@ -671,7 +689,7 @@ static int permanent_attempt(void) {
     int64_t secs = -1, nanos = -1;
     return move_in_home(target_fd, test_home, source_path, (uint32_t)original.st_dev,
                         original.st_ino, original.st_gen, FIXED_CACHE, -1,
-                        &secs, &nanos, PERMANENT, NULL);
+                        0, &secs, &nanos, PERMANENT, NULL);
 }
 
 static void check_permanent(void) {
@@ -685,7 +703,7 @@ static void check_permanent(void) {
     CHECK(!fstatat(target_fd, "nested/data", &before, AT_SYMLINK_NOFOLLOW));
     struct ShredNode *tree = NULL;
     unsigned remaining = 10;
-    CHECK(snapshot_tree(target_fd, &root, &tree, 0, &remaining, STRICT_MARKERS));
+    CHECK(snapshot_tree(target_fd, &root, &tree, 0, &remaining, STRICT_MARKERS, NULL));
     // A descendant changes after inspection. The stale snapshot must
     // trigger exclusive restoration without removing any of its contents.
     CHECK(!fchmodat(target_fd, "nested/data", 0400, 0));

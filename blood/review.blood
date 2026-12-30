@@ -99,6 +99,7 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
 // replacement has the same allocation as the directory we first saw.
 priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings)
     -> Option<ReviewItem> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    if row.action.kind == "none" { return .None }
     if row.category is .Some("simulators") { return review_simulator(row, settings) }
     if row.category is .Some("docker") { return review_docker(row, settings) }
     let .Some(path) = row.path else { return .None }
@@ -232,6 +233,9 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         }
         let .Some(item) = review_item(home, projects, row, settings) else {
             return .Err("Incomplete preview for ${scan.operation}. Inspect the inventory with scan.")
+        }
+        if settings.preview_shred && row.category == .Some("agents") {
+            return .Err("Agent data can only be moved to Trash. Preview again without --shred.")
         }
         preview_action(mut item.finding, settings.preview_shred)
         if goal is .Some { item.cost = review_cost(item.finding) }

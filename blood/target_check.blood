@@ -42,6 +42,7 @@ priv struct CheckedTarget {
     identity: TrashIdentity
     scope: TargetScope
     project: Option<PlanIdentity>
+    history_days: u64 = 0
 }
 
 // Cheap batch veto only. A name or a preview label cannot prove the
@@ -271,5 +272,6 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
         }
         scope: scope
         project: project
+        history_days: if scope == .SessionDay { settings.retain_days } else { 0 }
     })
 }

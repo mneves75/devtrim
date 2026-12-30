@@ -20,6 +20,7 @@ enum SnapshotPolicy { STANDARD_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_T
 #include <string.h>
 #include <strings.h>
 #include <sys/file.h>
+#include <time.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -733,12 +734,17 @@ static int cache_link(int dir, const char *name, const struct stat *expected,
 }
 
 static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode **head,
-                         unsigned depth, unsigned *remaining, enum MarkerPolicy markers) {
+                         unsigned depth, unsigned *remaining, enum MarkerPolicy markers,
+                         const struct timespec *latest) {
     int uv_trash = markers == UV_TRASH_UNTAGGED || markers == UV_TRASH_ROOT || markers == UV_WHEELS;
     int package = markers == PACKAGE_MARKERS || markers == BREW_MARKERS;
     int allow_link = markers == UV_WHEELS || markers == BREW_MARKERS || markers == CODEX_MARKERS;
     if (depth > 64 || !removable_fd(fd, expected) || (head && (uv_trash || allow_link))) return 0;
-    if (S_ISREG(expected->st_mode)) return 1;
+    if (S_ISREG(expected->st_mode)) {
+        const struct timespec modified = expected->st_mtimespec;
+        return !latest || modified.tv_sec < latest->tv_sec ||
+               (modified.tv_sec == latest->tv_sec && modified.tv_nsec <= latest->tv_nsec);
+    }
     int listing = openat(fd, ".", dir_flags);
     if (listing < 0) return 0;
     DIR *stream = fdopendir(listing);
@@ -792,7 +798,7 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
             uv_bucket(name, "sdists-v")) next = UV_SDIST_BUCKET;
         if (markers == UV_WHEELS || (!depth && markers == UV_TRASH_ROOT &&
             uv_bucket(name, "wheels-v"))) next = UV_WHEELS;
-        int safe = snapshot_tree(child, &observed, children, depth + 1, remaining, next);
+        int safe = snapshot_tree(child, &observed, children, depth + 1, remaining, next, latest);
         if (close(child) || !safe) break;
     }
     struct stat now;
@@ -897,7 +903,7 @@ static int permanent_snapshot(int fd, const char *leaf, const struct stat *expec
     if (policy == BREW_TRASH_TREE) markers = BREW_MARKERS;
     if (policy == CODEX_TREE) markers = CODEX_MARKERS;
     if (tagged) markers = policy == UV_TRASH_TREE ? UV_TRASH_ROOT : UV_TAGGED_ROOT;
-    return snapshot_tree(fd, expected, children, 0, &remaining, markers) && at_path(fd, path) &&
+    return snapshot_tree(fd, expected, children, 0, &remaining, markers, NULL) && at_path(fd, path) &&
            (!tagged || tagged_output(fd, "uv", expected->st_dev));
 }
 
@@ -1083,8 +1089,18 @@ done:
     return !close(owner) && ok;
 }
 
+// Editing a file within a day need not change the directory's timestamps.
+// Check each file against one cutoff, including the flat history case.
+static int retained_history(int fd, const struct stat *expected, uint64_t days) {
+    struct timespec latest;
+    if (!days || days > UINT32_MAX || clock_gettime(CLOCK_REALTIME, &latest) || latest.tv_sec <= 0) return 0;
+    latest.tv_sec -= (int64_t)days * 86400;
+    unsigned remaining = 250000;
+    return snapshot_tree(fd, expected, NULL, 0, &remaining, STRICT_MARKERS, &latest);
+}
+
 static int move_in_home(int fd, const char *home, const char *path, uint64_t dev, uint64_t ino,
-                        uint32_t generation, enum TrashAuthority authority, int checkout,
+                        uint32_t generation, enum TrashAuthority authority, int checkout, uint64_t history_days,
                         int64_t *changed_secs, int64_t *changed_nanos,
                         enum Disposition disposition, TrashDispatch dispatch) {
     if (!home || !path || !changed_secs || !changed_nanos || *home != '/' ||
@@ -1133,7 +1149,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         (authority == GRADLE_CACHE && !gradle_evidence(cache_home, parent, fd, leaf, expected.st_dev)) ||
         (!project && !file &&
          !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
-        (authority == SESSION_DAY && !permanent_snapshot(fd, leaf, &expected, NULL, STANDARD_TREE)) ||
+        ((authority == SESSION_DAY || authority == HISTORY_FILE) && !retained_history(fd, &expected, history_days)) ||
         (authority == CODEX_RELEASE &&
          (!marker(fd, "codex-package.json", expected.st_dev) ||
           !permanent_snapshot(fd, leaf, &expected, NULL, CODEX_TREE) ||
@@ -1227,18 +1243,18 @@ static int empty_in_home(int fd, const char *home, const char *path, uint64_t de
 
 int32_t devtrim_trash_move(int32_t fd, const char *home, const char *path, uint64_t dev,
                            uint64_t ino, uint32_t generation, int32_t authority, int32_t checkout,
-                           int64_t *changed_secs,
+                           uint64_t history_days, int64_t *changed_secs,
                            int64_t *changed_nanos) {
 #ifdef __APPLE__
     // Do not let an environment override turn a different tree into HOME.
     if (!devtrim_account_home(home)) return MOVE_REFUSED;
     return move_in_home(fd, home, path, dev, ino, generation, (enum TrashAuthority)authority, checkout,
-                        changed_secs, changed_nanos,
+                        history_days, changed_secs, changed_nanos,
                         TO_TRASH, foundation_move);
 #else
     (void)fd; (void)home; (void)path; (void)dev; (void)ino; (void)generation;
     (void)authority; (void)checkout;
-    (void)changed_secs; (void)changed_nanos;
+    (void)history_days; (void)changed_secs; (void)changed_nanos;
     return MOVE_UNSUPPORTED;
 #endif
 }
@@ -1280,7 +1296,7 @@ int32_t devtrim_shred(int32_t fd, const char *home, const char *path, uint64_t d
     if (!devtrim_account_home(home)) return MOVE_REFUSED;
     int64_t secs, nanos;
     return move_in_home(fd, home, path, dev, ino, generation, (enum TrashAuthority)authority, checkout,
-                        &secs, &nanos, PERMANENT, NULL);
+                        0, &secs, &nanos, PERMANENT, NULL);
 #else
     (void)fd; (void)home; (void)path; (void)dev; (void)ino; (void)generation;
     (void)authority; (void)checkout;

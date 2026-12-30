@@ -14,6 +14,20 @@ GUARDED = runpy.run_path(str(Path(__file__).with_name("blood-guarded.py")))
 snapshot = runpy.run_path(str(Path(__file__).with_name("blood-parity.py")))["snapshot"]
 
 
+def resume_after_sync(work, home):
+    # A writer resumes the last synthetic session after admission, while the
+    # journal is held. Keep both ends of this injection inside the test copy.
+    native = work / "blood/journal_write.c"
+    text = native.read_text()
+    final = "return still_current(path, fds, expected + len) ? 0 : -1;"
+    assert text.count(final) == 1
+    marker = json.dumps(str(home / "resume"))
+    payload = json.dumps(str(home / ".codex/sessions/2025/01/15/rollout.jsonl"))
+    native.write_text(text.replace(final, f"""
+    if (!access({marker}, F_OK) && utimensat(AT_FDCWD, {payload}, NULL, AT_SYMLINK_NOFOLLOW)) return -1;
+    {final}"""))
+
+
 def exercise(cli, home):
     trash = home / ".Trash"
     trash.mkdir(mode=0o700)
@@ -154,6 +168,45 @@ def exercise(cli, home):
     check(mcp("apply", write=True, dry_run=False, approved_by_user=True,
               plan_digest=plan["plan_digest"]), targets)
 
+    # Profile roots require active configuration. A lookalike directory alone
+    # must not authorize old shell snapshots or a catalog cache.
+    profile = seed(".codex-work/shell_snapshots/work.sh")
+    cache = seed(".codex-work/cache/catalog").parent
+    shell = seed(".codex/shell_snapshots/default.sh")
+    base = review([shell])
+    config.write_text('retain_days = 60\ncodex_homes = ["~/.codex-work"]\n')
+    expanded = run("clean", "agents", "--json")
+    assert [r["path"] for r in expanded["findings"]] == list(map(str, [cache, shell, profile])), expanded
+    config.write_text("retain_days = 60\n")
+    assert review([shell]) == base
+    assert "drifted" in apply(expanded["plan_digest"], refused=True)["errors"][0]
+    config.write_text('retain_days = 60\ncodex_homes = ["~/.codex-work"]\n')
+    digest = run("clean", "agents", "--json")["plan_digest"]
+    result = apply(digest)
+    assert result["summary"]["items_touched"] == 3 and not result["errors"], result
+    assert (trash / "cache/catalog").is_file() and (trash / "work.sh").is_file() and (trash / "default.sh").is_file()
+
+    # Nonstandard paths stay visible without invalidating the supported plan.
+    day = seed(".codex/sessions/2025/01/15/rollout.jsonl").parent
+    digest = review([day])
+    odd = [seed(".codex/shell_snapshots/old.txt"), seed(".codex/archived_sessions/folder.jsonl/item").parent,
+           seed(".codex/sessions/yyyy/01/12/transcript").parent]
+    plan = run("clean", "agents", "--json")
+    assert plan["plan_digest"] == digest and not plan["errors"], plan
+    assert {r["path"] for r in plan["findings"] if r["action"]["type"] == "none"} == set(map(str, odd))
+    assert [r["path"] for r in plan["findings"] if r["action"]["type"] == "trash"] == [str(day)]
+    denied = run("clean", "agents", "--json", "--shred", code=1)
+    assert denied["errors"] and "plan_digest" not in denied, denied
+
+    prior = len(journal.read_bytes().splitlines())
+    (home / "resume").touch()
+    result = run("clean", "agents", "--json", "--apply", "-y", "--expect-digest", digest,
+                 code=1, write=True)
+    assert "after journaling" in result["errors"][0] and day.is_dir() and not (trash / day.name).exists(), result
+    attempt, finish = [json.loads(line) for line in journal.read_bytes().splitlines()[prior:]]
+    assert attempt["target"] == str(day) and attempt["id"] == finish["id"] and finish["status"] == "error"
+    assert all(p.exists() for p in odd) and [snapshot(p) for p in controls] == retained
+
 
 if __name__ == "__main__":
     if sys.platform != "darwin" or not __debug__:
@@ -161,7 +214,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-history-") as directory, \
             tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-build-") as workspace:
         home = Path(directory)
-        cli = GUARDED["build"](home, Path(workspace))
+        cli = GUARDED["build"](home, Path(workspace), prepare=lambda work: resume_after_sync(work, home))
         assert cli.resolve(strict=True) == Path(workspace) / "devtrim"
         exercise(cli, home)
     print("Blood guarded CLI and MCP agent history controls passed")

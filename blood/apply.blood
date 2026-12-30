@@ -5,7 +5,7 @@ pub extern service TrashWriter {
     fn permanent(fd: i32, home: std.ffi.CStr, path: std.ffi.CStr, dev: u64, ino: u64, generation: u32,
         authority: i32, parent_fd: i32) -> i32 = "devtrim_shred"
     fn dispatch(fd: i32, home: std.ffi.CStr, path: std.ffi.CStr, dev: u64, ino: u64, generation: u32,
-        authority: i32, parent_fd: i32, mut seconds: i64, mut nanos: i64) -> i32 = "devtrim_trash_move"
+        authority: i32, witness_fd: i32, history_days: u64, mut seconds: i64, mut nanos: i64) -> i32 = "devtrim_trash_move"
 }
 
 @derive(std.Json)
@@ -165,7 +165,8 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
                                   expected.generation, target_scope_code(checked.scope), witness_fd)
         } else {
             TrashWriter.dispatch(fd.raw_fd(), base, target, expected.dev, expected.ino,
-                                 expected.generation, target_scope_code(checked.scope), witness_fd, mut seconds, mut nanos)
+                                 expected.generation, target_scope_code(checked.scope), witness_fd, checked.history_days,
+                                 mut seconds, mut nanos)
         }
     }
     if outcome == 0 {
@@ -311,7 +312,7 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
             state == path || state.starts_with("$path/") ||
             path.starts_with("$state/") || !outside_cache(home, state, identity) { return false }
         if scope == .Installer || scope == .HistoryFile {
-            if mode == .Permanent || !retained_file_witness(home, row, identity, scope) { return false }
+            if mode == .Permanent || retained_file_witness(home, row, identity, scope).is_none() { return false }
         } else if scope == .BrewEntry && brew_entry_file(home, path) {
             let fd = pin_brew_file(home, path) catch { std.os.Errno { .. } => return false }
             defer std.os.close_quiet(move fd)

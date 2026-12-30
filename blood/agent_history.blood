@@ -45,7 +45,18 @@ priv fn history_witness(home: str, path: str, row: Finding, expected: PlanIdenti
     let .Some(current) = review_agent_history(home, path, row, settings) else { return false }
     let .Filesystem(identity) = current.source else { return false }
     current.finding.category = .None
+    // Crossing a day boundary changes the note. The fresh age gate above
+    // still has to succeed for every regular file.
+    current.finding.note = row.note.clone()
     identity == expected && std.json.encode(current.finding) == std.json.encode(row)
+}
+
+priv fn history_shape_matches(relative: str, st: std.sys.CStat) -> bool {
+    match history_scope(relative) {
+        .Some(.HistoryFile) => std.sys.stat_meta(st).kind is .File
+        .Some(.SessionDay) => std.sys.stat_meta(st).kind is .Dir
+        _ => false
+    }
 }
 
 priv fn agent_history_roots(home: str, settings: Settings) -> Vec<AgentHistoryRoot> {
@@ -168,7 +179,12 @@ priv fn collect_agent_history(mut walk: Walk, root: AgentHistoryRoot, dir: std.o
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
         if measured is .Some(stats) && stats.bytes > 0 {
-            walk.findings.push(agent_history_finding(root, child, relative, stats))
+            let row = agent_history_finding(root, child, relative, stats)
+            if !history_shape_matches("${root.relative}/$relative", st) {
+                row.action = Info { kind: "none" }
+                row.note = "EXCLUDED: unrecognized history layout. ${row.note}"
+            }
+            walk.findings.push(move row)
         }
     }
 }
@@ -212,7 +228,7 @@ priv fn pin_agent_history(home: str, path: str, root: AgentHistoryRoot, relative
     let base = tagged_directory(dir, parent)?
     let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
     let kind = std.sys.stat_meta(st).kind
-    if std.sys.stat_dev(st) != base.dev || !history_owned(st) ||
+    if !history_shape_matches(local, st) || std.sys.stat_dev(st) != base.dev || !history_owned(st) ||
         (!(kind is .Dir) && (!(kind is .File) || std.sys.stat_nlink(st) != 1)) { return .None }
     let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
     let fd = dir.open_at_bytes(name, flags, 0)?
