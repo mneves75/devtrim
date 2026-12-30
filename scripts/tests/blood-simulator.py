@@ -41,6 +41,13 @@ elif args == ["simctl", "list", "devices", "--json"]:
     count = sum(json.loads(line)[0] == args for line in log.read_bytes().splitlines())
     devices = scenario["devices"]
     pending = rows and json.loads(rows[-1])["phase"] == "attempt"
+    if scenario["swap_data"] and count == 2:
+        # Keep the old directory allocated and move the very same payload
+        # into the replacement so even its allocated blocks are unchanged.
+        data = home / "Library/Developer/CoreSimulator/Devices" / scenario["delete"][2] / "data"
+        original = data.rename(home / "original-data")
+        data.mkdir()
+        (original / "payload").rename(data / "payload")
     if count >= scenario["available_at"] or (scenario["after_admission"] and pending):
         devices[0]["isAvailable"] = True
     print(json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-0": devices}}))
@@ -90,10 +97,10 @@ def exercise(cli, home):
     config.parent.mkdir(mode=0o700)
     config.write_text(f'protect = ["~/Library/Developer/CoreSimulator/Devices/{KEPT}"]\n')
 
-    def invoke(args, *, records=devices, available_at=1000, after_admission=False, lost=False,
+    def invoke(args, *, records=devices, available_at=1000, after_admission=False, lost=False, swap_data=False,
                request=None, code=0, dispatch=False):
         scenario = dict(devices=records, available_at=available_at, after_admission=after_admission,
-                        lost=lost, delete=DELETE)
+                        lost=lost, swap_data=swap_data, delete=DELETE)
         (home / "scenario.json").write_text(json.dumps(scenario))
         log.write_bytes(b"")
         stdin = dict(stdin=subprocess.DEVNULL) if request is None else dict(input=request)
@@ -136,6 +143,19 @@ def exercise(cli, home):
     denied, events = invoke(apply, available_at=2, code=1)
     assert denied["errors"] and sum(args == LIST for args, _ in events) >= 2, events
     assert not journal.exists()
+
+    # Swap only data between the initial plan and the first admission check.
+    # The wire digest stays stable. This process must reject the old approval.
+    folder = root / OLD / "data"
+    device, original, payload = folder.parent.stat(), folder.stat(), (folder / "payload").stat()
+    denied, events = invoke(apply, swap_data=True, code=1)
+    assert denied["errors"] and events.count([LIST, 0]) >= 2 and not journal.exists(), events
+    assert os.path.samestat(device, folder.parent.stat()) and not os.path.samestat(original, folder.stat())
+    assert os.path.samestat(original, (home / "original-data").stat())
+    current = (folder / "payload").stat()
+    assert os.path.samestat(payload, current) and current.st_blocks == payload.st_blocks
+    fresh, _ = invoke(clean)
+    assert fresh == preview, fresh
 
     # A prior check and a second list under the journal lock must precede
     # the single command. Available and protected devices stay out of argv.

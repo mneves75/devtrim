@@ -9,7 +9,14 @@ priv fn can_probe_simulators() -> bool needs { std.sys.Env } {
 }
 
 @derive(Eq)
-priv struct SimulatorApproval { udid: str, bytes: u64, dev: u64, ino: u64 }
+priv struct SimulatorApproval {
+    udid: str
+    bytes: u64
+    dev: u64
+    ino: u64
+    generation: u32
+    data: PlanIdentity
+}
 
 priv struct SimulatorInventory {
     report: Report = Report { operation: "simulators", findings: [], errors: [] }
@@ -167,37 +174,45 @@ priv fn simulator_disclosure(mut result: SimulatorInventory, root: str, mut devi
     })
 }
 
-priv fn simulator_data(dir: std.os.DirFd, device: SnapshotIdentity) -> SnapshotIdentity
-    needs { std.os.Libc } fails { std.os.Errno } {
-    let data = dir.open_dir_at_nofollow("data")?
-    defer std.os.DirFd.close_quiet(move data)
-    let st = data.borrow().fstat()?
-    if std.sys.stat_dev(st) != device.dev || std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
+// Compare ctime during measurement. Carry both directory identities across
+// probes in the process only, outside the public command and its digest.
+@derive(Copy, Eq)
+priv struct SimulatorPin { snapshot: SnapshotIdentity, identity: PlanIdentity }
+
+priv fn simulator_pin(dir: std.os.DirFd) -> SimulatorPin
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let st = dir.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
         fail std.os.Errno { code: std.os.EACCES }
     }
-    snapshot_identity(st)
+    let .Ok(identity) = plan_identity(dir) else { fail std.os.Errno { code: std.os.EINVAL } }
+    SimulatorPin { snapshot: snapshot_identity(st), identity }
 }
 
-priv fn simulator_measure(mut result: SimulatorInventory, home: str, udid: str) needs { std.os.Libc } {
+priv fn simulator_data(dir: std.os.DirFd, device: SimulatorPin) -> SimulatorPin
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let data = dir.open_dir_at_nofollow("data")?
+    defer std.os.DirFd.close_quiet(move data)
+    let pin = simulator_pin(data)?
+    if pin.identity.dev != device.identity.dev { fail std.os.Errno { code: std.os.EXDEV } }
+    pin
+}
+
+priv fn simulator_measure(mut result: SimulatorInventory, home: str, udid: str) needs { std.os.Libc, Volume } {
     let relative = "Library/Developer/CoreSimulator/Devices/$udid"
     let path = std.path.join(home, relative)
     let dir = inspect_home_dir(home, relative) catch {
         e => { result.report.errors.push("cannot measure simulator device $path (errno ${e.code})"); return }
     }
     defer std.os.DirFd.close_quiet(move dir)
-    let st = dir.borrow().fstat() catch {
+    let id = simulator_pin(dir) catch {
         e => { result.report.errors.push("cannot inspect $path (errno ${e.code})"); return }
-    }
-    let id = snapshot_identity(st)
-    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
-        result.report.errors.push("cannot verify simulator device owner at $path")
-        return
     }
     let data = simulator_data(dir, id) catch {
         e => { result.report.errors.push("cannot inspect $path/data (errno ${e.code})"); return }
     }
     let walk = Walk { mode: .Totals }
-    let size = inventory_total(mut walk, dir, path, id.dev)
+    let size = inventory_total(mut walk, dir, path, id.identity.dev)
     if walk.issue_count != 0 {
         for err in move walk.report.errors { result.report.errors.push(move err) }
         return
@@ -209,14 +224,17 @@ priv fn simulator_measure(mut result: SimulatorInventory, home: str, udid: str) 
     let current = simulator_data(again, id) catch {
         e => { result.report.errors.push("cannot recheck $path/data (errno ${e.code})"); return }
     }
-    let after = again.borrow().fstat() catch {
+    let after = simulator_pin(again) catch {
         e => { result.report.errors.push("cannot recheck $path (errno ${e.code})"); return }
     }
-    if snapshot_identity(after) != id || current != data {
+    if after != id || current != data {
         result.report.errors.push("simulator device changed while measuring $path")
         return
     }
-    let approval = SimulatorApproval { udid: udid.clone(), bytes: size, dev: id.dev, ino: id.ino }
+    let approval = SimulatorApproval {
+        udid: udid.clone(), bytes: size, dev: id.identity.dev, ino: id.identity.ino
+        generation: id.identity.generation, data: data.identity
+    }
     result.report.findings.push(simulator_finding(approval))
     result.approvals.push(move approval)
 }
@@ -257,7 +275,7 @@ priv fn review_simulator(row: Finding, settings: Settings) -> Option<ReviewItem>
 }
 
 priv fn collect_simulators(mut result: SimulatorInventory, home: str, protected: Vec<Protection>, text: str)
-    needs { std.os.Libc } {
+    needs { std.os.Libc, Volume } {
     let root = std.path.join(home, "Library/Developer/CoreSimulator/Devices")
     let devices = match simulator_list(text) {
         .Err(reason) => { result.report.errors.push(reason.clone()); return }
@@ -322,7 +340,7 @@ priv fn collect_simulators(mut result: SimulatorInventory, home: str, protected:
 }
 
 priv fn simulator_inventory(home: str, protected: Vec<Protection>) -> SimulatorInventory
-    needs { std.os.Libc, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Process, Volume } {
     let result = SimulatorInventory {}
     if std.os.linux() { return result }
     for version in [true, false] {
@@ -380,7 +398,7 @@ priv fn simulator_inventory(home: str, protected: Vec<Protection>) -> SimulatorI
 }
 
 priv fn simulator_cli(home: str, protected: Vec<Protection>) -> SimulatorInventory
-    needs { std.os.Libc, std.sys.Process, std.sys.Stdio } {
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio, Volume } {
     let result = simulator_inventory(home, protected)
     for message in result.diagnostics { std.sys.Stdio.eprintln("info ${terminal_safe(message)}") }
     result
