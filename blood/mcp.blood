@@ -19,8 +19,15 @@ priv fn mcp_line(mut input: std.bytes.Bytes, limit: u64) -> Option<str> needs { 
     let start: u64 = 0
     loop {
         let end = std.bytes.find_byte(input, start, input.len(), '\n')
-        if end >= limit { fail frame_error("line too long") }
-        if end < input.len() { return .Some(take_frame(mut input, end + 1)?) }
+        if end < input.len() {
+            if end >= limit { fail frame_error("line too long") }
+            return .Some(take_frame(mut input, end + 1)?)
+        }
+        // A final line exactly at the limit is valid only if followed by EOF.
+        if end == limit {
+            if std.sys.Stdio.read_in_max(mut input, 1)? != 0 { fail frame_error("line too long") }
+            return .Some(take_frame(mut input, end)?)
+        }
         start = end
         if std.sys.Stdio.read_in_max(mut input, std.num.min(8192, limit - end))? == 0 {
             if end == 0 { return .None }

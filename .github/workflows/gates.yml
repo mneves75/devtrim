@@ -177,6 +177,9 @@ jobs:
           grep -q 'arm64' <<<"$binary_type"
           target/aarch64-apple-darwin/release/devtrim --version
 
+      - name: Build and test the pinned Blood workspace on Apple Silicon
+        run: bash scripts/ci/blood.sh
+
       - name: Release build leaves the checkout clean
         run: scripts/ci/clean-checkout.sh
 

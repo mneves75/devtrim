@@ -1,0 +1,242 @@
+namespace devtrim
+
+// Metadata-only observations. No Git subprocess, project file contents or cleanup actions.
+priv struct ProjectScan {
+    report: Report
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn project_fold(name: str) -> str {
+    if name.is_ascii() { return std.text.ascii_lower_str(name) }
+    // APFS folds these spellings in node_modules and protected suffixes.
+    std.text.ascii_lower_str(name.replace("ſ", "s").replace("K", "k").replace("ﬅ", "st").replace("ﬆ", "st"))
+}
+
+priv fn project_marker(dir: std.os.DirFd, name: str) -> Option<std.sys.FileKind>
+    needs { std.os.Libc } fails { DirectoryError } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail DirectoryError { message: "cannot inspect $name (errno ${e.code})" }
+        }
+    }
+    .Some(std.sys.stat_meta(st).kind)
+}
+
+// A worktree or submodule can have a regular gitfile. Its contents never
+// authorize access to a gitdir or establish ownership of the project.
+priv fn project_git_context(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { DirectoryError } {
+    let .Some(kind) = project_marker(dir, ".git")? else { return false }
+    if kind is .File | .Dir { return true }
+    fail DirectoryError { message: "refusing symlink or special file as .git marker" }
+}
+
+priv fn ProjectScan.omit(mut scan: ProjectScan, path: str, reason: str) {
+    scan.report.findings.push(Finding {
+        label: "Not measured"
+        path: .Some(path.clone())
+        size_bytes: 0
+        note: reason.clone()
+    })
+}
+
+priv fn project_evidence(parent: std.os.DirFd, dir: std.os.DirFd, name: str) -> Option<str>
+    needs { std.os.Libc } fails { DirectoryError } {
+    let siblings: Vec<str> = match name {
+        "node_modules" | ".next" | ".nuxt" | ".turbo" | ".parcel-cache" | ".svelte-kit" | ".astro" | ".expo" | ".angular" => ["package.json"]
+        "target" => ["Cargo.toml"]
+        ".venv" | "venv" => {
+            if project_marker(dir, "pyvenv.cfg")? is .Some(.File) { return .Some("pyvenv.cfg") }
+            return .None
+        }
+        "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".ruff_cache" => return .Some("directory name")
+        ".tox" => ["tox.ini", "setup.cfg", "pyproject.toml"]
+        ".nox" => ["noxfile.py"]
+        "Pods" => ["Podfile"]
+        ".gradle" => ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
+        ".build" => ["Package.swift"]
+        ".dart_tool" => ["pubspec.yaml"]
+        ".zig-cache" | "zig-out" => ["build.zig"]
+        ".cxx" => ["build.gradle", "build.gradle.kts"]
+        ".terragrunt-cache" => ["terragrunt.hcl"]
+        ".output" => ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts", "nuxt.config.cjs", "nuxt.config.cts"]
+        _ => return .None
+    }
+    for file in move siblings {
+        if project_marker(parent, file)? is .Some(.File) { return .Some(file) }
+    }
+    .None
+}
+
+priv fn project_stat(dir: std.os.DirFd, name: str, path: str, device: u64) -> std.sys.CStat
+    needs { std.os.Libc } fails { DirectoryError } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+    }
+    if std.sys.stat_dev(st) != device {
+        fail DirectoryError { message: "skipped another device at $path" }
+    }
+    st
+}
+
+// A partial measurement or a protected descendant withholds the entire output.
+priv fn ProjectScan.measure(mut scan: ProjectScan, dir: std.os.DirFd, output: str, path: str, device: u64,
+                           depth: u64, mut seen: Set<LinkId>) -> Option<u64>
+    needs { std.os.Libc } fails { DirectoryError } {
+    let before = scan.report.errors.len()
+    let names = inventory_names(dir, path, mut scan.buffer, mut scan.report.errors)
+    if before != scan.report.errors.len() { return .None }
+    let total: u64 = 0
+    for name in move names {
+        let folded = project_fold(name)
+        let child = std.path.join(path, name)
+        if folded == ".git" || folded == "disk_space_keep" || folded.ends_with("-keypair.json")
+            || folded.ends_with(".tfstate") || folded.ends_with(".tfstate.backup") {
+            scan.omit(output, "Protected entry at $child. The entire directory was excluded.")
+            return .None
+        }
+        let st = project_stat(dir, name, child, device)?
+        let size = match std.sys.stat_meta(st).kind {
+            .Dir => {
+                let sub = inventory_child(dir, name, child, st, depth + 1)?
+                defer std.os.DirFd.close_quiet(move sub)
+                let .Some(bytes) = scan.measure(sub, output, child, device, depth + 1, mut seen)? else { return .None }
+                bytes
+            }
+            .File => {
+                if std.sys.stat_nlink(st) > 1 && !seen.insert(LinkId { dev: device, ino: std.sys.stat_ino(st) }) {
+                    continue
+                }
+                let .Some(bytes) = disk_allocation(st) else {
+                    fail DirectoryError { message: "invalid allocated block count for $child" }
+                }
+                bytes
+            }
+            _ => continue
+        }
+        if size > std.u64.MAX - total { fail DirectoryError { message: "allocated size overflow under $path" } }
+        total += size
+    }
+    .Some(total)
+}
+
+priv fn ProjectScan.child(mut scan: ProjectScan, parent: std.os.DirFd, name: str, path: str,
+                         device: u64, depth: u64, git_context: bool)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let st = project_stat(parent, name, path, device)?
+    if !(std.sys.stat_meta(st).kind is .Dir) { return }
+    let node = project_fold(name) == "node_modules"
+    if node && (name != "node_modules" || scan.report.operation == "artifacts") { return }
+    let dir = inventory_child(parent, name, path, st, depth)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if project_evidence(parent, dir, name)? is .Some(evidence) {
+        if !node && scan.report.operation == "node-modules" { return }
+        if !git_context {
+            scan.omit(path, "No Git marker was found in the parent directory or its ancestors.")
+            return
+        }
+        let seen: Set<LinkId> = Set.new()
+        let .Some(size) = scan.measure(dir, path, path, device, depth, mut seen)? else { return }
+        scan.report.findings.push(Finding {
+            label: if node { "node_modules" } else { "$name artifacts" }
+            path: .Some(path.clone())
+            size_bytes: size
+            note: "Estimated allocated bytes for this directory ($evidence). The Git marker provides inventory context only. Ownership, tracking, activity and removal eligibility were not checked."
+        })
+        return
+    }
+    if node {
+        scan.omit(path, "No regular package.json beside node_modules.")
+    } else {
+        scan.visit(dir, path, device, depth, git_context)?
+    }
+}
+
+priv fn ProjectScan.visit(mut scan: ProjectScan, dir: std.os.DirFd, path: str, device: u64,
+                         depth: u64, inherited: bool)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let before = scan.report.errors.len()
+    let names = inventory_names(dir, path, mut scan.buffer, mut scan.report.errors)
+    if before != scan.report.errors.len() { return }
+    let git_context = inherited
+    for name in names {
+        if name.eq_ignore_ascii_case("DISK_SPACE_KEEP") {
+            scan.omit(path, "DISK_SPACE_KEEP pauses this directory and its descendants.")
+            return
+        }
+        if name.eq_ignore_ascii_case(".git") {
+            if name != ".git" || !project_git_context(dir)? {
+                fail DirectoryError { message: "unsupported Git marker under $path" }
+            }
+            git_context = true
+        }
+    }
+    for name in move names {
+        if name.eq_ignore_ascii_case(".git") { continue }
+        let child = std.path.join(path, name)
+        scan.child(dir, name, child, device, depth + 1, git_context) catch {
+            DirectoryError { message } => scan.report.errors.push("$child: $message")
+        }
+    }
+}
+
+priv fn ProjectScan.root(mut scan: ProjectScan, root: str) needs { std.os.Libc } fails { DirectoryError } {
+    if !std.path.is_abs(root) || root == "/" || !std.path.is_normalized(root) {
+        fail DirectoryError { message: "expected a normalized absolute project directory" }
+    }
+    // Conservatively respect even an ancestor checkout's pause without asking Git
+    // whether the selected project is registered as a submodule.
+    let dir = open_inventory_root("/", false) catch {
+        e => fail DirectoryError { message: "cannot open filesystem root (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let git_context = false
+    for part in root.split("/") {
+        if part == "" { continue }
+        let folded = project_fold(part)
+        if folded == ".git" || folded == "node_modules" {
+            scan.omit(root, "Project discovery skips Git metadata and dependency trees.")
+            return
+        }
+        if project_marker(dir, "DISK_SPACE_KEEP")? is .Some {
+            scan.omit(root, "DISK_SPACE_KEEP pauses an ancestor of this directory.")
+            return
+        }
+        if project_git_context(dir)? { git_context = true }
+        let child = dir.open_dir_at_nofollow(part) catch {
+            e => fail DirectoryError { message: "cannot open $part (errno ${e.code})" }
+        }
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+    }
+    let st = dir.borrow().fstat() catch {
+        e => fail DirectoryError { message: "cannot inspect $root (errno ${e.code})" }
+    }
+    scan.visit(dir, root, std.sys.stat_dev(st), 0, git_context)?
+}
+
+pub fn project_output(roots: Vec<str>, category: str) -> Report needs { std.os.Libc } {
+    let scan = ProjectScan { report: Report { operation: category.clone(), findings: [], errors: [] } }
+    if category != "node-modules" && category != "artifacts" && category != "purge" {
+        scan.report.errors.push("unknown project category $category")
+        return scan.report
+    }
+    let sorted = roots.clone()
+    sorted.sort()
+    let kept: Vec<str> = []
+    for root in sorted {
+        let covered = false
+        for parent in kept {
+            if root == parent || root.starts_with("$parent/") {
+                covered = true
+                break
+            }
+        }
+        if covered { continue }
+        kept.push(root.clone())
+        scan.root(root) catch {
+            DirectoryError { message } => scan.report.errors.push("$root: $message")
+        }
+    }
+    scan.report
+}

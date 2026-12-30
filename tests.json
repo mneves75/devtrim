@@ -1,4 +1,47 @@
 {
+  "blood_preview": {
+    "version": "0.29.0-alpha.1",
+    "compiler": "0.0.26",
+    "status": "development",
+    "production_ready": false,
+    "checks": [
+      {
+        "name": "blood pkg lock",
+        "result": "pass",
+        "dependencies": 11,
+        "commit": "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      },
+      {
+        "name": "CLI contracts and MCP frame probes",
+        "result": "pass",
+        "scope": "Linux build from 26caf1a with the MCP EOF correction, before additional reports"
+      },
+      {
+        "name": "CLI and Desktop, current sources",
+        "result": "pending"
+      },
+      {
+        "name": "macOS Apple Silicon build and native UI verification",
+        "result": "pending"
+      },
+      {
+        "name": "Chromium interaction checks",
+        "result": "pass",
+        "combinations": 8,
+        "unexpected_layout_shifts": 0
+      },
+      {
+        "name": "Chromium load and LCP under one second",
+        "result": "fail",
+        "scope": "Concurrent Linux run, 24 measurements"
+      }
+    ],
+    "remaining": [
+      "Full CLI, MCP and Desktop parity",
+      "Verified destructive path and recovery on APFS",
+      "Signed distribution and rollback"
+    ]
+  },
   "target_version": "0.28.0",
   "base_commit": "4f87d47eac65ab2dd1b6bfce4fe82129543c95f3",
   "updated_at": "2026-12-29",

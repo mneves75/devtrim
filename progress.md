@@ -1,5 +1,15 @@
 # Progress
 
+## Blood 0.29.0-alpha.1 development (2026-12-29)
+
+- The Rust line ends at 0.28.0. [ADR-0002](docs/adr/0002-blood-workspace.md)
+  records the same-repository decision and separate release boundary.
+- `26caf1a` introduced the native CLI, shared directory inventory and Blood UI.
+  Follow-up work adds project, cache, developer storage and application reports.
+- See [current behavior and remaining release criteria](docs/blood.md) and
+  [verification status](tests.json). Production promotion is blocked on feature
+  and safety parity, including Trash and recovery.
+
 ## 0.28.0 candidate (2026-12-29)
 
 [PR #189](https://github.com/mneves75/devtrim/pull/189) starts at `4f87d47`.

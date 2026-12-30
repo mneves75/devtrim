@@ -74,6 +74,7 @@ COMMANDS = {
     ["cargo build --release --locked --target aarch64-apple-darwin",
      "binary_type=\"$(file target/aarch64-apple-darwin/release/devtrim)\"", "grep -q 'arm64' <<<\"$binary_type\"",
      "target/aarch64-apple-darwin/release/devtrim --version"],
+    ["bash scripts/ci/blood.sh"],
     ["scripts/ci/clean-checkout.sh"],
   ],
   "planted" => [

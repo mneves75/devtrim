@@ -1,0 +1,139 @@
+namespace devtrim
+
+// Kept separate from action plans. An inventory does not check process liveness.
+priv enum Source { DeviceSupport, DerivedData, Simulator, Toolchain, Installer }
+
+priv fn matches_source(source: Source, name: str) -> bool {
+    match source {
+        .DeviceSupport | .DerivedData => !name.starts_with(".")
+        .Simulator => {
+            if name.len() != 36 { return false }
+            for i in 0..name.len() {
+                let b = name.byte(i)
+                if i == 8 || i == 13 || i == 18 || i == 23 {
+                    if b != '-' { return false }
+                } else if !std.text.is_ascii_hexdigit(b) { return false }
+            }
+            true
+        }
+        .Toolchain => name.starts_with("swift-") && name.ends_with(".xctoolchain")
+        .Installer => {
+            let folded = std.text.ascii_lower_str(name)
+            for suffix in [".dmg", ".pkg", ".mpkg", ".iso", ".xip"] {
+                if folded.len() > suffix.len() && folded.ends_with(suffix) { return true }
+            }
+            false
+        }
+    }
+}
+
+priv fn list_source(mut walk: Walk, root: str, source: Source, label: str, now: i64)
+    needs { std.os.Libc } {
+    let dir = open_inventory_root(root, false) catch {
+        e => {
+            if e.code != std.os.ENOENT { walk_error(mut walk, "cannot open $root (errno ${e.code})") }
+            return
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = dir.borrow().fstat() catch {
+        e => { walk_error(mut walk, "cannot inspect $root (errno ${e.code})"); return }
+    }
+    let device = std.sys.stat_dev(parent)
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, root, mut walk.buffer, mut errors)
+    for message in move errors { walk_error(mut walk, move message) }
+    for name in move names {
+        if !matches_source(source, name) { continue }
+        let path = std.path.join(root, name)
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => { walk_error(mut walk, "cannot inspect $path (errno ${e.code})"); continue }
+        }
+        if std.sys.stat_dev(st) != device {
+            walk_error(mut walk, "skipped another device at $path")
+            continue
+        }
+        let kind = std.sys.stat_meta(st).kind
+        let before = walk.issue_count
+        let bytes = if source is .Installer {
+            if !(kind is .File) { continue }
+            let modified = std.sys.stat_mtime(st)
+            if modified.sec > now {
+                walk_error(mut walk, "future modification time at $path")
+                continue
+            }
+            if modified.sec > now - 30 * 86400 { continue }
+            let .Some(size) = disk_allocation(st) else {
+                walk_error(mut walk, "invalid allocation at $path")
+                continue
+            }
+            size
+        } else {
+            if !(kind is .Dir) { continue }
+            let child = inventory_child(dir, name, path, st, 1) catch {
+                DirectoryError { message } => { walk_error(mut walk, message); continue }
+            }
+            defer std.os.DirFd.close_quiet(move child)
+            inventory_total(mut walk, child, path, device)
+        }
+        if before != walk.issue_count { continue }
+        walk.findings.push(Finding {
+            label: label.clone()
+            path: .Some(path)
+            size_bytes: bytes
+            note: "Allocated space estimate only. Activity and removal eligibility have not been checked."
+        })
+    }
+}
+
+priv fn developer_storage(home: str, category: str) -> Report needs { std.os.Libc, std.sys.Clock } {
+    let walk = Walk { mode: .Totals }
+    let dev = "$home/Library/Developer"
+    if category == "xcode" || category == "all" {
+        // src/ops/xcode.rs TARGETS deliberately excludes Archives.
+        for platform in ["iOS", "watchOS", "tvOS", "visionOS"] {
+            let label = "$platform DeviceSupport"
+            list_source(mut walk, "$dev/Xcode/$label", .DeviceSupport, label, 0)
+        }
+        list_source(mut walk, "$dev/Xcode/DerivedData", .DerivedData, "DerivedData", 0)
+    }
+    if category == "simulators" || category == "all" {
+        list_source(mut walk, "$dev/CoreSimulator/Devices", .Simulator, "Simulator data", 0)
+    }
+    if category == "toolchains" || category == "all" {
+        list_source(mut walk, "$dev/Toolchains", .Toolchain, "Swift toolchain", 0)
+    }
+    if category == "installers" || category == "all" {
+        let now = std.sys.Clock.wall().ns / 1000000000
+        for dir in ["Downloads", "Desktop"] {
+            list_source(mut walk, "$home/$dir", .Installer, "Installer aged 30 days or more", now)
+        }
+    }
+    Report { operation: category.clone(), findings: walk.findings, errors: walk.report.errors }
+}
+
+priv fn append_report(mut result: Report, move part: Report) {
+    for finding in move part.findings { result.findings.push(move finding) }
+    for message in move part.errors { result.errors.push(move message) }
+}
+
+priv fn scan(home: str, opts: Options) -> u8
+    needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let category = if opts.command == "purge" { "purge" } else { opts.operand ?? "all" }
+    let report = Report { operation: opts.command.clone(), findings: [], errors: [] }
+    match category {
+        "all" | "caches" | "artifacts" | "node-modules" | "xcode" | "simulators" | "toolchains" | "installers" => ()
+        "purge" if opts.command == "purge" => ()
+        _ => return error_report(opts.command, "Unsupported category in the Blood inventory. Use --help.", 2, opts.json)?
+    }
+    if category == "all" || category == "caches" { append_report(mut report, cache_report(home)) }
+    if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" {
+        let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+        append_report(mut report, project_output(roots, if category == "all" { "purge" } else { category }))
+    }
+    append_report(mut report, developer_storage(home, category))
+    report.findings.sort_by { a, b =>
+        if a.size_bytes == b.size_bytes { (a.path ?? "").cmp(b.path ?? "") } else { b.size_bytes.cmp(a.size_bytes) }
+    }
+    print_report(report, opts.json)?
+}

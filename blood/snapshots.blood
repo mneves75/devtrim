@@ -11,11 +11,16 @@ priv fn snapshot_owner(name: str) -> str {
     "other application"
 }
 
-priv fn parse_snapshots(stdout: str) -> Vec<Finding> {
+priv fn parse_snapshots(stdout: str) -> Report {
     let findings: Vec<Finding> = []
     for line in stdout.lines() {
         let label = line.trim()
-        if label.is_empty() || label.starts_with("Snapshots for disk") { continue }
+        if label.is_empty() || label == "Snapshots for disk /:" || label == "Snapshots for volume group containing disk /:" {
+            continue
+        }
+        if label.starts_with("Snapshots ") || label.ends_with(":") || label.contains(": ") {
+            return snapshot_failure("unrecognized tmutil output: $label")
+        }
         let owner = snapshot_owner(label)
         findings.push(Finding {
             label
@@ -24,7 +29,7 @@ priv fn parse_snapshots(stdout: str) -> Vec<Finding> {
             note: "local APFS snapshot matching $owner naming convention (prefix hint; ownership unverified; report-only — APFS snapshots hold freed blocks until thinned or expired)"
         })
     }
-    findings
+    Report { operation: "snapshots", findings, errors: [] }
 }
 
 priv fn snapshot_failure(move message: str) -> Report {
@@ -57,5 +62,5 @@ pub fn snapshots() -> Report needs { std.sys.Process } {
     if output.stdout.contains("\u{fffd}") {
         return snapshot_failure("tmutil returned ambiguous UTF-8 output")
     }
-    Report { operation: "snapshots", findings: parse_snapshots(output.stdout), errors: [] }
+    parse_snapshots(output.stdout)
 }

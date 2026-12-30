@@ -4,12 +4,12 @@ namespace devtrim
 priv fn record_icloud_file(mut walk: Walk, start: u64, path: str, st: std.sys.CStat) {
     let logical = std.sys.stat_size(st)
     if logical < 0 {
-        walk.report.errors.push("invalid logical size for $path")
+        walk_error(mut walk, "invalid logical size for $path")
         return
     }
     if logical < 100 * 1024 * 1024 { return }
     let .Some(allocated) = disk_allocation(st) else {
-        walk.report.errors.push("invalid allocated block count for $path")
+        walk_error(mut walk, "invalid allocated block count for $path")
         return
     }
     let relative = path[start..path.len()]
@@ -24,8 +24,9 @@ priv fn record_icloud_file(mut walk: Walk, start: u64, path: str, st: std.sys.CS
 pub fn icloud(home: str) -> Report needs { std.os.Libc } {
     let root = std.path.join(home, "Library/Mobile Documents/com~apple~CloudDocs")
     let walk = Walk { mode: .Cloud(root.len() + 1) }
+    let stop = std.sync.Atomic.new<bool>(false)
     // Sorted depth-first traversal already emits component-ordered paths.
-    walk_root(mut walk, root) catch {
+    walk_root(mut walk, root, stop) catch {
         e => {
             let errors: Vec<str> = []
             if e.code == std.os.ENOTDIR || e.code == std.os.ELOOP {
@@ -36,14 +37,15 @@ pub fn icloud(home: str) -> Report needs { std.os.Libc } {
             return Report { operation: "icloud", findings: [], errors }
         }
     }
+    let count = walk.issue_count
     let errors = walk.report.errors
     if !errors.is_empty() {
-        let note = "${errors.len()} folder(s) could not be read while looking for iCloud Drive files, so nothing in them is offered: "
+        let note = "${count} folder(s) could not be read while looking for iCloud Drive files, so nothing in them is offered: "
         for i in 0..std.num.min(errors.len(), 3) {
             if i > 0 { note.push(", ") }
             note.push(errors[i])
         }
-        if errors.len() > 3 { note.push(" and ${errors.len() - 3} more") }
+        if count > 3 { note.push(" and ${count - 3} more") }
         walk.findings.push(Finding {
             label: "iCloud Drive files: unreadable folders"
             path: .None

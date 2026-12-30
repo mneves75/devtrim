@@ -109,6 +109,52 @@ def exercise(binary, home):
     for reply in replies[3:]:
         assert "error" in reply or reply["result"]["isError"]
 
+    # A worktree marker supplies context without reading or trusting its pointer.
+    (project / ".git").write_text("gitdir: /unreachable\n")
+    package = project / "packages/app"
+    deps = package / "node_modules"
+    deps.mkdir(parents=True)
+    (package / "package.json").write_text("{}")
+    (deps / "data").write_bytes(os.urandom(4096))
+    (project / "Cargo.toml").touch()
+    result = report("purge", "--root", package)
+    assert [f["path"] for f in result["findings"]] == [str(deps)]
+    assert result["findings"][0]["size_bytes"] == (deps / "data").stat().st_blocks * 512
+    (project / "DISK_SPACE_KEEP").touch()
+    withheld = report("clean", "node-modules", "--root", package)["findings"]
+    assert len(withheld) == 1 and "DISK_SPACE_KEEP" in withheld[0]["note"]
+    assert withheld[0]["size_bytes"] == 0 and withheld[0]["action"] == {"type": "info"}
+
+    pnpm = home / "Library/Caches/pnpm/v10"
+    for name in ("metadata", "store"):
+        (pnpm / name).mkdir(parents=True)
+        (pnpm / name / "data").write_bytes(os.urandom(4096))
+    scan = report("scan", "--all", "--root", project)
+    paths = {row["path"] for row in scan["findings"]}
+    assert str(pnpm / "metadata") in paths and str(pnpm / "store") not in paths
+    assert all(row["action"] == {"type": "info"} for row in scan["findings"])
+    assert not scan["applied"] and "plan_digest" not in scan
+
+    bundle = outside / "work.screenstudio"
+    bundle.mkdir()
+    media = bundle / "clip"
+    media.write_bytes(os.urandom(4096))
+    (bundle / "alias").symlink_to(project)
+    storage = report("app-storage", "--root", outside)
+    measured = [row for row in storage["findings"] if row["path"] == str(bundle)]
+    assert len(measured) == 1 and measured[0]["size_bytes"] == media.stat().st_blocks * 512
+
+    # After the display cap, a later failed subtree must still be marked partial.
+    denied = home / "restricted"
+    denied.mkdir()
+    for i in range(37):
+        directory = denied / str(i)
+        directory.mkdir(mode=0)
+    partial = report("analyze", denied, code=1)
+    assert len(partial["errors"]) == 33 and "5 additional" in partial["errors"][-1]
+    assert len(partial["findings"]) == 37
+    assert all("lower bound" in item["note"] for item in partial["findings"])
+
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply"),
                  ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):

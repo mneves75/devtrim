@@ -1,0 +1,85 @@
+# devtrim in Blood
+
+**0.29.0-alpha.1 is a read-only development build.** The current release
+installation instructions apply to the Rust line. Keep that executable for
+cleanup. The new CLI and Desktop share native Blood code and build separately
+from Cargo and Rune. See [ADR-0002](adr/0002-blood-workspace.md).
+
+## Build and verify
+
+Use an Apple Silicon Mac with macOS 15 or newer, Xcode command-line tools,
+Git, Python 3.10+ and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+on PATH. Verify the macOS arm64 archive against SHA-256
+`d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`.
+The workspace pin and the committed package lock select the toolchain and
+the exact sources of all 11 UI dependencies.
+
+```sh
+./init.sh
+target/blood/dev/devtrim --help
+target/blood/dev/devtrim disk --json
+target/blood/dev/devtrim analyze "$PWD" --json
+target/blood/dev/devtrim-desktop
+```
+
+The script fetches locked packages, switches to offline mode, checks and
+lints the workspace, builds the CLI, runs black-box checks in a temporary
+home and builds Desktop. `./init.sh release` selects optimized output under
+`target/blood/release`. Neither mode installs anything. Verify the Mach-O
+architecture and minimum OS of both executables on a Mac before distributing
+a build. Treat Linux results as portability checks only.
+
+## Scope
+
+| Surface | Behavior in this build |
+| --- | --- |
+| `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
+| `analyze`, `largest`, `tui` | Directory inspection, allocated sizes, ranked project directories and interactive traversal. Use `--json` for noninteractive analysis. |
+| `scan`, `clean [category]`, `purge` | Size inventory only. All findings are informational. There is no action plan or reclaim estimate. |
+| `app-storage` | WhatsApp group container metadata and Screen Studio bundles under explicitly supplied roots. |
+| `icloud` | Large-file metadata and local allocation estimates. No content reads or eviction. |
+| `snapshots` | Read-only `/usr/bin/tmutil listlocalsnapshots /` with a fixed environment and timeout. |
+| `history` | Locked reading of the existing journal and three rotated generations. A missing journal stays absent. |
+| `mcp` | Stdio only. `disk` and `largest` have closed argument schemas. Explicit roots and writes are unavailable to clients. |
+| `skill`, `manpage`, `completions` | References for the preview and Bash, Zsh and Fish completions. |
+| Desktop | Blood UI in English or Brazilian Portuguese. Enter an absolute directory and request a scan. Results arrive from a worker. |
+
+The project inventory recognizes local Git directories and regular gitfiles,
+project manifests and pause markers. It never reads a gitfile pointer to infer
+permission to clean. A withheld path shows the reason and zero measured bytes. Cache coverage includes fixed tool locations and selected pnpm
+metadata. Dynamic package-manager locations remain outside this build.
+Xcode, simulator and Swift toolchain rows describe storage used, including
+potentially active installations. Installer inventory covers direct, regular
+installer files aged at least 30 days under Downloads and Desktop.
+Docker, agent state and leftovers are outside the category set.
+The aggregate rows can overlap. Do not sum the results to predict free space.
+
+The CLI exits with 1 on incomplete measurements and 2 on unsupported
+arguments. Check the exit status and the JSON errors array. Paths are
+untrusted data. Never send a path from a report to a deletion command.
+The walker opens directory components without following symlinks, checks
+device and inode when descending and bounds recursion. On macOS both executables set and verify the process [file materialization
+policy](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h)
+before scanning. Directory listings are live observations and can change.
+On close, Desktop requests cancellation between entries. A pending filesystem
+call can still delay exit. APFS clones can share blocks.
+
+## Release criteria
+
+- Compare every CLI verb, flag, exit status, JSON contract, locale, TUI flow,
+  MCP tool and Desktop workflow with 0.28.0. Include config and environment
+  overrides, worktrees, growth, status, dashboard, explain, suggest, free,
+  uninstall, optimize and Trash workflows.
+- Restore all ten categories with the original ownership, liveness, retention
+  and Git checks. Match the exact plan digest, confirmation, write-ahead
+  journal, recovery and no-retry semantics across CLI, MCP and Desktop.
+  Revalidate file identities at the sink. Exercise hostile names, symlink
+  swaps, interrupted moves, shared files and concurrent writers on APFS.
+- Run the relevant formal models and negative controls against the new
+  implementation. Require zero unexpected mutations and no silently omitted
+  failures. A mismatch blocks publication.
+- Verify release builds on supported Macs, compare cold and warm scans of
+  identical trees, exercise the signed Desktop package and prove a rollback.
+  Review minimum OS support and update the pinned release workflow, provenance,
+  packaging and Homebrew checks before a tag. The existing release workflow
+  builds the Rust line.

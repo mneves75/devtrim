@@ -1,6 +1,6 @@
 # ADR-0001: Stay on Rust; Do Not Port `devtrim` to Blood
 
-- **Status:** Accepted
+- **Status:** Accepted for the Rust line. [ADR-0002](0002-blood-workspace.md) supersedes the decision on developing a successor.
 - **Date:** 2026-12-28
 - **Decision record:** Council session `20261228-devtrim-blood-46fdd5df` (round 1 of 1; `claude`, `codex`, `pi`; `agy` skipped to avoid same-model self-consultation with the lead session).
 

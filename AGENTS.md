@@ -1,5 +1,15 @@
 # devtrim — Agent Guide
 
+## Blood successor
+
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.1
+workspace lives in `blood/` (CLI and engine) and `blood-desktop/` (Blood UI).
+Use pinned Blood 0.0.26, `./init.sh` and [the port contract](docs/blood.md).
+The alpha accepts informational findings only. Never derive deletion authority
+from a path, a displayed row or an inventory result. Update both package versions
+and `blood/main.blood` together. Keep production packaging on the Rust line
+until the documented release criteria have been verified.
+
 macOS Rust CLI for inspecting disk use and cleaning closed categories of developer output via exact previews and Trash (`NSFileManager`) by default.
 Rust Edition 2024, MSRV `1.88.0`, release toolchain `1.100.1`. CLI text defaults to English. The TUI and Desktop support `en-US` and `pt-BR`. JSON keys stay in English.
 

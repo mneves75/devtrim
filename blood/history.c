@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { GENERATIONS = 4, LOCK_INDEX = GENERATIONS, SLOTS = GENERATIONS + 1 };
@@ -48,7 +49,26 @@ static int open_directory(const char *path) {
     return dir;
 }
 
-static int open_leaf(int dir, const char *leaf, int32_t *fd, int lock, uint64_t *size) {
+static int lock_until(int fd, int lock, const struct timespec *deadline) {
+    for (;;) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now)) return LOCK_FAILED;
+        if (now.tv_sec > deadline->tv_sec ||
+            (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec))
+            return LOCK_FAILED;
+        if (!flock(fd, lock | LOCK_NB)) return OK;
+        if (errno == EINTR) continue;
+        if (errno != EWOULDBLOCK && errno != EAGAIN) return LOCK_FAILED;
+
+        long remaining = (deadline->tv_sec - now.tv_sec) * 1000000000L +
+                         deadline->tv_nsec - now.tv_nsec;
+        struct timespec delay = { .tv_nsec = remaining < 10000000L ? remaining : 10000000L };
+        if (nanosleep(&delay, NULL) && errno != EINTR) return LOCK_FAILED;
+    }
+}
+
+static int open_leaf(int dir, const char *leaf, int32_t *fd, int lock,
+                     const struct timespec *deadline, uint64_t *size) {
     *fd = openat(dir, leaf, flags);
     if (*fd < 0) return errno == ENOENT ? OK : OPEN_FAILED;
     struct stat st;
@@ -56,9 +76,7 @@ static int open_leaf(int dir, const char *leaf, int32_t *fd, int lock, uint64_t 
     if (!S_ISREG(st.st_mode)) return NOT_REGULAR;
     if (st.st_nlink != 1) return LINKED;
     if (st.st_uid != geteuid()) return FOREIGN;
-    while (flock(*fd, lock)) {
-        if (errno != EINTR) return LOCK_FAILED;
-    }
+    if (lock_until(*fd, lock, deadline) != OK) return LOCK_FAILED;
     if (size) {
         if (fstat(*fd, &st) || st.st_size < 0) return OPEN_FAILED;
         *size = (uint64_t)st.st_size;
@@ -80,13 +98,21 @@ int32_t devtrim_history_open(const char *path, int32_t *fds, size_t count,
     if (count != SLOTS || lengths != GENERATIONS) return BAD_DIRECTORY;
     int dir = open_directory(path);
     if (dir < 0) return errno == ENOENT ? OK : BAD_DIRECTORY;
+    // Share one second across the history lock, all generations and any snapshot retries.
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline)) {
+        *index = LOCK_INDEX;
+        close(dir);
+        return LOCK_FAILED;
+    }
+    deadline.tv_sec++;
     int result;
     for (int attempt = 0; ; ++attempt) {
         *index = LOCK_INDEX;
-        result = open_leaf(dir, names[LOCK_INDEX], &fds[LOCK_INDEX], LOCK_EX, NULL);
+        result = open_leaf(dir, names[LOCK_INDEX], &fds[LOCK_INDEX], LOCK_EX, &deadline, NULL);
         if (result) break;
         for (*index = 0; *index < GENERATIONS; ++*index) {
-            result = open_leaf(dir, names[*index], &fds[*index], LOCK_SH, &sizes[*index]);
+            result = open_leaf(dir, names[*index], &fds[*index], LOCK_SH, &deadline, &sizes[*index]);
             if (result) break;
         }
         if (result || fds[LOCK_INDEX] >= 0) break;

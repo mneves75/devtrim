@@ -1,5 +1,8 @@
 # devtrim — Agent Reference
 
+For the Blood workspace, use [the port contract](../blood.md). The following
+commands and release runbook describe the final Rust line (0.28.0).
+
 Full conventions, command catalog, and release runbook moved from root `AGENTS.md`. Keep root `AGENTS.md` `<= 10 KB` and `CLAUDE.md` at `@AGENTS.md`.
 
 # AGENTS.md — devtrim

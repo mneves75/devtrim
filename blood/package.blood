@@ -2,9 +2,9 @@ Package {
     name: "devtrim"
     entry: "devtrim.main"
     version: "0.29.0-alpha.1"
-    caps: [.Env, .Stdio, .Fs, .Tty, .Process]
+    caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process]
     ffi: Ffi {
-        symbols: ["devtrim_space", "devtrim_history_open", "devtrim_history_read", "devtrim_history_close"]
+        symbols: ["devtrim_metadata_only", "devtrim_space", "devtrim_history_open", "devtrim_history_read", "devtrim_history_close"]
         common: Link { c_sources: ["volume.c", "history.c"] }
     }
 }

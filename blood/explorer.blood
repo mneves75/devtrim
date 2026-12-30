@@ -10,14 +10,44 @@ priv fn restore_terminal() needs { std.os.Libc } fails { std.sys.IoError } {
     if code != 0 { fail std.sys.io_of(code, "<terminal>") }
 }
 
-priv fn read_keys() -> str needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    let input = std.bytes.Bytes.new()
-    // Register signal cleanup while waiting. Restore before scanning or rendering.
-    let code = std.os.term_exit_enter_raw(0, 1)
-    if code != 0 { fail std.sys.io_of(code, "<terminal>") }
-    defer restore_terminal()?
-    if std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return "q" }
-    input.to_str() ?? "?"
+// Zero means the first key may still be incomplete. Bound malformed CSI sequences.
+priv fn explorer_key_size(input: std.bytes.Bytes) -> u64 {
+    if input.is_empty() { return 0 }
+    if input.byte(0) != 27 { return 1 }
+    if input.len() == 1 { return 0 }
+    if input.byte(1) != '[' { return 1 }
+    for i in 2..input.len() {
+        let byte = input.byte(i)
+        if byte < 0x20 || byte > 0x7e { return i }
+        if byte >= 0x40 || i == 15 { return i + 1 }
+    }
+    0
+}
+
+priv fn read_key(mut input: std.bytes.Bytes) -> str needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let count = explorer_key_size(input)
+    if count == 0 {
+        // Register signal cleanup while waiting. Restore before scanning or rendering.
+        let code = std.os.term_exit_enter_raw(0, 1)
+        if code != 0 { fail std.sys.io_of(code, "<terminal>") }
+        defer restore_terminal()?
+        while count == 0 {
+            if !input.is_empty() {
+                // An isolated Escape goes back. Give a split arrow time to arrive.
+                let ready = std.os.term_poll(0, std.os.POLLIN, 80)
+                if ready < 0 { fail std.sys.io_of(-ready, "<terminal>") }
+                if ready == 0 {
+                    count = input.len()
+                    break
+                }
+            }
+            if std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return "q" }
+            count = explorer_key_size(input)
+        }
+    }
+    let key = input.to_str_range(0, count) ?? "?"
+    input.consume(count)
+    key
 }
 
 // Clip by rendered cells so composed accents, emoji and wide names stay intact.
@@ -79,6 +109,7 @@ pub fn explore(root: str, pt: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, st
     }
     let fd = std.os.from_raw(0)
     defer release_stdin(move fd)
+    let input = std.bytes.Bytes.new()
     let path = root.clone()
     let history: Vec<str> = []
     let anchor = ""
@@ -105,8 +136,8 @@ pub fn explore(root: str, pt: bool) -> u8 needs { std.sys.Stdio, std.os.Libc, st
             } else {
                 std.sys.Stdio.write_out(explorer_screen(path, listing, selected, pt, cols - 1, page))?
             }
-            let key = read_keys()?
-            if key.contains("q") || key.contains("\x03") || key.contains("\x04") {
+            let key = read_key(mut input)?
+            if key == "q" || key == "\x03" || key == "\x04" {
                 std.sys.Stdio.write_out("\n")?
                 return if incomplete { 1 } else { 0 }
             }

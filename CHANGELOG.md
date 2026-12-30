@@ -2,6 +2,19 @@
 
 All notable changes to devtrim. Format follows Keep a Changelog; versioning is semver.
 
+## Unreleased
+
+### Added
+
+- [0.29.0-alpha.1 Blood workspace](docs/blood.md) with a read-only CLI, terminal explorer,
+  MCP tools and a native Desktop inspector. The 0.28.0 Rust line remains the
+  cleanup and release reference.
+
+### Fixed
+
+- Improved narrow-screen wrapping, touch target sizes and keyboard behavior in the
+  website, manual and local dashboard. The manual applies search input immediately.
+
 ## [0.28.0] - 2026-12-29
 
 ### Changed

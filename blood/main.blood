@@ -9,6 +9,7 @@ priv struct Options {
     warn: Option<str> = .None
     top: Option<u64> = .None
     limit: Option<u64> = .None
+    all: bool = false
     structured_only: bool = false
     json: bool = false
 }
@@ -37,6 +38,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
         let arg = args[i]
         i += 1
         if arg == "--json" { continue }
+        if arg == "--all" && !opts.all { opts.all = true; continue }
         if arg == "--structured-only" && !opts.structured_only {
             opts.structured_only = true
             continue
@@ -72,14 +74,23 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
     }
     if opts.command.is_empty() { opts.command = "tui" }
     let cmd = opts.command
+    if opts.all && cmd != "scan" { return .Some("--all requires scan") }
     if opts.warn is .Some && cmd != "disk" { return .Some("--warn-below requires disk") }
     if opts.top is .Some && cmd != "largest" { return .Some("--top requires largest") }
     if opts.limit is .Some && cmd != "history" { return .Some("--limit requires history") }
     if opts.structured_only && cmd != "mcp" { return .Some("--structured-only requires mcp") }
-    if !opts.roots.is_empty() && cmd != "largest" { return .Some("--root requires largest") }
-    if opts.operand is .Some && cmd != "analyze" && cmd != "completions" { return .Some("unexpected argument for $cmd") }
-    if opts.json && cmd != "analyze" && cmd != "largest" && cmd != "disk" && cmd != "history" && cmd != "icloud" && cmd != "snapshots" {
-        return .Some("$cmd does not accept --json")
+    if !opts.roots.is_empty() {
+        match cmd {
+            "scan" | "clean" | "purge" | "app-storage" | "largest" => ()
+            _ => return .Some("unexpected --root for $cmd")
+        }
+    }
+    if opts.operand is .Some && cmd != "analyze" && cmd != "clean" && cmd != "completions" { return .Some("unexpected argument for $cmd") }
+    if opts.json {
+        match cmd {
+            "scan" | "clean" | "purge" | "app-storage" | "analyze" | "largest" | "disk" | "history" | "icloud" | "snapshots" => ()
+            _ => return .Some("$cmd does not accept --json")
+        }
     }
     .None
 }
@@ -113,10 +124,12 @@ pub fn portuguese() -> bool needs { std.sys.Env } {
 }
 
 priv fn run(opts: Options, home: str) -> u8
-    needs { std.os.Libc, Volume, Journal, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process }
+    needs { std.os.Libc, Volume, Journal, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock }
     fails { std.sys.IoError } {
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
+        "scan" | "clean" | "purge" => scan(home, opts)?
+        "app-storage" => print_report(app_storage(home, opts.roots), opts.json)?
         "snapshots" => print_report(snapshots(), opts.json)?
         "icloud" => print_report(icloud(home), opts.json)?
         "history" => history(home, opts.limit ?? 20, opts.json)?
@@ -137,7 +150,7 @@ priv fn run(opts: Options, home: str) -> u8
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let raw = std.os.args_bytes()
     let args: Vec<str> = []
     let malformed = false
@@ -161,5 +174,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Pro
     if !home.starts_with("/") || home == "/" {
         return error_report(opts.command, "HOME must name an absolute home directory", 1, opts.json)?
     }
-    provide { std.os.Libc, Volume, Journal } { run(opts, home)? }
+    provide { std.os.Libc, Volume, Journal } {
+        if Volume.metadata_only() != 0 {
+            return error_report(opts.command, "cannot disable file downloads during inspection", 1, opts.json)?
+        }
+        run(opts, home)?
+    }
 }

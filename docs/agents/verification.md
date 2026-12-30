@@ -1,5 +1,9 @@
 # Verification and delivery
 
+The Blood development build has a separate [verification path](../blood.md).
+Run `./init.sh` with the pinned toolchain. Use an isolated HOME and a distinct
+Blood cache per concurrent sandbox. The checks below apply to Rust or the site.
+
 Read the relevant section before changing a check, choosing evidence for a fix, changing CI or hooks, or preparing a release.
 
 ## Performance and regression checks

@@ -25,15 +25,17 @@ priv struct State {
     report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
 }
 
-priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<devtrim.Inventory>) {
+priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<devtrim.Inventory>,
+                  stop: std.sync.Atomic<bool>)
+    needs { std.os.Libc } {
     defer replies.close()
-    provide { std.os.Libc } {
-        loop {
-            let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
-            let roots: Vec<str> = [request.path.clone()]
-            let report = devtrim.inventory(roots, request.largest)
-            if replies.try_send(move report) is .Err(_) { break }
-        }
+    loop {
+        let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if stop.load(.Acquire) { break }
+        let roots: Vec<str> = [request.path.clone()]
+        let report = devtrim.inventory_until(roots, request.largest, stop)
+        if stop.load(.Acquire) { break }
+        if replies.try_send(move report) is .Err(_) { break }
     }
 }
 
@@ -43,7 +45,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
     if s.phase is .Busy {
         if msg is .Poll {
             match replies.try_recv() {
-                .Ok(report) => { s.report = move report; s.phase = .Results }
+                .Ok(report) => { s.report = report.clone(); s.phase = .Results }
                 .Err(.Empty) => cmds.after(std.time.millis(80), .Poll)
                 .Err(.Closed) => s.phase = .Unavailable
             }
@@ -105,17 +107,25 @@ priv fn can_open(row: devtrim.Row) -> bool {
     row.directory && !row.partial && std.text.escape_term_hazards(row.path) == row.path
 }
 
-pub fn main() -> u8 needs { std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    provide { devtrim.Volume } {
+        if devtrim.Volume.metadata_only() != 0 {
+            std.sys.Stdio.eprintln("devtrim: cannot disable file downloads during inspection")
+            return 1
+        }
+    }
     let state = State { pt: devtrim.portuguese() }
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<devtrim.Inventory>(1)
+    let stop = std.sync.Atomic.new<bool>(false)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
-    provide { std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.os.Libc, std.tasks.PoolTasks, ui.WindowHost } {
         scope {
-            let worker = fork { scan_loop(requests, replies) }
+            let worker = fork { scan_loop(requests, replies, stop) }
             let code = ui.app.run("devtrim", 800.0, 600.0, move state, draw,
                 { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds, requests, replies) })
+            stop.store(true, .Release)
             requests.close()
             std.tasks.Task.join_ok(move worker)
             code

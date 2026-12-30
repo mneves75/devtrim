@@ -107,6 +107,7 @@ priv fn print_report(report: Report, json: bool) -> u8
     } else {
         let text = "Report only · ${terminal_safe(report.operation)}\n"
         for row in report.findings {
+            if row.path is .Some(path) { text.push("${terminal_safe(path)}\n") }
             text.push("${terminal_safe(row.label)}  ${gb(row.size_bytes)}\n  ${terminal_safe(row.note)}\n")
         }
         if report.findings.is_empty() && report.errors.is_empty() { text.push("No findings.\n") }
