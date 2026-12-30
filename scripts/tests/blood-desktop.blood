@@ -345,4 +345,10 @@ test "Desktop worker preserves the configured Swiftly owner and current toolchai
     assert preview.report.errors.is_empty() && preview.digest.is_some()
     assert preview.findings.len() == 1 && preview.selected == preview.findings[0].size_bytes
     assert preview.findings[0].path == .Some("$home/Library/Developer/Toolchains/swift-6.0-RELEASE.xctoolchain")
+    env.environment.swiftly_home = .None
+    let missing = provide { std.os.Libc, devtrim.Volume, devtrim.Journal,
+                            std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
+        measure(request, stop, env)
+    }
+    assert missing.digest.is_none() && missing.selected == 0 && !missing.report.errors.is_empty()
 }

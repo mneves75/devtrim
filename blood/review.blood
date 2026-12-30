@@ -199,7 +199,7 @@ priv fn disclosure(row: Finding) -> bool {
 // Category previews retain exclusions (e.g. Swiftly-managed installs).
 // They have no entry in the digest and must never enter the write queue.
 priv fn reviewed_note(row: Finding) -> bool {
-    (row.action.kind == "none" || row.action.kind == "info") &&
+    (row.action.kind == "none" || (row.action.kind == "info" && row.rebuild_cost == .Some("none"))) &&
         row.action.program.is_none() && row.action.args.is_none()
 }
 

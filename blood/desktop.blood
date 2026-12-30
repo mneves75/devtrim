@@ -52,6 +52,7 @@ pub fn desktop_preview(home: str, roots: Vec<str>, category: str, target: u64, s
             }
             let eligible = plan.actionable_bytes > 0 && plan.plan_danger <= 8
             let has_cache = false
+            let has_toolchain = false
             let i: u64 = 0
             for row in move plan.findings {
                 let identified = plan.identities[i].is_some()
@@ -63,7 +64,17 @@ pub fn desktop_preview(home: str, roots: Vec<str>, category: str, target: u64, s
                 let scope = target_scope(home, row)
                 if !identified || scope.is_none() || row.action.kind != "trash" { eligible = false }
                 if cache_scope(scope) { has_cache = true }
+                if scope == .Some(.Toolchain) { has_toolchain = true }
                 result.findings.push(move row)
+            }
+            // Finder may not inherit a shell's SWIFTLY_HOME_DIR. Without
+            // a visible owner configuration Desktop cannot offer a move.
+            if has_toolchain {
+                let owner = swiftly_config(home, config.environment.swiftly_home) catch { std.os.Errno { .. } => .None }
+                if owner.is_none() {
+                    result.errors.push("Desktop cannot verify Swiftly ownership. Review toolchains in the CLI with the correct SWIFTLY_HOME_DIR.")
+                    return move result
+                }
             }
             if has_cache && !known_gradle_layout(home) {
                 eligible = false

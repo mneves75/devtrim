@@ -351,6 +351,22 @@ def toolchain_cases(binaries, home):
     return previews
 
 
+def uv_wheel_layout(uv):
+    # Observed with uv 0.14.0 on macOS. chmod bypasses the test runner's
+    # umask so both of uv's empty lock files really are world-writable.
+    archive = uv / "archive-v0/j8aa3przpo3ow7oh1pt910pw"
+    archive.mkdir(parents=True)
+    (archive / "module.py").write_bytes(os.urandom(8192))
+    wheel = uv / "wheels-v8/url/db0124ea25475e1c/trimfixture/0.1-py3-none-any"
+    wheel.parent.mkdir(parents=True)
+    wheel.symlink_to("../../../../archive-v0/j8aa3przpo3ow7oh1pt910pw")
+    nested = wheel.with_name(wheel.name + ".lock")
+    for lock in (uv / ".lock", nested):
+        lock.touch(exist_ok=False)
+        lock.chmod(0o666)
+    return wheel, nested, archive
+
+
 def uv_cases(binaries, home):
     uv = home / ".cache/uv"
     uv.mkdir(parents=True)
@@ -367,6 +383,14 @@ def uv_cases(binaries, home):
     # blood-guarded.py exercises both the contested and idle lock.
     assert not os.path.lexists(uv / ".lock")
     candidate = binaries[1]
+
+    def refused(command="clean caches --json"):
+        before = COMMON["snapshot"](home)
+        code, raw, _ = COMMON["run"](candidate, command, home)
+        doc = json.loads(raw)
+        if code != 1 or "plan_digest" in doc or not doc["errors"] or COMMON["snapshot"](home) != before:
+            raise AssertionError(f"an unverified uv tree must withhold the plan for {command}")
+
     for name in (".git", "alias", "sdists-v9/.git"):
         path = uv / name
         if path == marker:
@@ -375,16 +399,27 @@ def uv_cases(binaries, home):
             path.mkdir()
         else:
             path.symlink_to(uv / "archive")
-        before = COMMON["snapshot"](home)
-        code, raw, _ = COMMON["run"](candidate, "clean caches --json", home)
-        if not code or "plan_digest" in json.loads(raw) or COMMON["snapshot"](home) != before:
-            raise AssertionError("an unverified uv tree must withhold the plan")
+        refused()
         if path == marker:
             marker.write_bytes(b"")
         elif path.is_symlink():
             path.unlink()
         else:
             path.rmdir()
+    wheel, nested, archive = uv_wheel_layout(uv)
+    results.append(compare(binaries, home, "clean caches --json", None, [str(uv)]))
+    refused("clean caches --shred --json")
+    for lock in (uv / ".lock", nested):
+        lock.write_bytes(b"not an empty uv lock")
+        refused()
+        lock.write_bytes(b"")
+    # A fifth parent escapes the cache even when the destination exists.
+    outside = uv.parent / archive.relative_to(uv)
+    outside.parent.mkdir()
+    outside.write_bytes(b"untouched")
+    wheel.unlink()
+    wheel.symlink_to("../../../../../" + str(archive.relative_to(uv)))
+    refused()
     return results
 
 

@@ -216,7 +216,8 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
         let .Some(current) = candidate else { return .None }
         preview_action(mut current, row.action.kind == "shred")
         current.category = .None
-        let policy: LinkPolicy = if scope == .UvCache { .UvRoot } else { .Strict }
+        settings.preview_shred = row.action.kind == "shred"
+        let policy = cache_policy(scope == .UvCache, settings.preview_shred)
         if std.json.encode(current) != std.json.encode(row) || !settings.cache_layout_verified ||
             !safe_output_tree(dir, path, settings, policy) ||
             cache_review_size(dir, path, expected.dev, home, settings, false) != .Some(row.size_bytes) { return .None }

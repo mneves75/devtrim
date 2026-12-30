@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED, MOVE_BUSY = 5 };
+enum SnapshotPolicy { STANDARD_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE };
 
 #ifdef __APPLE__
 #include <dirent.h>
@@ -569,18 +570,59 @@ static int open_removable(int parent, const char *name, const struct stat *expec
     return -1;
 }
 
-enum MarkerPolicy { STRICT_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET };
+enum MarkerPolicy { STRICT_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
+                    UV_TRASH_UNTAGGED, UV_TRASH_ROOT, UV_WHEELS };
 
-static int uv_bucket(const char *name) {
-    static const char prefix[] = "sdists-v";
-    if (strncmp(name, prefix, sizeof prefix - 1)) return 0;
-    const char *digits = name + sizeof prefix - 1;
+static int uv_bucket(const char *name, const char *prefix) {
+    if (strncmp(name, prefix, strlen(prefix))) return 0;
+    const char *digits = name + strlen(prefix);
     return *digits && strspn(digits, "0123456789") == strlen(digits);
+}
+
+// uv creates empty 0666 lock files. This exception never authorizes
+// permanent removal, executable files or other writable cache contents.
+static int uv_trash_lock(int fd, const struct stat *expected, int tagged) {
+    struct stat now;
+    if (!S_ISREG(expected->st_mode) || expected->st_nlink != 1 || expected->st_size ||
+        expected->st_uid != geteuid() || (expected->st_mode & 07111) ||
+        (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
+    if (!(expected->st_mode & 0022)) return removable_fd(fd, expected);
+    return tagged && (expected->st_mode & 07777) == 0666 &&
+           !devtrim_check_ownership(fd) && !devtrim_config_acl(fd) &&
+           !fstat(fd, &now) && unchanged(expected, &now);
+}
+
+static int uv_wheel_link(int dir, const char *name, const struct stat *expected, unsigned depth) {
+    if (expected->st_uid != geteuid() || expected->st_nlink != 1 ||
+        (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
+    char link[PATH_MAX];
+    ssize_t n = readlinkat(dir, name, link, sizeof link);
+    if (n <= 0 || (size_t)n >= sizeof link) return 0;
+    link[n] = '\0';
+    char *bucket = link;
+    for (unsigned i = 0; i < depth; ++i) {
+        if (strncmp(bucket, "../", 3)) return 0;
+        bucket += 3;
+    }
+    char *leaf = strchr(bucket, '/');
+    if (!leaf) return 0;
+    *leaf++ = '\0';
+    static const char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    if (!uv_bucket(bucket, "archive-v") || !*leaf || strlen(leaf) > 255 ||
+        strspn(leaf, allowed) != strlen(leaf)) return 0;
+    struct stat now;
+    return !fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) && S_ISLNK(now.st_mode) &&
+           now.st_uid == expected->st_uid && now.st_nlink == 1 &&
+           now.st_dev == expected->st_dev && now.st_ino == expected->st_ino &&
+           now.st_gen == expected->st_gen && now.st_size == expected->st_size &&
+           now.st_ctimespec.tv_sec == expected->st_ctimespec.tv_sec &&
+           now.st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
 }
 
 static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode **head,
                          unsigned depth, unsigned *remaining, enum MarkerPolicy markers) {
-    if (depth > 64 || !removable_fd(fd, expected)) return 0;
+    int uv_trash = markers == UV_TRASH_UNTAGGED || markers == UV_TRASH_ROOT || markers == UV_WHEELS;
+    if (depth > 64 || !removable_fd(fd, expected) || (head && uv_trash)) return 0;
     if (S_ISREG(expected->st_mode)) return 1;
     int listing = openat(fd, ".", dir_flags);
     if (listing < 0) return 0;
@@ -606,6 +648,24 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         if (fstatat(fd, name, &observed, AT_SYMLINK_NOFOLLOW) ||
             observed.st_dev != expected->st_dev ||
             (sentinel && (!S_ISREG(observed.st_mode) || observed.st_size != 0))) break;
+        if (uv_trash) {
+            size_t len = strlen(name);
+            if ((markers != UV_WHEELS && !strcmp(name, ".lock")) ||
+                (markers == UV_WHEELS && len >= 5 && !strcmp(name + len - 5, ".lock"))) {
+                if (depth >= 64 || !S_ISREG(observed.st_mode)) break;
+                int lock = openat(fd, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+                if (lock < 0) break;
+                struct stat named;
+                int valid = uv_trash_lock(lock, &observed, markers != UV_TRASH_UNTAGGED) &&
+                            !fstatat(fd, name, &named, AT_SYMLINK_NOFOLLOW) && unchanged(&observed, &named);
+                if (close(lock) || !valid) break;
+                continue;
+            }
+            if (markers == UV_WHEELS && S_ISLNK(observed.st_mode)) {
+                if (depth >= 64 || !uv_wheel_link(fd, name, &observed, depth)) break;
+                continue;
+            }
+        }
         // Only the destructive pass reuses this snapshot. Validation alone
         // needs the current ancestry, independent of the number of files.
         struct ShredNode **children = NULL;
@@ -621,8 +681,11 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         }
         int child = open_removable(fd, name, &observed);
         if (child < 0) break;
-        enum MarkerPolicy next = markers == UV_TAGGED_ROOT && depth == 0 && uv_bucket(name)
-            ? UV_SDIST_BUCKET : STRICT_MARKERS;
+        enum MarkerPolicy next = STRICT_MARKERS;
+        if (!depth && (markers == UV_TAGGED_ROOT || markers == UV_TRASH_ROOT) &&
+            uv_bucket(name, "sdists-v")) next = UV_SDIST_BUCKET;
+        if (markers == UV_WHEELS || (!depth && markers == UV_TRASH_ROOT &&
+            uv_bucket(name, "wheels-v"))) next = UV_WHEELS;
         int safe = snapshot_tree(child, &observed, children, depth + 1, remaining, next);
         if (close(child) || !safe) break;
     }
@@ -713,7 +776,7 @@ static int quarantine_entry(int parent, const char *parent_path, const char *lea
 // Batch validation and the final sink use the same bounded snapshot.
 // Nothing from the veto-only pass is reused as deletion authority.
 static int permanent_snapshot(int fd, const char *leaf, const struct stat *expected,
-                              struct ShredNode **children, int uv) {
+                              struct ShredNode **children, enum SnapshotPolicy policy) {
     char path[PATH_MAX];
     struct statfs volume;
     if (fcntl(fd, F_GETPATH, path) || path[0] != '/' || fstatfs(fd, &volume) ||
@@ -721,21 +784,33 @@ static int permanent_snapshot(int fd, const char *leaf, const struct stat *expec
     const char *name = strrchr(path, '/') + 1;
     if ((leaf && strcmp(leaf, name)) || !removable_name(name)) return 0;
     unsigned remaining = 250000;
-    enum MarkerPolicy markers = uv && tagged_output(fd, "uv", expected->st_dev)
-        ? UV_TAGGED_ROOT : STRICT_MARKERS;
+    int tagged = policy != STANDARD_TREE && tagged_output(fd, "uv", expected->st_dev);
+    enum MarkerPolicy markers = policy == UV_TRASH_TREE ? UV_TRASH_UNTAGGED : STRICT_MARKERS;
+    if (tagged) markers = policy == UV_TRASH_TREE ? UV_TRASH_ROOT : UV_TAGGED_ROOT;
     return snapshot_tree(fd, expected, children, 0, &remaining, markers) && at_path(fd, path) &&
-           (markers != UV_TAGGED_ROOT || tagged_output(fd, "uv", expected->st_dev));
+           (!tagged || tagged_output(fd, "uv", expected->st_dev));
 }
 
 struct UvLock {
     int fd;
+    int to_trash;
     struct stat identity;
 };
 
+static int uv_lock_valid(int dir, int fd, const struct stat *identity, int to_trash) {
+    if (to_trash) {
+        int shared = (identity->st_mode & 0022) != 0;
+        return (!shared || tagged_output(dir, "uv", identity->st_dev)) &&
+               uv_trash_lock(fd, identity, shared);
+    }
+    struct stat st;
+    return checked_item(fd, 0, 1, &st) && unchanged(identity, &st);
+}
+
 static int uv_lock_current(int dir, const struct UvLock *lock) {
-    struct stat st, named;
-    return checked_item(lock->fd, 0, 1, &st) && unchanged(&lock->identity, &st) &&
-           !fstatat(dir, ".lock", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&st, &named);
+    struct stat named;
+    return uv_lock_valid(dir, lock->fd, &lock->identity, lock->to_trash) &&
+           !fstatat(dir, ".lock", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&lock->identity, &named);
 }
 
 // Called only in the journaled sink, after checking the exact root and
@@ -752,7 +827,8 @@ static int acquire_uv_lock(int dir, struct stat *expected, struct UvLock *lock) 
     }
     int fd = openat(dir, ".lock", flags, 0600);
     if (fd < 0) return MOVE_REFUSED;
-    if (!checked_item(fd, 0, 1, &lock->identity) || lock->identity.st_dev != expected->st_dev ||
+    if (fstat(fd, &lock->identity) || lock->identity.st_dev != expected->st_dev ||
+        !uv_lock_valid(dir, fd, &lock->identity, lock->to_trash) ||
         (!create && !unchanged(&named, &lock->identity))) {
         close(fd);
         return MOVE_REFUSED;
@@ -780,7 +856,7 @@ static int shred_entry(int parent, const char *parent_path, const char *leaf, in
     struct stat begin, end;
     if (checked_dir(parent, 0, &begin) &&
         (authority != TRASH_CHILD || (begin.st_mode & 0777) == 0700) &&
-        permanent_snapshot(fd, leaf, expected, &children, authority == UV_CACHE) &&
+        permanent_snapshot(fd, leaf, expected, &children, authority == UV_CACHE ? UV_PERMANENT_TREE : STANDARD_TREE) &&
         (checkout == -1 || verified_output(authority, checkout, parent, fd, leaf, expected->st_dev)) &&
         (authority != UV_CACHE || (lock && uv_lock_current(fd, lock))) &&
         (authority != GRADLE_CACHE || gradle_evidence(gradle_home, parent, fd, leaf, expected->st_dev)) &&
@@ -813,7 +889,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         expected.st_ino != ino || expected.st_gen != generation) return MOVE_REFUSED;
 
     int result = MOVE_REFUSED;
-    struct UvLock lock = { .fd = -1 };
+    struct UvLock lock = { .fd = -1, .to_trash = disposition == TO_TRASH };
     int root = open("/", dir_flags);
     if (root < 0) return result;
     if (!checked_dir(root, 1, &st)) { close(root); return result; }
@@ -842,7 +918,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     if (authority == UV_CACHE) {
         int acquired = acquire_uv_lock(fd, &expected, &lock);
         if (acquired != MOVE_OK) { result = acquired; goto done; }
-        if (disposition == TO_TRASH && !permanent_snapshot(fd, leaf, &expected, NULL, 1)) goto done;
+        if (disposition == TO_TRASH && !permanent_snapshot(fd, leaf, &expected, NULL, UV_TRASH_TREE)) goto done;
         if (!at_path(fd, path) || !at_path(parent, parent_path) || !at_path(trash, trash_path) ||
             fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named) ||
             !uv_lock_current(fd, &lock)) goto done;
@@ -936,30 +1012,35 @@ int32_t devtrim_trash_move(int32_t fd, const char *home, const char *path, uint6
 #endif
 }
 
-static int32_t permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation, int uv) {
+static int32_t permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation,
+                                   enum SnapshotPolicy policy) {
 #ifdef __APPLE__
     struct stat expected;
     if (fstat(fd, &expected) || (uint32_t)expected.st_dev != dev ||
         expected.st_ino != ino || expected.st_gen != generation) return 0;
-    if (uv) {
+    if (policy != STANDARD_TREE) {
         char path[PATH_MAX];
         static const char suffix[] = "/.cache/uv";
         if (!S_ISDIR(expected.st_mode) || fcntl(fd, F_GETPATH, path) ||
             strlen(path) < sizeof suffix || strcmp(path + strlen(path) - (sizeof suffix - 1), suffix)) return 0;
     }
-    return permanent_snapshot(fd, NULL, &expected, NULL, uv);
+    return permanent_snapshot(fd, NULL, &expected, NULL, policy);
 #else
-    (void)fd; (void)dev; (void)ino; (void)generation; (void)uv;
+    (void)fd; (void)dev; (void)ino; (void)generation; (void)policy;
     return 0;
 #endif
 }
 
 int32_t devtrim_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
-    return permanent_preflight(fd, dev, ino, generation, 0);
+    return permanent_preflight(fd, dev, ino, generation, STANDARD_TREE);
 }
 
 int32_t devtrim_uv_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
-    return permanent_preflight(fd, dev, ino, generation, 1);
+    return permanent_preflight(fd, dev, ino, generation, UV_PERMANENT_TREE);
+}
+
+int32_t devtrim_uv_trash_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, UV_TRASH_TREE);
 }
 
 int32_t devtrim_shred(int32_t fd, const char *home, const char *path, uint64_t dev,

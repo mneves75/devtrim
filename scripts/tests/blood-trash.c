@@ -36,6 +36,9 @@ static enum { REFUSE, INTACT_FAILURE, LOST_RESULT, MOVED_FAILURE, EMPTY_RECEIPT,
 #define CHAIN_ALIAS CHAINS "/alias"
 #define GRADLE_CACHES ".gradle/caches"
 #define GRADLE_DISTS ".gradle/wrapper/dists"
+#define WHEEL_DIR "wheels-v8/url/db0124ea25475e1c/trimfixture"
+#define WHEEL WHEEL_DIR "/0.1-py3-none-any"
+#define ARCHIVE_LINK "../../../../archive-v0/j8aa3przpo3ow7oh1pt910pw"
 static const char *const trash_only_dirs[] = {
     ".claude", ".claude/cache", ".claude/projects", "Downloads", "Downloads/folder.pkg",
     "Library/Developer", XCODE, XCODE "/iOS DeviceSupport", XCODE "/iOS DeviceSupport/18.1",
@@ -50,6 +53,8 @@ static void fixture_cleanup(void) {
         // first if a failed assertion interrupted the parent replacement.
         unlinkat(home_fd, ".cache", 0);
         const char *files[] = {
+            ".cache/uv/" WHEEL, ".cache/uv/" WHEEL ".lock", ".cache/uv/link",
+            ".cache/uv/sdists-v9/link", ".cache/uv/tag-saved",
             LATEST_CHAIN, CHAIN_ALIAS, OLD_CHAIN "/DISK_SPACE_KEEP",
             ".git", "DISK_SPACE_KEEP", ".gradle/.git", ".gradle/DISK_SPACE_KEEP",
             ".gradle/wrapper/.git", ".gradle/wrapper/DISK_SPACE_KEEP",
@@ -73,6 +78,8 @@ static void fixture_cleanup(void) {
         for (size_t i = sizeof trash_only_dirs / sizeof *trash_only_dirs; i; --i)
             unlinkat(home_fd, trash_only_dirs[i - 1], AT_REMOVEDIR);
         const char *dirs[] = {
+            ".cache/uv/" WHEEL_DIR, ".cache/uv/wheels-v8/url/db0124ea25475e1c",
+            ".cache/uv/wheels-v8/url", ".cache/uv/wheels-v8",
             GRADLE_DISTS "/gradle-9-all", GRADLE_DISTS "/gradle-9-bin", GRADLE_DISTS "/gradle-9-src",
             GRADLE_DISTS, ".gradle/wrapper", GRADLE_CACHES "/modules-2", GRADLE_CACHES, ".gradle",
             ".cache/uv/sdists-v9/nested", ".cache/uv/sdists-v9", ".cache/uv",
@@ -255,6 +262,65 @@ static void uv_attempt(int fd, enum Disposition disposition, int status, unsigne
     if (status != MOVE_OK) CHECK(secs == -1 && nanos == -1);
 }
 
+static void uv_trash_only(int uv, int allowed) {
+    struct stat st;
+    CHECK(!fstat(uv, &st));
+    CHECK(devtrim_uv_trash_preflight(uv, (uint32_t)st.st_dev, st.st_ino, st.st_gen) == allowed);
+    CHECK(!devtrim_uv_permanent_preflight(uv, (uint32_t)st.st_dev, st.st_ino, st.st_gen));
+    uv_attempt(uv, TO_TRASH, MOVE_REFUSED, allowed);
+    uv_attempt(uv, PERMANENT, MOVE_REFUSED, 0);
+}
+
+// Model the locks and archive references emitted by uv 0.14.0.
+static void check_uv_wheels(int uv) {
+    int root = openat(uv, ".lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(root >= 0 && !fchmod(root, 0666));
+    uv_trash_only(uv, 1);
+    CHECK(write(root, "x", 1) == 1);
+    uv_trash_only(uv, 0);
+    CHECK(!ftruncate(root, 0));
+    CHECK(!fchmod(root, 0664));
+    uv_trash_only(uv, 0);
+    CHECK(!fchmod(root, 0666));
+    CHECK(!renameatx_np(uv, "CACHEDIR.TAG", uv, "tag-saved", RENAME_EXCL));
+    uv_trash_only(uv, 0);
+    CHECK(!renameatx_np(uv, "tag-saved", uv, "CACHEDIR.TAG", RENAME_EXCL));
+    CHECK(!fchmod(root, 0600) && !close(root));
+
+    const char *dirs[] = { "wheels-v8", "wheels-v8/url", "wheels-v8/url/db0124ea25475e1c", WHEEL_DIR };
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) CHECK(!mkdirat(uv, dirs[i], 0700));
+    int wheel = openat(uv, WHEEL ".lock", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    CHECK(wheel >= 0 && !fchmod(wheel, 0666));
+    uv_trash_only(uv, 1);
+    CHECK(write(wheel, "x", 1) == 1);
+    uv_trash_only(uv, 0);
+    CHECK(!ftruncate(wheel, 0) && !close(wheel));
+    CHECK(!symlinkat(ARCHIVE_LINK, uv, WHEEL));
+    uv_trash_only(uv, 1);
+    CHECK(!unlinkat(uv, WHEEL ".lock", 0));
+    uv_trash_only(uv, 1);
+    CHECK(!symlinkat(ARCHIVE_LINK, uv, WHEEL ".lock"));
+    uv_trash_only(uv, 0);
+    CHECK(!unlinkat(uv, WHEEL ".lock", 0));
+    CHECK(!symlinkat("archive-v0/leaf", uv, "link"));
+    uv_trash_only(uv, 0);
+    CHECK(!unlinkat(uv, "link", 0));
+    CHECK(!symlinkat("../archive-v0/leaf", uv, "sdists-v9/link"));
+    uv_trash_only(uv, 0);
+    CHECK(!unlinkat(uv, "sdists-v9/link", 0));
+    CHECK(!unlinkat(uv, WHEEL, 0));
+    const char *bad[] = {
+        "../../../archive-v0/leaf", "../" ARCHIVE_LINK, ARCHIVE_LINK "/extra",
+        "../../../../archive-v0/..", "../../../../archive-vX/leaf", "../../../../archive-v0/leaf.txt"
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        CHECK(!symlinkat(bad[i], uv, WHEEL));
+        uv_trash_only(uv, 0);
+        CHECK(!unlinkat(uv, WHEEL, 0));
+    }
+    for (size_t i = sizeof dirs / sizeof *dirs; i; --i) CHECK(!unlinkat(uv, dirs[i - 1], AT_REMOVEDIR));
+}
+
 static void check_uv(void) {
     CHECK(!mkdirat(home_fd, ".cache/uv", 0700));
     int uv = openat(home_fd, ".cache/uv", dir_flags);
@@ -289,6 +355,7 @@ static void check_uv(void) {
     CHECK(!linkat(uv, ".lock", uv, "saved", 0));
     uv_attempt(uv, TO_TRASH, MOVE_REFUSED, 0);
     CHECK(!unlinkat(uv, "saved", 0));
+    check_uv_wheels(uv);
 
     CHECK(!mkdirat(uv, "sdists-v9/nested", 0700));
     create_proof(".cache/uv/sdists-v9/nested/.git", "");

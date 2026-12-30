@@ -135,7 +135,31 @@ def exercise(cli, home):
     assert lock.is_symlink() and not os.path.lexists(outside)
     assert uv.stat().st_ino == inode and journal.read_bytes() == before
     lock.unlink()
-    with lock.open("xb") as held:
+    parity = runpy.run_path(str(ROOT / "scripts/tests/blood-plan-parity.py"))
+    wheel, nested, archive = parity["uv_wheel_layout"](uv)
+    link_text = os.readlink(wheel)
+    contents = (archive / "module.py").read_bytes()
+    digest = run("clean", "caches", "--json")["plan_digest"]
+    # Keep the reviewed path and layout while invalidating the permission
+    # exception. Neither lock may reach the journal with arbitrary content.
+    for invalid in (lock, nested):
+        invalid.write_bytes(b"unexpected")
+        assert apply_caches(digest, 1)["errors"] and journal.read_bytes() == before
+        assert invalid.read_bytes() == b"unexpected" and uv.stat().st_ino == inode
+        invalid.write_bytes(b"")
+    # Retarget only the link. The unchanged archive and byte count cannot
+    # authorize a move when the link now leaves the reviewed root.
+    escaped = uv.parent / archive.relative_to(uv)
+    escaped.mkdir(parents=True)
+    (escaped / "keep").write_bytes(data)
+    wheel.unlink()
+    wheel.symlink_to("../" + link_text)
+    assert apply_caches(digest, 1)["errors"] and journal.read_bytes() == before
+    assert os.readlink(wheel) == "../" + link_text and (escaped / "keep").read_bytes() == data
+    wheel.unlink()
+    wheel.symlink_to(link_text)
+    link_ino = wheel.lstat().st_ino
+    with lock.open("rb") as held:
         fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
         digest = run("clean", "caches", "--json")["plan_digest"]
         denied = apply_caches(digest, 1)
@@ -147,6 +171,13 @@ def exercise(cli, home):
     assert moved["summary"]["items_touched"] == 1 and not moved["errors"], moved
     check(uv, inode)
     assert (trash / "uv/sdists-v9/.git").read_bytes() == b""
+    moved_wheel = trash / "uv" / wheel.relative_to(uv)
+    assert moved_wheel.lstat().st_ino == link_ino and os.readlink(moved_wheel) == link_text
+    assert (escaped / "keep").read_bytes() == data
+    assert (trash / "uv" / archive.relative_to(uv) / "module.py").read_bytes() == contents
+    for prior in (lock, nested):
+        info = (trash / "uv" / prior.relative_to(uv)).lstat()
+        assert info.st_size == 0 and info.st_mode & 0o777 == 0o666
 
     # The fixture sink never replaces an existing receipt. Make room for
     # a second cache, this time without a pre-existing lock file.
