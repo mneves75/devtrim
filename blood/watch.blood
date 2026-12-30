@@ -1,0 +1,96 @@
+namespace devtrim
+
+priv struct StatusFrame { text: str, incomplete: bool, sampled: u64 }
+
+// Keep the input thread independent of slow system utilities. Never accumulate
+// stale frames when the terminal cannot keep up.
+priv fn sample_status(frames: std.sync.Channel<StatusFrame>, stop: std.sync.Atomic<bool>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    defer frames.close()
+    while !stop.load(.Acquire) {
+        let report = collect_status()
+        let frame = StatusFrame {
+            text: status_text(report)
+            incomplete: !report.unavailable.is_empty()
+            sampled: std.sys.Clock.now()
+        }
+        if frames.try_send(move frame) is .Err(_) && stop.load(.Acquire) { return }
+        std.tasks.sleep(std.time.millis(2000)) catch { std.tasks.Cancelled {} => return }
+    }
+}
+
+priv fn watch_text(frame: StatusFrame, width: u64, height: u64, seconds: u64) -> str {
+    let screen = "\x1b[H\x1b[2J"
+    if width < 46 || height < 8 { return "${screen}Resize to 46×8. q quit" }
+    let lines = frame.text.split("\n")
+    for i in 0..std.num.min(lines.len(), height - 2) {
+        screen.push(explorer_clip(lines[i], width - 1))
+        screen.push("\r\n")
+    }
+    let state = if frame.sampled == 0 { "Sampling" } else if frame.incomplete { "Partial" } else { "Live" }
+    screen.push(explorer_clip("$state · ${seconds}s ago · q quit", width - 1))
+    screen
+}
+
+priv fn watch_terminal(frames: std.sync.Channel<StatusFrame>) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(0)
+    defer release_stdin(move fd)
+    let code = std.os.term_exit_enter_raw(0, 1)
+    if code != 0 { fail std.sys.io_of(code, "<terminal>") }
+    defer restore_terminal()?
+    let input = std.bytes.Bytes.new()
+    let latest = StatusFrame { text: "Reading system metrics…", incomplete: false, sampled: 0 }
+    let previous = ""
+    loop {
+        match frames.try_recv() {
+            .Ok(frame) => latest = frame.clone()
+            .Err(.Closed) => return 1
+            .Err(.Empty) => ()
+        }
+        let size = std.sys.Tty.winsize(fd)?
+        let now = std.sys.Clock.now()
+        let age = if latest.sampled == 0 || now < latest.sampled { 0u64 } else { (now - latest.sampled) / 1_000_000_000 }
+        let screen = watch_text(latest, size.cols.to_u64(), size.rows.to_u64(), age)
+        if screen != previous {
+            std.sys.Stdio.write_out(screen)?
+            previous = move screen
+        }
+        let ready = std.os.term_poll(0, std.os.POLLIN, 80)
+        if ready < 0 { fail std.sys.io_of(-ready, "<terminal>") }
+        if ready > 0 {
+            if std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return 1 }
+        }
+        while !input.is_empty() {
+            let n = explorer_key_size(input)
+            if n == 0 && ready > 0 { break }
+            let b = input.byte(0)
+            if b == 'q' || b == 3 || b == 4 || (b == 27 && input.len() == 1) {
+                std.sys.Stdio.write_out("\r\n")?
+                return if latest.incomplete { 1 } else { 0 }
+            }
+            input.consume(if n == 0 { input.len() } else { n })
+        }
+    }
+}
+
+priv fn watch_status() -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Tty, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        return error_report("status", "--watch requires an interactive terminal", 2, false)?
+    }
+    let frames = std.sync.Channel.new<StatusFrame>(1)
+    defer std.sync.Channel.release(move frames)
+    let stop = std.sync.Atomic.new<bool>(false)
+    scope {
+        let worker = fork { sample_status(frames, stop) }
+        let outcome = try watch_terminal(frames)
+        stop.store(true, .Release)
+        std.tasks.Task.cancel(move worker)
+        match move outcome {
+            .Ok(code) => code
+            .Err(err) => fail err
+        }
+    }
+}

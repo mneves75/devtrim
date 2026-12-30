@@ -2,7 +2,7 @@ Package {
     name: "devtrim_cli"
     entry: "devtrim_cli.main"
     version: "0.29.0-alpha.1"
-    caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process]
+    caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "devtrim", source: .Path { path: "../blood" }, caps: [.Env, .Stdio, .Fs, .Tty, .Clock, .Process], allow_ffi: true }

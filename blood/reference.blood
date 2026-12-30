@@ -21,7 +21,7 @@ priv fn help() -> str {
     text.push("  suggest [--top N]            List uncovered directories (default 15)\n")
     text.push("  explain PATH                 Show matching inventory rows and protections\n")
     text.push("  disk [--warn-below SIZE]     Check free space on the home volume\n")
-    text.push("  status                       Report macOS system metrics once\n")
+    text.push("  status [--watch]             Sample macOS metrics once or refresh until q\n")
     text.push("  icloud                       Report large iCloud Drive files from metadata\n")
     text.push("  snapshots                    List local APFS snapshots with tmutil\n")
     text.push("  history [--limit N]          Read up to 1000 recent cleanup records\n")

@@ -50,7 +50,7 @@ If macOS blocks the download, use the source build above. Leave Gatekeeper enabl
 | Surface | Behavior in this build |
 | --- | --- |
 | `disk` | Home volume capacity and available bytes, including decimal and binary warning thresholds. |
-| `status` | One sample of macOS system metrics. Missing values are listed in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
+| `status` | Sample macOS metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
 | `analyze`, `largest`, `tui` | Directory inspection, allocated sizes, ranked project directories and interactive traversal. Use `--json` for noninteractive analysis. |
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
 | `scan`, `clean [category]`, `purge` | Size inventory only. The text scan shows the largest five items in categories with more than eight findings. Use `scan --all` or `scan --json` for all rows. No action plan or reclaim estimate is produced. |
@@ -73,6 +73,11 @@ installer files aged at least 30 days under Downloads and Desktop.
 Docker, agent state and leftovers are outside the category set.
 The aggregate rows can overlap. Do not sum the results to predict free space.
 
+`status --watch` refreshes two seconds after each sample. Press q or Escape to
+quit. The terminal reports a partial sample even when the rows do not fit.
+Use `status --json` for automation. Combining JSON and watch mode exits with
+status 2.
+
 Use `--root` to set project roots explicitly. The default discovery list
 does not use config overrides. Protection matching checks whole path components
 with simple Unicode case folding. It cannot resolve every name alias on APFS.
@@ -93,7 +98,7 @@ waiting on the blocked call. APFS clones can share blocks.
 
 - Compare every CLI verb, flag, exit status, JSON contract, locale, TUI flow,
   MCP tool and Desktop workflow with 0.28.0. Include config and environment
-  overrides, worktrees, growth, status --watch, dashboard, alias resolution, free,
+  overrides, worktrees, growth, dashboard, alias resolution, free,
   uninstall, optimize and Trash workflows.
 - Restore all ten categories with the original ownership, liveness, retention
   and Git checks. Match the exact plan digest, confirmation, write-ahead

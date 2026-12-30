@@ -65,6 +65,17 @@
         "diagnostic": "lipo parsed the binary name as an architecture; moved filename before -verify_arch"
       },
       {
+        "name": "Interactive status and cancellation",
+        "result": "pass",
+        "scope": "Linux pseudo-terminal with simulated system tools, full and partial samples, q, Escape, interrupted slow probe and terminal restoration. Non-TTY and JSON combinations refused."
+      },
+      {
+        "name": "Desktop cancellation handler at 4e61ea5",
+        "result": "fail",
+        "url": "https://github.com/mneves75/devtrim/actions/runs/52666108838/job/162986112822",
+        "diagnostic": "empty_catch_swallow in the scheduler sleep. Cancellation now exits the read-only application."
+      },
+      {
         "name": "macOS Apple Silicon build and native UI verification",
         "result": "pending"
       },

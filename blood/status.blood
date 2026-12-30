@@ -23,6 +23,33 @@ priv fn StatusTool.parts(tool: StatusTool) -> (str, str, Vec<str>) {
     }
 }
 
+// A watch may be closed while a system tool is still running. Drain both
+// output pipes while waiting and reap the owned child on every exit path.
+priv fn status_command(command: std.sys.Command) -> Option<std.sys.Output>
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.tasks.scope_cancelled() { return .None }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .Capture
+        own_group: true
+        reset_sigpipe: true
+    })?
+    loop {
+        let done = child.wait_within(80_000_000) catch {
+            err => {
+                std.sys.IoChild.abort(move child)
+                fail err
+            }
+        }
+        if done is .Some { return .Some(std.sys.IoChild.close(move child)?) }
+        if std.tasks.scope_cancelled() {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+    }
+}
+
 priv fn status_probe<T>(mut unavailable: Vec<str>, tool: StatusTool, parse: str -> Option<T> from {})
     -> Option<T> needs { std.sys.Process } {
     let (metric, program, args) = tool.parts()
@@ -37,12 +64,13 @@ priv fn status_probe<T>(mut unavailable: Vec<str>, tool: StatusTool, parse: str 
         stderr: .Capture
         timeout_ns: 5_000_000_000
     }
-    let output = std.sys.Process.run_status(command) catch {
+    let result = status_command(command) catch {
         e => {
             unavailable.push("$label failed: $e")
             return .None
         }
     }
+    let .Some(output) = result else { return .None }
     if output.timed_out {
         unavailable.push("$label timed out")
         return .None

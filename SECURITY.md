@@ -16,8 +16,7 @@ The [Blood alpha](docs/blood.md) accepts no destructive operations. It reads
 filesystem metadata and the existing local journal. `suggest` and `explain`
 also read up to 1 MiB of `~/.config/devtrim.toml`. Keep untrusted clients
 away from the MCP server, which can expose paths from journal entries.
-Only `snapshots` and
-`status` run external programs. Both use fixed absolute paths and arguments,
+Only `snapshots` and `status` run external programs. Both use fixed absolute paths and arguments,
 a restricted environment and timeouts. The status report can include local
 process names. Treat those names, paths and journal fields as untrusted.
 The FFI manifest allows native code in the engine and UI.

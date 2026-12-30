@@ -31,6 +31,13 @@
   The subsequent architecture check failed on misplaced `lipo` arguments.
   Moved the binary before `-verify_arch`. The job now attempts both locales
   using the extracted Desktop when Metal is available.
+- Integrated the released site and independent Mac evidence from `d60f725`.
+  The Apple Silicon run at `4e61ea5` flagged an empty cancellation handler.
+  Cancelling the grace period now exits the read-only Desktop directly.
+- Added `status --watch` and replayed a stalled system tool in a Linux
+  pseudo-terminal. The original worker waited for the rest of its samples
+  on quit. The new implementation cancels, drains and reaps the probe. The
+  terminal state was restored on quit, including when a sample was partial.
 - See [current behavior and remaining release criteria](docs/blood.md) and
   [verification status](tests.json). Production promotion is blocked on feature
   and safety parity, including Trash and recovery.
