@@ -172,7 +172,7 @@ priv fn qualify_inventory(mut scan: Report, home: str, roots: Vec<str>, settings
 // Only review_scan can turn a complete report into a plan.
 priv fn qualify_preview_rows(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
     needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
-    let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+    let projects = selected_projects(home, roots)
     for i in 0..scan.findings.len() {
         if review_item(home, projects, scan.findings[i], settings) is .Some(item) {
             preview_action(mut item.finding, settings.preview_shred)
@@ -229,7 +229,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         !settings.cache_layout_verified {
         return .Err("Cannot verify owner-managed caches. Use scan to inspect the inventory.")
     }
-    let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+    let projects = selected_projects(home, roots)
     let items: Vec<ReviewItem> = []
     for row in scan.findings {
         if disclosure(row) {

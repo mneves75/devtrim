@@ -394,7 +394,8 @@ pub fn inventory_until(roots: Vec<str>, largest: bool, stop: std.sync.Atomic<boo
         if stop.load(.Acquire) { break }
         if root == "" {
             walk_error(mut walk, "empty inventory root")
-            continue
+            // The first sorted root covers the remaining paths.
+            break
         }
         let covered = for parent in kept {
             if root == parent || root.starts_with(if parent.ends_with("/") { parent.clone() } else { "$parent/" }) {

@@ -128,7 +128,7 @@ priv fn mcp_scan(home: str, roots: Vec<str>, category: str, settings: Settings) 
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     let operation = if category == "all" { "scan" } else { category.clone() }
     let scan = collect_scan(home, roots, category, operation, settings)
-    let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+    let projects = selected_projects(home, roots)
     let entries: Vec<PlanEntry> = []
     let total: u64 = 0
     let danger: u8 = 1

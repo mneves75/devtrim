@@ -135,7 +135,7 @@ priv fn worktree_report(roots: Vec<str>) -> Report needs { std.os.Libc, Volume }
     // Discovery stops at Git boundaries. An explicit nested root may still add a checkout.
     let index = WorktreeIndex {}
     for root in sorted {
-        if root.is_empty() { continue }
+        if root.is_empty() { break }
         worktree_root(mut walk, root, mut index) catch {
             DirectoryError { message } => walk_error(mut walk, "$root: $message")
         }

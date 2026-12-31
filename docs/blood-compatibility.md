@@ -1,4 +1,4 @@
-# Rust 0.28.0 and Blood 0.29.0-alpha.18
+# Rust 0.28.0 and Blood 0.29.0-alpha.19
 
 **Keep Rust as the production executable.** Blood exposes all 25 Rust
 command names, all ten categories and all 12 MCP tools. Some operations
@@ -33,18 +33,29 @@ alpha.17 build at `5701809` matched 221. Of the 582 differences, 28 included
 a different exit code. The updated parser matched all 803 on the same
 fixture. These checks exercise spelling errors, short flags, literal
 arguments, numeric bounds, empty paths and competing diagnostics. Each
-invocation must leave the disposable profile unchanged. A separate check
-put a populated project under `~/dev`. An empty `--root=` skipped it,
-adding a second valid root selected only that project, and an empty
-root alone blocked both cleanup and snapshot recording. A suggestion
-never selects a command. An explicit empty root cannot grant permission
-to clean the working directory or select the default project folders.
+invocation must leave the disposable profile unchanged. A suggestion
+never selects a command.
 
-When a root is empty the scan prints Rust's `--root …` placeholder.
-Read-only MCP calls keep the empty selection. With `--allow-apply`,
-Blood still rejects `plan`, `free_plan` and `apply` until all explicit
-roots can be resolved. In a disposable cache fixture Rust reported
-eligibility for that same empty root. No live write was attempted.
+### Explicit project roots
+
+The [scope comparison](../scripts/tests/blood-surface.py) puts a tagged
+project under `~/dev` alongside an independent GitHub CLI cache. An omitted
+root and a valid flag both select the project. Rust treats the empty path
+as a parent of every project root. One empty flag, two empty flags or an
+empty flag alongside a valid root in either order select no projects.
+The cache remains visible. This corrects the earlier mixed-root conclusion
+from a fixture that could not distinguish the two selections.
+
+| Same disposable inputs against Rust 0.28.0 | alpha.18 | alpha.19 |
+| --- | ---: | ---: |
+| CLI exit, stdout and stderr | 54/96 | 96/96 |
+| MCP responses in read-only and opt-in modes | 112/192 | 192/192 |
+
+The MCP comparison includes empty plans, independent cache previews,
+missing consent and stale digests. It never sends a valid authorization.
+CLI `explain` and MCP `explain_path` now use the same reviewed action,
+danger and rebuild notes. The CLI JSON omits the category, while MCP
+includes it on each offer. The guarded writer checks run separately.
 
 ### Nested links in reviewed output
 

@@ -315,9 +315,9 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
     let planning = tool == "plan" || tool == "free_plan" || tool == "apply"
     let roots = if flags.is_empty() { config.roots.clone() } else { flags.clone() }
     for i in 0..roots.len() {
-        // Preserve an explicit missing root for read-only requests. An
-        // apply-capable server must resolve the whole scope before review.
-        if !(planning && allow_apply) && !flags.is_empty() && roots[i].is_empty() { continue }
+        // Keep the missing-root sentinel until project selection. Dropping
+        // it here would turn an explicitly empty scope into default roots.
+        if !flags.is_empty() && roots[i].is_empty() { continue }
         roots[i] = match resolve_root(roots[i], home) {
             .Ok(path) => path
             .Err(message) => return mcp_failure(id, "configuration error: $message")
@@ -370,13 +370,6 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
         if path.contains("\u{0}") { return mcp_failure(id, "explain_path does not accept NUL in `path`") }
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
         let doc = explain_report(home, projects, expand_home(path, home), config)
-        if doc.errors.is_empty() {
-            for i in 0..doc.findings.len() {
-                if review_item(home, projects, doc.findings[i], config) is .Some(item) {
-                    doc.findings[i] = item.finding.clone()
-                }
-            }
-        }
         return mcp_output(id, mcp_explanation(home, move doc), structured_only, false)
     }
     if tool == "disk" {

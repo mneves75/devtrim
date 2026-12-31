@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.18"
+pub const VERSION: str = "0.29.0-alpha.19"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -33,6 +33,15 @@ pub fn resolve_root(raw: str, home: str) -> Result<str, str> needs { std.sys.Fs,
         if !verified { return .Err("cannot resolve scan root: $root") }
     }
     .Ok(normalized)
+}
+
+// Rust project::normalized_roots removes descendants by path components.
+// The empty path has no components, so it covers every other root, but
+// cannot itself be walked. Only an omitted list selects default projects.
+priv fn selected_projects(home: str, roots: Vec<str>) -> Vec<str> needs { std.os.Libc } {
+    if roots.is_empty() { return project_roots(home) }
+    if roots.contains("") { return [] }
+    roots.clone()
 }
 
 priv fn project_roots(home: str) -> Vec<str> needs { std.os.Libc } {
@@ -160,9 +169,9 @@ pub fn run_cli() -> u8
         if opts.command == "tui" { return cli_failure("tui", "the TUI requires an interactive stdin and stdout terminal", 1, false)? }
     }
     for i in 0..opts.roots.len() {
-        // An explicit empty root is missing, never cwd or the default
-        // search list. Keep it in the list for read-only reporting.
-        if opts.roots[i].is_empty() && opts.origin == "flag" && !opts.apply && !opts.record &&
+        // Preserve a missing flag through selection. An apply must replay
+        // a reviewed digest, even at an interactive prompt.
+        if opts.roots[i].is_empty() && opts.origin == "flag" && (!opts.apply || opts.digest.is_some()) && !opts.record &&
             opts.command != "tui" && opts.command != "dashboard" {
             std.sys.Stdio.eprintln("warn scan root does not exist and was skipped: ")
             opts.display_roots.push("")
@@ -182,7 +191,8 @@ pub fn run_cli() -> u8
         opts.roots[i] = move absolute
     }
     opts.settings.environment = scan_environment(home)
-    if opts.command == "clean" || opts.command == "free" || opts.command == "scan" || opts.command == "tui" {
+    if opts.command == "clean" || opts.command == "free" || opts.command == "scan" ||
+       opts.command == "explain" || opts.command == "tui" {
         opts.settings.cache_layout_verified = opts.settings.environment.default_cache_paths &&
             cache_locations_clear(home, opts.settings.environment.cache_search_path)
     }

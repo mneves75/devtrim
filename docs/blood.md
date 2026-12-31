@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.18 is an experimental build.** The current release
+**0.29.0-alpha.19 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -86,7 +86,7 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-See the [feature comparison](blood-compatibility.md) for the alpha.18
+See the [feature comparison](blood-compatibility.md) for the alpha.19
 results and the remaining differences. The extra
 feature suite checks populated command output, unreadable directories,
 all advertised MCP tools, bilingual terminal interaction and the offline
@@ -97,7 +97,10 @@ Apple Silicon CI also runs
 `python3 -B scripts/tests/blood-surface.py <rust-cli> <blood-cli>`
 against the two builds from the same checkout. It checks command and
 category discovery, both help forms, shell completions, argument parsing, the skill,
-seeded history and six MCP configurations. It also runs the populated feature
+seeded history and six MCP configurations. With a populated default checkout
+and an independent cache, it compares 96 CLI invocations and 192 MCP replies
+across six root selections, including both orders of mixed roots.
+It also runs the populated feature
 and plan comparisons and both terminal languages. It rejects identical binaries,
 unexpected fixture changes, missing replies and changes to the dashboard
 assets. The only live values allowed to vary are individually checked
@@ -714,6 +717,13 @@ either, discovery uses conventional project directories. Screen Studio
 discovery in `app-storage` requires explicit roots. MCP reloads the file
 for each tool call and honors roots supplied at server startup. Clients
 cannot override the scan roots in a tool request.
+
+An explicit `--root=` selects no projects, even alongside another root.
+Omit the flag to use configured or default projects. Independent categories
+such as caches can still have entries. With an empty flag, CLI cleanup
+requires a fresh preview digest. MCP still requires host opt-in, a matching
+digest and explicit approval. Recording growth, opening the TUI and writing
+a dashboard require nonempty named roots when supplied.
 
 `active_days` defaults to 30. When `retain_days` is omitted, retention is
 the greater of 30 days and `active_days`. Zero means one day for either

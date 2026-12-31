@@ -217,7 +217,7 @@ def exercise(cli, home):
         permanent_receipt(operation, target)
     assert (home / "old-payload").read_bytes() == data
 
-    apply("Library/Caches/Yarn", "clean", "caches")
+    apply("Library/Caches/Yarn", "clean", "caches", "--root=")
     apply("Library/Caches/pnpm/v10/metadata", "free", "1")
 
     def uv_cache():
@@ -353,16 +353,18 @@ def exercise(cli, home):
     assert properties.read_bytes() == b"org.gradle.parallel=true\n"
     assert properties.stat().st_ino == original.st_ino and properties.stat().st_mtime_ns == original.st_mtime_ns
 
-    def mcp(name, *, failed=False, **arguments):
+    def mcp(name, *roots, failed=False, **arguments):
         frame = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=arguments))
-        reply = run("mcp", "--allow-apply", "--structured-only", request=json.dumps(frame).encode() + b"\n")
+        reply = run("mcp", "--allow-apply", "--structured-only", *roots, request=json.dumps(frame).encode() + b"\n")
         assert reply["result"]["isError"] == failed, reply
         return reply["result"]["structuredContent"]
 
     target, inode = prepare(".cache/gh")
-    plan = mcp("plan", operation="caches")
+    flags = ("--root=", "--root", str(home / "bin"))
+    plan = mcp("plan", *flags, operation="caches")
     assert plan["eligible_for_mcp_apply"], plan
-    out = mcp("apply", operation="caches", plan_digest=plan["plan_digest"], approved_by_user=True, dry_run=False)
+    assert [row["path"] for row in plan["findings"]] == [str(target)]
+    out = mcp("apply", *flags, operation="caches", plan_digest=plan["plan_digest"], approved_by_user=True, dry_run=False)
     assert out["applied"] and out["summary"]["items_touched"] == 1 and not out["errors"], out
     check(target, inode)
 
@@ -510,6 +512,15 @@ def exercise(cli, home):
     common = runpy.run_path(str(ROOT / "scripts/tests/blood-parity.py"))
     common["seed"](home, "tagged")
     repo = home / "example"
+    # A review of the named checkout cannot be replayed with a second,
+    # empty flag. Reject before journal admission even with explicit consent.
+    scope = ("purge", "--root", str(repo), "--json")
+    original = run(*scope)
+    assert [row["path"] for row in original["findings"]] == [str(repo / "cache")]
+    before = journal.read_bytes()
+    refused = run(*scope, "--root=", "--apply", "-y", "--expect-digest", original["plan_digest"], expected=1)
+    assert not refused["findings"] and "plan drifted" in refused["errors"][0]
+    assert journal.read_bytes() == before and (repo / "cache").is_dir()
     (repo / "cache").rename(home / "tagged-cache")
     (repo / "package.json").write_text("{}")
     (repo / "package-lock.json").write_text("{}")

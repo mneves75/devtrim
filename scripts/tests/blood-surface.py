@@ -14,17 +14,19 @@ PLANS = runpy.run_path(str(Path(__file__).with_name("blood-plan-parity.py")))
 COMMON = FEATURES["COMMON"]
 
 
-def compare(binaries, home, command, data=b""):
+def compare(binaries, home, command, data=b"", *, diagnostics=False):
     before = COMMON["snapshot"](home)
     streams = []
     for role, binary in zip(("Rust", "Blood"), binaries, strict=True):
         code, out, err = COMMON["run"](binary, command, home, data=data)
         if COMMON["snapshot"](home) != before:
             raise SystemExit(f"{role} changed the fixture during {command}")
-        if code or not out or err:
+        if not out or code not in (0, 1) or (not diagnostics and (code or err)):
             raise SystemExit(f"{role} failed {command} (exit {code}, stdout {len(out)}, stderr {len(err)} bytes)")
-        streams.append(out)
-    rust, blood = streams
+        streams.append((code, out, err))
+    (rc, rust, errors), (status, blood, stderr) = streams
+    if (rc, errors) != (status, stderr):
+        raise SystemExit(f"Rust and Blood differ for {command} in exit or stderr ({rc} vs {status})")
     if rust != blood:
         offset = next((i for i, (a, b) in enumerate(zip(rust, blood)) if a != b), min(len(rust), len(blood)))
         line = rust.count(b"\n", 0, offset) + 1
@@ -70,6 +72,51 @@ def check_mcp(binaries, home):
                 or bool(preview["content"]) != ("--structured-only" not in mode)
                 or not failure["isError"] or not failure["content"][0]["text"]):
             raise SystemExit(f"Unexpected dry run, authorization or content in {mode}")
+
+
+def check_scope(binaries, home):
+    # An empty default folder would hide an accidental fallback to ~/dev.
+    COMMON["seed"](home, "tagged")
+    project = home / "dev/app"
+    project.parent.mkdir()
+    (home / "example").rename(project)
+    cache = home / ".cache/gh"
+    cache.mkdir(parents=True)
+    (cache / "data").write_bytes(b"q" * 4096)
+    scopes = ("", "--root=./dev", "--root=", "--root= --root=./dev", "--root=./dev --root=", "--root= --root=")
+    commands = ("scan", "scan --json", "clean artifacts --json", "clean --json", "purge --json",
+                "free 1GiB --json", "worktrees --json", "largest --json", "suggest --json",
+                "clean leftovers --json", "app-storage --json", "explain dev/app/cache --json",
+                "explain dev/app", "explain dev/app/cache/CACHEDIR.TAG", "explain .cache/gh", "explain .cache/gh --json")
+    requests = [("scan", dict(category="artifacts")), ("list_findings", dict(category="artifacts")),
+                ("explain_path", dict(path="dev/app/cache")), ("explain_path", dict(path="~/.cache/gh")),
+                ("free_plan", dict(size="1GiB"))]
+    for operation in ("artifacts", "caches", "clean", "purge"):
+        requests.extend((tool, dict(operation=operation)) for tool in ("plan", "apply"))
+    # No valid authorization is ever sent to either production executable.
+    requests.extend([("apply", dict(operation="free", size="1GiB", dry_run=True)),
+                     ("apply", dict(operation="artifacts", dry_run=False)),
+                     ("apply", dict(operation="artifacts", dry_run=False, approved_by_user=True, plan_digest="0" * 64))])
+    frames = FEATURES["tool_frames"](requests)
+    for scope in scopes:
+        selected = [] if "--root=" in scope.split() else [str(project / "cache")]
+        for command in commands:
+            raw = compare(binaries, home, f"{command} {scope}", diagnostics=True)
+            if command == "clean artifacts --json":
+                assert [row["path"] for row in json.loads(raw)["findings"]] == selected, scope
+        for mode in ("mcp --structured-only", "mcp --structured-only --allow-apply"):
+            output = compare(binaries, home, f"{mode} {scope}", frames)
+            replies = [json.loads(line) for line in output.splitlines()]
+            assert [r["id"] for r in replies] == list(range(len(requests) + 1))
+            for (tool, args), reply in zip(requests, replies[1:], strict=True):
+                result = reply["result"]
+                assert result["isError"] == (args.get("dry_run") is False), (scope, tool, args, result)
+                if tool == "plan" and args["operation"] in ("artifacts", "caches"):
+                    plan = result["structuredContent"]
+                    paths = selected if args["operation"] == "artifacts" else [str(cache)]
+                    assert [row["path"] for row in plan["findings"]] == paths, scope
+                    assert plan["eligible_for_mcp_apply"] == ("--allow-apply" in mode)
+    print(f"Matched {len(scopes) * len(commands)} CLI and {len(scopes) * 2 * len(requests)} MCP scope cases")
 
 
 def check_features(binaries):
@@ -118,6 +165,8 @@ def main():
         check_cli(binaries, home)
         check_mcp(binaries, home)
     print("Rust and Blood CLI help, completions, history and six MCP configurations matched")
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-scope-") as folder:
+        check_scope(binaries, Path(folder))
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-argv-") as folder:
         arguments = COMMON["compare_arguments"](binaries, Path(folder))
         if arguments["differences"] or not arguments["total"]:

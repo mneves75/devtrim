@@ -1,5 +1,16 @@
 # Progress
 
+## Blood 0.29.0-alpha.19 (2026-12-31)
+
+- Compare exact responses, including failure paths, on a tagged checkout
+  under the default root and a separate cache. Confirm that changing
+  project scope invalidates the original digest before journaling.
+- Replayed the populated comparison on alpha.18 and the updated Mac CLI.
+  CLI matches rose from 54/96 to 96/96 and MCP from 112/192 to 192/192.
+  A blank root anywhere suppresses the entire project selection. The
+  earlier mixed-root assumption was incorrect. Explanations now use
+  verified findings on both surfaces.
+
 ## Blood 0.29.0-alpha.18 (2026-12-31)
 
 - Require identical exit code, stdout and stderr on the released Rust

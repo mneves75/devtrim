@@ -155,17 +155,21 @@ priv fn print_largest(home: str, roots: Vec<str>, origin: str, top: u64, json: b
     print_inventory("largest", inventory(roots, true), std.num.clamp(top, 1, 100), json)?
 }
 
-priv fn show_finding(mut text: str, row: Finding) {
-    let path = row.path ?? "-"
-    text.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
-    text.push("  danger:${row.danger}  ${terminal_safe(row.label)}  ${terminal_safe(path)}\n")
-    let action = match row.action.kind {
+priv fn human_action(row: Finding) -> str {
+    match row.action.kind {
         "trash" => "move to Trash"
         "command" => "run `${terminal_safe(row.action.program ?? "")} ${terminal_safe(std.text.join(row.action.args ?? [], " "))}`"
         "shred" => "permanently delete"
         "none" => "excluded"
         _ => "information only"
     }
+}
+
+priv fn show_finding(mut text: str, row: Finding) {
+    let path = row.path ?? "-"
+    text.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
+    text.push("  danger:${row.danger}  ${terminal_safe(row.label)}  ${terminal_safe(path)}\n")
+    let action = human_action(row)
     text.push("           └─ ${terminal_safe(row.note)}")
     if row.frees_at_least_bytes is .Some(floor) {
         text.push("; frees at least ${gb(floor)}: hard links or clones can share blocks")
@@ -235,7 +239,7 @@ priv fn print_report_with_note(report: Report, json: bool, note: str) -> u8
 priv fn explicit_root_flags(roots: Vec<str>) -> str {
     // An empty argument cannot be made absolute. Leave Rust's visible gap
     // instead of suggesting a command that drops or changes the scope.
-    if roots.contains("") { return " --root …" }
+    if roots.is_empty() || roots.contains("") { return " --root …" }
     let flags = std.text.with_capacity(64)
     for root in roots {
         if terminal_safe(root) == root {

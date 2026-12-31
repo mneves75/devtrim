@@ -392,8 +392,9 @@ def exercise(binary, home, external):
     assert result["findings"][0]["size_bytes"] == (deps / "data").stat().st_blocks * 512
     # The fixture lives below the default ~/dev root. Explicitly missing
     # roots must never fall back to that tree or the working directory.
-    assert not report("purge", "--root=")["findings"]
-    assert report("purge", "--root=", "--root", package, code=1)["findings"] == result["findings"]
+    for flags in (("--root=",), ("--root=", "--root", package), ("--root", package, "--root=")):
+        missing = report("purge", *flags)
+        assert not missing["findings"] and not missing["errors"]
     assert not report("analyze", "", code=1)["findings"]
     candidates = report("worktrees", "--root", projects, "--root", project)
     assert [row["path"] for row in candidates["findings"]] == [str(project), None]
@@ -491,18 +492,19 @@ def exercise(binary, home, external):
         assert [r["id"] for r in replies] == list(range(len(calls)))
         return [r["result"] for r in replies]
 
-    # A missing root does not disable read-only tools. Never grant approval
-    # from a plan whose original scope cannot be reproduced.
-    listing, refused_plan, refused_apply = mcp_calls(
+    # A missing project scope and an existing empty folder both produce
+    # the same empty plan. Neither can select the default checkout.
+    listing, no_projects, dry = mcp_calls(
         ("scan", {"category": "artifacts"}), ("plan", {"operation": "artifacts"}),
         ("apply", {"operation": "artifacts", "dry_run": True}), flags=("--allow-apply", "--root="))
     assert not listing["isError"] and not listing["structuredContent"]["findings"]
-    for refused in (refused_plan, refused_apply):
-        assert refused["isError"] and "root must not be empty" in refused["content"][0]["text"]
     enabled = ("--allow-apply", "--root", empty)
     empty_plan, = mcp_calls(("plan", {"operation": "artifacts"}), flags=enabled)
     clean = empty_plan["structuredContent"]
     assert not clean["findings"] and clean["eligible_for_mcp_apply"]
+    assert no_projects == empty_plan
+    assert dry["structuredContent"]["plan_digest"] == clean["plan_digest"]
+    assert dry["structuredContent"]["dry_run"] and not dry["structuredContent"]["applied"]
     accepted, = mcp_calls(("apply", dict(operation="artifacts", dry_run=False, approved_by_user=True,
                                          plan_digest=clean["plan_digest"])), flags=enabled)
     assert not accepted["isError"] and not accepted["content"]

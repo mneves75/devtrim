@@ -14,7 +14,7 @@ if [[ "${1:-build}" == build ]]; then
   trap 'rmdir "$BLOOD_TEST_INSTALL_PARENT"' EXIT
 fi
 export HOME="$work/home"
-preview=0.29.0-alpha.18
+preview=0.29.0-alpha.19
 name="devtrim-blood-$preview-macos-arm64"
 
 verify_preview() {

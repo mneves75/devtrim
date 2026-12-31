@@ -275,7 +275,7 @@ priv enum Disposition { Trash, CliTrash, Permanent }
 // still necessary to pin each target again while holding the journal lock.
 priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
     needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    if !plan.errors.is_empty() || (mode != .Permanent && plan.plan_danger > 8) ||
+    if plan.roots.contains("") || !plan.errors.is_empty() || (mode != .Permanent && plan.plan_danger > 8) ||
         (mode == .Permanent && plan.plan_danger > 9) || plan.findings.is_empty() ||
         plan.sources.len() != plan.findings.len() { return false }
     let state = journal_root(home) catch { HistoryError { .. } => return false }
