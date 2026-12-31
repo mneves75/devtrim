@@ -1,5 +1,20 @@
 # Progress
 
+## Blood 0.29.0-alpha.20 (2026-12-31)
+
+- Desktop measures the disk once when it opens and again after an applied
+  plan. A runner test drives the real timer. Nine deliberate breaks each
+  failed the intended test.
+- A repeated comparison on a busy Mac found 8 refusals in 612 cache
+  previews that Rust accepted. The Gradle and Xcode process check gave up
+  on processes that were starting, exiting or running `ps`. `ecac49c`
+  follows Rust and the same measurement found 0 in 531. Repeat a preview
+  under load before calling a single match parity.
+- `blood-history-guard.py` failed once with no results in the apply reply
+  and passed five later runs. The cause is unknown.
+- An unrelated `xcodebuild` stops the plan comparison at its DerivedData
+  case. Check for one before reading that failure as a regression.
+
 ## Blood 0.29.0-alpha.19 (2026-12-31)
 
 - Compare exact responses, including failure paths, on a tagged checkout

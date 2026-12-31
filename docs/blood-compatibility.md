@@ -1,4 +1,4 @@
-# Rust 0.28.0 and Blood 0.29.0-alpha.19
+# Rust 0.28.0 and Blood 0.29.0-alpha.20
 
 **Keep Rust as the production executable.** Blood exposes all 25 Rust
 command names, all ten categories and all 12 MCP tools. Some operations
@@ -13,16 +13,19 @@ All comparisons use disposable profiles. The writes in recorder builds
 are confined to synthetic inputs. A matching preview is evidence for
 selection, ordering and output only.
 
-The alpha.19 Mac build at `2aca732` matched **102/106** general cases and
+The alpha.20 Mac build at `8af73e8` matched **101/106** general cases and
 **146/150** expanded cases. Both comparisons exited 1. All 106 exit codes
 and stderr streams matched. The general differences were in the manual,
-both live status displays and the MCP version. All 85 expanded CLI cases
-matched. Three MCP replies and the dashboard sampled different available
+both live status displays, the MCP version and one free-space sample in
+`growth --json`. Alpha.19 matched 102 because that sample agreed. All 85
+expanded CLI cases matched. Three MCP replies and the dashboard sampled different available
 space. The current dashboard stylesheet is 241 bytes longer than the one
 in the release. Its JavaScript matched. No fields were normalized away.
 
-All 52 populated plan comparisons, 48 package previews and 10 recorded
-command comparisons passed. The two terminal interactions are assertion
+The 48 package previews and 10 recorded command comparisons passed. The
+52 populated plan comparisons passed on the previous alpha.20 build. They
+stopped early on the final one because an unrelated `xcodebuild` was
+running on the Mac and Rust withheld DerivedData, as it should. The two terminal interactions are assertion
 checks, separate from these counts. No combined percentage describes the
 remaining write or packaging differences.
 

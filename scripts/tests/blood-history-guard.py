@@ -225,6 +225,7 @@ def exercise(cli, home):
     plan = run("clean", "agents", "--json")
     result = run("clean", "agents", "--apply", "--expect-digest", plan["plan_digest"], "-y", "--json",
                  code=1, write=True)
+    assert "results" in result, result
     assert result["results"][0]["status"] == "unknown" and result["summary"]["items_touched"] == 0, result
     assert not late.parent.exists() and (trash / "16/rollout.jsonl").stat().st_ino == inode
     pending = journal.read_bytes().splitlines()

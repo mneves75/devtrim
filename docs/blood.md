@@ -74,7 +74,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.19 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.20 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -86,7 +86,7 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-See the [feature comparison](blood-compatibility.md) for the alpha.19
+See the [feature comparison](blood-compatibility.md) for the alpha.20
 results and the remaining differences. The extra
 feature suite checks populated command output, unreadable directories,
 all advertised MCP tools, bilingual terminal interaction and the offline
@@ -229,16 +229,16 @@ across 64 directories to a disposable pnpm cache. It alternates which
 binary goes first, discards two warmups, times twelve runs of each binary
 per command and checks the fixture afterward. The output includes the raw
 samples. Elapsed time includes the `/usr/bin/time -l` wrapper. The paired
-measurements below use optimized alpha.19 at `2aca732`.
+measurements below use optimized alpha.20 at `8af73e8`.
 
 | Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
 | --- | ---: | ---: | ---: |
-| `clean caches` | 28.69 ms | 15.56 ms | 6,160,384 / 5,668,864 |
-| `scan` | 29.37 ms | 17.15 ms | 6,848,512 / 5,718,016 |
-| `free 1GiB` | 30.71 ms | 16.67 ms | 6,897,664 / 5,832,704 |
+| `clean caches` | 27.10 ms | 14.61 ms | 6,209,536 / 5,726,208 |
+| `scan` | 27.97 ms | 15.65 ms | 6,995,968 / 5,750,784 |
+| `free 1GiB` | 26.47 ms | 14.91 ms | 7,036,928 / 5,865,472 |
 
-On this fixture the median elapsed times were 42–46% lower in Blood.
-Median peak memory was 8–17% lower. The fixture keeps simulator tools
+On this fixture the median elapsed times were 44–46% lower in Blood.
+Median peak memory was 8–18% lower. The fixture keeps simulator tools
 off PATH for both CLIs. Older aggregate timings with those tools visible
 are not directly comparable. The experiment covers local previews only.
 It measures neither an actual cleanup nor network traffic.

@@ -1,11 +1,149 @@
 {
   "blood_candidate": {
-    "version": "0.29.0-alpha.19",
+    "version": "0.29.0-alpha.20",
     "base": "6c47dec18f7ed922e54abffe534a15e7aabd8986",
     "rust_reference": "a274a1f5b469aa0f3a1315215b68b66f49ed7c48",
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha20": {
+      "source": "8af73e8531ade6c754e61db0a5bdf6308c684d62",
+      "date": "2026-12-31",
+      "comparison": "docs/blood-compatibility.md",
+      "mac": {
+        "system": "arm64 macOS 27.3.1",
+        "toolchain": "Blood 0.0.27",
+        "cli_sha256": "cc62c02513903cb94f6caf7560a663aa24d39a97b1a7df4fff4883cfd1cd800e",
+        "desktop_sha256": "91440e5c51ee798fa7a459e74deaab960e3b307052346f5ef5146589f452d07c",
+        "adhoc_zip_sha256": "93e4e90b7b473665225c948adc343a4499a15f6e4c237ffd591c604cabf5d371",
+        "adhoc_zip_bytes": 5184238,
+        "release_suite_exit": 0,
+        "package_only_exit": 0,
+        "desktop_scenes_passed": 18,
+        "desktop_worker_with_real_sibling_exit": 0
+      },
+      "launch_measurement": {
+        "scenarios": 7,
+        "invalid_homes": 4,
+        "polling": "A headless runner collected the launch reply and then the page opened meanwhile. No test turn sent the poll itself.",
+        "controls": "Unmodified copy passed 15/15 scenes. Nine single-change copies each failed exactly one intended test."
+      },
+      "process_checks": {
+        "fix": "ecac49c045b4fb832b6984a19e26cbad8ad61c99",
+        "before": {
+          "previews": 612,
+          "blood_refused": 8,
+          "rust_refused": 0
+        },
+        "after": {
+          "previews": 531,
+          "blood_refused": 0,
+          "rust_refused": 0
+        },
+        "scope": "clean caches --json on disposable homes, both CLIs alternating, with unrelated work running on the Mac.",
+        "regression": "blood-guarded.py failed on the old native code and passed on the new one.",
+        "history_guard": "One suite run failed in blood-history-guard.py with an apply reply that had no results. Five later runs passed. Cause unconfirmed."
+      },
+      "arguments": {
+        "exit": 0,
+        "matched": 803,
+        "total": 803
+      },
+      "general": {
+        "exit": 1,
+        "matched": 101,
+        "total": 106,
+        "differences": [
+          "manpage",
+          "status",
+          "status --json",
+          "growth --json: free_bytes sample",
+          "mcp initialize: serverInfo.version"
+        ],
+        "exit_codes_matched": 106
+      },
+      "features": {
+        "exit": 1,
+        "matched": 146,
+        "total": 150,
+        "differences": [
+          "overview: available_bytes",
+          "growth: free_bytes and ts",
+          "disk: available_bytes",
+          "dashboard: css and available_bytes"
+        ]
+      },
+      "plans": {
+        "exit": 1,
+        "reason": "An unrelated xcodebuild was running on the Mac. The released Rust CLI withheld DerivedData, which the fixture expects to be offered. The comparison stopped at its first Xcode case with DerivedData.",
+        "earlier_alpha20_build": {
+          "cli_sha256": "2620afbbed3f904d7c111d0de9b72333527490082946869d96bd7948797e9c4a",
+          "matched": 52,
+          "total": 52
+        }
+      },
+      "packages": {
+        "exit": 0,
+        "matched": 48,
+        "guarded_moves": 5,
+        "mcp_moves": 2
+      },
+      "recorded_commands": {
+        "exit": 0,
+        "matched": 10,
+        "total": 10
+      },
+      "linux": {
+        "target": "generic x86_64, development LLVM IR, Clang",
+        "native_sources_identical": 7,
+        "cli_sha256": "d475f3c098d76115d917c0aec47ac9f7a8071c055866faa039d51bf72e820c65",
+        "suites_passed": 5
+      },
+      "perf": {
+        "order": [
+          "rust",
+          "blood"
+        ],
+        "files": 2048,
+        "measured_runs_per_binary": 12,
+        "results": {
+          "clean caches --json": {
+            "median_ms": [
+              27.1025,
+              14.607
+            ],
+            "median_peak_rss_bytes": [
+              6209536,
+              5726208
+            ]
+          },
+          "scan --json": {
+            "median_ms": [
+              27.974,
+              15.65
+            ],
+            "median_peak_rss_bytes": [
+              6995968,
+              5750784
+            ]
+          },
+          "free 1GiB --json": {
+            "median_ms": [
+              26.4735,
+              14.9115
+            ],
+            "median_peak_rss_bytes": [
+              7036928,
+              5865472
+            ]
+          }
+        }
+      },
+      "open": [
+        "Both raw output comparisons exited 1. Differences are listed above.",
+        "Developer ID signing, notarization, a Blood release workflow, rollback of a production package and promotion remain unverified."
+      ]
+    },
     "alpha19": {
       "source": "2aca732a575afb558187b56b06502ce7e78a594f",
       "date": "2026-12-31",
