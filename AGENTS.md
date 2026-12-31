@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.14
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.15
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 Maintenance accepts only the closed task list. Never derive deletion authority
@@ -28,7 +28,11 @@ the exact CLI being evaluated. Keep activity and Git evidence in the project
 validator. Only the hosted Apple Silicon workflow runs the isolated Foundation
 probe. Keep it off personal Macs. Regenerate the embedded reference after
 changing src/skill.md with `python3 -B scripts/blood-skill.py`.
-Preserve declaration order for plans and rank only the free-space selection.
+After changing src/dashboard, run `python3 -B scripts/blood-dashboard.py`.
+Keep embedded report JSON inert and keep the CLI tree and HTML tuple
+in sync. Compare populated output with scripts/tests/blood-features.py.
+The TUI's s key only changes the risk display. Block review until Trash
+mode returns. Preserve declaration order for plans and rank only the free-space selection.
 Desktop's Largest 6 ranks display indices only and blocks approval.
 For npm, bind the exact configured profile and recheck every parent.
 Keep hidden and underscore-prefixed profile components out of scope.

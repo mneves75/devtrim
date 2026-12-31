@@ -6,6 +6,18 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.15 restores the nested offline disk map, coverage
+  counts and category previews. Dashboard JSON now follows Rust 0.28.0
+  and replaces the earlier alpha's flat inventory. Use `inventory.bytes`
+  and `volume.capacity_bytes`. The `opened` field is gone.
+- Populated scans show actionable bytes, grouped project findings and
+  a Trash-first review suggestion. The terminal's `s` key previews
+  permanent deletion risk and blocks approval until you switch back.
+- Preview commands accept prompt flags without applying anything.
+  The CLI preserves literal paths for explain and uninstall, reports
+  missing operands consistently and shows the Trash size acknowledgment
+  needed for a separate purge.
+
 - Blood 0.29.0-alpha.14 previews local Buildx container builders and
   rechecks their workers before a CLI prune. Aliases for the same workers
   count once. A failed journal append leaves the result unknown. A separate

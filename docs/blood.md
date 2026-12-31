@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.14 is an experimental build.** The current release
+**0.29.0-alpha.15 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -270,7 +270,9 @@ finishes in the background and its result is discarded. A new scan can
 start after it finishes. Use `v` for the last completed report, then `r`
 to refresh it. At least 64 columns and 18 rows are required. On supported
 category results, mark the items with Space and press `a` to review.
-Scroll to the end, type the eight hexadecimal digits shown for this plan, then
+Press `s` on a selection to compare permanent deletion risk. This view
+blocks review. Press `s` again to return to Trash mode. Agent data cannot
+enter a permanent preview. After opening a Trash review, scroll to the end, type the eight hexadecimal digits shown for this plan, then
 press Return. The terminal checks the exact selection again. Press
 `x` during execution to stop before the next attempt. The current
 attempt finishes and retains its receipt. The result distinguishes
@@ -324,7 +326,7 @@ dismiss the result. Check history and Trash before doing anything else.
 | `growth [--since DAYS] [--record]` | Compare available space with the prior sample closest to the requested date. Defaults to seven days. Only an explicit `--record` can save a complete sample. |
 | `trash-empty [--only-devtrim]` | Estimate allocated bytes in the private Trash. The journal-filtered view is always read-only. Permanent purge of a nonempty Trash requires `--apply`, explicit size acknowledgment and consent. |
 | `status` | Sample macOS or Linux metrics once or use `--watch` in a terminal. Missing values appear in `unavailable`. The report includes process names. With no health inputs, `health.score` is `null`. Partial reports exit with status 1. |
-| `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, offline HTML report. The CSP permits only the embedded script and style with matching hashes. An interactive Mac terminal opens it unless you pass `--no-open` or `--json`. It displays the largest 250 direct entries and JSON includes all entries. The default output is a timestamped file under HOME. |
+| `dashboard [PATH] [--output FILE.html] [--no-open]` | Create a new private, offline HTML report. The CSP permits only the embedded script and style with matching hashes. An interactive Mac terminal opens it unless you pass `--no-open` or `--json`. It retains up to 10,000 entries across six levels. Each parent includes the size of omitted descendants. The default output is a timestamped file under HOME. |
 | `free SIZE` | Rank eligible items by recovery cost, danger and decreasing size. Select only the prefix needed for the goal. On incomplete review, exit 1 with zero selected bytes and the inventory. |
 | `analyze`, `largest`, `tui` | Explore directories, rank project folders or browse the interactive category menu in English or Brazilian Portuguese. Use `--json` for noninteractive analysis. |
 | `suggest`, `explain PATH` | Find directories outside the supported inventory or explain a path's relationship to its rows. Read `protect` from `~/.config/devtrim.toml`. Refuse incomplete configuration. |
@@ -450,7 +452,14 @@ rows. Enter shows details. The selection changes the size and risk summary
 only. A new scan resets it. Press R at the menu for project roots. In results,
 use / to search and n or N to move between matches without changing marks.
 The dashboard supports literal search, English and Brazilian Portuguese,
-sorting by size or name, folder filters and keyboard navigation.
+sorting by size or name, a navigable map and category previews. Search
+covers retained descendants of the current folder. The compact HTML and
+the full CLI JSON use the same inventory. The viewer bundles the Rust
+template, style and script from `src/dashboard/`. Refresh the embedded
+copy with `python3 -B scripts/blood-dashboard.py`. The build checks its
+content and CSP hashes. The JSON follows the 0.28.0 schema, which uses
+`inventory.bytes` and `volume.capacity_bytes` and has no `opened` field.
+Scripts using the earlier alpha dashboard shape must update those keys.
 
 `uninstall` accepts a regular, single-link `Contents/Info.plist` of at most
 4 MiB. The reader supplies the bytes to the system `plutil` through stdin.

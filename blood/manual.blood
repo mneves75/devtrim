@@ -38,7 +38,7 @@ priv fn roff_paragraph(value: str) -> str {
 }
 
 priv fn manual_page() -> str {
-    let text = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n.TH DEVTRIM 1 \"December 30, 2026\" \"devtrim $VERSION\"\n"
+    let text = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n.TH DEVTRIM 1 \"December 31, 2026\" \"devtrim $VERSION\"\n"
     let about = roff_text(CLI_ABOUT)
     text.push(".SH NAME\ndevtrim \\-\n$about\n.SH SYNOPSIS\n\\fBdevtrim\\fR")
     let options = completion_options("")
