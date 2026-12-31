@@ -132,7 +132,7 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     if invalid.is_some() { return .None }
     let .Ok(identity) = plan_identity(dir) else { return .None }
     let .Some(finding) = review_rule(home, path, row, roots, settings) else { return .None }
-    if finding.project.is_some() {
+    if finding.project.is_some() || (settings.preview_shred && row.category == .Some("toolchains")) {
         let links: LinkPolicy = if settings.preview_shred { .Strict } else { .MoveProject }
         if !safe_output_tree(dir, path, settings, links) { return .None }
     } else if (row.category is .Some("agents") || row.category is .Some("xcode")) &&
@@ -153,7 +153,7 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     .Some(ReviewItem { finding: move finding, source: .Filesystem(identity) })
 }
 
-// Only the CLI can request permanent removal. Bind its higher danger and
+// Only the CLI executes permanent removal. Bind its higher danger and
 // distinct action before ranking and computing the review digest.
 priv fn preview_action(mut row: Finding, shred: bool) {
     if shred && row.action.kind == "trash" && row.category != .Some("agents") {

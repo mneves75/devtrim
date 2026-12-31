@@ -64,6 +64,11 @@ priv fn tui_begin_review(mut s: TuiState, home: str, roots: Vec<str>)
         let row = s.report.findings[i].clone()
         if row.size_bytes > std.u64.MAX - plan.actionable_bytes || empty != candidate.empty.is_some() { return }
         preview_action(mut row, s.permanent_preview)
+        if s.permanent_preview && target_scope(home, row).is_none() {
+            s.notice = if s.pt { "Item sem exclusão permanente. Desmarque-o ou pressione s para usar o Lixo." }
+                       else { "Permanent deletion unavailable. Unmark the item or press s to use Trash." }
+            return
+        }
         entries.push(review_entry(ReviewItem { finding: row.clone(), source: candidate.source.clone() }))
         plan.sources.push(candidate.source.clone())
         // Match review_scan's public row. Retain the original category
@@ -82,7 +87,13 @@ priv fn tui_begin_review(mut s: TuiState, home: str, roots: Vec<str>)
     if plan.plan_digest.len() != 64 { return }
     if empty {
         if s.trash_root.is_none() || plan.plan_danger != 9 { return }
-    } else if !eligible_batch(home, plan, tui_mode(s)) { return }
+    } else if !eligible_batch(home, plan, tui_mode(s)) {
+        if s.permanent_preview {
+            s.notice = if s.pt { "Não foi possível validar a exclusão permanente. Pressione s para revisar o Lixo." }
+                       else { "Could not verify permanent deletion. Press s to review a Trash move." }
+        }
+        return
+    }
     s.review = .Some(move plan)
     s.view = .Review
     s.notice = ""

@@ -403,6 +403,12 @@ def exercise(cli, home):
     config.parent.mkdir()
     settings = json.dumps(dict(inUse=None, installedToolchains=["6.1.0"]))
     config.write_text(settings)
+    # The permanent writer cannot accept a toolchain containing a link.
+    # Withhold approval before consent and keep the regular Trash path usable.
+    (old / "swiftc").symlink_to("compiler")
+    before = journal.read_bytes()
+    refused = run("clean", "toolchains", "--shred", "--json", expected=1)
+    assert refused["errors"] and "plan_digest" not in refused and journal.read_bytes() == before, refused
     plan = run("clean", "toolchains", "--json")
     assert [(row["path"], row["action"]["type"]) for row in plan["findings"]] == [
         (str(old), "trash"), (str(managed), "none"),
@@ -425,6 +431,7 @@ def exercise(cli, home):
     assert moved["summary"]["items_touched"] == 1 and not moved["errors"], moved
     assert [(row["path"], row["status"]) for row in moved["results"]] == [(str(old), "ok")], moved
     check(old, identities[old], payload="compiler")
+    assert os.readlink(trash / old.name / "swiftc") == "compiler"
     assert os.readlink(latest) == active.name and config.read_text() == settings
     for directory in (active, managed):
         assert directory.stat().st_ino == identities[directory] and (directory / "compiler").read_bytes() == data

@@ -428,10 +428,11 @@ static void check_uv(void) {
     CHECK(absent(home_fd, ".cache/uv") && !close(uv));
 }
 
-static void cache_permanent(const char *relative, enum TrashAuthority authority, int status) {
+static void check_permanent_scope(const char *relative, enum TrashAuthority authority, int status) {
     char path[PATH_MAX];
     fixture_path(path, relative);
-    int fd = openat(home_fd, relative, authority == BREW_ENTRY ? dir_flags & ~O_DIRECTORY : dir_flags);
+    int fd = openat(home_fd, relative, (authority == BREW_ENTRY || authority == INSTALLER)
+                    ? dir_flags & ~O_DIRECTORY : dir_flags);
     struct stat st;
     CHECK(fd >= 0 && !fstat(fd, &st));
     int64_t secs = -1, nanos = -1;
@@ -442,6 +443,22 @@ static void cache_permanent(const char *relative, enum TrashAuthority authority,
     CHECK(!close(fd));
 }
 
+// Exercise the final check separately from the earlier move_in_home
+// preflight. Lost sibling evidence must still stop an otherwise valid tree.
+static void check_late_refusal(const char *base, const char *leaf, enum TrashAuthority authority) {
+    char path[PATH_MAX], relative[PATH_MAX];
+    fixture_path(path, base);
+    CHECK(snprintf(relative, sizeof relative, "%s/%s", base, leaf) < (int)sizeof relative);
+    int parent = openat(home_fd, base, dir_flags);
+    int fd = openat(parent, leaf, dir_flags);
+    struct stat st;
+    CHECK(parent >= 0 && fd >= 0 && !fstat(fd, &st));
+    CHECK(devtrim_permanent_preflight(fd, (uint32_t)st.st_dev, st.st_ino, st.st_gen) == 1);
+    CHECK(shred_entry(parent, path, leaf, fd, &st, authority, -1, NULL, -1, relative) == MOVE_REFUSED);
+    CHECK(still_named(parent, leaf, fd, &st));
+    CHECK(!close(fd) && !close(parent));
+}
+
 static void check_gradle(void) {
     CHECK(!mkdirat(home_fd, ".gradle", 0700));
     CHECK(!mkdirat(home_fd, GRADLE_CACHES, 0700));
@@ -450,7 +467,7 @@ static void check_gradle(void) {
     check_scope(".cache/gh", GRADLE_CACHE, -1, 0);
     check_scope(".gradle/wrapper", GRADLE_CACHE, -1, 0);
     check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 0);
-    cache_permanent(GRADLE_DISTS, GRADLE_CACHE, MOVE_REFUSED);
+    check_permanent_scope(GRADLE_DISTS, GRADLE_CACHE, MOVE_REFUSED);
     create_proof(GRADLE_CACHES "/modules-2", "");
     check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, 0);
     CHECK(!unlinkat(home_fd, GRADLE_CACHES "/modules-2", 0));
@@ -476,12 +493,12 @@ static void check_gradle(void) {
     for (size_t i = 0; i < sizeof markers / sizeof *markers; ++i) {
         create_proof(markers[i], "");
         check_scope(GRADLE_DISTS, GRADLE_CACHE, -1, 0);
-        cache_permanent(GRADLE_DISTS, GRADLE_CACHE, MOVE_REFUSED);
+        check_permanent_scope(GRADLE_DISTS, GRADLE_CACHE, MOVE_REFUSED);
         check_scope(GRADLE_CACHES, GRADLE_CACHE, -1, i < 4 ? 0 : 1);
         CHECK(!unlinkat(home_fd, markers[i], 0));
     }
-    cache_permanent(GRADLE_CACHES, GRADLE_CACHE, MOVE_OK);
-    cache_permanent(GRADLE_DISTS, GRADLE_CACHE, MOVE_OK);
+    check_permanent_scope(GRADLE_CACHES, GRADLE_CACHE, MOVE_OK);
+    check_permanent_scope(GRADLE_DISTS, GRADLE_CACHE, MOVE_OK);
 }
 
 static void check_package_caches(void) {
@@ -521,12 +538,12 @@ static void check_package_caches(void) {
     create_proof(".npm/.git", "");
     create_proof(".cache/npm/DISK_SPACE_KEEP", "");
     check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
-    cache_permanent(NPM_ALT, NPM_STORE, MOVE_REFUSED);
+    check_permanent_scope(NPM_ALT, NPM_STORE, MOVE_REFUSED);
     CHECK(!unlinkat(home_fd, ".npm/.git", 0));
     CHECK(!unlinkat(home_fd, ".cache/npm/DISK_SPACE_KEEP", 0));
     CHECK(!mkdirat(home_fd, NPM_DEFAULT "/content/_npx", 0700));
     check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
-    cache_permanent(NPM_DEFAULT, NPM_STORE, MOVE_REFUSED);
+    check_permanent_scope(NPM_DEFAULT, NPM_STORE, MOVE_REFUSED);
     CHECK(!unlinkat(home_fd, NPM_DEFAULT "/content/_npx", AT_REMOVEDIR));
     CHECK(!symlinkat("../../_npx", home_fd, NPM_DEFAULT "/content/link"));
     check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
@@ -538,10 +555,10 @@ static void check_package_caches(void) {
     CHECK(!mkdirat(home_fd, NPM_DEFAULT "/content/refs", 0700));
     CHECK(!mkdirat(home_fd, NPM_DEFAULT "/content/objects", 0700));
     check_scope(NPM_DEFAULT, NPM_STORE, -1, 0);
-    cache_permanent(NPM_DEFAULT, NPM_STORE, MOVE_REFUSED);
+    check_permanent_scope(NPM_DEFAULT, NPM_STORE, MOVE_REFUSED);
     CHECK(!unlinkat(home_fd, NPM_DEFAULT "/content/HEAD", 0));
-    cache_permanent(NPM_DEFAULT, NPM_STORE, MOVE_OK);
-    cache_permanent(NPM_ALT, NPM_STORE, MOVE_OK);
+    check_permanent_scope(NPM_DEFAULT, NPM_STORE, MOVE_OK);
+    check_permanent_scope(NPM_ALT, NPM_STORE, MOVE_OK);
     CHECK(!absent(home_fd, ".npm/_npx"));
 
     create_proof(BREW_FILE, "{}");
@@ -549,19 +566,19 @@ static void check_package_caches(void) {
     check_scope(BREW_ROOT, BREW_CACHE, -1, 1);
     CHECK(!symlinkat("downloads/archive", home_fd, BREW_ROOT "/bottle"));
     check_scope(BREW_ROOT, BREW_CACHE, -1, 1);
-    cache_permanent(BREW_ROOT, BREW_CACHE, MOVE_REFUSED);
+    check_permanent_scope(BREW_ROOT, BREW_CACHE, MOVE_REFUSED);
     CHECK(!unlinkat(home_fd, BREW_ROOT "/bottle", 0));
     CHECK(!symlinkat("../archive", home_fd, BREW_ROOT "/bottle"));
     check_scope(BREW_ROOT, BREW_CACHE, -1, 0);
     CHECK(!unlinkat(home_fd, BREW_ROOT "/bottle", 0));
     check_scope(BREW_DIR, BREW_ENTRY, -1, 0);
-    cache_permanent(BREW_FILE, BREW_ENTRY, MOVE_REFUSED);
+    check_permanent_scope(BREW_FILE, BREW_ENTRY, MOVE_REFUSED);
     CHECK(!symlinkat("../downloads", home_fd, BREW_CLONE "/.git"));
     check_scope(BREW_DIR, BREW_ENTRY, -1, 0);
     CHECK(!unlinkat(home_fd, BREW_CLONE "/.git", 0));
     CHECK(!mkdirat(home_fd, BREW_CLONE "/.git", 0700));
     check_scope(BREW_ROOT, BREW_CACHE, -1, 0);
-    cache_permanent(BREW_ROOT, BREW_CACHE, MOVE_REFUSED);
+    check_permanent_scope(BREW_ROOT, BREW_CACHE, MOVE_REFUSED);
     CHECK(!symlinkat("downloads", home_fd, BREW_ROOT "/alias"));
     int redirect = openat(home_fd, BREW_DIR, dir_flags);
     struct stat st;
@@ -585,15 +602,15 @@ static void check_package_caches(void) {
     for (size_t i = 0; i < sizeof guards / sizeof *guards; ++i) {
         create_proof(guards[i], "");
         check_scope(BREW_DIR, BREW_ENTRY, -1, 0);
-        cache_permanent(BREW_DIR, BREW_ENTRY, MOVE_REFUSED);
+        check_permanent_scope(BREW_DIR, BREW_ENTRY, MOVE_REFUSED);
         CHECK(!unlinkat(home_fd, guards[i], 0));
     }
-    cache_permanent(BREW_FILE, BREW_ENTRY, MOVE_OK);
-    cache_permanent(BREW_DIR, BREW_ENTRY, MOVE_OK);
+    check_permanent_scope(BREW_FILE, BREW_ENTRY, MOVE_OK);
+    check_permanent_scope(BREW_DIR, BREW_ENTRY, MOVE_OK);
     CHECK(!absent(home_fd, BREW_CLONE "/.git"));
     CHECK(!unlinkat(home_fd, BREW_ROOT "/alias", 0));
     CHECK(!unlinkat(home_fd, BREW_CLONE "/.git", AT_REMOVEDIR));
-    cache_permanent(BREW_ROOT, BREW_CACHE, MOVE_OK);
+    check_permanent_scope(BREW_ROOT, BREW_CACHE, MOVE_OK);
 }
 
 static void check_trash_only_scopes(void) {
@@ -632,6 +649,8 @@ static void check_trash_only_scopes(void) {
     check_scope(XCODE "/Archives/Example", XCODE_DIRECTORY, -1, 0);
     check_scope(BUILD_ROOT, XCODE_DIRECTORY, -1, 1);
     check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 0);
+    check_permanent_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, MOVE_REFUSED);
+    check_late_refusal(BUILD_ROOT, "Build", XCODE_DIRECTORY);
     CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages", 0700));
     CHECK(!mkdirat(home_fd, BUILD_ROOT "/SourcePackages/checkouts", 0700));
     check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 0);
@@ -639,6 +658,10 @@ static void check_trash_only_scopes(void) {
     check_scope(BUILD_ROOT, XCODE_DIRECTORY, -1, 0);
     check_scope(BUILD_ROOT "/SourcePackages", XCODE_DIRECTORY, -1, 0);
     check_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, -1, 1);
+    check_permanent_scope(BUILD_ROOT, XCODE_DIRECTORY, MOVE_REFUSED);
+    check_permanent_scope(XCODE "/Archives/Example", XCODE_DIRECTORY, MOVE_REFUSED);
+    check_permanent_scope(BUILD_ROOT "/Build", XCODE_DIRECTORY, MOVE_OK);
+    CHECK(!absent(home_fd, BUILD_ROOT "/SourcePackages/checkouts/example"));
 
     create_proof("Downloads/tool.dmg", "fixture");
     create_proof("Downloads/review.txt", "keep");
@@ -647,6 +670,10 @@ static void check_trash_only_scopes(void) {
     check_scope("Downloads/review.txt", INSTALLER, -1, 0);
     CHECK(!linkat(home_fd, "Downloads/tool.dmg", home_fd, "Downloads/link.dmg", 0));
     check_scope("Downloads/tool.dmg", INSTALLER, -1, 0);
+    check_permanent_scope("Downloads/folder.pkg", INSTALLER, MOVE_REFUSED);
+    check_permanent_scope("Downloads/tool.dmg", INSTALLER, MOVE_REFUSED);
+    CHECK(!unlinkat(home_fd, "Downloads/link.dmg", 0));
+    check_permanent_scope("Downloads/tool.dmg", INSTALLER, MOVE_OK);
 }
 
 static int release_dispatch(const char *path, char receipt[PATH_MAX], const struct stat *expected) {
@@ -726,6 +753,7 @@ static void check_toolchains(void) {
     CHECK(!symlinkat("./new.xctoolchain", home_fd, LATEST_CHAIN));
     check_scope(OLD_CHAIN, TOOLCHAIN, -1, 1);
     check_scope(NEW_CHAIN, TOOLCHAIN, -1, 0);
+    check_permanent_scope(NEW_CHAIN, TOOLCHAIN, MOVE_REFUSED);
     check_scope(CHAINS "/.hidden.xctoolchain", TOOLCHAIN, -1, 0);
     check_scope(OLD_CHAIN "/nested.xctoolchain", TOOLCHAIN, -1, 0);
     check_scope(OLD_CHAIN, FIXED_CACHE, -1, 0);
@@ -733,6 +761,8 @@ static void check_toolchains(void) {
     fixture_path(absolute, OLD_CHAIN);
     CHECK(!symlinkat(absolute, home_fd, CHAIN_ALIAS));
     check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
+    check_permanent_scope(OLD_CHAIN, TOOLCHAIN, MOVE_REFUSED);
+    check_late_refusal(CHAINS, "old.xctoolchain", TOOLCHAIN);
     CHECK(!unlinkat(home_fd, CHAIN_ALIAS, 0));
     CHECK(!unlinkat(home_fd, LATEST_CHAIN, 0));
     CHECK(!symlinkat("alias", home_fd, LATEST_CHAIN));
@@ -746,6 +776,10 @@ static void check_toolchains(void) {
     check_scope(NEW_CHAIN, TOOLCHAIN, -1, 0);
     create_proof(OLD_CHAIN "/DISK_SPACE_KEEP", "paused");
     check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
+    check_permanent_scope(OLD_CHAIN, TOOLCHAIN, MOVE_REFUSED);
+    CHECK(!unlinkat(home_fd, OLD_CHAIN "/DISK_SPACE_KEEP", 0));
+    check_permanent_scope(OLD_CHAIN, TOOLCHAIN, MOVE_OK);
+    CHECK(!absent(home_fd, NEW_CHAIN));
 }
 
 static void check_scopes(void) {
