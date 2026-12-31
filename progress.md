@@ -22,6 +22,19 @@
   policy discrepancy with two journal locations. The preview now reports
   the Rust policy and the confirmed operation still rejects an unsafe
   journal. No confirmed request went to the released Rust executable.
+- The release build at `2aca732` matched the 96 CLI and 192 MCP scope
+  cases, 803 argument vectors, 52 plans, 48 package cases and 10 command
+  recordings. Both raw comparisons exited 1, with 102/106 and 146/150
+  matches. See [the comparison](docs/blood-compatibility.md).
+- The Mac release suite, 16 Desktop scenes, packaging, manual lint and
+  175 configurations across 23 bounded models passed. After independent
+  review, `85de12f` verified blank-root refusal with an interactive
+  terminal and digest drift across MCP server launches. The CLI and MCP
+  refused the changed selection without writing to the fixture journal.
+- All five Linux suites passed using the generic x86-64 build from the
+  same sources. The two Mac CLIs produced identical previews on the
+  2,048-file benchmark. Blood reduced median time by 42–46% and median
+  peak RSS by 8–17% on these three commands.
 
 ## Blood 0.29.0-alpha.18 (2026-12-31)
 

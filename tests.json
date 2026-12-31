@@ -6,6 +6,309 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha19": {
+      "source": "2aca732a575afb558187b56b06502ce7e78a594f",
+      "date": "2026-12-31",
+      "comparison": "docs/blood-compatibility.md",
+      "mac": {
+        "system": "arm64 macOS 27.3.1",
+        "toolchain": "Blood 0.0.27",
+        "cli_sha256": "b01ecbc6f43270db9f5c1cafe6e812002b083e1d0d0d9ad4a615a7f983118748",
+        "desktop_sha256": "f3f79cbd7d9d7b694ce36bf5352b6a76d9ce9369fa1d503425a99b388032ca81",
+        "adhoc_zip_sha256": "60aa7a4c67b83ad700bf525fc664fe2feb58f1af099b28ab8ce8d2fd10103098",
+        "release_suite_exit": 0,
+        "package_only_exit": 0,
+        "desktop_scenes_passed": 16,
+        "checks": [
+          "CLI, bilingual PTY, APFS, journal, install and rollback",
+          "Desktop sibling with linked Swift toolchain, internal, external, cyclic and unresolved symlinks",
+          "Restored the fixture on link replacement before removal, refused a hard-linked compiler",
+          "Docker, Buildx and simulator recorders",
+          "Metal rendered both locales at 1600x1200 and mandoc lint passed"
+        ],
+        "adhoc_zip_bytes": 5176356
+      },
+      "scope": {
+        "baseline": {
+          "source": "32897fdeaa367621b822eb860587f73ee25dc624",
+          "mac_cli_sha256": "00201a88612c16c6c83e9f95dcc754ae611a7b5f7fd5a7ed4ba4c3298063ae25",
+          "cli": 54,
+          "mcp": 112
+        },
+        "cli": {
+          "matched": 96,
+          "total": 96
+        },
+        "mcp": {
+          "matched": 192,
+          "total": 192
+        },
+        "inputs": "Tagged checkout under ~/dev, unrelated cache, six root lists, opt-in on and off. Exact exit and streams, no fixture mutation.",
+        "review_tests": "85de12fced3eb0111db8847a5c1120c7e9aa3972",
+        "guarded_exit": 0,
+        "guarded": [
+          "Blank root with CLI apply and no digest refused on a PTY. Blank root with TUI refused.",
+          "CLI and MCP rejected the same genuine project review after adding an empty root. No journal write.",
+          "Consented, digest-bound independent cache moves with CLI and MCP produced inode-matched receipts in the test sink.",
+          "Approved MCP operation with state outside HOME refused despite eligibility in the dry run."
+        ],
+        "intermediate": [
+          "d78b9e4: one project explain_path response differed. A diagnostic rerun and ten additional batches of 192 MCP calls did not reproduce it. Cause unconfirmed.",
+          "5bf648f: eligible_for_mcp_apply differed for an artifact dry run. Separately reproduced the policy difference for cache previews with two state locations. Fixed by reserving execution checks for authorized calls."
+        ],
+        "policy_comparison": {
+          "state_locations": 3,
+          "preview_cases": 6,
+          "before_matches": 2,
+          "after_matches": 6
+        }
+      },
+      "status_no_tools": {
+        "exit": 1,
+        "matched": 2,
+        "headline": "health unknown (no signal could be read)",
+        "mac_score": 100,
+        "missing_inputs": [
+          "disk",
+          "memory",
+          "load",
+          "thermal"
+        ]
+      },
+      "metadata": {
+        "manual_body_tokens_match": true,
+        "initialize_except_self_reported_version": true
+      },
+      "arguments": {
+        "exit": 0,
+        "matched": 803,
+        "total": 803,
+        "fixture_mutations": 0,
+        "baseline": {
+          "source": "5701809d0ec4113fddd93f1fe873c8b0b36db70b",
+          "matched": 221,
+          "total": 803,
+          "different_exits": 28
+        },
+        "scope": "Exit code, stdout and stderr for exact argument vectors against the pinned executable. Empty roots stay distinct from missing arguments."
+      },
+      "general": {
+        "exit": 1,
+        "stderr_and_exit_matched": 106,
+        "total": 106,
+        "matched": 102,
+        "missing_witnesses": {
+          "reference": [],
+          "candidate": []
+        },
+        "differences": [
+          {
+            "command": "manpage",
+            "fixture": null,
+            "different": [
+              "stdout"
+            ],
+            "exit": [
+              0,
+              0
+            ],
+            "category": "manpage"
+          },
+          {
+            "command": "status",
+            "fixture": null,
+            "different": [
+              "stdout"
+            ],
+            "exit": [
+              1,
+              1
+            ],
+            "category": "status"
+          },
+          {
+            "command": "status --json",
+            "fixture": null,
+            "different": [
+              "stdout"
+            ],
+            "exit": [
+              1,
+              1
+            ],
+            "category": "status",
+            "json_differences": [
+              "$.top_processes[].resident_bytes"
+            ]
+          },
+          {
+            "command": "mcp --structured-only",
+            "fixture": "initialize",
+            "different": [
+              "stdout"
+            ],
+            "exit": [
+              0,
+              0
+            ],
+            "category": "mcp",
+            "witness": {
+              "reference": true,
+              "candidate": true
+            },
+            "json_differences": [
+              "$.result.serverInfo.version"
+            ]
+          }
+        ]
+      },
+      "features": {
+        "exit": 1,
+        "total": 150,
+        "matched": 146,
+        "cli_count": 85,
+        "mcp_count": 64,
+        "mcp_by_tool": {
+          "overview": 1,
+          "scan": 11,
+          "list_findings": 12,
+          "plan": 14,
+          "apply": 16,
+          "explain_path": 2,
+          "suggest": 1,
+          "history": 1,
+          "free_plan": 2,
+          "growth": 1,
+          "disk": 2,
+          "snapshots": 1
+        },
+        "differences": [
+          {
+            "tool": "overview",
+            "arguments": {},
+            "differences": [
+              "$.result.structuredContent.disk.available_bytes"
+            ]
+          },
+          {
+            "tool": "growth",
+            "arguments": {
+              "since_days": 1
+            },
+            "differences": [
+              "$.result.structuredContent.current.free_bytes"
+            ]
+          },
+          {
+            "tool": "disk",
+            "arguments": {
+              "warn_below": "1.5G"
+            },
+            "differences": [
+              "$.result.structuredContent.available_bytes"
+            ]
+          },
+          {
+            "command": "dashboard",
+            "differences": [
+              "css",
+              "embedded.volume.available_bytes",
+              "json.volume.available_bytes"
+            ]
+          }
+        ],
+        "terminal": [
+          {
+            "flow": "cache selection, permanent risk preview, restore Trash, quit",
+            "locale": "en-US"
+          },
+          {
+            "flow": "cache selection, permanent risk preview, restore Trash, quit",
+            "locale": "pt-BR"
+          }
+        ]
+      },
+      "plans": {
+        "exit": 0,
+        "matched": 52,
+        "total": 52
+      },
+      "packages": {
+        "exit": 0,
+        "matched": 48,
+        "guarded_moves": 5,
+        "mcp_moves": 2
+      },
+      "recorded_commands": {
+        "exit": 0,
+        "matched": 10,
+        "total": 10,
+        "skipped": [],
+        "recorder_build_sha256": "cbecad87c9eb73cc626137e38a76a6d363f25c017a9b278b5961cc3cc9c8f625"
+      },
+      "formal": {
+        "model_count": 23,
+        "expected_configurations": 175,
+        "exit": 0,
+        "scope": "Existing bounded models and controls. No proof of executable equivalence."
+      },
+      "linux": {
+        "target": "generic x86_64, development LLVM IR, Clang 23.1.5",
+        "archive_sha256": "8feb70df0a9bfc898ecea7d79c463b0d0e072e5c3bbc885f584a7f0ee085fa4b",
+        "native_sources_identical": 7,
+        "cli_sha256": "659a0b939c417cbb49728eac447ef345c1ad20b417a402aaeb3e50cc4350d254",
+        "suites_passed": 5
+      },
+      "perf": {
+        "order": [
+          "rust",
+          "blood"
+        ],
+        "files": 2048,
+        "bytes_per_file": 4096,
+        "measured_runs_per_binary": 12,
+        "warmups": 2,
+        "results": {
+          "clean caches --json": {
+            "stdout_bytes": 449,
+            "median_ms": [
+              28.6865,
+              15.5585
+            ],
+            "median_peak_rss_bytes": [
+              6160384,
+              5668864
+            ]
+          },
+          "scan --json": {
+            "stdout_bytes": 366,
+            "median_ms": [
+              29.3685,
+              17.147
+            ],
+            "median_peak_rss_bytes": [
+              6848512,
+              5718016
+            ]
+          },
+          "free 1GiB --json": {
+            "stdout_bytes": 447,
+            "median_ms": [
+              30.7105,
+              16.6685
+            ],
+            "median_peak_rss_bytes": [
+              6897664,
+              5832704
+            ]
+          }
+        }
+      },
+      "open": [
+        "Both raw output comparisons exited 1. Differences are retained above.",
+        "Full native interaction parity, Developer ID signing, notarization, rollback of a production package and promotion remain unverified."
+      ]
+    },
     "alpha18": {
       "source": "0dc342564534b3b896da65846996a5ead012acc8",
       "review_followup": {

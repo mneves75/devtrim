@@ -13,7 +13,7 @@ All comparisons use disposable profiles. The writes in recorder builds
 are confined to synthetic inputs. A matching preview is evidence for
 selection, ordering and output only.
 
-Both Mac builds, `0dc3425` and `15869ae`, matched **102/106** general cases and
+The alpha.19 Mac build at `2aca732` matched **102/106** general cases and
 **146/150** expanded cases. Both comparisons exited 1. All 106 exit codes
 and stderr streams matched. The general differences were in the manual,
 both live status displays and the MCP version. All 85 expanded CLI cases
@@ -55,7 +55,30 @@ The MCP comparison includes empty plans, independent cache previews,
 missing consent and stale digests. It never sends a valid authorization.
 CLI `explain` and MCP `explain_path` now use the same reviewed action,
 danger and rebuild notes. The CLI JSON omits the category, while MCP
-includes it on each offer. The guarded writer checks run separately.
+includes it on each offer.
+
+At `d78b9e4`, the project explanation differed once. A repeat and ten
+more groups of 192 MCP calls did not reproduce it. The cause is unknown.
+At `5bf648f` the new diagnostics identified a separate difference in
+`eligible_for_mcp_apply`. With the journal inside the proposed cache or
+outside the home, Rust reported plan eligibility and Blood refused it.
+Blood now reports eligibility from the reviewed actions, errors, danger
+and host policy. A confirmed request with an unsafe journal still failed.
+
+The [guarded checks](../scripts/tests/blood-guarded.py) replayed a genuine
+project digest after adding a blank flag. Both CLI and MCP refused before
+writing a journal entry. Separate approved cache moves preserved the
+reviewed inode and produced matching receipts in the disposable sink.
+The interactive CLI refused a blank root without a digest.
+
+### Status and versioned output
+
+With no available probes, both Mac programs exited 1 and printed
+`health unknown`. Both JSON documents list four missing inputs and
+Rust's initial score of 100. Check `missing_inputs` before interpreting
+that number. The comparison also checks that each manual and MCP
+handshake identifies its own binary. The manual body tokens agree
+apart from the version, and the rest of the handshake matches.
 
 ### Nested links in reviewed output
 
@@ -94,7 +117,8 @@ These checks never repeat a move.
 Apple Silicon CI runs [the interface comparison](../scripts/tests/blood-surface.py)
 against Rust and Blood from the same checkout. It checks command names,
 complete help, all three completions, seeded history, six MCP configurations,
-populated CLI output, tool calls, the dashboard and both terminal locales.
+populated CLI output, tool calls, project selection, the dashboard and
+both terminal locales. The fixed status and metadata checks run here too.
 The same check runs the 52 populated plan cases, including selection order,
 excluded paths, disclosures, digest changes and active project checks.
 It logs differences in live free space and time after validating the types,

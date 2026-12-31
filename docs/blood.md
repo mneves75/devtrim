@@ -74,7 +74,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.18 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.19 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -229,13 +229,13 @@ across 64 directories to a disposable pnpm cache. It alternates which
 binary goes first, discards two warmups, times twelve runs of each binary
 per command and checks the fixture afterward. The output includes the raw
 samples. Elapsed time includes the `/usr/bin/time -l` wrapper. The paired
-measurements below use optimized alpha.18 at `0dc3425`.
+measurements below use optimized alpha.19 at `2aca732`.
 
 | Command with `--json` | Rust median | Blood median | Rust / Blood median peak RSS in bytes |
 | --- | ---: | ---: | ---: |
-| `clean caches` | 27.71 ms | 14.84 ms | 6,144,000 / 5,652,480 |
-| `scan` | 26.78 ms | 15.53 ms | 6,832,128 / 5,652,480 |
-| `free 1GiB` | 27.76 ms | 15.07 ms | 6,873,088 / 5,750,784 |
+| `clean caches` | 28.69 ms | 15.56 ms | 6,160,384 / 5,668,864 |
+| `scan` | 29.37 ms | 17.15 ms | 6,848,512 / 5,718,016 |
+| `free 1GiB` | 30.71 ms | 16.67 ms | 6,897,664 / 5,832,704 |
 
 On this fixture the median elapsed times were 42–46% lower in Blood.
 Median peak memory was 8–17% lower. The fixture keeps simulator tools
