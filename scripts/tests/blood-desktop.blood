@@ -315,6 +315,10 @@ test "Growth distinguishes partial coverage and unavailable snapshots from empty
         let trend = devtrim.GrowthReport { since_days: 7, current: devtrim.GrowthSnapshot {
             ts: 100, free_bytes: 4096, total_bytes: 8192, categories: Map.new()
         }}
+        if !missing {
+            trend.baseline_ts = .Some(1)
+            trend.free_delta_bytes = .Some(-2048)
+        }
         let row = devtrim.Finding { label: "Other", path: .Some("/fixture/other"), size_bytes: 8192, note: "Fixture" }
         let details = devtrim.DesktopGrowth {
             trend, snapshot_count: if missing { 0 } else { 2 }
@@ -329,6 +333,13 @@ test "Growth distinguishes partial coverage and unavailable snapshots from empty
         let shell = ui.FakeShell {}
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
         let list = ui.key("root").child("growth-report")
+        assert scene.a11y.speak(list.child("record-hint")).contains("devtrim growth --record")
+        assert scene.a11y.node(list.child("previous-free")).is_some() != missing
+        if !missing {
+            assert scene.a11y.speak(list.child("previous-free")).contains("6 KB")
+            assert scene.a11y.speak(list.child("current-free")).contains("4 KB")
+            assert scene.a11y.speak(list.child("rate")).contains("No rate yet")
+        }
         assert scene.a11y.node(list.child("folders-empty")).is_none()
         assert scene.a11y.node(list.child("folders-unavailable")).is_some() == missing
         assert scene.a11y.node(list.child("folder0")).is_some() != missing

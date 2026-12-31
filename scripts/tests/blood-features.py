@@ -2,11 +2,15 @@
 import argparse
 import hashlib
 import json
+import os
+import plistlib
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 import tempfile
+
+from tui import Session, render_screen, screen_text
 
 
 COMMON = runpy.run_path(str(Path(__file__).with_name("blood-parity.py")))
@@ -113,6 +117,91 @@ def compare_cli(binaries, home, command):
     return dict(command=command, differences=different)
 
 
+def compare_app(binaries, home):
+    app = home / "Applications/DevtrimFixture.app"
+    identifier = "org.example.DevtrimFixture"
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleIdentifier=identifier)))
+    for name in (identifier, identifier + "Extra"):
+        path = home / "Library/Caches" / name
+        path.mkdir(parents=True)
+        (path / "payload").write_bytes(b"x" * 4096)
+    original = COMMON["snapshot"](home)
+    # Rust needs system plutil and ps. Only this report uses the system PATH.
+    env = dict(COMMON["environment"](home), PATH="/usr/bin:/bin")
+    for command in ("uninstall DevtrimFixture --json", "uninstall DevtrimFixture"):
+        streams = []
+        for binary in binaries:
+            result = subprocess.run([binary, *command.split()], env=env, cwd=home, input=b"",
+                                    capture_output=True, timeout=45, check=True)
+            assert COMMON["snapshot"](home) == original and not result.stderr
+            if "--json" in command:
+                rows = json.loads(result.stdout)["findings"]
+                assert [r["path"] for r in rows] == [str(app), str(home / "Library/Caches" / identifier)]
+                assert all(r["action"]["type"] == "info" for r in rows)
+            streams.append(result.stdout)
+        yield dict(command=command, differences=[] if streams[0] == streams[1] else ["stdout"])
+
+
+def compare_dashboard(binaries, folder):
+    home = folder / "profile"
+    home.mkdir(mode=0o700)
+    COMMON["seed"](home, "caches")
+    deep = home / "example/1/2/3/4/5/6/7"
+    deep.mkdir(parents=True)
+    (deep / "data").write_bytes(b"d" * 8192)
+    os.link(home / "example/a", home / "example/z")
+    (home / "alias").symlink_to("example")
+    (home / "<img> & __CSS__").write_bytes(b"x" * 512)
+    original = COMMON["snapshot"](home)
+    documents, embedded, styles, scripts = [], [], [], []
+    for i, binary in enumerate(binaries):
+        path = folder / "report.html"
+        code, out, err = COMMON["run"](binary, f"dashboard --no-open --json --output {path}", home)
+        assert code == 0 and not err and path.stat().st_mode & 0o777 == 0o600
+        assert COMMON["snapshot"](home) == original
+        doc = json.loads(out)
+        assert doc["coverage"]["summarized_entries"] >= 2
+        assert doc["recommendations"]["categories"][0]["preview_command"] == "devtrim clean caches"
+        assert not doc["errors"] and doc["inventory"]["bytes"] > 0
+        page = path.read_text()
+        path.rename(folder / f"saved-{i}.html")
+        assert "<img>" not in page and page.count("<script") == 2
+        documents.append(doc)
+        embedded.append(json.loads(page.split('type="application/json">')[1].split("</script>")[0]))
+        styles.append(page.split("<style>")[1].split("</style>")[0])
+        scripts.append(page.split("<script>")[1].split("</script>")[0])
+    differences = []
+    for key, pair in (("json", documents), ("embedded", embedded), ("css", styles), ("js", scripts)):
+        differences.extend(COMMON["differing_fields"](*pair, prefix=key))
+    return dict(command="dashboard", differences=sorted(set(differences)))
+
+
+def compare_terminal(binaries, home, locale):
+    payload = home / "Library/Caches/pip/payload"
+    payload.parent.mkdir(parents=True)
+    payload.write_bytes(b"x" * 8192)
+    for binary in binaries:
+        session = Session(binary, home, rows=28, columns=100, arguments=["tui"])
+        session.environment.pop("XDG_CACHE_HOME")
+        session.environment.update(DEVTRIM_LANG=locale, LANG=locale.replace("-", "_") + ".UTF-8")
+        original = COMMON["snapshot"](home)
+        with session as s:
+            s.wait_for_screen("Caches")
+            s.send(b"2")
+            s.wait_for_screen("pip")
+            s.send(b"s")
+            s.wait_for_screen("PERMANENTE" if locale == "pt-BR" else "PERMANENT", "1/1", "pip")
+            screen = screen_text(render_screen(s.output, s.rows, s.columns))
+            assert ("danger-9" in screen or "risco-9" in screen) and "1/1" in screen
+            s.send(b"s")
+            s.wait_for_screen("1/1", "pip", "risco-3" if locale == "pt-BR" and binary == binaries[1] else "danger-3")
+            assert "PERMANENT" not in screen_text(render_screen(s.output, s.rows, s.columns))
+            s.quit()
+        assert COMMON["snapshot"](home) == original
+    return dict(flow="cache selection, permanent risk preview, restore Trash, quit", locale=locale)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -150,9 +239,18 @@ def main():
         (home / ".Trash/file").write_bytes(b"x" * 8192)
         for cmd in ("trash-empty", "trash-empty --yes --json", "trash-empty --only-devtrim --yes --json"):
             cli.append(compare_cli(binaries, home, cmd))
-    results = cli + tools
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+        cli.extend(compare_app(binaries, Path(folder)))
+        dashboard = compare_dashboard(binaries, Path(folder))
+    terminal = []
+    for locale in ("en-US", "pt-BR"):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            terminal.append(compare_terminal(binaries, Path(folder), locale))
+    # PTY assertions cover the interaction, not byte equality of terminal frames.
+    results = cli + tools + [dashboard]
     matched = sum(not r["differences"] for r in results)
-    print(json.dumps(dict(sha256=hashes, cli=cli, mcp=tools, matched=matched, total=len(results))))
+    print(json.dumps(dict(sha256=hashes, cli=cli, mcp=tools, dashboard=dashboard,
+                          terminal=terminal, matched=matched, total=len(results))))
     return int(matched != len(results))
 
 

@@ -75,7 +75,7 @@ priv fn run(opts: Options, home: str) -> u8
         "status" => status(opts.json)?
         "scan" | "clean" | "purge" => scan(home, opts)?
         "app-storage" => print_report(app_storage(home, opts.roots), opts.json)?
-        "uninstall" => print_report(uninstall_report(home, opts.operand ?? ""), opts.json)?
+        "uninstall" => uninstall(home, opts.operand ?? "", opts.json)?
         "optimize" => optimize(opts.tasks, opts.json)?
         "snapshots" => print_report(snapshots(), opts.json)?
         "icloud" => print_report(icloud(home), opts.json)?

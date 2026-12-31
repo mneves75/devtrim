@@ -37,8 +37,9 @@ priv fn growth_view(details: devtrim.DesktopGrowth, mut v: ui.View<Msg>, pt: boo
     let trend = details.trend
     v.scroll("growth-report", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         let samples = trend.sample_count
-        v.text_box("period", if pt { "Período de 7 dias · Amostras: $samples" }
-            else { "7-day window · Samples: $samples" }, .Fill, .Hug, p.secondary)
+        let window = trend.since_days
+        v.text_box("period", if pt { "Período de $window dias · Amostras: $samples" }
+            else { "$window-day window · Samples: $samples" }, .Fill, .Hug, p.secondary)
         v.describe_live_polite()
         if trend.current.total_bytes > 0 {
             let free = devtrim.gb(trend.current.free_bytes)
@@ -49,6 +50,17 @@ priv fn growth_view(details: devtrim.DesktopGrowth, mut v: ui.View<Msg>, pt: boo
             v.text_box("error$i", devtrim.terminal_safe(trend.errors[i]), .Fill, .Hug, p.warning)
         }
         if trend.free_delta_bytes is .Some(delta) {
+            let now = trend.current.free_bytes
+            let difference = std.i64.unsigned_abs(delta)
+            let baseline = if delta < 0 { std.u64.saturating_add(now, difference) }
+                           else { std.u64.saturating_sub(now, difference) }
+            let scale = std.num.max(1, std.num.max(baseline, now)).to_f32()
+            let previous = devtrim.gb(baseline)
+            let current = devtrim.gb(now)
+            v.text_box("previous-free", if pt { "Antes · $previous livres" } else { "Baseline · $previous free" }, .Fill, .Hug, p.secondary)
+            ui.kit.progress_bar(mut v, "previous-bar", baseline.to_f32() / scale, 0.0, p.kit)
+            v.text_box("current-free", if pt { "Agora · $current livres" } else { "Now · $current free" }, .Fill, .Hug, p.primary)
+            ui.kit.progress_bar(mut v, "current-bar", now.to_f32() / scale, 0.0, p.kit)
             let change = delta_text(delta)
             v.text_box("delta", if pt { "Variação do espaço livre: $change" }
                 else { "Free space change: $change" }, .Fill, .Hug, p.primary)
@@ -60,7 +72,19 @@ priv fn growth_view(details: devtrim.DesktopGrowth, mut v: ui.View<Msg>, pt: boo
             let estimate = std.text.fmt_f64_fixed_ties_even(days, 1)
             v.text_box("estimate", if pt { "Neste ritmo, o disco ficará cheio em cerca de $estimate dias." }
                 else { "At this rate, the disk will fill in about $estimate days." }, .Fill, .Hug, p.warning)
+        } else if trend.daily_burn_bytes is .Some(rate) {
+            if rate <= 1 {
+                v.text_box("rate", if pt { "Espaço livre estável ou aumentando." }
+                    else { "Free space is stable or growing." }, .Fill, .Hug, p.secondary)
+            } else if trend.current.free_bytes == 0 {
+                v.text_box("rate", if pt { "Disco cheio." } else { "Disk full." }, .Fill, .Hug, p.warning)
+            }
+        } else if trend.baseline_ts.is_some() && trend.errors.is_empty() {
+            v.text_box("rate", if pt { "Aguarde uma hora entre as medições para calcular o ritmo." }
+                else { "No rate yet. Leave at least an hour between samples." }, .Fill, .Hug, p.secondary)
         }
+        v.text_box("record-hint", if pt { "Para registrar uma medição, use devtrim growth --record no Terminal." }
+            else { "Run devtrim growth --record in Terminal to save a sample." }, .Fill, .Hug, p.secondary)
         let count = details.snapshot_count
         if !details.snapshot_errors.is_empty() {
             v.text_box("snapshots", if pt { "Não foi possível ler os snapshots locais." }

@@ -196,9 +196,6 @@ priv fn print_errors(errors: Vec<str>) -> u8 needs { std.sys.Stdio } {
 
 priv fn print_report(report: Report, json: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if report.operation == "uninstall" && !json && report.findings.is_empty() && !report.errors.is_empty() {
-        return print_errors(report.errors)
-    }
     print_report_with_note(report, json, "")?
 }
 
