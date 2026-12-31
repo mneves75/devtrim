@@ -9,6 +9,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 
 from tui import Session, render_screen, screen_text
 
@@ -51,9 +52,15 @@ def tool_frames(requests):
     return b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
 
 
+def check_space(sample, available="available_bytes", total="total_bytes"):
+    assert type(sample[available]) is int and type(sample[total]) is int
+    assert sample[total] > 0 and 0 <= sample[available] <= sample[total]
+
+
 def serve(binary, home, requests):
     # Refuse the system snapshot probe in both programs. No --allow-apply.
     profile = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/tmutil"))'
+    started = int(time.time())
     proc = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, binary, "mcp", "--structured-only"],
                           env=COMMON["environment"](home), cwd=home, input=tool_frames(requests),
                           capture_output=True, timeout=90, check=True)
@@ -67,6 +74,14 @@ def serve(binary, home, requests):
         assert not payload.get("applied") and not payload.get("eligible_for_mcp_apply")
         if name == "apply" and args.get("dry_run") is False:
             assert result["isError"]
+        if name == "overview":
+            check_space(payload["disk"])
+        if name == "growth":
+            sample = payload["current"]
+            check_space(sample, available="free_bytes")
+            assert type(sample["ts"]) is int and started <= sample["ts"] <= int(time.time())
+        if name == "disk" and args["warn_below"] != "bad":
+            check_space(payload)
         if name == "snapshots":
             assert "tmutil" in json.dumps(result)
         if name == "plan" and args["operation"] == "caches":
@@ -239,6 +254,8 @@ def compare_dashboard(binaries, folder):
         assert "<img>" not in page and page.count("<script") == 2
         documents.append(doc)
         embedded.append(json.loads(page.split('type="application/json">')[1].split("</script>")[0]))
+        check_space(doc["volume"], total="capacity_bytes")
+        assert embedded[-1]["volume"] == doc["volume"]
         styles.append(page.split("<style>")[1].split("</style>")[0])
         scripts.append(page.split("<script>")[1].split("</script>")[0])
     differences = []
@@ -272,20 +289,7 @@ def compare_terminal(binaries, home, locale):
     return dict(flow="cache selection, permanent risk preview, restore Trash, quit", locale=locale)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reference", type=Path)
-    parser.add_argument("candidate", type=Path)
-    parser.add_argument("--candidate-sha256", required=True)
-    args = parser.parse_args()
-    if sys.platform != "darwin" or not __debug__:
-        parser.error("requires macOS and enabled assertions")
-    binaries = [p.resolve(strict=True) for p in (args.reference, args.candidate)]
-    hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries]
-    manifest = json.loads((Path(__file__).resolve().parents[2] / "tests.json").read_bytes())
-    if hashes[0] == hashes[1] or hashes != [manifest["blood_candidate"]["rust_reference_sha256"],
-                                          args.candidate_sha256.lower()]:
-        parser.error("binary identity mismatch")
+def compare_features(binaries):
     with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
         home = Path(folder)
         COMMON["seed"](home, "caches")
@@ -320,6 +324,24 @@ def main():
     for locale in ("en-US", "pt-BR"):
         with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
             terminal.append(compare_terminal(binaries, Path(folder), locale))
+    return cli, tools, dashboard, terminal
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--candidate-sha256", required=True)
+    args = parser.parse_args()
+    if sys.platform != "darwin" or not __debug__:
+        parser.error("requires macOS and enabled assertions")
+    binaries = [p.resolve(strict=True) for p in (args.reference, args.candidate)]
+    hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries]
+    manifest = json.loads((Path(__file__).resolve().parents[2] / "tests.json").read_bytes())
+    if hashes[0] == hashes[1] or hashes != [manifest["blood_candidate"]["rust_reference_sha256"],
+                                          args.candidate_sha256.lower()]:
+        parser.error("binary identity mismatch")
+    cli, tools, dashboard, terminal = compare_features(binaries)
     # PTY assertions cover the interaction, not byte equality of terminal frames.
     results = cli + tools + [dashboard]
     matched = sum(not r["differences"] for r in results)

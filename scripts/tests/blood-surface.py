@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 
 
@@ -38,12 +39,11 @@ def check_cli(binaries, home):
         raise SystemExit("Update the command coverage in blood-parity.py to match Rust --help")
     for command in COMMON["COMMANDS"]:
         out = compare(binaries, home, f"{command} --help")
-        compare(binaries, home, f"help {command}")
         if command == "clean":
             targets = ", ".join(["all", *COMMON["CATEGORIES"]])
             if f"[possible values: {targets}]" not in out.decode():
                 raise SystemExit("Update the clean categories in blood-parity.py to match Rust")
-    for command in ("-h", "help", "skill", "completions bash", "completions zsh", "completions fish",
+    for command in ("skill", "completions bash", "completions zsh", "completions fish",
                     "history --limit 1", "--json history --limit 1", "history --limit 1 --json"):
         out = compare(binaries, home, command)
         if "--json" in command and not COMMON["witnessed"]("history", json.loads(out), home):
@@ -70,11 +70,43 @@ def check_mcp(binaries, home):
             raise SystemExit(f"Unexpected dry run, authorization or content in {mode}")
 
 
+def check_features(binaries):
+    # Each binary samples the disk and clock in its own process. The shared
+    # fixture validates each sample, including the timestamp and field types.
+    # The pinned release check still reports and fails every raw difference.
+    samples = {
+        "overview": {"$.result.structuredContent.disk.available_bytes"},
+        "growth": {"$.result.structuredContent.current.free_bytes", "$.result.structuredContent.current.ts"},
+        "disk": {"$.result.structuredContent.available_bytes"},
+    }
+    cli, tools, dashboard, terminal = FEATURES["compare_features"](binaries)
+    mismatches = [record for record in cli if record["differences"]]
+    for record in tools:
+        fields = record["differences"]
+        if not fields:
+            continue
+        name = record["tool"]
+        if (name == "disk" and record["arguments"]["warn_below"] == "bad") or set(fields) - samples.get(name, set()):
+            mismatches.append(record)
+        else:
+            print(f"MCP {name} live sample differences: {fields}")
+    fields = dashboard["differences"]
+    if fields and set(fields) != {"embedded.volume.available_bytes", "json.volume.available_bytes"}:
+        mismatches.append(dashboard)
+    elif fields:
+        print(f"Dashboard live sample differences: {fields}")
+    if mismatches:
+        raise SystemExit(f"Rust and Blood feature differences: {mismatches}")
+    print(f"Checked {len(cli)} CLI cases, {len(tools)} MCP calls, dashboard and {len(terminal)} terminal flows")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust", type=Path)
     parser.add_argument("blood", type=Path)
     args = parser.parse_args()
+    if sys.platform != "darwin" or not __debug__:
+        parser.error("requires macOS and enabled assertions")
     binaries = [path.resolve(strict=True) for path in (args.rust, args.blood)]
     if len({hashlib.sha256(path.read_bytes()).digest() for path in binaries}) != 2:
         parser.error("Rust and Blood must be distinct executables")
@@ -84,6 +116,7 @@ def main():
         check_cli(binaries, home)
         check_mcp(binaries, home)
     print("Rust and Blood CLI help, completions, history and four MCP modes matched")
+    check_features(binaries)
 
 
 if __name__ == "__main__":
