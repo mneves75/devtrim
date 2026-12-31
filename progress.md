@@ -17,6 +17,11 @@
 - An empty tool search path exposed a separate Mac JSON difference.
   Rust returns 100 with all four health inputs missing, while the
   headline is unknown and the process exits 1. Check all three outcomes.
+- At `5bf648f` the diagnostic identified a difference in
+  `eligible_for_mcp_apply`. A separate controlled fixture reproduced a
+  policy discrepancy with two journal locations. The preview now reports
+  the Rust policy and the confirmed operation still rejects an unsafe
+  journal. No confirmed request went to the released Rust executable.
 
 ## Blood 0.29.0-alpha.18 (2026-12-31)
 

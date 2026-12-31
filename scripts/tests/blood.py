@@ -595,7 +595,11 @@ def exercise(binary, home, external):
     env = dict(env, XDG_STATE_HOME=str(external))
     stale_cli = report("--apply", "-y", "--expect-digest", preview["plan_digest"], "clean", "caches", code=1)
     assert not stale_cli["applied"] and "plan drifted" in stale_cli["errors"][0]
-    unsafe, = mcp_calls(("apply", dict(live, plan_digest=replacement["plan_digest"])), flags=enabled)
+    request = dict(live, plan_digest=replacement["plan_digest"])
+    dry, unsafe = mcp_calls(("apply", dict(request, dry_run=True)), ("apply", request), flags=enabled)
+    policy = dry["structuredContent"]
+    assert policy["eligible_for_mcp_apply"] and policy["dry_run"] and not policy["applied"]
+    assert policy["plan_digest"] == replacement["plan_digest"]
     assert unsafe["isError"] and "unsupported targets" in unsafe["content"][0]["text"]
     env = dict(original, PATH=str(empty))
     assert (pnpm / "metadata/data").read_bytes() == unchanged

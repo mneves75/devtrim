@@ -10,6 +10,9 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   root accompanies a valid one. A fresh digest can authorize a separate
   cache move. CLI and MCP explanations share the reviewed action, risk
   and rebuild guidance. CI compares both programs on populated roots.
+  MCP reports plan eligibility before enforcing the journal checks at
+  execution. With no health signals, macOS preserves Rust's JSON score
+  and missing inputs, displays an unknown verdict and exits 1.
 - Blood 0.29.0-alpha.18 matches Rust's command suggestions, short flag
   groups, integer limits and error ordering in the new CLI comparison.
   An explicitly empty scan root no longer selects the current directory

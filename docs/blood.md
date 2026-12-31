@@ -574,6 +574,10 @@ false. A successful tool call can include partial measurements and scan
 errors together. Live calls require the server's `--allow-apply` flag,
 `dry_run: false`, `approved_by_user: true`, an identical reviewed digest,
 and a supported Trash plan of danger 8 or less.
+The preview field `eligible_for_mcp_apply` reports whether the plan fits
+that server policy. It conveys no consent. A live call rechecks targets
+and journal placement before dispatch. For example, a state directory
+inside a proposed cache blocks the entire move.
 
 ## Execution and recovery
 

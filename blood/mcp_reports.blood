@@ -190,9 +190,10 @@ priv fn mcp_finish(id: str, home: str, plan: ReviewedPlan, tool: str, operation:
         if row.action.kind == "trash" { actionable = true }
         else if row.action.kind != "info" && row.action.kind != "none" { trash_only = false }
     }
-    let eligible = request.enabled && plan.errors.is_empty() && trash_only && plan.plan_danger <= 8 &&
-        (!actionable || execution_supported(home, plan))
     if tool != "apply" || request.dry_run {
+        // Rust's would_apply reports server policy for this exact preview.
+        // The journal and target checks belong to the approved request.
+        let eligible = request.enabled && plan.errors.is_empty() && trash_only && plan.plan_danger <= 8
         let flags = ",\"eligible_for_mcp_apply\":$eligible"
         if tool == "apply" {
             flags = "$flags,\"applied\":false,\"dry_run\":true,\"allow_apply_enabled\":${request.enabled}"
@@ -220,10 +221,12 @@ priv fn mcp_finish(id: str, home: str, plan: ReviewedPlan, tool: str, operation:
         let errors = std.text.join(plan.errors, "; ")
         return mcp_failure(id, "MCP apply refused: fresh scan reported errors ($errors)")
     }
-    if !eligible { return mcp_failure(id, "MCP apply refused: plan contains unsupported targets") }
     let common = "\"operation\":${std.json.encode(operation)},\"dry_run\":false,\"plan_digest\":${std.json.encode(plan.plan_digest)}"
     if !actionable {
         return mcp_output(id, "{$common,\"applied\":false,\"note\":\"nothing actionable to apply\"}", structured_only, false)
+    }
+    if !execution_supported(home, plan) {
+        return mcp_failure(id, "MCP apply refused: plan contains unsupported targets")
     }
     // Dispatch the same typed findings and identities used for the digest.
     let outcome = match execute_reviewed(home, plan) {
