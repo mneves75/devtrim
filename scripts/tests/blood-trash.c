@@ -784,6 +784,10 @@ static void check_toolchains(void) {
     int old = openat(parent, "old.xctoolchain", dir_flags);
     CHECK(parent >= 0 && old >= 0 && !symlinkat(absolute, old, "external"));
     struct stat bundle, replaced, after;
+    CHECK(!linkat(old, "external", old, "pending", 0));
+    CHECK(!fstatat(old, "external", &after, AT_SYMLINK_NOFOLLOW) && S_ISLNK(after.st_mode) && after.st_nlink == 2);
+    check_permanent_scope(OLD_CHAIN, TOOLCHAIN, MOVE_REFUSED);
+    CHECK(!unlinkat(old, "pending", 0));
     struct ShredNode *tree = NULL;
     CHECK(!fstat(old, &bundle) && permanent_snapshot(old, NULL, &bundle, &tree, OUTPUT_TREE));
     CHECK(!symlinkat(absolute, old, "pending") && !renameat(old, "pending", old, "external"));

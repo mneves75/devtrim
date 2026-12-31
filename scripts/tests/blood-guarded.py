@@ -410,8 +410,10 @@ def exercise(cli, home):
     # A shared regular file still withholds permanent approval, even when
     # an ordinary symlink is present in the bundle too.
     (old / "swiftc").symlink_to("compiler")
-    os.link(old / "compiler", home / "shared-compiler")
     before = journal.read_bytes()
+    linked = run("clean", "toolchains", "--shred", "--json")
+    assert linked["plan_digest"] and journal.read_bytes() == before
+    os.link(old / "compiler", home / "shared-compiler")
     refused = run("clean", "toolchains", "--shred", "--json", expected=1)
     assert refused["errors"] and "plan_digest" not in refused and journal.read_bytes() == before, refused
     plan = run("clean", "toolchains", "--json")
@@ -519,8 +521,11 @@ def exercise(cli, home):
     # must remove the reviewed output and leave that directory intact.
     git_head = repo / ".git/HEAD"
     head = git_head.read_bytes()
-    for leaf, category in (("node_modules", "node-modules"), ("target", "artifacts")):
-        target, _ = prepare(f"example/{leaf}")
+    for leaf, category in (("node_modules", "node-modules"), ("target", "artifacts"), ("cache", "artifacts")):
+        if leaf == "cache":
+            target = (home / "tagged-cache").rename(repo / leaf)
+        else:
+            target, _ = prepare(f"example/{leaf}")
         (target / "bin").mkdir()
         (target / "bin/link").symlink_to(repo / ".git")
         args = ("clean", category, "--root", str(repo), "--shred", "--json")
@@ -529,8 +534,9 @@ def exercise(cli, home):
         result = run(*args, "--apply", "--expect-digest", plan["plan_digest"], "--yolo")
         assert result["summary"]["items_touched"] == 1 and not result["errors"], result
         assert not target.exists() and git_head.read_bytes() == head
-        assert (trash / leaf / "payload").read_bytes() == data
         permanent_receipt(category, target)
+    for leaf in ("node_modules", "target"):
+        assert (trash / leaf / "payload").read_bytes() == data
 
     def attempt():
         digest = run("clean", "caches", "--json")["plan_digest"]

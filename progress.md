@@ -18,10 +18,14 @@
   103/106 and 148/150. Both exited 1. See [the matrix](docs/blood-compatibility.md)
   for the five differences. All 52 populated plans, 48 package previews
   and ten recorded commands matched.
-- The extended CLI fixture removed rebuilt project output with links
-  to Git metadata. Both receipts matched and the metadata and previous
+- The extended CLI fixture removed named, tagged and Node output with links
+  to Git metadata. All three receipts matched and the metadata and previous
   Trash copies survived. The review still lacks live interactive Mac
   evidence, signing, notarization and production packaging.
+- In the same Swift bundle a single symlink allowed review and adding
+  a hard link to the compiler blocked it. The APFS harness also refused
+  a symlink with two names. The command guard blocked the separate
+  permission probes before execution. That comparison is unverified.
 
 ## Blood 0.29.0-alpha.16 (2026-12-31)
 

@@ -33,12 +33,19 @@ fixtures at `eb3d2ab` matched Rust in both modes. The cases used Swift
 toolchains, `node_modules` and tagged project output. A fourth permanent
 plan in the full suite covers Cargo `target`.
 
-The fixture CLI removed both rebuilt project directories while preserving
-the Git metadata their links referenced and the earlier Trash copies.
+The fixture CLI removed rebuilt `node_modules`, Cargo `target` and tagged
+output while preserving the Git metadata their links referenced and
+the earlier Trash copies.
 The APFS harness separately replaced a link with one naming the same
 destination after the native snapshot. Blood restored the directory
 without removing the replacement. These checks do not cover every
 concurrent change between the last check and unlink.
+
+Blood refuses nested symlinks with more than one name or with group or
+other write bits. The native harness confirmed refusal for a two-name
+link. The Rust source has no corresponding mode check in its removal
+walk. No paired executable measurement establishes the outcome for
+unusual link permissions. See the [review notes](handoffs/2026-12-31-1329-blood-permanent-review.md).
 
 ### Process activity during a review
 
