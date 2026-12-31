@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import mmap
 import os
 from pathlib import Path
 import runpy
@@ -88,6 +89,10 @@ def exercise(cli, home):
     unknown.unlink()
     digest = review()
     binary = old / "bin/codex"
+    with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as held:
+        assert held[:] == b"binary"
+        refuse(digest)
+    assert review() == digest
     original = binary.read_bytes()
     binary.write_bytes(b"broken")
     refuse(digest)

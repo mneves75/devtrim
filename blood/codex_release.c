@@ -15,6 +15,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+enum { MAPPING_CHANGED = -2 };
+
 static int codex_process(pid_t pid, const char *root, dev_t device) {
     struct proc_bsdinfo before = {0}, after = {0};
     errno = 0;
@@ -58,8 +60,19 @@ static int codex_process(pid_t pid, const char *root, dev_t device) {
     if (!named || before.pbi_uid != after.pbi_uid || before.pbi_pid != after.pbi_pid ||
         before.pbi_start_tvsec != after.pbi_start_tvsec ||
         before.pbi_start_tvusec != after.pbi_start_tvusec ||
-        memcmp(before.pbi_name, after.pbi_name, sizeof before.pbi_name)) return -1;
+        memcmp(before.pbi_name, after.pbi_name, sizeof before.pbi_name)) return MAPPING_CHANGED;
     return 0;
+}
+
+// Like liveness::settled, resample a process caught starting or exiting.
+// A positive match or a failed kernel read is final. Never repeat a write.
+static int settled_mapping(pid_t pid, const char *root, dev_t device) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        int result = codex_process(pid, root, device);
+        if (result != MAPPING_CHANGED) return result;
+        if (attempt == 2 || usleep(10000)) break;
+    }
+    return -1;
 }
 #endif
 
@@ -78,7 +91,7 @@ int32_t devtrim_codex_mapped(int32_t fd) {
         for (int i = 0; i < count / (int)sizeof(pid_t); i++) {
             if (pids[i] <= 0) { result = -1; break; }
             if (pids[i] == getpid()) self = 1;
-            result = codex_process(pids[i], root, st.st_dev);
+            result = settled_mapping(pids[i], root, st.st_dev);
             if (result) break;
         }
     }

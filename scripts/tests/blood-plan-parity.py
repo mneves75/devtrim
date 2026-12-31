@@ -33,7 +33,12 @@ def compare(binaries, home, command, request, expected, *, excluded=(), info=(),
             raise AssertionError("a preview changed the fixture")
         doc = json.loads(proc.stdout)
         if request:
-            doc = doc["result"]["structuredContent"]
+            result = doc.get("result", {})
+            if result.get("isError") or "structuredContent" not in result:
+                messages = [item.get("text", "") for item in result.get("content", [])]
+                reason = " ".join(messages) or doc.get("error", {}).get("message", "missing structuredContent")
+                raise AssertionError(f"{binary.name} {request} refused: {reason[:400]!r}")
+            doc = result["structuredContent"]
             if doc.get("eligible_for_mcp_apply") or doc.get("applied"):
                 raise AssertionError("MCP default must be read-only")
         paths = [row["path"] for row in doc["findings"]]
