@@ -12,8 +12,11 @@
   under load before calling a single match parity.
 - `blood-history-guard.py` failed once with no results in the apply reply
   and passed five later runs. The cause is unknown.
-- An unrelated `xcodebuild` stops the plan comparison at its DerivedData
-  case. Check for one before reading that failure as a regression.
+- An unrelated `xcodebuild` stopped the plan comparison, which passed
+  52/52 on the same binary once it had ended. A stand-in process then
+  showed a real difference: with Xcode running, Blood refuses the whole
+  Xcode plan and Rust skips only the DerivedData in use. Match that next,
+  in the preview and again before each move.
 
 ## Blood 0.29.0-alpha.19 (2026-12-31)
 

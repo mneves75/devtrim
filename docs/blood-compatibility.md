@@ -22,10 +22,9 @@ expanded CLI cases matched. Three MCP replies and the dashboard sampled differen
 space. The current dashboard stylesheet is 241 bytes longer than the one
 in the release. Its JavaScript matched. No fields were normalized away.
 
-The 48 package previews and 10 recorded command comparisons passed. The
-52 populated plan comparisons passed on the previous alpha.20 build. They
-stopped early on the final one because an unrelated `xcodebuild` was
-running on the Mac and Rust withheld DerivedData, as it should. The two terminal interactions are assertion
+All 52 populated plan comparisons, 48 package previews and 10 recorded
+command comparisons passed. The plan cases need a Mac where Xcode is not
+running. See the `xcode` row below for the difference when it is. The two terminal interactions are assertion
 checks, separate from these counts. No combined percentage describes the
 remaining write or packaging differences.
 
@@ -191,7 +190,7 @@ the suggestion shown by a permanent-mode inventory.
 | `node-modules` | The permanent preview of a project with internal, external, dangling and cyclic symlinks matches Rust. Git, age and activity checks still apply. |
 | `artifacts` | Named Cargo output and a tagged directory with nested symlinks match Rust’s permanent plans. A renamed or busy target cannot reuse the review. |
 | `simulators` | Available and unavailable device records use a recorder. Live device removal was excluded. |
-| `xcode` | DeviceSupport permanent removal and split DerivedData controls. Removing the checkout evidence blocks dispatch. Archives stay protected. |
+| `xcode` | DeviceSupport permanent removal and split DerivedData controls. Removing the checkout evidence blocks dispatch. Archives stay protected. **Open difference:** while Xcode runs, Rust skips only the DerivedData that changed recently or is open and plans the rest. Blood refuses the whole Xcode plan. |
 | `docker` | Recorded image, builder and Buildx cases. Blood requires verified local endpoint and owner evidence. No live daemon or volume operations. |
 | `toolchains` | The Desktop worker permanently removed a linked fixture and preserved the active compiler outside it. Replacing a link after the snapshot restored the bundle in the APFS harness. A hard-linked compiler blocked the permanent preview. |
 | `installers` | Age threshold and fresh identity checks. A regular fixture succeeded. A package directory and a hard-linked disk image were refused. |

@@ -74,13 +74,15 @@
         ]
       },
       "plans": {
-        "exit": 1,
-        "reason": "An unrelated xcodebuild was running on the Mac. The released Rust CLI withheld DerivedData, which the fixture expects to be offered. The comparison stopped at its first Xcode case with DerivedData.",
-        "earlier_alpha20_build": {
-          "cli_sha256": "2620afbbed3f904d7c111d0de9b72333527490082946869d96bd7948797e9c4a",
-          "matched": 52,
-          "total": 52
-        }
+        "exit": 0,
+        "matched": 52,
+        "total": 52,
+        "first_attempt": "Stopped at the DerivedData case while an unrelated xcodebuild ran on the Mac. The rerun used the same binary after it had ended."
+      },
+      "xcode_running": {
+        "fixture": "A stand-in executable named xcodebuild, one device folder and one split DerivedData folder.",
+        "rust": "clean xcode exits 0, plans the device folder and names the skipped DerivedData on stderr.",
+        "blood": "clean xcode exits 1 without a plan digest. scan exits 0 and lists DerivedData as information only."
       },
       "packages": {
         "exit": 0,
@@ -141,6 +143,8 @@
       },
       "open": [
         "Both raw output comparisons exited 1. Differences are listed above.",
+        "With Xcode running Blood refuses the whole Xcode plan. Rust skips only the DerivedData in use.",
+        "One unexplained blood-history-guard.py failure in the apply path.",
         "Developer ID signing, notarization, a Blood release workflow, rollback of a production package and promotion remain unverified."
       ]
     },
