@@ -14,7 +14,7 @@ if [[ "${1:-build}" == build ]]; then
   trap 'rmdir "$BLOOD_TEST_INSTALL_PARENT"' EXIT
 fi
 export HOME="$work/home"
-preview=0.29.0-alpha.19
+preview=0.29.0-alpha.20
 name="devtrim-blood-$preview-macos-arm64"
 
 verify_preview() {
@@ -33,9 +33,14 @@ verify_preview() {
     for locale in en_US pt_BR; do
       png="$out/$locale.png"
       LC_ALL="$locale.UTF-8" python3 -B - "$desktop" "$png" <<'PY'
+import os
 import subprocess
 import sys
+from pathlib import Path
+tools = Path.home() / "empty-bin"
+tools.mkdir(mode=0o700, exist_ok=True)
 subprocess.run([sys.argv[1], "--headless-render", sys.argv[2], "--frames", "4"],
+               env=dict(HOME=str(Path.home()), PATH=str(tools), LC_ALL=os.environ["LC_ALL"], TMPDIR=os.environ["HOME"]),
                stdin=subprocess.DEVNULL, timeout=40, check=True)
 PY
       sips -g pixelWidth -g pixelHeight "$png"

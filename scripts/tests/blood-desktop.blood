@@ -65,6 +65,135 @@ test "Explorer opens the parent of a typed folder and Back restores the largest 
     assert back.path == "/fixture/one/two/" && back.largest && back.approved.is_none()
 }
 
+test "Launch measures the disk once and never replaces a page opened while it ran" {
+    let rows: Vec<devtrim.Finding> = []
+    for size in [4096u64, 12288u64] {
+        rows.push(devtrim.Finding {
+            category: .Some("caches"), label: "Cache", path: .Some("/fixture/cache-$size"), size_bytes: size
+            note: "Fixture", action: devtrim.Info { kind: "trash" }
+        })
+    }
+    for scenario in ["measured", "browsing", "errors", "no volume", "impossible volume", "wrong reply", "closed"] {
+        let pt = scenario == "browsing"
+        let requests = std.sync.Channel.new<Request>(2)
+        let replies = std.sync.Channel.new<Reply>(2)
+        defer std.sync.Channel.release(move requests)
+        defer std.sync.Channel.release(move replies)
+        let state = State { home: "/fixture", path: "/fixture", pt }
+        let cmds = ui.Cmds.new<Msg>()
+        start_overview(mut state, requests)
+        start_overview(mut state, requests)
+        let .Ok(launch) = requests.try_recv() else { assert false; return }
+        assert launch.category == "all" && launch.path == "/fixture" && launch.revision == 0
+        assert !launch.preview && launch.approved.is_none()
+        assert requests.try_recv() is .Err(.Empty) && state.overview is .Reading && state.phase is .Ready
+        let scene = ui.Scene.open<Msg>(2048, if pt { 390.0 } else { 800.0 }, 900.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        let root = ui.key("root")
+        let list = root.child("category-list")
+        let link = list.index(0).child("category0").child("open")
+        let text = root.child("overview").child("intro").child("state")
+        let before = ui.snapshot_rects(scene, [link, list])
+        assert before.len() == 2
+        assert scene.a11y.speak(text).contains(if pt { "Medindo" } else { "Measuring" })
+        update(mut state, .Poll, mut cmds, requests, replies)
+        assert state.overview is .Reading && state.phase is .Ready
+        if scenario == "browsing" {
+            update(mut state, .Category("history"), mut cmds, requests, replies)
+            let .Ok(page) = requests.try_recv() else { assert false; return }
+            assert page.category == "history" && page.revision == 1 && state.phase is .Busy
+        }
+        let reply = Reply {
+            findings: rows.clone(), reclaimable: 16384
+            volume: .Some(devtrim.FreeSpace { available: 4096, total: 16384 })
+        }
+        match scenario {
+            "errors" => reply.report.errors.push("offline")
+            "no volume" => reply.volume = .None
+            "impossible volume" => reply.volume = .Some(devtrim.FreeSpace { available: 8192, total: 4096 })
+            "wrong reply" => reply.revision = 7
+            _ => ()
+        }
+        if scenario == "closed" { replies.close() }
+        else { assert replies.try_send(move reply) is .Ok(_) }
+        update(mut state, .Poll, mut cmds, requests, replies)
+        let (_, summary) = menu_status(state)
+        if scenario == "wrong reply" || scenario == "closed" {
+            assert state.phase is .Unavailable && state.overview is .Incomplete && summary == "Worker stopped"
+            continue
+        }
+        // Launch figures never become rows, a digest or an approval.
+        assert state.result.findings.is_empty() && state.result.digest.is_none() && approval(state).is_none()
+        if scenario == "browsing" {
+            assert state.phase is .Busy && state.category == "history" && state.overview is .Measured { .. }
+            assert replies.try_send(Reply { revision: 1, truncated: true }) is .Ok(_)
+            update(mut state, .Poll, mut cmds, requests, replies)
+            assert state.phase is .Results && state.result.truncated && state.category == "history"
+            update(mut state, .Section(false), mut cmds, requests, replies)
+        }
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        let after = ui.snapshot_rects(scene, [link, list])
+        let moved: Vec<ui.LayoutFinding> = []
+        ui.lint_layout_invariance(before[0..2], after[0..after.len()], 0.0, mut moved)
+        assert after.len() == 2 && moved.is_empty()
+        if scenario == "measured" || scenario == "browsing" {
+            assert scene.a11y.speak(text).contains("16 KB")
+            let disk = scene.a11y.speak(root.child("disk").child("capacity"))
+            assert disk.contains("4 KB") && disk.contains("16 KB") && disk.contains("75%")
+            assert scene.a11y.speak(link).contains("16 KB")
+            let empty = list.index(if pt { 1 } else { 0 }).child("category1").child("open")
+            assert !scene.a11y.speak(empty).contains("KB")
+        } else {
+            assert state.phase is .Ready && state.overview is .Incomplete
+            assert summary == "Scan incomplete" && scene.a11y.speak(text).contains("incomplete")
+            assert !scene.a11y.speak(link).contains("KB")
+        }
+    }
+    for home in ["", "relative", "/", "/fixture\u{1b}[2J"] {
+        let requests = std.sync.Channel.new<Request>(1)
+        defer std.sync.Channel.release(move requests)
+        let state = State { home: home.clone(), pt: false }
+        start_overview(mut state, requests)
+        assert state.overview is .Incomplete && requests.try_recv() is .Err(.Empty)
+    }
+}
+
+test "The running window collects the launch measurement and then the page opened meanwhile" {
+    let requests = std.sync.Channel.new<Request>(2)
+    let replies = std.sync.Channel.new<Reply>(2)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let state = State { home: "/fixture", path: "/fixture", pt: false }
+    start_overview(mut state, requests)
+    provide { DesktopMenu, ui.WindowHost, std.tasks.PoolTasks } {
+        let runner = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_quit_policy(.Ask)
+        // Only the shell timer and the hand-off to the page may poll here.
+        // No turn sends .Poll itself, so a missing timer runs out of turns.
+        for turn in 0..100u64 {
+            assert runner.next(mut state, { app, mut sh => window_shell(app, mut sh, -1) },
+                { _, app, mut v => draw(app, mut v) },
+                { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
+            if turn == 0 {
+                assert runner.send(mut state, ui.app.MAIN, .Category("history"),
+                    { mut app, move msg, mut effects => update(mut app, move msg, mut effects, requests, replies) })
+                assert state.phase is .Busy && state.overview is .Reading
+                let volume = devtrim.FreeSpace { available: 4096, total: 16384 }
+                assert replies.try_send(Reply { volume: .Some(volume), reclaimable: 1024 }) is .Ok(_)
+                assert replies.try_send(Reply { revision: state.revision, truncated: true }) is .Ok(_)
+            }
+            if state.phase is .Results { break }
+            std.tasks.sleep(std.time.millis(10)) catch { std.tasks.Cancelled {} => { assert false; return } }
+        }
+        assert state.overview is .Measured { .. }
+        assert state.phase is .Results && state.category == "history" && state.result.truncated
+        assert replies.try_recv() is .Err(.Empty)
+    }
+}
+
 test "Desktop refuses a zero goal and previews the corrected size from the keyboard" {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
@@ -251,6 +380,19 @@ test "Desktop compares marked findings across pages and preserves original paths
     let shell = ui.FakeShell {}
     let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     let root = ui.key("root")
+    update(mut state, .Filter("  CACHE 12 "), mut cmds, requests, replies)
+    assert result_count(state) == 1 && source_index(state, 0) == 12
+    update(mut state, .Language, mut cmds, requests, replies)
+    assert state.filter == "  CACHE 12 " && result_count(state) == 1 && !can_prepare(state)
+    update(mut state, .Language, mut cmds, requests, replies)
+    // A category name matches in either language, whichever one is shown.
+    for query in ["caches de ferr", "tool caches"] {
+        update(mut state, .Filter(query.clone()), mut cmds, requests, replies)
+        assert !state.pt && result_count(state) == PAGE_SIZE + 1
+    }
+    update(mut state, .Filter(""), mut cmds, requests, replies)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     let first = row_actions(state, 0).child("mark").child("action")
     interact(mut scene, mut shell, mut state, .Activate { id: first }, requests, replies)
     assert state.review.count == 1 && state.review.marked[0]
@@ -472,13 +614,15 @@ test "Desktop requires fresh full-plan consent and never resends after worker di
         update(mut state, .ConfirmPlan(stale), mut cmds, requests, replies)
         assert state.phase is .Confirming && requests.try_recv() is .Err(.Empty)
         let confirm = root.child("actions").child("confirm")
+        // A figure from before the move must not survive it.
+        state.overview = .Incomplete
         if scenario == "closed" { requests.close() }
         interact(mut scene, mut shell, mut state, .Activate { id: confirm }, requests, replies)
         if scenario == "closed" {
             assert state.phase is .Finished && state.result.outcome is .NotStarted && !state.outcome_unknown
             continue
         }
-        assert state.phase is .Applying
+        assert state.phase is .Applying && state.overview is .Idle
         let .Ok(request) = requests.try_recv() else { assert false; return }
         let .Some(ticket) = request.approved else { assert false; return }
         assert ticket.digest == digest && ticket.category == "caches" && ticket.selected == 8192
@@ -514,6 +658,10 @@ test "Desktop requires fresh full-plan consent and never resends after worker di
         update(mut state, .ConfirmPlan(stale), mut cmds, requests, replies)
         assert requests.try_recv() is .Err(.Empty)
         update(mut state, .Section(false), mut cmds, requests, replies)
+        // Leaving the receipt measures the disk again and carries no approval.
+        let .Ok(again) = requests.try_recv() else { assert false; return }
+        assert again.category == "all" && again.revision == 0 && again.approved.is_none() && !again.preview
+        assert state.overview is .Reading && requests.try_recv() is .Err(.Empty)
         state.phase = .Results
         state.category = "caches"
         state.result.findings.push(devtrim.Finding {
@@ -559,7 +707,11 @@ test "Menu navigation issues previews only and stale commands cannot displace a 
         let (title, summary) = menu_status(state)
         assert title == "4 KB free" && summary.contains("1 KB reclaimable")
         state.pt = true
+        // An error on one page says nothing about the disk measurement.
         state.result.report.errors.push("fixture")
+        let (page_title, _) = menu_status(state)
+        assert page_title == "4 KB livres"
+        state.overview = .Incomplete
         let (failed_title, failed) = menu_status(state)
         assert failed_title == "devtrim" && failed == "Análise incompleta"
         let revision = state.revision
@@ -569,6 +721,10 @@ test "Menu navigation issues previews only and stale commands cannot displace a 
         assert state.revision == revision && state.review.count == 1 && state.result.preview
         for phase in [Phase.Busy, Phase.Confirming, Phase.Applying, Phase.Finished, Phase.Unavailable] {
             state.phase = phase
+            if phase is .Applying {
+                let (_, progress) = menu_status(state)
+                assert !progress.contains("Lixeira") && progress.contains("plano")
+            }
             for code in [1i32, 2i32, 3i32, 4i32, 5i32] {
                 let .Some(action) = menu_message(code) else { assert false; return }
                 assert runner.send(mut state, ui.app.MAIN, move action,

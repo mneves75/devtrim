@@ -11,7 +11,7 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.19 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.20 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The
 [feature comparison](docs/blood-compatibility.md) lists the tested behavior
 and remaining differences for each Rust command, category, MCP tool and
@@ -19,8 +19,9 @@ Desktop section. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save an offline disk map with folder navigation and category previews. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
-Desktop groups the seven largest categories, estimates days until the disk
-fills from prior samples and previews the largest Trash-only category.
+Desktop measures the disk when it opens, groups the seven largest
+categories, estimates days until the disk fills from prior samples and
+previews the largest Trash-only category.
 You can inspect recovery costs, compare marks and rank the six largest items. Use
 **Scan order** to leave the ranked view before reviewing a plan.
 The macOS menu bar opens a 20 GiB preview. Growth compares free space

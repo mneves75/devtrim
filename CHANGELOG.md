@@ -6,6 +6,15 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.20 measures the disk when Desktop opens. Overview
+  shows free space, usage, estimated days until full, the reclaimable
+  total and a size on each measured category. The menu bar keeps that
+  figure while you browse. The launch reply cannot replace a page you
+  opened meanwhile or authorize a cleanup. An approved plan clears it, and
+  leaving the receipt measures the disk again. A category filter keeps its
+  text and results when the language changes. A process that starts, exits
+  or runs `ps` or `sudo` during a review no longer makes the CLI refuse
+  Gradle, Xcode, Codex and toolchain plans.
 - Blood 0.29.0-alpha.19 matches Rust's project selection when an empty
   root accompanies a valid one. A fresh digest can authorize a separate
   cache move. CLI and MCP explanations share the reviewed action, risk

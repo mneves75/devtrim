@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.19 is an experimental build.** The current release
+**0.29.0-alpha.20 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -341,6 +341,15 @@ In a complete Desktop overview, **Largest 6** shows up to six matching
 items with actions, ordered by size. Ties keep their scan order.
 The view preserves marks and blocks approval. Choose **Scan order**
 to restore the list. Neither view changes the plan.
+
+Desktop measures all categories once when it opens. Overview then shows
+free space, usage, estimated days until full, the reclaimable total and a
+size beside each category that has one. A blank size means nothing
+reclaimable was measured there. You can open any other page meanwhile.
+Its request runs after the launch measurement on the same worker. The
+launch figures carry no paths, digest or approval. Confirming a plan
+clears them. Leaving its receipt measures the disk again. An incomplete
+measurement shows no totals at all.
 
 A complete overview groups findings by category before ranking the
 seven largest totals. It shows disk usage and estimates days until full

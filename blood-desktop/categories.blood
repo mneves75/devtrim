@@ -36,12 +36,18 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
             v.col("intro", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                 v.text_box("title", if pt { "Uso do disco" } else { "Disk usage" }, .Fill, .Hug, heading)
                 v.describe_heading()
-                v.text_box("scope-note", if pt { "Confira seus projetos e sua pasta pessoal sem remover arquivos." }
-                    else { "Check your projects and home folder without removing files." }, .Fill, .Hug, p.secondary)
+                let style = if s.overview is .Incomplete { p.warning }
+                    else if s.overview is .Measured { .. } { p.primary } else { p.secondary }
+                v.text_box("state", overview_state(s), .Fill, .Hug, style)
+                if !(s.overview is .Idle) { v.describe_live_polite() }
             }
             if !compact { scan_button(mut v, "all", label, .Hug, .Category("all")) }
         }
         if compact { scan_button(mut v, "all", label, .Fill, .Category("all")) }
+        // Reserve the capacity line and its bar, so the launch reply moves nothing below.
+        v.col("disk", ui.Box { gap: 6.0, min_h: if compact { 48.0 } else { 30.0 } }) { mut v =>
+            if s.overview is .Measured { space, runway, .. } { disk_usage(space, .Some(runway), mut v, pt, p) }
+        }
         return
     }
     v.row("toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -79,33 +85,67 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
         }
         return
     }
-    let capacity = if s.result.volume is .Some(space) {
-        let free = devtrim.gb(space.available)
-        let total = devtrim.gb(space.total)
-        if pt { "Disco · $free livres de $total" } else { "Disk · $free free of $total" }
-    } else if busy {
-        if pt { "Medindo espaço livre…" } else { "Checking free space…" }
-    } else {
-        if pt { "Espaço livre indisponível" } else { "Free space unavailable" }
+    if s.result.volume is .Some(space) {
+        let runway: Option<devtrim.Runway> = if s.category == "all" && !s.result.preview &&
+            s.result.report.errors.is_empty() { .Some(s.result.runway) } else { .None }
+        disk_usage(space, runway, mut v, pt, p)
+        return
     }
-    if s.result.volume is .Some(space) && space.total > 0 && space.available <= space.total {
-        let used = (space.total - space.available).to_f32() / space.total.to_f32()
-        let pct = std.text.fmt_f64_fixed_ties_even(used.to_f64() * 100.0, 0)
-        capacity = if pt { "$capacity · $pct% em uso" } else { "$capacity · $pct% used" }
-        if s.category == "all" && !s.result.preview && s.result.report.errors.is_empty() {
-            let trend = match s.result.runway {
-                .Stable => if pt { "Espaço livre estável" } else { "Free space stable" }
-                .Unknown => if pt { "Projeção não medida" } else { "Runway not measured" }
-                .Days(days) => {
-                    let count = std.text.fmt_f64_fixed_ties_even(days, 1)
-                    if pt { "~$count dias até encher" } else { "~$count days until full" }
-                }
-            }
-            capacity = "$capacity · $trend"
-        }
+    v.text_box("capacity", if busy {
+        if pt { "Medindo espaço livre…" } else { "Checking free space…" }
+    } else if pt { "Espaço livre indisponível" } else { "Free space unavailable" }, .Fill, .Hug, p.secondary)
+}
+
+priv fn disk_usage(space: devtrim.FreeSpace, runway: Option<devtrim.Runway>, mut v: ui.View<Msg>, pt: bool, p: Palette) {
+    let free = devtrim.gb(space.available)
+    let total = devtrim.gb(space.total)
+    let capacity = if pt { "Disco · $free livres de $total" } else { "Disk · $free free of $total" }
+    if space.total == 0 || space.available > space.total {
         v.text_box("capacity", capacity, .Fill, .Hug, p.secondary)
-        ui.kit.meter(mut v, "usage", used, 0.85, 0.95, 0.0, p.kit)
-    } else { v.text_box("capacity", capacity, .Fill, .Hug, p.secondary) }
+        return
+    }
+    let used = (space.total - space.available).to_f32() / space.total.to_f32()
+    let pct = std.text.fmt_f64_fixed_ties_even(used.to_f64() * 100.0, 0)
+    capacity = if pt { "$capacity · $pct% em uso" } else { "$capacity · $pct% used" }
+    if runway is .Some(forecast) {
+        let trend = match forecast {
+            .Stable => if pt { "Espaço livre estável" } else { "Free space stable" }
+            .Unknown => if pt { "Projeção não medida" } else { "Runway not measured" }
+            .Days(days) => {
+                let count = std.text.fmt_f64_fixed_ties_even(days, 1)
+                if pt { "~$count dias até encher" } else { "~$count days until full" }
+            }
+        }
+        capacity = "$capacity · $trend"
+    }
+    v.text_box("capacity", capacity, .Fill, .Hug, p.secondary)
+    ui.kit.meter(mut v, "usage", used, 0.85, 0.95, 0.0, p.kit)
+}
+
+priv fn overview_state(s: State) -> str {
+    let pt = s.pt
+    if s.phase is .Unavailable { return if pt { "Medição interrompida." } else { "Measurement stopped." } }
+    match s.overview {
+        .Idle => if pt { "Confira seus projetos e sua pasta pessoal sem remover arquivos." }
+            else { "Check your projects and home folder without removing files." }
+        .Reading => if pt { "Medindo o espaço em disco…" } else { "Measuring disk usage…" }
+        .Incomplete => if pt { "Medição incompleta. Analise tudo." }
+            else { "Measurement incomplete. Scan all." }
+        .Measured { reclaimable, .. } => {
+            let bytes = devtrim.gb(reclaimable)
+            if pt { "Até $bytes recuperáveis" } else { "Up to $bytes reclaimable" }
+        }
+    }
+}
+
+// A category without a measured size stays blank. Zero would claim a result.
+priv fn measured_size(s: State, name: str) -> str {
+    if s.overview is .Measured { groups, .. } {
+        for group in groups {
+            if group.category == name { return devtrim.gb(group.bytes) }
+        }
+    }
+    ""
 }
 
 priv fn breakdown(s: State, mut v: ui.View<Msg>, p: Palette) {
@@ -144,7 +184,7 @@ priv fn category_symbol(name: str) -> str {
     }
 }
 
-priv fn category_link(mut v: ui.View<Msg>, key: str, name: str, pt: bool, compact: bool, p: Palette) {
+priv fn category_link(mut v: ui.View<Msg>, key: str, name: str, size: str, pt: bool, compact: bool, p: Palette) {
     let t = p.theme
     let title = category_label(name, pt)
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(if compact { 44.0 } else { 38.0 }) }) { mut v =>
@@ -154,12 +194,13 @@ priv fn category_link(mut v: ui.View<Msg>, key: str, name: str, pt: bool, compac
             radius: 7.0, focus_for: id
         })
         v.button_box("open", "", .Fill, .Fill, style, .Category(name.clone()))
-        v.describe_label(title)
+        v.describe_label(if size.is_empty() { title.clone() } else { "$title · $size" })
         v.row("label", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 10.0 }) { mut v =>
             v.decorative()
             let ink = p.link
             v.system_symbol("symbol", category_symbol(name), 18.0, 15.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: ink })
             v.text_box("title", title, .Fill, .Hug, p.primary)
+            if !size.is_empty() { v.text("size", size, p.secondary) }
             v.system_symbol("chevron", "chevron.right", 12.0, 10.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: t.muted })
         }
     }
@@ -209,7 +250,7 @@ priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, p: Palette) {
             if i % columns != 0 { continue }
             v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
                 for j in i..std.num.min(i + columns, names.len()) {
-                    category_link(mut v, "category$j", names[j], s.pt, compact, p)
+                    category_link(mut v, "category$j", names[j], measured_size(s, names[j]), s.pt, compact, p)
                 }
             }
         }

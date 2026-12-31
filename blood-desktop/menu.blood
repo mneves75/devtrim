@@ -33,19 +33,17 @@ priv fn menu_message(code: i32) -> Option<Msg> needs { DesktopMenu } {
 priv fn menu_status(s: State) -> (str, str) {
     let pt = s.pt
     if s.phase is .Unavailable { return ("devtrim", if pt { "Processo interrompido" } else { "Worker stopped" }) }
-    if s.phase is .Applying { return ("devtrim", if pt { "Movendo para a Lixeira…" } else { "Moving to Trash…" }) }
-    if s.phase is .Busy { return ("devtrim", if pt { "Analisando…" } else { "Scanning…" }) }
-    if s.phase is .Results && s.category == "all" && !s.result.preview {
-        if !s.result.report.errors.is_empty() || s.result.volume.is_none() {
-            return ("devtrim", if pt { "Análise incompleta" } else { "Scan incomplete" })
-        }
-        if s.result.volume is .Some(space) {
-            let free = devtrim.gb(space.available)
-            let title = if pt { "$free livres" } else { "$free free" }
-            let bytes = devtrim.gb(s.result.reclaimable)
-            let summary = if pt { "$title · até $bytes recuperáveis" } else { "$title · up to $bytes reclaimable" }
-            return (title, summary)
-        }
+    if s.phase is .Applying { return ("devtrim", if pt { "Aplicando o plano aprovado…" } else { "Applying approved plan…" }) }
+    if s.phase is .Busy || s.overview is .Reading { return ("devtrim", if pt { "Analisando…" } else { "Scanning…" }) }
+    if s.overview is .Incomplete {
+        return ("devtrim", if pt { "Análise incompleta" } else { "Scan incomplete" })
+    }
+    if s.overview is .Measured { space, reclaimable, .. } {
+        let free = devtrim.gb(space.available)
+        let title = if pt { "$free livres" } else { "$free free" }
+        let bytes = devtrim.gb(reclaimable)
+        let summary = if pt { "$title · até $bytes recuperáveis" } else { "$title · up to $bytes reclaimable" }
+        return (title, summary)
     }
     ("devtrim", if pt { "Uso do disco" } else { "Disk usage" })
 }
@@ -68,6 +66,7 @@ priv fn window_shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, fd: i32) 
     }
     sh.window_with(ui.app.MAIN, "devtrim", spec)
     sh.on_quit(.Quit)
+    if s.overview is .Reading { sh.every("overview", std.time.millis(80), .Poll) }
     if fd >= 0 { sh.fd(fd, .MenuReady) }
 }
 
@@ -82,7 +81,7 @@ priv fn run_window(mut state: State, requests: std.sync.Channel<Request>, replie
     let dirty = true
     loop {
         if dirty && fd >= 0 { refresh_menu(state) }
-        let previous = (state.phase, state.revision, state.pt)
+        let previous = (state.phase, state.revision, state.pt, state.overview is .Reading)
         if !runner.next(mut state,
             { app, mut sh => window_shell(app, mut sh, fd) },
             { _, app, mut v => draw(app, mut v) },
@@ -101,6 +100,6 @@ priv fn run_window(mut state: State, requests: std.sync.Channel<Request>, replie
                     { mut app, move message, mut cmds => update(mut app, move message, mut cmds, requests, replies) })
             }
         }
-        dirty = previous != (state.phase, state.revision, state.pt)
+        dirty = previous != (state.phase, state.revision, state.pt, state.overview is .Reading)
     }
 }

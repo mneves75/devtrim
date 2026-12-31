@@ -243,6 +243,15 @@ priv enum Msg {
 @derive(Copy, Eq)
 priv enum Phase { Ready, Busy, Results, Invalid, Unavailable, Confirming, Applying, Finished }
 
+// A dashboard measurement can outlive the view that started it. It never
+// carries a path, approval, plan digest or a handle to the sibling CLI.
+priv enum Overview {
+    Idle
+    Reading
+    Incomplete
+    Measured { space: devtrim.FreeSpace, reclaimable: u64, runway: devtrim.Runway, groups: Vec<Suggestion> }
+}
+
 priv struct State {
     pt: bool
     home: str
@@ -255,6 +264,7 @@ priv struct State {
     history: Vec<Request> = []
     largest: bool = false
     phase: Phase = .Ready
+    overview: Overview = .Idle
     revision: u64 = 0
     offset: u64 = 0
     filter: str = ""
@@ -280,7 +290,7 @@ priv fn filter_findings(mut s: State) {
     s.offset = 0
     s.revision += 1
     if !filtered(s) { return }
-    let query = std.text.ascii_lower_str(s.filter)
+    let query = std.text.ascii_lower_str(s.filter.trim())
     for i in 0..s.result.findings.len() {
         if s.review.only_marked && !s.review.marked[i] { continue }
         let row = s.result.findings[i]
@@ -289,11 +299,31 @@ priv fn filter_findings(mut s: State) {
             std.text.ascii_lower_str(row.path ?? "").contains(query) ||
             std.text.ascii_lower_str(row.note).contains(query) ||
             std.text.ascii_lower_str(row.rebuild_hint ?? "").contains(query) ||
-            std.text.ascii_lower_str(category_label(row.category ?? "", s.pt)).contains(query) {
+            std.text.ascii_lower_str(category_label(row.category ?? "", false)).contains(query) ||
+            std.text.ascii_lower_str(category_label(row.category ?? "", true)).contains(query) {
             if s.review.largest_items { rank_item(mut s, i) }
             else { s.matches.push(i) }
         }
     }
+}
+
+priv fn start_overview(mut s: State, requests: std.sync.Channel<Request>) {
+    if !(s.overview is .Idle) || !(s.phase is .Ready) { return }
+    if !std.path.is_abs(s.home) || s.home == "/" || std.text.escape_term_hazards(s.home) != s.home {
+        s.overview = .Incomplete
+        return
+    }
+    let request = Request { path: s.home.clone(), largest: false, category: "all" }
+    if requests.try_send(move request) is .Err(_) { s.phase = .Unavailable; return }
+    s.overview = .Reading
+}
+
+priv fn measurement(reply: Reply, groups: Vec<Suggestion>) -> Overview {
+    let .Some(space) = reply.volume else { return .Incomplete }
+    if reply.preview || !reply.report.errors.is_empty() || space.total == 0 || space.available > space.total {
+        return .Incomplete
+    }
+    .Measured { space, reclaimable: reply.reclaimable, runway: reply.runway, groups: groups.clone() }
 }
 
 priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>,
@@ -324,10 +354,22 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
     }
     if msg is .Language {
         s.pt = !s.pt
-        if !s.filter.is_empty() && s.review.position.is_none() {
-            s.filter = ""
-            filter_findings(mut s)
+        return
+    }
+    // One worker returns the launch measurement first. It cannot replace
+    // a page, filter or request selected while the scan was in progress.
+    if msg is .Poll && s.overview is .Reading {
+        match replies.try_recv() {
+            .Ok(report) => {
+                if report.revision != 0 { s.phase = .Unavailable; s.overview = .Incomplete; return }
+                let summary = Review {}
+                summarize_categories(mut summary, s.home, report.findings, false)
+                s.overview = measurement(report, summary.breakdown)
+            }
+            .Err(.Empty) => return
+            .Err(.Closed) => { s.phase = .Unavailable; s.overview = .Incomplete; return }
         }
+        if s.phase is .Busy { cmds.after(std.time.millis(1), .Poll) }
         return
     }
     if s.phase is .Applying {
@@ -388,6 +430,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                     return
                 }
                 s.phase = .Applying
+                s.overview = .Idle
                 cmds.after(std.time.millis(80), .Poll)
             }
             _ => ()
@@ -408,8 +451,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                         s.review.explanation = report.explanation.clone()
                         s.review.errors = report.report.errors.clone()
                     } else {
-                        if s.category == "all" && !report.preview && report.report.errors.is_empty() {
-                            summarize_categories(mut s.review, s.home, report.findings, !s.shred_preview)
+                        if s.category == "all" && !report.preview {
+                            if report.report.errors.is_empty() {
+                                summarize_categories(mut s.review, s.home, report.findings, !s.shred_preview)
+                            }
+                            s.overview = measurement(report, s.review.breakdown)
                         }
                         for _ in report.findings { s.review.marked.push(false) }
                         s.result = report.clone()
@@ -570,6 +616,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         }
         .Section(explorer) => {
             reset_section(mut s, explorer)
+            // An applied plan clears the measurement. Leaving its receipt takes a new one.
+            start_overview(mut s, requests)
             return
         }
         .Category(category) => {
@@ -635,7 +683,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         return
     }
     s.phase = .Busy
-    cmds.after(std.time.millis(80), .Poll)
+    if !(s.overview is .Reading) { cmds.after(std.time.millis(80), .Poll) }
 }
 
 priv fn reset_section(mut s: State, explorer: bool) {
@@ -689,11 +737,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let env = inputs(home)
     let path = if std.text.escape_term_hazards(home) == home { home.clone() } else { "" }
     let state = State { pt: devtrim.portuguese(), home, path }
-    let requests = std.sync.Channel.new<Request>(1)
-    let replies = std.sync.Channel.new<Reply>(1)
+    // The launch read and one foreground request may both be queued.
+    let requests = std.sync.Channel.new<Request>(2)
+    let replies = std.sync.Channel.new<Reply>(2)
     let stop = std.sync.Atomic.new<bool>(false)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
+    start_overview(mut state, requests)
     provide { std.os.Libc, devtrim.Volume, devtrim.Journal, DesktopHost, DesktopMenu, std.tasks.PoolTasks, ui.WindowHost } {
         scope {
             let worker = fork { scan_loop(requests, replies, stop, env) }

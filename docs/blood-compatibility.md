@@ -107,10 +107,20 @@ unusual link permissions. See the [review notes](handoffs/2026-12-31-1329-blood-
 With 800 short-lived processes, a read-only Mac experiment found 19
 inconclusive observations in 60 samples before the fix and zero in 60
 after it. Blood rechecks a process that is changing identity or has
-no named mapping yet. After two 10 ms waits, an inconclusive reading
-still withholds the plan. A mapped file in the fixture blocked a
+no named mapping yet. A mapped file in the fixture blocked a
 previously reviewed operation. Closing the mapping restored the digest.
 These checks never repeat a move.
+
+That fix covered file mappings only. The separate check for running
+Gradle, Xcode and build tools still gave up on the first process it caught
+starting or exiting. With other work running on the same Mac, alpha.20
+before the fix refused 8 of 612 cache previews that Rust accepted. Both
+checks now follow Rust. They ask again every 10 ms while the process
+belongs to the same user and drop it once it has left that list, as `ps`
+and `sudo` do from their start. About a second without an answer still
+withholds the plan. The corrected build refused none of 531 previews on
+the same fixture. A guarded test keeps short-lived processes running
+during 40 previews and then confirms that a Gradle daemon still blocks.
 
 ### How future changes are checked
 
@@ -232,7 +242,7 @@ not establish identical pixels, accessibility behavior or keyboard coverage.
 
 | Rust Desktop section | Blood | Evidence or remaining difference |
 | --- | --- | --- |
-| Overview | Disk usage, capacity forecast, seven largest category totals, suggested Trash review and free-space target | Aggregates interleaved rows before ranking. Rejects invalid goals and stale replies. |
+| Overview | Measured when the app opens and after an applied plan, as in Rust. Disk usage, capacity forecast, reclaimable total, a size per category, seven largest category totals, suggested Trash review and free-space target | Aggregates interleaved rows before ranking. Rejects invalid goals and stale replies. Rust shows rebuild costs and the largest items here. Blood shows them after **Scan all categories**. |
 | Categories | Category links, inspector, search, cost filters, marks, Largest 6 | Ranking and marks change display only. Approval requires an unfiltered full plan. |
 | Disk Explorer | Typed paths, parent navigation, Back and largest folders | Scene tests exercise navigation and restoration. |
 | Growth & Runway | Baseline, current free space, remaining days, spikes, local snapshots and unexplained folders | Shared-scale bars replace Rust's chart. Both locales were rendered with a fixture. Saving a sample requires the CLI. |
