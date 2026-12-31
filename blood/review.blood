@@ -165,6 +165,13 @@ priv fn preview_action(mut row: Finding, shred: bool) {
 priv fn qualify_inventory(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
     needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
     if !scan.errors.is_empty() { return }
+    qualify_preview_rows(mut scan, home, roots, settings)
+}
+
+// A read-only scan or HTML map can show valid rows alongside errors.
+// Only review_scan can turn a complete report into a plan.
+priv fn qualify_preview_rows(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
     let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
     for i in 0..scan.findings.len() {
         if review_item(home, projects, scan.findings[i], settings) is .Some(item) {

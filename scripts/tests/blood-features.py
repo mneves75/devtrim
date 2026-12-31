@@ -117,6 +117,73 @@ def compare_cli(binaries, home, command):
     return dict(command=command, differences=different)
 
 
+def compare_options(binaries, home):
+    COMMON["seed"](home, "caches")
+    pristine = COMMON["snapshot"](home)
+    commands = ["help", "-h", "scan -h", *("help " + name for name in COMMON["COMMANDS"]),
+                "clean", "clean all", "clean all --json", "clean caches", "clean agents", "purge", "free 1",
+                "optimize", "optimize --task fonts --task quicklook", "worktrees --root example",
+                "app-storage --root example", "app-storage --root example --json", "analyze --json ./example",
+                "history --limit 1", "history --limit 1 --json", "suggest --top 1", "suggest --top 1 --json",
+                "largest --top 1", "largest --top 1 --json", "explain example/a", "explain example/a --json"]
+    for command in commands:
+        streams = []
+        for binary in binaries:
+            code, out, err = COMMON["run"](binary, command, home)
+            assert code == 0 and out and COMMON["snapshot"](home) == pristine
+            if "--json" in command:
+                assert not json.loads(out).get("applied", False)
+            if command in ("clean", "clean all", "clean caches", "free 1"):
+                assert b"pnpm" in out and b"dry-run" in out
+            streams.append((out, err))
+        yield dict(command=command, differences=[k for k, x, y in zip(("stdout", "stderr"), *streams) if x != y])
+
+
+def compare_partial(binaries, home):
+    COMMON["seed"](home, "caches")
+    root = "above'!\\\n4\u202e"
+    (home / root).mkdir()
+    before = COMMON["snapshot"](home)
+    replies = []
+    for binary in binaries:
+        proc = subprocess.run([binary, "scan", "--root", root], env=COMMON["environment"](home),
+                              cwd=home, input=b"", capture_output=True, timeout=45, check=True)
+        assert COMMON["snapshot"](home) == before
+        assert br"\047\041\\\0124\342\200\256" in proc.stdout and b"\xe2\x80\xae" not in proc.stdout
+        replies.append((proc.stdout, proc.stderr))
+    yield dict(command="scan --root", fixture="control characters",
+               differences=[k for k, x, y in zip(("stdout", "stderr"), *replies) if x != y])
+    closed = home / "example/folder"
+    trash = home / ".Trash/closed"
+    trash.mkdir(mode=0o700, parents=True)
+    trash.parent.chmod(0o700)
+    closed.chmod(0)
+    trash.chmod(0)
+    try:
+        for command in ("scan --root example", "scan --root example --json", "clean artifacts --root example --json",
+                        "trash-empty", "trash-empty --json", "trash-empty"):
+            before = COMMON["snapshot"](home)
+            streams = []
+            for binary in binaries:
+                code, out, err = COMMON["run"](binary, command, home)
+                assert code == 1 and b"Permission denied" in out and COMMON["snapshot"](home) == before
+                if "--json" in command:
+                    doc = json.loads(out)
+                    assert doc["errors"] and not doc["applied"] and "plan_digest" not in doc
+                if command == "scan --root example":
+                    assert b"and 3 error(s)" in out and b"Review first:" not in out
+                if command == "trash-empty" and not (trash.parent / "available").exists():
+                    assert b"nothing offered" in out
+                streams.append((out, err))
+            yield dict(command=command, fixture="partial" if (trash.parent / "available").exists() else "denied",
+                       differences=[k for k, x, y in zip(("stdout", "stderr"), *streams) if x != y])
+            if command == "trash-empty --json":
+                (trash.parent / "available").write_bytes(b"a" * 4096)
+    finally:
+        closed.chmod(0o700)
+        trash.chmod(0o700)
+
+
 def compare_app(binaries, home):
     app = home / "Applications/DevtrimFixture.app"
     identifier = "org.example.DevtrimFixture"
@@ -239,6 +306,10 @@ def main():
         (home / ".Trash/file").write_bytes(b"x" * 8192)
         for cmd in ("trash-empty", "trash-empty --yes --json", "trash-empty --only-devtrim --yes --json"):
             cli.append(compare_cli(binaries, home, cmd))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+        cli.extend(compare_options(binaries, Path(folder)))
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+        cli.extend(compare_partial(binaries, Path(folder)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
         cli.extend(compare_app(binaries, Path(folder)))
         dashboard = compare_dashboard(binaries, Path(folder))

@@ -229,16 +229,35 @@ priv fn print_report_with_note(report: Report, json: bool, note: str) -> u8
     if report.errors.is_empty() { 0 } else { 1 }
 }
 
-// Preserve the caller's explicit scope in suggested commands. Suppress
-// unprintable roots instead of suggesting a wider default scan.
+// Keep pasteable roots in the user's order, including names with newlines.
+// Three octal digits keep a following digit literal in Bash and zsh.
 priv fn explicit_root_flags(roots: Vec<str>) -> str {
     let flags = std.text.with_capacity(64)
     for root in roots {
-        if terminal_safe(root) != root || root.contains("\n") {
-            return " --root …"
+        if terminal_safe(root) == root {
+            let quoted = root.replace("'", "'\\''")
+            flags.push(" --root '$quoted'")
+            continue
         }
-        let quoted = root.replace("'", "'\\''")
-        flags.push(" --root '$quoted'")
+        flags.push(r#" --root $'"#)
+        for ch in root.chars() {
+            let code: u32 = ch
+            if code == 92 { flags.push("\\\\"); continue }
+            let one = ""
+            one.push_char(ch)
+            if code != 39 && code != 33 && terminal_safe(one) == one {
+                flags.push(one)
+                continue
+            }
+            for i in 0..one.len() {
+                let b = one.byte(i).to_u64()
+                flags.push("\\")
+                for digit in [b / 64, b / 8 % 8, b % 8] {
+                    flags.push("$digit")
+                }
+            }
+        }
+        flags.push("'")
     }
     flags
 }

@@ -21,6 +21,7 @@ priv enum InventoryMode { Analyze, Dashboard, Largest, Totals, Cloud { relative_
 
 priv struct Walk {
     mode: InventoryMode
+    unreadable: FolderFailures = FolderFailures {}
     issue_count: u64 = 0
     report: Inventory = Inventory { rows: [], errors: [] }
     links: Set<LinkId> = Set.new()
@@ -105,6 +106,42 @@ priv fn allocated_file(mut walk: Walk, st: std.sys.CStat, path: str) -> u64 {
 
 priv struct DirectoryError { message: str }
 
+// Two inventory passes may visit the same folder. Report it once, and
+// keep the same three examples as the Rust category report.
+priv struct FolderFailures {
+    paths: Set<str> = Set.new()
+    examples: Vec<str> = []
+}
+
+priv fn readable_child(mut failures: FolderFailures, dir: std.os.DirFd, name: str,
+                           path: str, st: std.sys.CStat, depth: u64)
+    -> Option<std.os.DirFd> needs { std.os.Libc } fails { DirectoryError } {
+    if depth > 256 { fail DirectoryError { message: "directory depth limit reached at $path" } }
+    let child = dir.open_dir_at_nofollow(name) catch {
+        e => {
+            if e.code != std.os.EACCES { fail DirectoryError { message: "cannot open $path (errno ${e.code})" } }
+            if failures.paths.insert(path.clone()) && failures.examples.len() < 3 {
+                failures.examples.push("$path (Permission denied (os error ${e.code}))")
+            }
+            return .None
+        }
+    }
+    .Some(checked_child(move child, path, st)?)
+}
+
+priv fn report_unreadable(failures: FolderFailures, mut report: Report, category: str, subject: str) {
+    let count = failures.paths.len()
+    if count == 0 { return }
+    let named = std.text.join(failures.examples, ", ")
+    if count > 3 { named.push(" and ${count - 3} more") }
+    let note = "$count folder(s) could not be read while looking for $subject, so nothing in them is offered: $named"
+    report.errors.push(note.clone())
+    report.findings.push(Finding {
+        category: if category.is_empty() { .None } else { .Some(category.clone()) }
+        label: "$subject: unreadable folders", path: .None, size_bytes: 0, note, danger: 5
+    })
+}
+
 priv fn inventory_child(dir: std.os.DirFd, name: str, path: str, st: std.sys.CStat, depth: u64)
     -> std.os.DirFd needs { std.os.Libc } fails { DirectoryError } {
     if depth > 256 {
@@ -113,6 +150,11 @@ priv fn inventory_child(dir: std.os.DirFd, name: str, path: str, st: std.sys.CSt
     let child = dir.open_dir_at_nofollow(name) catch {
         e => fail DirectoryError { message: "cannot open $path (errno ${e.code})" }
     }
+    checked_child(move child, path, st)?
+}
+
+priv fn checked_child(move child: std.os.DirFd, path: str, st: std.sys.CStat)
+    -> std.os.DirFd needs { std.os.Libc } fails { DirectoryError } {
     errdefer std.os.DirFd.close_quiet(move child)
     let opened = child.borrow().fstat() catch {
         e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
@@ -170,7 +212,9 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
         let size = if mode is .Analyze && depth == 0 {
             analyze_child(mut walk, dir, name, child, st, device, stop)
         } else if std.sys.stat_dev(st) != device {
-            if !directory || !(mode is .Largest) {
+            if mapping {
+                walk_error(mut walk, "foreign filesystem not traversed: $child")
+            } else if !directory || !(mode is .Largest) {
                 walk_error(mut walk, "skipped another device at $child")
             }
             0
@@ -179,6 +223,8 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
         } else if mode is .Cloud(start) {
             record_icloud_file(mut walk, start, child, st)
             continue
+        } else if mapping && !(kind is .File) && !(kind is .Symlink) {
+            0
         } else {
             allocated_file(mut walk, st, child)
         }

@@ -314,9 +314,10 @@ priv fn tui_details(s: TuiState, width: u64) -> Vec<str> {
     if s.cursor < s.report.errors.len() {
         tui_wrap(mut lines, "! ${terminal_safe(s.report.errors[s.cursor])}", width)
     } else {
-        let row = s.report.findings[s.cursor - s.report.errors.len()]
-        if s.choices > 0 && s.candidates[s.cursor].is_some() {
-            if s.marked[s.cursor] {
+        let index = s.cursor - s.report.errors.len()
+        let row = s.report.findings[index]
+        if s.choices > 0 && s.candidates[index].is_some() {
+            if s.marked[index] {
                 lines.push(if s.pt { "[x] Incluído na seleção" } else { "[x] Included in selection" })
             } else {
                 lines.push(if s.pt { "[ ] Fora da seleção" } else { "[ ] Excluded from selection" })
@@ -325,7 +326,6 @@ priv fn tui_details(s: TuiState, width: u64) -> Vec<str> {
         if row.path is .Some(path) { tui_wrap(mut lines, terminal_safe(path), width) }
         tui_wrap(mut lines, terminal_safe(row.label), width)
         let label = if s.pt { "risco" } else { "danger" }
-        let index = s.cursor - s.report.errors.len()
         let mode = if s.permanent_preview && s.marked[index] {
             if s.pt { "Prévia permanente" } else { "Permanent preview" }
         } else if s.choices > 0 && s.candidates[index].is_some() && !s.permanent_preview {

@@ -6,11 +6,16 @@ priv struct ScanSection {
     name: str
     start: u64
     end: u64
+    errors: u64 = 0
     offered: u64 = 0
     minimum: u64 = 0
     actionable: bool = false
     trash_only: bool = true
     shred: bool = false
+}
+
+priv fn scan_issue(row: Finding) -> bool {
+    row.path.is_none() && row.action.kind == "info" && row.label.ends_with(": unreadable folders")
 }
 
 priv fn scan_sections(rows: Vec<Finding>) -> Vec<ScanSection> {
@@ -22,6 +27,8 @@ priv fn scan_sections(rows: Vec<Finding>) -> Vec<ScanSection> {
         while part.end < rows.len() && rows[part.end].category == group {
             let row = rows[part.end]
             part.end += 1
+            if scan_issue(row) { part.errors += 1; continue }
+            if group.is_none() { continue }
             let kind = row.action.kind
             if kind != "trash" && kind != "shred" && kind != "command" { continue }
             part.actionable = true
@@ -101,6 +108,7 @@ priv fn print_scan(report: Report, opts: Options) -> u8
     let sections = scan_sections(report.findings)
     let text = "Categories\n"
     let offered: u64 = 0
+    let errors: u64 = 0
     let actionable = false
     let suggest = report.errors.is_empty()
     for part in sections {
@@ -116,8 +124,11 @@ priv fn print_scan(report: Report, opts: Options) -> u8
         text.push(" ")
         text.push_pad_start(gb(part.offered), 9, std.text.Char(32))
         text.push("  ")
-        text.push_pad_start("${part.end - part.start}", 5, std.text.Char(32))
-        text.push(" finding(s)   ")
+        errors += part.errors
+        text.push_pad_start("${part.end - part.start - part.errors}", 5, std.text.Char(32))
+        text.push(" finding(s)")
+        if part.errors > 0 { text.push(", ${part.errors} error(s)") }
+        text.push("   ")
         if part.actionable {
             actionable = true
             offered = std.u64.saturating_add(offered, part.offered)
@@ -134,16 +145,17 @@ priv fn print_scan(report: Report, opts: Options) -> u8
             scan_highlights(mut text, report.findings, part, flags)
         }
     }
-    let count = report.findings.len()
-    if actionable {
-        text.push("\n${gb(offered)} actionable across $count finding(s)\n")
+    let count = report.findings.len() - errors
+    let extra = if errors > 0 { " and $errors error(s)" } else { "" }
+    if actionable || count == 0 {
+        text.push("\n${gb(offered)} actionable across $count finding(s)$extra\n")
     } else {
         let total: u64 = 0
         for row in report.findings { total = std.u64.saturating_add(total, row.size_bytes) }
-        text.push("\n${gb(total)} reported across $count finding(s); report only, nothing here is removed\n")
+        text.push("\n${gb(total)} reported across $count finding(s)$extra; report only, nothing here is removed\n")
     }
     text.push("Pick items one by one in the interactive view: devtrim$flags. Project build output together: devtrim purge$flags.\n")
     let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
-    for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
     if report.errors.is_empty() { 0 } else { 1 }
 }

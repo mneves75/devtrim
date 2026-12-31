@@ -103,9 +103,10 @@ priv fn leftover_repositories(mut walk: Walk, mut search: LeftoverSearch, dir: s
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
         if !(std.sys.stat_meta(st).kind is .Dir) { continue }
-        let opened = inventory_child(dir, name, child, st, depth + 1) catch {
+        let next = readable_child(mut walk.unreadable, dir, name, child, st, depth + 1) catch {
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
+        let .Some(opened) = next else { continue }
         defer std.os.DirFd.close_quiet(move opened)
         leftover_repositories(mut walk, mut search, opened, child, device, depth + 1) catch {
             DirectoryError { message } => walk_error(mut walk, message)

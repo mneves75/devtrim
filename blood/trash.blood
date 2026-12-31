@@ -30,7 +30,7 @@ priv fn trash_size(mut walk: Walk, dir: std.os.DirFd, name: str, path: str, st: 
     let device = std.sys.stat_dev(st)
     let kind = std.sys.stat_meta(st).kind
     let bytes = if kind is .Dir {
-        let child = inventory_child(dir, name, path, st, depth)?
+        let .Some(child) = readable_child(mut walk.unreadable, dir, name, path, st, depth)? else { return 0 }
         defer std.os.DirFd.close_quiet(move child)
         let errors: Vec<str> = []
         let names = inventory_names(child, path, mut walk.buffer, mut errors)
@@ -124,10 +124,11 @@ priv fn trash_inventory(home: str, only_devtrim: bool, moves: Set<TrashMove>, pr
         // Failed measurements must not consume another item's hard links.
         walk.links = Set.new()
         let before = walk.issue_count
+        let denied = walk.unreadable.paths.len()
         let bytes = trash_size(mut walk, dir, name, path, st, 1) catch {
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
-        if before != walk.issue_count { continue }
+        if before != walk.issue_count || denied != walk.unreadable.paths.len() { continue }
         // The link set is scoped to this item. Even when two links are here,
         // another may survive elsewhere. Without a private-block measurement
         // for the other files, zero is the safe lower bound for a mixed tree.
@@ -145,7 +146,9 @@ priv fn trash_inventory(home: str, only_devtrim: bool, moves: Set<TrashMove>, pr
     if others > 0 {
         notices.push("info leaving $others Trash item(s) devtrim did not move there")
     }
-    Report { operation: "trash-empty", findings: walk.findings, errors: walk.report.errors }
+    let report = Report { operation: "trash-empty", findings: walk.findings, errors: walk.report.errors }
+    report_unreadable(walk.unreadable, mut report, "", "Trash items")
+    report
 }
 
 priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<Protection>) -> u8
@@ -156,17 +159,24 @@ priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<Pr
         if report.errors.is_empty() { return output("✓ nothing to purge in the Trash\n")? }
         return print_errors(report.errors)
     }
-    for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
     let text = ""
     let total: u64 = 0
+    let count: u64 = 0
     for row in report.findings {
         show_finding(mut text, row)
+        if row.action.kind != "shred" { continue }
+        count += 1
         total = std.u64.saturating_add(total, row.size_bytes)
     }
-    text.push("\n${gb(total)} actionable across ${report.findings.len()} finding(s)\n")
-    if only_devtrim {
+    let errors = report.findings.len() - count
+    let extra = if errors > 0 { " and $errors error(s)" } else { "" }
+    text.push("\n${gb(total)} actionable across $count finding(s)$extra\n")
+    for i in 0..(report.errors.len() - errors) { std.sys.Stdio.eprintln("warn ${terminal_safe(report.errors[i])}") }
+    if count == 0 {
+        text.push("✗ nothing offered: the Trash items above could not be measured\n")
+    } else if only_devtrim {
         text.push("\npreview-only no changes made. This list is what devtrim moved to the Trash; it is never purged from here.\n")
-    } else if report.errors.is_empty() {
+    } else if report.errors.len() == errors {
         text.push("\ndry-run no changes made. Re-run with --apply and --confirm=${total / 1073741824} to act.\n")
     } else {
         text.push("\nIncomplete preview. Check the errors before attempting a purge.\n")

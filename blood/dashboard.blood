@@ -49,7 +49,7 @@ priv fn dashboard_recommendations(home: str, root: str, opts: Options) -> Recomm
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     let config = worker_settings(home, "all", opts.settings)
     let scan = collect_scan(home, opts.roots, "all", "scan", config)
-    qualify_inventory(mut scan, home, opts.roots, config)
+    qualify_preview_rows(mut scan, home, opts.roots, config)
     let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
     let flags = if opts.origin == "flag" { explicit_root_flags(opts.roots) } else { "" }
     let result = Recommendations {
@@ -59,12 +59,7 @@ priv fn dashboard_recommendations(home: str, root: str, opts: Options) -> Recomm
     if config.simulators is .Some(devices) { result.diagnostics = devices.diagnostics.clone() }
     for name in inventory_categories() {
         let command = scan_command(name, flags)
-        let unavailable = flags == " --root …" && command.ends_with(flags)
         let section = DashboardCategory { category: name.clone(), preview_command: .Some(command) }
-        if unavailable {
-            section.preview_command = .None
-            section.preview_unavailable = .Some("Preview command unavailable. Re-run with the original roots.")
-        }
         for row in scan.findings {
             if (row.category ?? "") != name || row.action.kind == "command" { continue }
             let .Some(path) = row.path else { continue }

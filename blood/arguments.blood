@@ -328,19 +328,13 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
     }
     // The dispatch gate is --apply. Prompt flags alone leave a preview
     // read-only, and never grant authority to a command rejected above.
-    if !opts.apply { return .None }
-    if cmd == "optimize" || cmd == "trash-empty" { return .None }
-    if plan {
-        // Interactive runs can review the fresh plan in apply_reviewed.
-        if opts.digest is .Some(digest) {
-            if digest.len() != 64 { return .Some("invalid value for --expect-digest") }
-            for j in 0..digest.len() {
-                if !std.text.is_ascii_hexdigit(digest.byte(j)) { return .Some("invalid value for --expect-digest") }
-            }
+    if opts.apply && plan && opts.digest is .Some(digest) {
+        if digest.len() != 64 { return .Some("invalid value for --expect-digest") }
+        for j in 0..digest.len() {
+            if !std.text.is_ascii_hexdigit(digest.byte(j)) { return .Some("invalid value for --expect-digest") }
         }
-        return .None
     }
-    .Some("Unsupported cleanup request. No cleanup was started.")
+    .None
 }
 
 priv fn cli_failure(operation: str, message: str, code: u8, json: bool) -> u8

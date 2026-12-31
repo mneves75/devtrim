@@ -134,7 +134,7 @@ priv fn scan(home: str, opts: Options) -> u8
     let settings = opts.settings.clone()
     let report = cli_inventory(home, opts.roots, category, operation, mut settings)
     if opts.command == "scan" {
-        qualify_inventory(mut report, home, opts.roots, settings)
+        qualify_preview_rows(mut report, home, opts.roots, settings)
         if !opts.json {
             return print_scan(report, opts)?
         }
@@ -161,7 +161,12 @@ priv fn scan(home: str, opts: Options) -> u8
             .Err(message) => report.errors.push(move message)
         }
     }
-    if report.plan_digest is .None { sort_inventory(mut report) }
+    if report.plan_digest is .None {
+        sort_inventory(mut report)
+        if opts.json && category != "all" && category != "purge" {
+            for i in 0..report.findings.len() { report.findings[i].category = .None }
+        }
+    }
     if !opts.json && report.findings.is_empty() && report.errors.is_empty() {
         if category == "all" { return output("✓ nothing actionable to clean\n")? }
         return output("✓ nothing to clean in '$operation'\n")?
@@ -257,7 +262,25 @@ priv fn group_inventory(mut scan: Report) {
         while index < names.len() && names[index] != group { index += 1 }
         sections[index].findings.push(move row)
     }
-    for section in move sections { append_report(mut scan, move section) }
+    let grouped: Set<str> = Set.new()
+    let issues: Vec<str> = []
+    for section in move sections {
+        if !scan.errors.is_empty() {
+            for row in section.findings {
+                if scan_issue(row) && scan.errors.contains(row.note) {
+                    let _ = grouped.insert(row.note.clone())
+                    issues.push("${section.operation}: ${row.note}")
+                }
+            }
+        }
+        append_report(mut scan, move section)
+    }
+    if !issues.is_empty() {
+        for message in scan.errors {
+            if !grouped.contains_str(message) { issues.push(message.clone()) }
+        }
+        scan.errors = move issues
+    }
 }
 
 priv fn sort_inventory(mut report: Report) {
