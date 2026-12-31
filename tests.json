@@ -8,6 +8,19 @@
     "installed": false,
     "alpha18": {
       "source": "0dc342564534b3b896da65846996a5ead012acc8",
+      "review_followup": {
+        "source": "15869ae430b6970cc4716bc173832477c8c4bfcc",
+        "mac_cli_sha256": "00201a88612c16c6c83e9f95dcc754ae611a7b5f7fd5a7ed4ba4c3298063ae25",
+        "mac_desktop_sha256": "3bc3c950279714b6e3993ff428cf44e1a410932e4e129dab97cadc38ccc5fb17",
+        "adhoc_zip_sha256": "a6a723a22ea4e52769e0a072045559534e31f562240965b5be147b453421dc48",
+        "linux_ir_sha256": "a58ebeb6bafdb26a6979b81b08817890050c1fba51a856dae53bcaf3187001c0",
+        "recorder_build_sha256": "b618ca3ee509817e075a42b205b44d0b02571af3613ccc47a0ada359cfa98cd3",
+        "release_and_package_exit": 0,
+        "desktop_scenes_passed": 16,
+        "mcp_configurations_matched": 6,
+        "repeated_results": "Same counts and differences for arguments, general, features, plans, packages and recorded commands as below. Benchmarks refer to the original build.",
+        "known_difference": "With --allow-apply --root= Blood rejects plan, free_plan and apply. Rust returned eligible previews. Other tested read-only calls matched. No live apply was requested."
+      },
       "date": "2026-12-31",
       "comparison": "docs/blood-compatibility.md",
       "mac": {

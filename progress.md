@@ -25,6 +25,10 @@
 - Review follow-up restored the bare-filename diagnostic and Rust's
   scan hint for an unresolved root. Two read-only MCP configurations
   now run in CI. An empty root still precludes a write-capable plan.
+- On the rebuilt `15869ae` Mac package, all six MCP configurations matched.
+  The same eight raw differences remained in the broader comparisons.
+  The safety difference for opt-in planning with an empty root is
+  recorded separately in `tests.json`.
 
 ## Blood 0.29.0-alpha.17 (2026-12-31)
 

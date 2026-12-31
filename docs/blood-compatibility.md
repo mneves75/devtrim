@@ -13,7 +13,7 @@ All comparisons use disposable profiles. The writes in recorder builds
 are confined to synthetic inputs. A matching preview is evidence for
 selection, ordering and output only.
 
-The optimized Mac build at `0dc3425` matched **102/106** general cases and
+Both Mac builds, `0dc3425` and `15869ae`, matched **102/106** general cases and
 **146/150** expanded cases. Both comparisons exited 1. All 106 exit codes
 and stderr streams matched. The general differences were in the manual,
 both live status displays and the MCP version. All 85 expanded CLI cases
