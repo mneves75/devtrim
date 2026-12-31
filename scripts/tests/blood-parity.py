@@ -232,7 +232,7 @@ def run(binary, command, home, fixture=None, *, data=None):
     env = environment(home)
     argv = ["devtrim", *command.split()]
     if argv[1] == "status":
-        env["PATH"] = "/usr/bin:/bin"
+        env["PATH"] = str(home / ".no-tools") if fixture == "no-status-tools" else "/usr/bin:/bin"
     if argv[1] == "snapshots" and "--help" not in argv:
         # Compare the real executables' refusal paths without asking Time
         # Machine for this host's snapshots. Success uses the fixture parser.

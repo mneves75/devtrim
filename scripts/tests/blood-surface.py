@@ -14,14 +14,15 @@ PLANS = runpy.run_path(str(Path(__file__).with_name("blood-plan-parity.py")))
 COMMON = FEATURES["COMMON"]
 
 
-def compare(binaries, home, command, data=b"", *, diagnostics=False):
+def compare(binaries, home, command, data=b"", *, diagnostics=False, fixture=None):
     before = COMMON["snapshot"](home)
     streams = []
     for role, binary in zip(("Rust", "Blood"), binaries, strict=True):
-        code, out, err = COMMON["run"](binary, command, home, data=data)
+        code, out, err = COMMON["run"](binary, command, home, fixture, data=data)
         if COMMON["snapshot"](home) != before:
             raise SystemExit(f"{role} changed the fixture during {command}")
-        if not out or code not in (0, 1) or (not diagnostics and (code or err)):
+        if (not out or code not in (0, 1) or (not diagnostics and (code or err))
+                or (fixture == "no-status-tools" and (code != 1 or err))):
             raise SystemExit(f"{role} failed {command} (exit {code}, stdout {len(out)}, stderr {len(err)} bytes)")
         streams.append((code, out, err))
     (rc, rust, errors), (status, blood, stderr) = streams
@@ -30,7 +31,12 @@ def compare(binaries, home, command, data=b"", *, diagnostics=False):
     if rust != blood:
         offset = next((i for i, (a, b) in enumerate(zip(rust, blood)) if a != b), min(len(rust), len(blood)))
         line = rust.count(b"\n", 0, offset) + 1
-        raise SystemExit(f"Rust and Blood differ for {command} at stdout line {line}, byte {offset}")
+        message = f"Rust and Blood differ for {command} at stdout line {line}, byte {offset}"
+        if data and line <= min(len(rust.splitlines()), len(blood.splitlines())):
+            docs = [json.loads(raw.splitlines()[line - 1]) for raw in (rust, blood)]
+            fields = sorted(set(COMMON["differing_fields"](*docs)))
+            message += f" (MCP fields: {fields})"
+        raise SystemExit(message)
     return rust
 
 
@@ -51,6 +57,12 @@ def check_cli(binaries, home):
         out = compare(binaries, home, command)
         if "--json" in command and not COMMON["witnessed"]("history", json.loads(out), home):
             raise SystemExit(f"{command} did not return the journal fixture")
+    # With no available probes the two processes observe identical inputs.
+    text = compare(binaries, home, "status", diagnostics=True, fixture="no-status-tools")
+    report = json.loads(compare(binaries, home, "status --json", diagnostics=True, fixture="no-status-tools"))
+    assert b"health unknown (no signal could be read)" in text
+    assert report["health"] == dict(score=100, missing_inputs=["disk", "memory", "load", "thermal"])
+    assert report["unavailable"] and not report["top_processes"]
 
 
 def check_mcp(binaries, home):
@@ -72,6 +84,29 @@ def check_mcp(binaries, home):
                 or bool(preview["content"]) != ("--structured-only" not in mode)
                 or not failure["isError"] or not failure["content"][0]["text"]):
             raise SystemExit(f"Unexpected dry run, authorization or content in {mode}")
+
+
+def check_metadata(binaries, home):
+    """Check the versioned fields separately from the strict release comparison."""
+    before = COMMON["snapshot"](home)
+    pairs = []
+    for binary in binaries:
+        outputs = []
+        for command, fixture in (("--version", None), ("manpage", None), ("mcp --structured-only", "initialize")):
+            code, out, err = COMMON["run"](binary, command, home, fixture)
+            assert code == 0 and not err and COMMON["snapshot"](home) == before, command
+            outputs.append(out)
+        version, roff, reply = outputs
+        product, number = version.strip().split()
+        assert product == b"devtrim" and number
+        lines = roff.splitlines()
+        assert lines[2].lower().startswith(b".th devtrim 1 ") and version.strip() in lines[2]
+        token = b"v" + number.replace(b"-", b"\\-")
+        assert lines[-4:] == [b".SH VERSION", token, b".SH AUTHORS", b"Marcus Neves"]
+        server = json.loads(reply)
+        assert server["result"]["serverInfo"].pop("version") == number.decode()
+        pairs.append((b" ".join(lines[:2] + lines[3:-4]).split(), server))
+    assert pairs[0] == pairs[1], "The manual body or MCP handshake differs beyond version and formatting"
 
 
 def check_scope(binaries, home):
@@ -164,6 +199,7 @@ def main():
         COMMON["seed"](home, "history")
         check_cli(binaries, home)
         check_mcp(binaries, home)
+        check_metadata(binaries, home)
     print("Rust and Blood CLI help, completions, history and six MCP configurations matched")
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-scope-") as folder:
         check_scope(binaries, Path(folder))

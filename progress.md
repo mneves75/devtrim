@@ -10,6 +10,13 @@
   A blank root anywhere suppresses the entire project selection. The
   earlier mixed-root assumption was incorrect. Explanations now use
   verified findings on both surfaces.
+- At `d78b9e4`, Mac release and preview packaging passed. One comparison
+  differed on the MCP explanation of project output. A diagnostic
+  repeat and 1,920 more calls across ten profiles did not reproduce it.
+  Retain the failure and log field paths on any future disagreement.
+- An empty tool search path exposed a separate Mac JSON difference.
+  Rust returns 100 with all four health inputs missing, while the
+  headline is unknown and the process exits 1. Check all three outcomes.
 
 ## Blood 0.29.0-alpha.18 (2026-12-31)
 
