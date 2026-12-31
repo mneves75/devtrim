@@ -616,6 +616,12 @@ def exercise(binary, home, external):
     assert by_path[str(cache)]["action"]["type"] == "trash"
     assert by_path[str(models)]["action"]["type"] == "info"
     assert not scan["applied"] and "plan_digest" not in scan
+    permanent = report("scan", "--shred", "--root", project)
+    actions = {r["path"]: r["action"]["type"] for r in permanent["findings"]}
+    assert actions[str(cache)] == "trash", actions[str(cache)]
+    assert "shred" in actions.values()
+    summary = run("scan", "--shred", "--root", project)
+    assert b"devtrim clean agents --apply" in summary and b"agents --apply --shred" not in summary
     env = dict(original, PATH=str(empty))
     goal = report("free", "1.5GiB", "--root", project, code=1)
     env = original

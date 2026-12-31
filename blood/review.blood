@@ -156,7 +156,7 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
 // Only the CLI can request permanent removal. Bind its higher danger and
 // distinct action before ranking and computing the review digest.
 priv fn preview_action(mut row: Finding, shred: bool) {
-    if shred && row.action.kind == "trash" {
+    if shred && row.action.kind == "trash" && row.category != .Some("agents") {
         row.action.kind = "shred"
         row.danger = std.num.max(row.danger, 9)
     }
