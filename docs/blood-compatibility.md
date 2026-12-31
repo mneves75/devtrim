@@ -13,10 +13,10 @@ All comparisons use disposable profiles. The writes in recorder builds
 are confined to synthetic inputs. A matching preview is evidence for
 selection, ordering and output only.
 
-The optimized Mac build at `55fd1b2` matched **101/106** general cases and
+The optimized Mac build at `57cebf7` matched **103/106** general cases and
 **148/150** expanded cases. Both comparisons exited 1. All 85 expanded
 CLI cases matched. One differing MCP reply sampled available space.
-Dashboard JSON and embedded data differed in available space.
+Dashboard JSON and embedded data matched in this sample.
 The current responsive stylesheet is 241 bytes longer than the one in
 the release. Its JavaScript matched. No fields were normalized away.
 
@@ -24,6 +24,21 @@ All 52 populated plan comparisons, 48 package previews and 10 recorded
 command comparisons passed. The two terminal interactions are assertion
 checks, separate from these counts. No combined percentage describes the
 remaining write or packaging differences.
+
+### Nested links in reviewed output
+
+In six paired cases the original Blood build at `f3beb1a` matched all
+three Trash previews and refused all three permanent previews. The same
+fixtures at `eb3d2ab` matched Rust in both modes. The cases used Swift
+toolchains, `node_modules` and tagged project output. A fourth permanent
+plan in the full suite covers Cargo `target`.
+
+The fixture CLI removed both rebuilt project directories while preserving
+the Git metadata their links referenced and the earlier Trash copies.
+The APFS harness separately replaced a link with one naming the same
+destination after the native snapshot. Blood restored the directory
+without removing the replacement. These checks do not cover every
+concurrent change between the last check and unlink.
 
 ### Process activity during a review
 
@@ -68,11 +83,11 @@ and terminal interaction. The two columns have different denominators.
 | `analyze [PATH]` | 3/3 | Folder sizes and hard links, explorer navigation and noninteractive JSON. |
 | `largest [--top N]` | 5/5 | Ranks directories. Checks include explicit roots and the single-result limit. |
 | `suggest [--top N]` | 1/1 | Reports unclassified folders. Also checked with a limit and in Desktop Growth. |
-| `growth [--since DAYS] [--record]` | 2/3 | The current free bytes, delta and daily consumption differed on a seeded baseline. Only the CLI writes a complete sample under lock. Live bytes and time can vary. |
+| `growth [--since DAYS] [--record]` | 3/3 | The seeded baseline matched on this run. Only the CLI writes a complete sample under lock. Live bytes and time can vary. |
 | `snapshots` | 2/2 | Both binaries handle sandbox denial. A fake Time Machine response checks successful parsing separately. No host snapshots were requested. |
-| `status [--watch]` | 1/3 | The text and JSON samples differed in the live run. The general run includes refusal of watch with JSON. |
+| `status [--watch]` | 2/3 | Only JSON differed in this run. The list of active processes and their CPU and memory measurements changed. The general run includes refusal of watch with JSON. |
 | `disk [--warn-below SIZE]` | 6/6 | Threshold, invalid input and live capacity checks. |
-| `dashboard [PATH] [--output FILE] [--no-open]` | Separate | Private HTML and schema v1, nested map, links, summary limits, category commands, search, sorting and localization. Live bytes and stylesheet differ from the release. |
+| `dashboard [PATH] [--output FILE] [--no-open]` | Separate | Private HTML and schema v1, nested map, links, summary limits, category commands, search, sorting and localization. Only the responsive stylesheet differed in this sample. |
 | `worktrees` | 2/2 | Read-only registry inspection. The fixture suite checks reciprocal links and untrusted markers. |
 | `app-storage` | 2/2 | WhatsApp container metadata and explicitly rooted Screen Studio bundles. Checked with and without a root. |
 | `icloud` | 2/2 | Sparse-file fixture and local allocation reporting. No download or eviction. |
@@ -168,6 +183,9 @@ MCP still requires explicit opt-in and remains limited to eligible Trash
 moves. Neither interface can empty Trash.
 
 The menu can navigate or request previews. No menu action approves a
-write. The Apple Silicon archive is ad hoc signed. Minimum-OS execution,
-live menu behavior, a Developer ID signature, notarization and release
+write. The Apple Silicon archive is ad hoc signed. The
+[macOS 15.8.3 job](https://github.com/mneves75/devtrim/actions/runs/52998109502/job/164100620700)
+downloaded the macOS 26 job's exact archive by ID, checked its signature,
+rendered both locales, ran CLI guard and status checks, and exercised
+installation and rollback. Live menu behavior, a Developer ID signature, notarization and release
 packaging are still open. The production workflow continues to ship Rust.

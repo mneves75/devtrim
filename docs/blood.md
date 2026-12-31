@@ -74,7 +74,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.16 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.17 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -626,7 +626,8 @@ CLI after confirmation. MCP remains Trash-only. `-y` cannot skip the typed
 size prompt. `--yolo` skips typing, including on a noninteractive terminal,
 but still requires the Trash acknowledgment where applicable. Permanent
 operations quarantine each root with exclusive rename and reject unsafe
-trees, non-ASCII entries, symlinks and hard-linked files. A partial removal
+trees, non-ASCII entries, linked roots and hard-linked files. The nested
+symlink rules for projects and toolchains appear below. A partial removal
 is not reversible. The scan JSON preserves category declaration
 order and omits the internal category field, as in Rust 0.28.0. Use the
 MCP `list_findings` tool for category names.

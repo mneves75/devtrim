@@ -162,6 +162,14 @@ def exercise(cli, home):
         assert out["summary"]["items_touched"] == 1 and not out["errors"], out
         check(target, inode)
 
+    def permanent_receipt(operation, target):
+        start, finish = map(json.loads, journal.read_bytes().splitlines()[-2:])
+        assert (start["phase"], start["op"], start["action"], start["target"]) == (
+            "attempt", operation, "shred", str(target))
+        assert finish["phase"] == "result" and finish["status"] == "ok" and finish["id"] == start["id"]
+        assert start["id"] not in completed
+        completed.add(start["id"])
+
     # A same-size replacement below the selected directory leaves the root
     # identity intact. The old confirmation must not admit the replacement.
     purge, _ = prepare(".Trash/purge")
@@ -206,11 +214,7 @@ def exercise(cli, home):
             s.wait_for_screen("1 item(s) permanently deleted.")
             s.quit()
         assert not target.exists() and not (trash / target.name).exists()
-        start, finish = map(json.loads, journal.read_bytes().splitlines()[-2:])
-        assert (start["phase"], start["op"], start["action"], start["target"]) == (
-            "attempt", operation, "shred", str(target))
-        assert finish["phase"] == "result" and finish["status"] == "ok" and finish["id"] == start["id"]
-        completed.add(start["id"])
+        permanent_receipt(operation, target)
     assert (home / "old-payload").read_bytes() == data
 
     apply("Library/Caches/Yarn", "clean", "caches")
@@ -510,6 +514,23 @@ def exercise(cli, home):
     (repo / "Cargo.toml").write_text("[workspace]\n")
     apply("example/node_modules", "clean", "node-modules", "--root", str(repo))
     apply("example/target", "purge", "--root", str(repo))
+
+    # Rebuilt output contains a link to the checkout metadata. The CLI
+    # must remove the reviewed output and leave that directory intact.
+    git_head = repo / ".git/HEAD"
+    head = git_head.read_bytes()
+    for leaf, category in (("node_modules", "node-modules"), ("target", "artifacts")):
+        target, _ = prepare(f"example/{leaf}")
+        (target / "bin").mkdir()
+        (target / "bin/link").symlink_to(repo / ".git")
+        args = ("clean", category, "--root", str(repo), "--shred", "--json")
+        plan = run(*args)
+        assert [row["path"] for row in plan["findings"]] == [str(target)], plan
+        result = run(*args, "--apply", "--expect-digest", plan["plan_digest"], "--yolo")
+        assert result["summary"]["items_touched"] == 1 and not result["errors"], result
+        assert not target.exists() and git_head.read_bytes() == head
+        assert (trash / leaf / "payload").read_bytes() == data
+        permanent_receipt(category, target)
 
     def attempt():
         digest = run("clean", "caches", "--json")["plan_digest"]

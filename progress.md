@@ -8,8 +8,20 @@
 - On the Mac mini the six paired preview checks changed from three to
   six matches. All 52 populated cases, the APFS harness, the guarded
   terminal and the Desktop sibling tests passed at `eb3d2ab`.
-- Check the same archive built on macOS 26 on a macOS 15 runner.
-  The workflow policy rejects a different artifact ID or relaxed checksum.
+- [Seven checks passed](https://github.com/mneves75/devtrim/actions/runs/52998109502)
+  at `57cebf7`. A macOS 15.8.3 runner retrieved the macOS 26 artifact
+  by ID, verified the ad hoc signature, rendered both locales and exercised
+  CLI guards, status, installation and rollback. The workflow policy rejects
+  a different artifact ID or relaxed checksum.
+- The Mac release suite, 16 Desktop scenes, five Linux suites and 175
+  configurations of 23 bounded models passed. Raw comparisons matched
+  103/106 and 148/150. Both exited 1. See [the matrix](docs/blood-compatibility.md)
+  for the five differences. All 52 populated plans, 48 package previews
+  and ten recorded commands matched.
+- The extended CLI fixture removed rebuilt project output with links
+  to Git metadata. Both receipts matched and the metadata and previous
+  Trash copies survived. The review still lacks live interactive Mac
+  evidence, signing, notarization and production packaging.
 
 ## Blood 0.29.0-alpha.16 (2026-12-31)
 
