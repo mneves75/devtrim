@@ -43,19 +43,22 @@ def calls():
     yield "apply", dict(operation="caches", dry_run=False)
 
 
-def serve(binary, home, requests):
+def tool_frames(requests):
     frames = [dict(jsonrpc="2.0", id=0, method="tools/list")]
     for index, (name, args) in enumerate(requests, 1):
         frames.append(dict(jsonrpc="2.0", id=index, method="tools/call",
                            params=dict(name=name, arguments=args)))
-    data = "".join(json.dumps(frame) + "\n" for frame in frames)
+    return b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
+
+
+def serve(binary, home, requests):
     # Refuse the system snapshot probe in both programs. No --allow-apply.
     profile = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/tmutil"))'
     proc = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, binary, "mcp", "--structured-only"],
-                          env=COMMON["environment"](home), cwd=home, input=data.encode(),
+                          env=COMMON["environment"](home), cwd=home, input=tool_frames(requests),
                           capture_output=True, timeout=90, check=True)
     replies = [json.loads(line) for line in proc.stdout.splitlines()]
-    assert not proc.stderr and [r["id"] for r in replies] == list(range(len(frames)))
+    assert not proc.stderr and [r["id"] for r in replies] == list(range(len(requests) + 1))
     tools = [t["name"] for t in replies[0]["result"]["tools"]]
     assert len(tools) == 12 and set(tools) == {name for name, _ in requests}
     for (name, args), reply in zip(requests, replies[1:], strict=True):

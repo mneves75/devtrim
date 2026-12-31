@@ -37,6 +37,8 @@ if [[ "${1:-build}" == build ]]; then
   )
   export PATH="$work/toolchain:$PATH"
   ./init.sh release
+  python3 -B scripts/tests/blood-surface.py \
+    target/aarch64-apple-darwin/release/devtrim target/blood/release/devtrim
   bash scripts/tests/blood-foundation.sh
 fi
 minimum_os=15.0

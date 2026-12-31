@@ -168,8 +168,9 @@ def request(fixture):
     return (json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=1)) + "\n").encode()
 
 
-def run(binary, command, home, fixture=None):
-    data = request(fixture) if command.split()[0] == "mcp" and "--help" not in command else b""
+def run(binary, command, home, fixture=None, *, data=None):
+    if data is None:
+        data = request(fixture) if command.split()[0] == "mcp" and "--help" not in command else b""
     env = environment(home)
     argv = ["devtrim", *command.split()]
     if argv[1] == "status":
