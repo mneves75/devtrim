@@ -2,27 +2,47 @@ namespace devtrim
 
 // Only this reader owns the terminal during a batch. It has no journal or
 // filesystem writer. The caller joins it before drawing the receipt.
-priv fn tui_progress_keys(pt: bool, total: u64, stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>,
+priv fn tui_progress_keys(pt: bool, home: str, plan: ReviewedPlan, stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>,
                           finished: std.sync.Atomic<bool>, ready: std.sync.Atomic<bool>) -> bool
-    needs { std.sys.Stdio, std.os.Libc } {
+    needs { std.sys.Stdio, std.os.Libc, std.sys.Clock } {
     let bytes = std.bytes.Bytes.new()
     let pasting = false
     let refused = false
     let previous = ""
+    let started = std.sys.Clock.now()
+    let total = plan.findings.len()
+    let size = gb(plan.actionable_bytes)
+    let counted: u64 = 0
+    let processed: u64 = 0
+    let subject = ""
     loop {
         if finished.load(.Acquire) { return true }
         let count = done.load(.Acquire)
+        while counted < count && counted < total {
+            processed += plan.findings[counted].size_bytes
+            counted += 1
+            subject = ""
+        }
+        if subject.is_empty() && count < total {
+            let next = plan.findings[count]
+            let title = next.path ?? next.label
+            let short = if title.starts_with("$home/") { "~${title[home.len()..]}" } else { title.clone() }
+            subject = explorer_clip(terminal_safe(short), 60)
+        }
+        let elapsed = std.u64.saturating_sub(std.sys.Clock.now(), started) / 1_000_000_000
+        let amount = gb(processed)
         let screen = "\x1b[H\x1b[2J"
-        screen.push(if pt { "Aplicando apenas os itens revisados\r\n$count de $total · " }
-                    else { "Applying only the exact previewed findings\r\n$count of $total · " })
+        screen.push(if pt { " Aplicando apenas os itens revisados\r\n $count de $total · $amount de $size · $elapsed s decorridos" }
+                    else { " Applying only the exact previewed findings\r\n $count of $total · $amount of $size · $elapsed s elapsed" })
+        screen.push("\r\n $subject\r\n ")
         if stop.load(.Acquire) {
             screen.push(if pt { "Parando após o item atual…" } else { "Stopping after the current item…" })
         } else {
             screen.push(if pt { "x parar após este item" } else { "x stop after this item" })
         }
         if refused {
-            screen.push(if pt { "\r\nAguarde o fim da operação para sair." }
-                        else { "\r\nQuitting is refused until this apply returns." })
+            screen.push(if pt { "\r\n Aguarde o fim da operação para sair." }
+                        else { "\r\n Quitting is refused until this apply returns." })
         }
         if screen != previous {
             std.sys.Stdio.write_out(screen) catch {
@@ -105,7 +125,7 @@ priv fn tui_execute(home: str, opts: Options, mut s: TuiState, plan: ReviewedPla
     let pt = s.pt
     let total = plan.findings.len()
     scope {
-        let reader = fork { tui_progress_keys(pt, total, stop, done, finished, ready) }
+        let reader = fork { tui_progress_keys(pt, home, plan, stop, done, finished, ready) }
         let started = std.sys.Clock.now()
         while !ready.load(.Acquire) {
             if std.u64.saturating_sub(std.sys.Clock.now(), started) > 5_000_000_000 {

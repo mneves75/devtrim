@@ -445,6 +445,9 @@ def exercise(cli, home):
     check(target, inode)
 
     pair = [prepare("Library/Caches/go-build"), prepare("Library/Caches/CocoaPods")]
+    selected = run("clean", "caches", "--json")["findings"]
+    total = sum(row["size_bytes"] for row in selected)
+    assert len(selected) == 2 and total > 0
     hold = home / "hold"
     hold.touch()
     session = Session(cli, home, arguments=["tui"])
@@ -461,6 +464,9 @@ def exercise(cli, home):
         s.wait_for_screen("Type ")
         confirm(s)
         s.wait_for_screen("x stop after this item")
+        progress = "\n".join(render_screen(s.output, s.rows, s.columns))
+        assert f"0 of 2 · 0 B of {round(total / 1024)} KB" in progress, progress
+        assert "s elapsed" in progress and "~/Library/Caches/" in progress, progress
         until = time.monotonic() + 5
         while all(path.exists() for path, _ in pair) and time.monotonic() < until:
             time.sleep(0.01)
