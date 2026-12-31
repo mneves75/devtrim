@@ -224,6 +224,7 @@ priv fn local_inventory(home: str, roots: Vec<str>, category: str, operation: st
     }
     if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" || category == "leftovers" {
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+        projects.retain { root => !root.is_empty() }
         if category == "all" || category == "leftovers" { append_report(mut report, leftover_report(home, projects, settings)) }
         if category != "leftovers" {
             append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))

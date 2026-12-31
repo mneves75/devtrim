@@ -132,8 +132,9 @@ priv fn print_inventory(operation: str, data: Inventory, top: u64, json: bool) -
 
 priv fn roots_note(home: str, roots: Vec<str>, origin: str) -> str {
     let list = ""
-    for root in roots {
-        if !list.is_empty() { list.push(", ") }
+    for i in 0..roots.len() {
+        let root = roots[i]
+        if i != 0 { list.push(", ") }
         if root == home { list.push("~") }
         else if root.starts_with("$home/") {
             list.push("~")

@@ -1,5 +1,15 @@
 # Progress
 
+## Blood 0.29.0-alpha.18 (2026-12-31)
+
+- Require identical exit code, stdout and stderr on the released Rust
+  CLI and a pristine disposable home after each argument comparison.
+- At `5701809` the new comparison matched 221/803 argument vectors with
+  28 different exits. The revised parser matched 803/803. Separate
+  exploratory runs matched 561, 1,320, 42 and 29 cases with overlap.
+- Keep empty paths distinct from absent paths. No suggestion changes
+  dispatch. The CLI continues to reject empty roots for writes.
+
 ## Blood 0.29.0-alpha.17 (2026-12-31)
 
 - Compare linked output trees with the published Rust 0.28.0 CLI.

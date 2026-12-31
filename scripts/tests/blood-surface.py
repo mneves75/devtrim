@@ -116,6 +116,11 @@ def main():
         check_cli(binaries, home)
         check_mcp(binaries, home)
     print("Rust and Blood CLI help, completions, history and four MCP modes matched")
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-argv-") as folder:
+        arguments = COMMON["compare_arguments"](binaries, Path(folder))
+        if arguments["differences"] or not arguments["total"]:
+            raise SystemExit(f"Rust and Blood argument differences: {arguments}")
+        print(f"Checked {arguments['total']} CLI argument vectors and unchanged fixtures")
     check_features(binaries)
 
 

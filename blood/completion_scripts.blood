@@ -2,9 +2,10 @@ namespace devtrim
 
 // Shared CLI metadata, in declaration order. The compatibility target is
 // clap_complete 4.6.12. "help" has its own tree of optionless subcommands.
-priv fn completion_options(cmd: str) -> Vec<str> {
-    if cmd == "help" || cmd.starts_with("help ") { return [] }
-    let options: Vec<str> = match cmd {
+priv const GLOBAL_OPTIONS: str = "apply yes yolo shred json root expect-digest"
+
+priv fn command_options(cmd: str) -> Vec<str> {
+    match cmd {
         "scan" => ["all"]
         "trash-empty" => ["confirm", "only-devtrim"]
         "history" => ["limit"]
@@ -17,9 +18,15 @@ priv fn completion_options(cmd: str) -> Vec<str> {
         "mcp" => ["allow-apply", "structured-only"]
         _ => []
     }
-    for name in "apply yes yolo shred json root expect-digest help".split(" ") {
+}
+
+priv fn completion_options(cmd: str) -> Vec<str> {
+    if cmd == "help" || cmd.starts_with("help ") { return [] }
+    let options = command_options(cmd)
+    for name in GLOBAL_OPTIONS.split(" ") {
         options.push(name.clone())
     }
+    options.push("help")
     if cmd.is_empty() { options.push("version") }
     move options
 }

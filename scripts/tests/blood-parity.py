@@ -21,6 +21,64 @@ CATEGORIES = (
 ).split()
 
 
+def argument_vectors():
+    # Always pass an argv array. An empty element, a literal "--" and an
+    # omitted argument are three different inputs to the released CLI.
+    for names, prefix in (([*COMMANDS, "help"], ()), (CATEGORIES, ("clean",))):
+        for name in names:
+            for i in range(len(name)):
+                for typo in (name[:i] + name[i + 1:], name[:i] + name[i:i + 2][::-1] + name[i + 2:]):
+                    if typo not in names:
+                        yield (*prefix, typo)
+    for command in COMMANDS:
+        for flag in ("--version", "--jso", "--json=1", "--help=1", "-x", "--bad-flag"):
+            yield command, flag, "--help"
+    for command, flag in (("history", "--limit"), ("growth", "--since"),
+                          ("largest", "--top"), ("trash-empty", "--confirm")):
+        for value in ("", "+", "--", "--bad", "-5", "--help", "0x01", "4294967296", "+42x",
+                      "9223372036854775808", "18446744073709551616", "18446744073709551616x"):
+            yield command, flag, value, "--help"
+            yield command, f"{flag}={value}", "--help"
+        yield command, flag, "1", flag, "2"
+    for command in ("clean", "free", "analyze", "explain", "uninstall", "completions"):
+        for tail in (("",), ("", "--json"), ("--", "--json"), ("a", "b"), ("a", "--unknown"),
+                     ("-ñ",), ("-yv", "--help"), ("--json", "--help=1"), ("--root", "--")):
+            yield command, *tail
+    for command in ("scan", "purge", "largest", "worktrees", "app-storage", "suggest", "clean"):
+        yield command, "--root=", "--json"
+    for command in (
+        "--all scan", "--top --json suggest", "-- clean", "--json scna", "-yh", "-yy", "-hh",
+        "help help --json", "help clean --help", "help -- scan", "scan --root= --root=./example",
+        "scan --all --root --oops", "scan --root x --all --json=1", "clean --root x --json=1",
+        "clean caches -1", "clean --json --jso", "clean ca --help", "clean --shred --shred",
+        "free 1 --json --json", "free --root= 2 --json", "explain --root= x --json",
+        "history --limit=1 --help=1", "history --limit 1 --help=1", "history --limt=10",
+        "growth --since=-0 --help", "growth --since=-01", "disk --warn-below --json",
+        "disk --warn-below a --help", "mcp --structured-only --help=1", "optimize --task= --json",
+    ):
+        yield tuple(command.split())
+
+
+def compare_arguments(binaries, home):
+    seed(home, "history")
+    pristine = snapshot(home)
+    env = environment(home)
+    vectors = dict.fromkeys(argument_vectors())
+    failures = []
+    for args in vectors:
+        streams = []
+        for binary in binaries:
+            result = subprocess.run(["devtrim", *args], executable=binary, cwd=home, env=env,
+                                    input=b"", capture_output=True, timeout=15)
+            if snapshot(home) != pristine or result.returncode not in (0, 1, 2):
+                raise AssertionError(f"Mutation or unexpected exit {result.returncode} for {binary} {args!r}")
+            streams.append((result.returncode, result.stdout, result.stderr))
+        fields = [k for k, a, b in zip(("exit", "stdout", "stderr"), *streams, strict=True) if a != b]
+        if fields:
+            failures.append(dict(argv=args, different=fields))
+    return dict(total=len(vectors), matched=len(vectors) - len(failures), differences=failures)
+
+
 def cases():
     yield "--help"
     for name in COMMANDS:
@@ -313,6 +371,7 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--candidate-sha256", required=True)
+    parser.add_argument("--arguments-only", action="store_true", help="compare parser exits and raw streams")
     parser.add_argument("--parent", type=Path, default=Path("/private/tmp"))
     args = parser.parse_args()
     if sys.platform != "darwin":
@@ -329,11 +388,15 @@ def main():
     results = []
     with tempfile.TemporaryDirectory(dir=args.parent.resolve(strict=True)) as folder:
         root = Path(folder)
-        expected = [b"devtrim 0.28.0\n", b"devtrim 0.29.0-alpha.17\n"]
+        expected = [b"devtrim 0.28.0\n", b"devtrim 0.29.0-alpha.18\n"]
         for exe, version in zip(binaries, expected):
             pristine = snapshot(root)
             if run(exe, "--version", root) != (0, version, b"") or snapshot(root) != pristine:
-                parser.error("Expected devtrim 0.28.0 and devtrim 0.29.0-alpha.17")
+                parser.error("Expected devtrim 0.28.0 and devtrim 0.29.0-alpha.18")
+        if args.arguments_only:
+            result = compare_arguments(binaries, root)
+            print(json.dumps(dict(sha256=hashes, **result)))
+            return int(result["matched"] != result["total"] or not result["total"])
         suite = [(None, command) for command in cases()]
         for fixture, command in suite + list(PROBES):
             with tempfile.TemporaryDirectory(dir=root) as tmp:

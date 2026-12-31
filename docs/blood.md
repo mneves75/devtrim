@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.17 is an experimental build.** The current release
+**0.29.0-alpha.18 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -86,7 +86,7 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-See the [feature comparison](blood-compatibility.md) for the alpha.17
+See the [feature comparison](blood-compatibility.md) for the alpha.18
 results and the remaining differences. The extra
 feature suite checks populated command output, unreadable directories,
 all advertised MCP tools, bilingual terminal interaction and the offline
@@ -96,7 +96,7 @@ Keep its result separate from the general byte comparison below.
 Apple Silicon CI also runs
 `python3 -B scripts/tests/blood-surface.py <rust-cli> <blood-cli>`
 against the two builds from the same checkout. It checks command and
-category discovery, both help forms, shell completions, the skill,
+category discovery, both help forms, shell completions, argument parsing, the skill,
 seeded history and four MCP modes. It also runs the populated feature
 comparisons and both terminal languages. It rejects identical binaries,
 unexpected fixture changes, missing replies and changes to the dashboard
@@ -142,10 +142,15 @@ On macOS, point `RUST_CLI` at the verified 0.28.0 executable. The harness
 checks its SHA-256 against `tests.json`. Set `CANDIDATE_SHA256` to the
 executable digest from the build receipt. Use a private, ownership-enforcing
 directory for `FIXTURE_PARENT` outside protected paths such as `/Volumes`.
+The argument comparison preserves empty values and checks the exit code,
+stdout, stderr and fixture after each invocation. It runs separately so
+parser cases cannot dilute the counts for the general comparison.
 
 ```sh
 python3 -B scripts/tests/blood-parity.py "$RUST_CLI" target/blood/dev/devtrim \
   --candidate-sha256 "$CANDIDATE_SHA256" --parent "$FIXTURE_PARENT"
+python3 -B scripts/tests/blood-parity.py "$RUST_CLI" target/blood/dev/devtrim \
+  --candidate-sha256 "$CANDIDATE_SHA256" --parent "$FIXTURE_PARENT" --arguments-only
 python3 -B scripts/tests/blood-features.py "$RUST_CLI" target/blood/dev/devtrim \
   --candidate-sha256 "$CANDIDATE_SHA256"
 python3 -B scripts/tests/blood-plan-parity.py "$RUST_CLI" target/blood/dev/devtrim \

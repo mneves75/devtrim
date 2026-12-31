@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.17
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.18
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 Maintenance accepts only the closed task list. Never derive deletion authority
@@ -72,6 +72,8 @@ checkout on external storage. The CLI suite uses separate private and
 checkout fixtures. Run `scripts/tests/blood-parity.py` against the pinned
 0.28.0 executable and the exact candidate digest as documented in the
 port contract. Keep raw output mismatches visible, including live metrics.
+Also run its `--arguments-only` comparison. Keep empty argv elements
+intact and suggestions diagnostic only. Reject empty roots for writes.
 Keep disclosure rows out of the dispatch queue. Only the CLI can dispatch
 a typed Docker or simulator command. Require owner evidence at review,
 before the first write and again after sync. Derive argv exclusively from

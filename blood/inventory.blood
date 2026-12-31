@@ -298,6 +298,7 @@ priv fn inspect_home_dir(home: str, relative: str) -> std.os.DirFd
 // O_NOFOLLOW protects only the final component of each open.
 priv fn open_inventory_root_until(path: str, search_parents: bool, stop: std.sync.Atomic<bool>)
     -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if path.is_empty() { fail std.os.Errno { code: std.os.ENOENT } }
     let dir = std.os.DirFd.open_dir_nofollow(if std.path.is_abs(path) { "/" } else { "." })?
     errdefer std.os.DirFd.close_quiet(move dir)
     let parts = std.text.split(path, "/")

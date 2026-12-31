@@ -2,7 +2,11 @@ namespace devtrim
 
 // Resolve an exact path or an unambiguous app name from the two approved roots.
 priv fn installed_bundle(home: str, app: str, mut errors: Vec<str>) -> Option<(str, LinkId)> needs { std.os.Libc } {
-    if !std.path.is_normalized(home) || app.is_empty() || app.contains("\n") || app.contains("\r") {
+    if app.is_empty() {
+        errors.push("name an application, for example `devtrim uninstall AltTab`")
+        return .None
+    }
+    if !std.path.is_normalized(home) || app.contains("\n") || app.contains("\r") {
         errors.push("invalid application name or home directory")
         return .None
     }

@@ -1,6 +1,6 @@
 namespace devtrim
 
-pub const VERSION: str = "0.29.0-alpha.17"
+pub const VERSION: str = "0.29.0-alpha.18"
 
 priv fn expand_home(path: str, home: str) -> str {
     if path == "~" { return home.clone() }
@@ -160,6 +160,14 @@ pub fn run_cli() -> u8
         if opts.command == "tui" { return cli_failure("tui", "the TUI requires an interactive stdin and stdout terminal", 1, false)? }
     }
     for i in 0..opts.roots.len() {
+        // An explicit empty root is missing, never cwd or the default
+        // search list. Keep it in the list for read-only reporting.
+        if opts.roots[i].is_empty() && opts.origin == "flag" && !opts.apply && !opts.record &&
+            opts.command != "tui" && opts.command != "dashboard" {
+            std.sys.Stdio.eprintln("warn scan root does not exist and was skipped: ")
+            opts.display_roots.push("")
+            continue
+        }
         let absolute = match resolve_root(opts.roots[i], home) {
             .Ok(path) => path
             .Err(message) => return cli_failure(operation, message, 2, opts.json)?

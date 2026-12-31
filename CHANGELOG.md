@@ -6,6 +6,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.18 matches Rust's command suggestions, short flag
+  groups, integer limits and error ordering in the new CLI comparison.
+  An explicitly empty scan root no longer selects the current directory
+  or default projects. Cleanup still rejects empty roots.
 - Blood 0.29.0-alpha.17 can permanently remove verified project output
   and Swift toolchain bundles containing symlinks. It checks and removes
   the link itself. Hard-linked files still block permanent removal.

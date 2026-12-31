@@ -1,4 +1,4 @@
-# Rust 0.28.0 and Blood 0.29.0-alpha.17
+# Rust 0.28.0 and Blood 0.29.0-alpha.18
 
 **Keep Rust as the production executable.** Blood exposes all 25 Rust
 command names, all ten categories and all 12 MCP tools. Some operations
@@ -13,7 +13,7 @@ All comparisons use disposable profiles. The writes in recorder builds
 are confined to synthetic inputs. A matching preview is evidence for
 selection, ordering and output only.
 
-The optimized Mac build at `57cebf7` matched **103/106** general cases and
+The previous optimized Mac build at `57cebf7` matched **103/106** general cases and
 **148/150** expanded cases. Both comparisons exited 1. All 85 expanded
 CLI cases matched. One differing MCP reply sampled available space.
 Dashboard JSON and embedded data matched in this sample.
@@ -24,6 +24,17 @@ All 52 populated plan comparisons, 48 package previews and 10 recorded
 command comparisons passed. The two terminal interactions are assertion
 checks, separate from these counts. No combined percentage describes the
 remaining write or packaging differences.
+
+### Argument handling
+
+The Apple Silicon comparison checks 803 distinct argument vectors. The
+alpha.17 build at `5701809` matched 221. Of the 582 differences, 28 included
+a different exit code. The updated parser matched all 803 on the same
+fixture. These checks exercise spelling errors, short flags, literal
+arguments, numeric bounds, empty paths and competing diagnostics. Each
+invocation must leave the disposable profile unchanged. A suggestion
+never selects a command. An explicit empty root cannot grant permission
+to clean the working directory or select the default project folders.
 
 ### Nested links in reviewed output
 
