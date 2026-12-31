@@ -117,7 +117,24 @@ static int gradle_arg(const char *arg) {
     return strstr(arg, "org.gradle.") || !strcasecmp(slash ? slash + 1 : arg, "gradle-wrapper.jar");
 }
 
-// A failed query is a possible match. Only the folder probe can then
+// Shared with codex_release.c. Follow liveness::settled after a probe gave no
+// answer. A process gives none while it starts a program or exits, which is
+// soon over. One that runs as another user, as ps and sudo do from their
+// start, has left the list. Return 1 to ask again, 0 once it is gone and -1
+// when it stays unreadable for about a second. Never repeat a write.
+int devtrim_ask_again(pid_t pid, int attempt);
+int devtrim_ask_again(pid_t pid, int attempt) {
+    const int cap = 65536 * (int)sizeof(pid_t);
+    pid_t *pids = malloc((size_t)cap);
+    if (!pids) return -1;
+    int n = proc_listpids(PROC_UID_ONLY, geteuid(), pids, cap);
+    int result = n > 0 && n < cap && !(n % (int)sizeof(pid_t)) ? 0 : -1;
+    for (int i = 0; !result && i < n / (int)sizeof(pid_t); i++) result = pids[i] == pid;
+    free(pids);
+    return result == 1 && (attempt >= 100 || usleep(10000)) ? -1 : result;
+}
+
+// A failed query is -1, a possible match. Only the folder probe can then
 // disambiguate by CWD. Stop after argc even when the block has a suffix.
 static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args,
                       enum apple_probe probe) {
@@ -128,20 +145,22 @@ static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args,
     if (probe == GRADLE_GLOBAL && info->pbi_comm[0] && gradle_name((const char *)info->pbi_comm)) return 1;
     int mib[] = { CTL_KERN, KERN_PROCARGS2, pid };
     size_t size = ARG_CAP;
-    if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int) || size >= ARG_CAP) return 1;
+    if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int) || size >= ARG_CAP) return -1;
     int count;
     memcpy(&count, args, sizeof count);
-    if (count < 1) return 1;
+    if (count < 1) return -1;
     char *exec = args + sizeof count, *end = args + size;
     char *next = memchr(exec, 0, (size_t)(end - exec));
-    if (!next || matches(exec)) return 1;
+    if (!next) return -1;
+    if (matches(exec)) return 1;
     while (next < end && !*next) next++;
-    if ((size_t)count > (size_t)(end - next)) return 1;
+    if ((size_t)count > (size_t)(end - next)) return -1;
     for (int i = 0; i < count; i++) {
-        if (next == end) return 1;
+        if (next == end) return -1;
         const char *arg = next;
         next = memchr(arg, 0, (size_t)(end - arg));
-        if (!next || (i == 0 && matches(arg))) return 1;
+        if (!next) return -1;
+        if (i == 0 && matches(arg)) return 1;
         if (probe != GRADLE_GLOBAL) return 0;
         if (gradle_arg(arg)) return 1;
         next++;
@@ -161,8 +180,9 @@ static int apple_process(pid_t pid, char *args, enum apple_probe probe,
         !memchr(info.pbi_comm, 0, sizeof info.pbi_comm)) return -1;
     int result = 0;
     // A CWD outside DerivedData or Gradle's cache cannot rule out a writer.
-    if (apple_tool(pid, &info, args, probe)) {
-        if (probe != BUILD_FOLDER) return 1;
+    int tool = apple_tool(pid, &info, args, probe);
+    if (tool) {
+        if (probe != BUILD_FOLDER) return tool;
         struct proc_vnodepathinfo dirs = {0};
         n = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &dirs, sizeof dirs);
         if (n != (int)sizeof dirs) return -1;
@@ -177,7 +197,8 @@ static int apple_process(pid_t pid, char *args, enum apple_probe probe,
         after.pbi_start_tvusec != info.pbi_start_tvusec ||
         memcmp(after.pbi_name, info.pbi_name, sizeof info.pbi_name) ||
         memcmp(after.pbi_comm, info.pbi_comm, sizeof info.pbi_comm)) return -1;
-    return result;
+    // The process held still, so asking again cannot resolve its folder.
+    return result < 0 ? -2 : result;
 }
 
 static int apple_scan(enum apple_probe probe, const struct stat *target, const char *root) {
@@ -191,7 +212,8 @@ static int apple_scan(enum apple_probe probe, const struct stat *target, const c
     for (int i = 0; i < n / (int)sizeof(pid_t); i++) {
         if (pids[i] == getpid()) { saw_self = 1; continue; }
         if (pids[i] <= 0) { result = -1; goto done; }
-        result = apple_process(pids[i], args, probe, target, root);
+        for (int attempt = 0; (result = apple_process(pids[i], args, probe, target, root)) == -1; attempt++)
+            if ((result = devtrim_ask_again(pids[i], attempt)) <= 0) break;
         if (result) goto done;
     }
     result = saw_self ? 0 : -1;
@@ -202,7 +224,7 @@ done:
     }
     free(args);
     free(pids);
-    return result;
+    return result < 0 ? -1 : result;
 }
 
 static int build_scan(const struct stat *target, const char *root) {

@@ -342,6 +342,19 @@ def exercise(cli, home):
     paths = [str(caches), str(dists)]
     assert [row["path"] for row in plan["findings"]] == paths, plan
     before = journal.read_bytes()
+    # A process starting a program, exiting or switching user, as ps does,
+    # gives no answer for a moment. None of these is Gradle. The loop reads
+    # a pipe between rounds, so it ends by itself once this side closes it.
+    churn = "while read -r round; do /bin/ps -o pid= -p $$; /usr/bin/true; (exec /bin/sleep 0); done"
+    with subprocess.Popen(["/bin/sh", "-c", churn], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          cwd=home, env=env) as busy:
+        busy.stdin.write(b"go\n" * 3000)
+        busy.stdin.flush()
+        for _ in range(40):
+            again = run("clean", "caches", "--json")
+            assert again["plan_digest"] == plan["plan_digest"] and not again["errors"], again
+        assert busy.poll() is None, "the short-lived processes ended before the previews"
+        busy.kill()
     # Simulate daemon argv only, with a pipe keeping the child alive
     # between the idle preview and the attempted dispatch.
     with subprocess.Popen(["/usr/bin/python3", "-B", "-I", "-S", "-",

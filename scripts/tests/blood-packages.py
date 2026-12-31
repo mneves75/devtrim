@@ -325,7 +325,7 @@ def main():
         compare_pins(binaries, Path(tmp))
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-package-") as tmp, \
             tempfile.TemporaryDirectory(prefix="devtrim-build-") as work:
-        guarded(Path(tmp), Path(work))
+        guarded(Path(tmp), Path(work).resolve())
     print(json.dumps(dict(sha256=hashes, previews=12 * len(NPM_PROFILES), guarded_moves=5, mcp_moves=2)))
 
 
