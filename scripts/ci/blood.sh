@@ -3,8 +3,8 @@
 set -euo pipefail
 [[ "$(uname -sm)" == "Darwin arm64" ]]
 case "${1:-build}" in
-  build|--package-only) ;;
-  *) echo "usage: bash scripts/ci/blood.sh [--package-only]" >&2; exit 2 ;;
+  build|--package-only|--verify-minimum) ;;
+  *) echo "usage: bash scripts/ci/blood.sh [--package-only|--verify-minimum]" >&2; exit 2 ;;
 esac
 work="$(mktemp -d "${RUNNER_TEMP:?}/devtrim-blood.XXXXXXXX")"
 mkdir "$work/home"
@@ -14,6 +14,54 @@ if [[ "${1:-build}" == build ]]; then
   trap 'rmdir "$BLOOD_TEST_INSTALL_PARENT"' EXIT
 fi
 export HOME="$work/home"
+preview=0.29.0-alpha.17
+name="devtrim-blood-$preview-macos-arm64"
+
+verify_preview() {
+  local desktop locale png code
+  local out="$1"
+  local archive="$out/$name.zip"
+  [[ -f "$archive" && -f "$out/SHA256SUMS.txt" ]]
+  [[ "$(cd "$out" && shasum -a 256 "$name.zip")" == "$(cat "$out/SHA256SUMS.txt")" ]]
+  ditto -x -k "$archive" "$work/extracted"
+  codesign --verify --strict "$work/extracted/$name/devtrim Blood.app"
+  [[ "$("$work/extracted/$name/devtrim-blood" --version)" == "devtrim $preview" ]]
+  desktop="$work/extracted/$name/devtrim Blood.app/Contents/MacOS/devtrim-desktop"
+  cmp "$work/extracted/$name/devtrim-blood" "${desktop%/*}/devtrim"
+  [[ "$("${desktop%/*}/devtrim" --version)" == "devtrim $preview" ]]
+  if xcrun swift -e 'import Metal; import Darwin; exit(MTLCreateSystemDefaultDevice() == nil ? 77 : 0)'; then
+    for locale in en_US pt_BR; do
+      png="$out/$locale.png"
+      LC_ALL="$locale.UTF-8" python3 -B - "$desktop" "$png" <<'PY'
+import subprocess
+import sys
+subprocess.run([sys.argv[1], "--headless-render", sys.argv[2], "--frames", "4"],
+               stdin=subprocess.DEVNULL, timeout=40, check=True)
+PY
+      sips -g pixelWidth -g pixelHeight "$png"
+      test -s "$png"
+    done
+    if cmp -s "$out/en_US.png" "$out/pt_BR.png"; then
+      echo "The two Desktop locales produced identical screenshots." >&2
+      exit 1
+    fi
+  else
+    code=$?
+    [[ "$code" == 77 ]] || exit "$code"
+    echo "::warning::No Metal device on this runner. Desktop rendering remains unverified."
+  fi
+}
+
+if [[ "${1:-build}" == --verify-minimum ]]; then
+  sw_vers
+  [[ "$(sw_vers -productVersion)" == 15.* ]]
+  verify_preview "$RUNNER_TEMP/blood-preview"
+  cli="$work/extracted/$name/devtrim-blood"
+  python3 -B scripts/tests/blood-install.py "$cli"
+  python3 -B scripts/tests/blood-apply.py "$cli"
+  python3 -B scripts/tests/blood-status.py "$cli"
+  exit 0
+fi
 
 if [[ "${1:-build}" == build ]]; then
   # Project approval invokes the system Git with a clean environment.
@@ -54,8 +102,6 @@ for binary in target/blood/release/{devtrim,devtrim-desktop}; do
 done
 
 # A separate name keeps the development build out of the stable CLI's path.
-preview=0.29.0-alpha.16
-name="devtrim-blood-$preview-macos-arm64"
 bundle="$work/$name"
 app="$bundle/devtrim Blood.app"
 mkdir -p "$app/Contents/MacOS" target/blood/preview
@@ -76,35 +122,9 @@ plutil -lint "$plist"
 codesign --force --sign - "$app"
 out="$PWD/target/blood/preview"
 ditto -c -k --keepParent "$bundle" "$out/$name.zip"
-ditto -x -k "$out/$name.zip" "$work/extracted"
-codesign --verify --strict "$work/extracted/$name/devtrim Blood.app"
-[[ "$("$work/extracted/$name/devtrim-blood" --version)" == "devtrim $preview" ]]
-desktop="$work/extracted/$name/devtrim Blood.app/Contents/MacOS/devtrim-desktop"
-cmp "$work/extracted/$name/devtrim-blood" "${desktop%/*}/devtrim"
-[[ "$("${desktop%/*}/devtrim" --version)" == "devtrim $preview" ]]
-if xcrun swift -e 'import Metal; import Darwin; exit(MTLCreateSystemDefaultDevice() == nil ? 77 : 0)'; then
-  for locale in en_US pt_BR; do
-    png="$out/$locale.png"
-    LC_ALL="$locale.UTF-8" python3 -B - "$desktop" "$png" <<'PY'
-import subprocess
-import sys
-subprocess.run([sys.argv[1], "--headless-render", sys.argv[2], "--frames", "4"],
-               stdin=subprocess.DEVNULL, timeout=40, check=True)
-PY
-    sips -g pixelWidth -g pixelHeight "$png"
-    test -s "$png"
-  done
-  if cmp -s "$out/en_US.png" "$out/pt_BR.png"; then
-    echo "The two Desktop locales produced identical screenshots." >&2
-    exit 1
-  fi
-else
-  code=$?
-  [[ "$code" == 77 ]] || exit "$code"
-  echo "::warning::No Metal device on this runner. Desktop rendering remains unverified."
-fi
 (
   cd "$out"
   shasum -a 256 "$name.zip" > SHA256SUMS.txt
   shasum -a 256 -c SHA256SUMS.txt
 )
+verify_preview "$out"

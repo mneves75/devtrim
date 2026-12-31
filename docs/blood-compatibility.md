@@ -1,4 +1,4 @@
-# Rust 0.28.0 and Blood 0.29.0-alpha.16
+# Rust 0.28.0 and Blood 0.29.0-alpha.17
 
 **Keep Rust as the production executable.** Blood exposes all 25 Rust
 command names, all ten categories and all 12 MCP tools. Some operations
@@ -20,7 +20,7 @@ Dashboard JSON and embedded data differed in available space.
 The current responsive stylesheet is 241 bytes longer than the one in
 the release. Its JavaScript matched. No fields were normalized away.
 
-All 48 populated plan comparisons, 48 package previews and 10 recorded
+All 52 populated plan comparisons, 48 package previews and 10 recorded
 command comparisons passed. The two terminal interactions are assertion
 checks, separate from these counts. No combined percentage describes the
 remaining write or packaging differences.
@@ -95,12 +95,12 @@ the suggestion shown by a permanent-mode inventory.
 | Category | What the comparison or control demonstrates |
 | --- | --- |
 | `caches` | Fixed caches, tagged uv layout, Gradle and pnpm boundaries. Four npm profiles, Homebrew and Go use owner fixtures. A private rename tests the guarded path. |
-| `node-modules` | Project markers, Git state and activity can withhold a target. Unreadable directories are disclosed. |
-| `artifacts` | Checks include a cache tag and Git exclusions. A renamed or busy target cannot reuse the review. |
+| `node-modules` | The permanent preview of a project with internal, external, dangling and cyclic symlinks matches Rust. Git, age and activity checks still apply. |
+| `artifacts` | Named Cargo output and a tagged directory with nested symlinks match Rust’s permanent plans. A renamed or busy target cannot reuse the review. |
 | `simulators` | Available and unavailable device records use a recorder. Live device removal was excluded. |
 | `xcode` | DeviceSupport permanent removal and split DerivedData controls. Removing the checkout evidence blocks dispatch. Archives stay protected. |
 | `docker` | Recorded image, builder and Buildx cases. Blood requires verified local endpoint and owner evidence. No live daemon or volume operations. |
-| `toolchains` | Swiftly, active links and process checks. The Desktop worker permanently removed an unlinked fixture. A bundle with an internal symlink can move to Trash, but Blood withholds a permanent digest. Rust can unlink symlinks. |
+| `toolchains` | The Desktop worker permanently removed a linked fixture and preserved the active compiler outside it. Replacing a link after the snapshot restored the bundle in the APFS harness. A hard-linked compiler blocked the permanent preview. |
 | `installers` | Age threshold and fresh identity checks. A regular fixture succeeded. A package directory and a hard-linked disk image were refused. |
 | `agents` | Cache, history, active writers and standalone release contention. Metadata checks do not inspect transcript contents. No permanent removal. |
 | `leftovers` | Report-only Git and scratch evidence, local models and incomplete traversal. |

@@ -77,12 +77,17 @@ COMMANDS = {
     ["bash scripts/ci/blood.sh"],
     ["scripts/ci/clean-checkout.sh"],
   ],
+  "minimum" => [
+    ["bash scripts/ci/blood.sh --verify-minimum"],
+    ["scripts/ci/clean-checkout.sh"],
+  ],
   "planted" => [
     ["scripts/ci/scope.sh >> \"$GITHUB_OUTPUT\""],
     ["rustup toolchain install", "cargo fetch --locked", "#{PLANTED} --shard ${{ matrix.shard }}/N"],
   ],
 }.freeze
-RUNNERS = { "portable" => "ubuntu-24.04", "verify" => "macos-15", "msrv" => "macos-15", "arm64" => "macos-26", "planted" => "macos-15" }.freeze
+RUNNERS = { "portable" => "ubuntu-24.04", "verify" => "macos-15", "msrv" => "macos-15",
+            "arm64" => "macos-26", "minimum" => "macos-15", "planted" => "macos-15" }.freeze
 # The only steps that may carry a condition, by job, and all they may run.
 CONDITIONAL = {
   "msrv" => ["rustup toolchain install 1.88.0 --profile minimal", "rustup run 1.88.0 cargo test --locked --all-targets --all-features"],
@@ -101,6 +106,18 @@ BLOOD_STEP = {
   "name" => "Build and test the pinned Blood workspace on Apple Silicon",
   "env" => { "DEVTRIM_RUNNER_ENVIRONMENT" => "${{ runner.environment }}" },
   "run" => "bash scripts/ci/blood.sh",
+}.freeze
+PREVIEW_UPLOAD = {
+  "name" => "Save the separate Blood preview for testing", "id" => "preview",
+  "uses" => "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+  "with" => { "name" => "devtrim-blood-macos-arm64-test-${{ github.run_attempt }}",
+              "path" => "target/blood/preview/", "if-no-files-found" => "error", "retention-days" => 5 },
+}.freeze
+PREVIEW_DOWNLOAD = {
+  "name" => "Download the tested Blood preview",
+  "uses" => "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+  "with" => { "artifact-ids" => "${{ needs.arm64.outputs.preview_id }}", "digest-mismatch" => "error",
+              "merge-multiple" => true, "path" => "${{ runner.temp }}/blood-preview" },
 }.freeze
 
 # The release steps that may carry a condition, and which: a retry skips what is already published.
@@ -185,9 +202,17 @@ def gates_errors(gates)
   return errors << "gates jobs must be exactly #{RUNNERS.keys.join(", ")}; found #{jobs.keys.join(", ")}" unless jobs.keys == RUNNERS.keys
 
   shards = jobs["planted"].dig("strategy", "matrix", "shard") || []
+  errors << "arm64 must export the tested preview ID" unless
+    jobs["arm64"]["outputs"] == { "preview_id" => "${{ steps.preview.outputs.artifact-id }}" } &&
+    jobs["arm64"]["steps"].last == PREVIEW_UPLOAD
+  errors << "minimum OS must download this build's preview by ID" unless
+    jobs["minimum"]["needs"] == "arm64" && jobs["minimum"]["steps"].size == 4 &&
+    jobs["minimum"]["steps"][1] == PREVIEW_DOWNLOAD
   jobs.each do |job_name, job|
     label = "gates job #{job_name}"
     allowed = %w[name runs-on timeout-minutes steps] + (job_name == "planted" ? ["strategy"] : [])
+    allowed << "outputs" if job_name == "arm64"
+    allowed << "needs" if job_name == "minimum"
     extra = job.keys - allowed
     errors << "#{label} sets #{extra.join(", ")}" if extra.any?
     errors << "#{label} must run on #{RUNNERS[job_name]}" unless job["runs-on"] == RUNNERS[job_name]
@@ -205,7 +230,7 @@ def gates_errors(gates)
     steps.each do |step|
       where = "#{label} step #{step["name"]}"
       next if step == SCOPE_STEP || step == TOOLS_STEP
-      next if job_name == "arm64" && step == BLOOD_STEP
+      next if job_name == "arm64" && (step == BLOOD_STEP || step == PREVIEW_UPLOAD)
       extra = step.keys - %w[name if uses with run working-directory]
       errors << "#{where} sets #{extra.join(", ")}" if extra.any?
       folder = "video" if lines(step).include?("npm ci --strict-allow-scripts")
@@ -304,6 +329,9 @@ if ARGV == ["--plant"]
     ["gates", "    name: macOS checks\n", "    name: macOS checks\n    env:\n      A: b\n", "job verify sets env"],
     ["gates", "    name: macOS checks\n    runs-on: macos-15\n", "    name: macOS checks\n    runs-on: macos-26\n", "verify must run on macos-15"],
     ["gates", "    name: arm64 release build\n    runs-on: macos-26\n", "    name: arm64 release build\n    runs-on: macos-15\n", "arm64 must run on macos-26"],
+    ["gates", "steps.preview.outputs.artifact-id", "steps.other.outputs.artifact-id", "must export the tested preview ID"],
+    ["gates", "needs.arm64.outputs.preview_id", "github.run_id", "must download this build's preview by ID"],
+    ["gates", "digest-mismatch: error", "digest-mismatch: warn", "must download this build's preview by ID"],
     ["gates", "          persist-credentials: false\n", "          persist-credentials: true\n", "keeps credentials"],
     ["gates", "          fetch-depth: 0\n", "          fetch-depth: 1\n", "full-history checkout"],
     ["gates", "          fetch-depth: 0\n", "          fetch-depth: 0\n          ref: main\n", "sets ref"],

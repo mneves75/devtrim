@@ -1,6 +1,6 @@
 # devtrim in Blood
 
-**0.29.0-alpha.16 is an experimental build.** The current release
+**0.29.0-alpha.17 is an experimental build.** The current release
 installation instructions apply to the Rust line. Keep that executable for
 cleanup. The new CLI and Desktop share native Blood code and build separately
 from Cargo and Rune. The shared `blood/` package declares the services it
@@ -86,7 +86,7 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-See the [feature comparison](blood-compatibility.md) for the alpha.16
+See the [feature comparison](blood-compatibility.md) for the alpha.17
 results and the remaining differences. The extra
 feature suite checks populated command output, unreadable directories,
 all advertised MCP tools, bilingual terminal interaction and the offline
@@ -666,9 +666,9 @@ Toolchain inventory includes Swiftly-managed installations for context.
 Review and execution exclude those rows. Blood checks every local link,
 including `swift-latest.xctoolchain`, and refuses a mapped or ambiguous
 target. A custom Swiftly home must be inside HOME and outside the target.
-The planner withholds a permanent digest for bundles with internal
-symlinks, including a compiler link pointing to `swift-frontend`.
-Use a fresh Trash review for those bundles.
+An eligible bundle can contain a compiler symlink. For permanent removal,
+Blood opens the link itself and checks its identity before removing it.
+A link from another toolchain to the bundle still protects the bundle.
 Finder may omit `SWIFTLY_HOME_DIR`. Desktop withholds approval when it
 cannot see the owner configuration. Review the plan from a terminal with
 the correct `SWIFTLY_HOME_DIR` in that case. This blocks the complete
@@ -689,7 +689,11 @@ inspect the remaining rows without receiving an incomplete digest.
 The digest binds the operation, raw paths, project, identities, actions, danger
 and size using the Rust v1 format. A project Trash move can carry an
 owned symlink or hard link inside a directory. The walker never follows
-the symlink. Permanent deletion always rejects linked files.
+the symlink. Permanent removal accepts a nested, singly linked symlink in
+a verified project output or Swift toolchain. It still refuses hard-linked
+files, linked ancestors and linked roots. The APFS snapshot records each
+link as a leaf. Replacing it after the snapshot invalidates the check even
+if the replacement points to the same destination.
 After an interrupted permanent action, inspect the original parent for
 `.devtrim-quarantine-*` and check the journal before attempting recovery.
 

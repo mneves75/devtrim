@@ -11,7 +11,7 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.16 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.17 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The
 [feature comparison](docs/blood-compatibility.md) lists the tested behavior
 and remaining differences for each Rust command, category, MCP tool and

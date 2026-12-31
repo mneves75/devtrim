@@ -6,6 +6,10 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.17 can permanently remove verified project output
+  and Swift toolchain bundles containing symlinks. It checks and removes
+  the link itself. Hard-linked files still block permanent removal.
+  The packaged CLI now has a separate macOS 15 check in CI.
 - Blood 0.29.0-alpha.16 adds permanent file review and typed Docker and
   simulator actions to Desktop and the terminal through the guarded CLI.
   The terminal also reviews selected Trash entries. Each permanent file
@@ -17,9 +21,6 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 - Apple Silicon CI now compares the Rust and Blood command lists, help,
   completions, history, four MCP modes, populated previews, both terminal
   languages and the dashboard on shared fixtures.
-- Blood now refuses a permanent preview of a Swift toolchain containing
-  internal links before asking for consent. A fresh Trash review remains
-  available for eligible bundles.
 - A short-lived process could prevent a Codex or Swift review. Blood
   now rechecks a changing process before withholding the plan. A file
   still mapped by a running process continues to block cleanup.

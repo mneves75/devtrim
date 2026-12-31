@@ -1,5 +1,16 @@
 # Progress
 
+## Blood 0.29.0-alpha.17 (2026-12-31)
+
+- Compare linked output trees with the published Rust 0.28.0 CLI.
+  Require matching permanent previews, no access to the destination,
+  restoration after a stale snapshot and refusal for hard links.
+- On the Mac mini the six paired preview checks changed from three to
+  six matches. All 52 populated cases, the APFS harness, the guarded
+  terminal and the Desktop sibling tests passed at `eb3d2ab`.
+- Check the same archive built on macOS 26 on a macOS 15 runner.
+  The workflow policy rejects a different artifact ID or relaxed checksum.
+
 ## Blood 0.29.0-alpha.16 (2026-12-31)
 
 - [The comparison](docs/blood-compatibility.md) covers 25 CLI commands,
