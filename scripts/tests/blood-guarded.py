@@ -194,6 +194,14 @@ def exercise(cli, home):
         s.quit(expected_status=1)
 
     cache, _ = prepare("Library/Caches/pip")
+    # A PTY avoids the independent automation-only digest requirement.
+    for args in (["clean", "caches", "--apply"], ["tui"]):
+        session = Session(cli, home, arguments=[*args, "--root="])
+        session.environment = dict(env, TERM="xterm-256color")
+        with session as s:
+            s.wait_for("root must not be empty")
+            assert s.process.wait(timeout=10) == 2
+        assert (cache / "payload").read_bytes() == data and not journal.exists()
     permanent = run("clean", "caches", "--shred", "--json")["plan_digest"]
     assert permanent != run("clean", "caches", "--json")["plan_digest"]
     for key, target, operation in ((b"2", cache, "caches"), (b"0", purge, "trash-empty")):
@@ -357,6 +365,8 @@ def exercise(cli, home):
         frame = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=arguments))
         reply = run("mcp", "--allow-apply", "--structured-only", *roots, request=json.dumps(frame).encode() + b"\n")
         assert reply["result"]["isError"] == failed, reply
+        if failed and "structuredContent" not in reply["result"]:
+            return reply["result"]["content"][0]["text"]
         return reply["result"]["structuredContent"]
 
     target, inode = prepare(".cache/gh")
@@ -520,6 +530,11 @@ def exercise(cli, home):
     before = journal.read_bytes()
     refused = run(*scope, "--root=", "--apply", "-y", "--expect-digest", original["plan_digest"], expected=1)
     assert not refused["findings"] and "plan drifted" in refused["errors"][0]
+    reviewed = mcp("plan", "--root", str(repo), operation="purge")
+    assert reviewed["plan_digest"] == original["plan_digest"]
+    refusal = mcp("apply", "--root=", "--root", str(repo), failed=True, operation="purge",
+                  approved_by_user=True, dry_run=False, plan_digest=reviewed["plan_digest"])
+    assert "plan drifted" in refusal
     assert journal.read_bytes() == before and (repo / "cache").is_dir()
     (repo / "cache").rename(home / "tagged-cache")
     (repo / "package.json").write_text("{}")
