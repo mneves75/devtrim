@@ -371,9 +371,9 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
             v.text_box("mcp-title", if pt { "Integração MCP para agentes" } else { "MCP for coding agents" },
                 .Fill, .Hug, p.primary)
             v.text_box("mcp-access", if pt {
-                "Somente leitura por padrão. Com --allow-apply, o agente pode pedir que itens de risco até 8 sejam movidos para o Lixo. A exclusão permanente e a limpeza do Docker e dos simuladores ficam bloqueadas."
+                "Somente leitura por padrão. Com --allow-apply, o agente só pode solicitar envios ao Lixo para planos de risco até 8. Não pode excluir de vez nem limpar Docker ou simuladores."
             } else {
-                "Read-only by default. With --allow-apply, an agent can request Trash moves for plans rated 8 or lower. Permanent deletion, Docker cleanup and simulator cleanup stay disabled."
+                "Read-only by default. With --allow-apply, agents can request Trash moves for plans rated 8 or lower. Permanent deletion, Docker and simulator cleanup stay disabled."
             }, .Fill, .Hug, p.secondary)
             v.text_box("mcp-config", r#"{ "mcpServers": { "devtrim": { "command": "devtrim", "args": ["mcp"] } } }"#,
                 .Fill, .Hug, p.primary)
@@ -434,8 +434,15 @@ priv fn setting_row(item: Setting, mut v: ui.View<Msg>, index: u64, pt: bool, p:
             if pt { "Nenhuma regra adicional configurada" } else { "No additional rules configured" }
         )
     }
-    v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 8.0) }) { mut v =>
-        v.text_box("label", label, .Fill, .Hug, p.secondary)
-        v.text_box("value", value, .Fill, .Hug, p.primary)
+    if v.width() >= 680.0 {
+        v.row_ix(index, ui.Box { gap: 12.0, pad: ui.Insets.xy(2.0, 6.0) }) { mut v =>
+            v.text_box("label", label, .Fixed(295.0), .Hug, p.secondary)
+            v.text_box("value", value, .Fill, .Hug, p.primary)
+        }
+    } else {
+        v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 8.0) }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, p.secondary)
+            v.text_box("value", value, .Fill, .Hug, p.primary)
+        }
     }
 }
