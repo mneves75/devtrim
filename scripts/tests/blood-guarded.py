@@ -403,9 +403,10 @@ def exercise(cli, home):
     config.parent.mkdir()
     settings = json.dumps(dict(inUse=None, installedToolchains=["6.1.0"]))
     config.write_text(settings)
-    # The permanent writer cannot accept a toolchain containing a link.
-    # Withhold approval before consent and keep the regular Trash path usable.
+    # A shared regular file still withholds permanent approval, even when
+    # an ordinary symlink is present in the bundle too.
     (old / "swiftc").symlink_to("compiler")
+    os.link(old / "compiler", home / "shared-compiler")
     before = journal.read_bytes()
     refused = run("clean", "toolchains", "--shred", "--json", expected=1)
     assert refused["errors"] and "plan_digest" not in refused and journal.read_bytes() == before, refused
@@ -432,6 +433,7 @@ def exercise(cli, home):
     assert [(row["path"], row["status"]) for row in moved["results"]] == [(str(old), "ok")], moved
     check(old, identities[old], payload="compiler")
     assert os.readlink(trash / old.name / "swiftc") == "compiler"
+    assert (home / "shared-compiler").read_bytes() == data
     assert os.readlink(latest) == active.name and config.read_text() == settings
     for directory in (active, managed):
         assert directory.stat().st_ino == identities[directory] and (directory / "compiler").read_bytes() == data

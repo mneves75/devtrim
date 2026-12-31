@@ -340,9 +340,13 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
                     Volume.uv_permanent_preflight(fd, identity.dev, identity.ino, identity.generation)
                 } else { Volume.uv_trash_preflight(fd, identity.dev, identity.ino, identity.generation) }
                 if safe != 1 { return false }
-            } else if mode == .Permanent &&
-                Volume.permanent_preflight(dir.borrow().raw_fd(), identity.dev, identity.ino, identity.generation) != 1 {
-                return false
+            } else if mode == .Permanent {
+                let fd = dir.borrow().raw_fd()
+                let safe = if scope == .NodeModules || scope == .ProjectArtifact ||
+                              scope == .TaggedCache || scope == .Toolchain {
+                    Volume.output_permanent_preflight(fd, identity.dev, identity.ino, identity.generation)
+                } else { Volume.permanent_preflight(fd, identity.dev, identity.ino, identity.generation) }
+                if safe != 1 { return false }
             }
             if checked_target(home, plan.roots, row, identity, dir).is_none() { return false }
         }

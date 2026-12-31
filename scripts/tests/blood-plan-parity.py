@@ -342,11 +342,15 @@ def toolchain_cases(binaries, home):
         directory.mkdir(parents=True)
         (directory / "compiler").write_bytes(os.urandom(8192))
     (root / "swift-latest.xctoolchain").symlink_to(active.name)
+    (old / "swiftc").symlink_to("compiler")
+    (old / "external").symlink_to(active)
     config = home / ".swiftly/config.json"
     config.parent.mkdir()
     config.write_text(json.dumps(dict(inUse="6.1.0", installedToolchains=["6.1.0"])))
     previews = [
         compare(binaries, home, "clean toolchains --json", None,
+                [str(old), str(managed)], excluded=[str(managed)]),
+        compare(binaries, home, "clean toolchains --shred --json", None,
                 [str(old), str(managed)], excluded=[str(managed)]),
         compare(binaries, home, "free 1GiB --json", None, [str(old)]),
     ]
@@ -500,6 +504,27 @@ def main():
             results.extend(claude_cases(binaries, Path(tmp), bundled))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         results.extend(gradle_cases(binaries, Path(tmp)))
+    for category, output in (("node-modules", "node_modules"), ("artifacts", "target"), ("artifacts", "cache")):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+            home = Path(tmp)
+            COMMON["seed"](home, "tagged")
+            root = home / "example"
+            if output != "cache":
+                (root / "cache").rename(home / "other")
+            if output == "node_modules":
+                (root / "package.json").write_text("{}")
+                (root / "package-lock.json").write_text("{}")
+            if output == "target":
+                (root / "Cargo.toml").write_text("[workspace]\n")
+            nested = root / output / "bin"
+            nested.mkdir(parents=True)
+            (nested / "compiler").write_bytes(os.urandom(8192))
+            (nested / "tool").symlink_to("compiler")
+            (nested / "external").symlink_to(root / ".git")
+            (nested / "loop").symlink_to("loop")
+            (nested / "unresolved").symlink_to("missing")
+            results.append(compare(binaries, home, f"clean {category} --root ./example --shred --json",
+                                   None, [str(root / output)]))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         results.extend(git_cases(binaries, Path(tmp)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:

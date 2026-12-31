@@ -76,7 +76,7 @@ static void fixture_cleanup(void) {
             ".cache/uv/" WHEEL, ".cache/uv/" WHEEL ".lock", ".cache/uv/link",
             ".cache/uv/" WHEEL_DIR "/.lock",
             ".cache/uv/sdists-v9/link", ".cache/uv/tag-saved",
-            LATEST_CHAIN, CHAIN_ALIAS, OLD_CHAIN "/DISK_SPACE_KEEP",
+            LATEST_CHAIN, CHAIN_ALIAS, OLD_CHAIN "/DISK_SPACE_KEEP", OLD_CHAIN "/external", OLD_CHAIN "/pending",
             ".git", "DISK_SPACE_KEEP", ".gradle/.git", ".gradle/DISK_SPACE_KEEP",
             ".gradle/wrapper/.git", ".gradle/wrapper/DISK_SPACE_KEEP",
             GRADLE_CACHES "/modules-2", GRADLE_DISTS "/gradle-9-bin",
@@ -778,6 +778,22 @@ static void check_toolchains(void) {
     check_scope(OLD_CHAIN, TOOLCHAIN, -1, 0);
     check_permanent_scope(OLD_CHAIN, TOOLCHAIN, MOVE_REFUSED);
     CHECK(!unlinkat(home_fd, OLD_CHAIN "/DISK_SPACE_KEEP", 0));
+    // Replacing a link with another pointing to the same destination
+    // must restore the bundle before a destructive pass starts.
+    int parent = openat(home_fd, CHAINS, dir_flags);
+    int old = openat(parent, "old.xctoolchain", dir_flags);
+    CHECK(parent >= 0 && old >= 0 && !symlinkat(absolute, old, "external"));
+    struct stat bundle, replaced, after;
+    struct ShredNode *tree = NULL;
+    CHECK(!fstat(old, &bundle) && permanent_snapshot(old, NULL, &bundle, &tree, OUTPUT_TREE));
+    CHECK(!symlinkat(absolute, old, "pending") && !renameat(old, "pending", old, "external"));
+    CHECK(!fstatat(old, "external", &replaced, AT_SYMLINK_NOFOLLOW) && !fstat(old, &bundle));
+    fixture_path(absolute, CHAINS);
+    CHECK(quarantine_entry(parent, absolute, "old.xctoolchain", old, &bundle, tree) == MOVE_REFUSED);
+    free_tree(tree);
+    CHECK(still_named(parent, "old.xctoolchain", old, &bundle));
+    CHECK(!fstatat(old, "external", &after, AT_SYMLINK_NOFOLLOW) && unchanged(&replaced, &after));
+    CHECK(!close(old) && !close(parent));
     check_permanent_scope(OLD_CHAIN, TOOLCHAIN, MOVE_OK);
     CHECK(!absent(home_fd, NEW_CHAIN));
 }

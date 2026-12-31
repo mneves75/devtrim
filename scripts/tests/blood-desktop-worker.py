@@ -158,7 +158,16 @@ def exercise(home, work, install):
         content.parent.mkdir(parents=True)
         content.write_bytes(payload)
         os.utime(content, (1577836800, 1577836800))
+        if name == "toolchains":
+            sentinel = active / "compiler"
+            sentinel.write_bytes(payload)
+            (path / "swiftc").symlink_to(content.name)
+            (path / "external").symlink_to(active)
+            (path / "unresolved").symlink_to("missing")
+            (path / "loop").symlink_to("loop")
         invoke(runner, name)
+        if name == "toolchains":
+            assert sentinel.read_bytes() == payload
         receipt("caches" if name == "shred" else name, action="shred", target=str(path))
         assert not path.exists() and list(trash.iterdir()) == [moved] and active.is_dir()
 

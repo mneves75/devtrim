@@ -133,7 +133,7 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     let .Ok(identity) = plan_identity(dir) else { return .None }
     let .Some(finding) = review_rule(home, path, row, roots, settings) else { return .None }
     if finding.project.is_some() || (settings.preview_shred && row.category == .Some("toolchains")) {
-        let links: LinkPolicy = if settings.preview_shred { .Strict } else { .MoveProject }
+        let links: LinkPolicy = if settings.preview_shred { .PermanentOutput } else { .MoveProject }
         if !safe_output_tree(dir, path, settings, links) { return .None }
     } else if (row.category is .Some("agents") || row.category is .Some("xcode")) &&
               extra_directory_scope(home, path) is .Some(scope) {

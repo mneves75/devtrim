@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED, MOVE_BUSY = 5 };
-enum SnapshotPolicy { STANDARD_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_TREE, BREW_TRASH_TREE, CODEX_TREE };
+enum SnapshotPolicy { STANDARD_TREE, OUTPUT_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_TREE, BREW_TRASH_TREE, CODEX_TREE };
 
 #ifdef __APPLE__
 #include <dirent.h>
@@ -47,7 +47,8 @@ static int fixed_cache(const char *relative) {
 
 static int same_item(const struct stat *a, const struct stat *b) {
     return ((S_ISDIR(a->st_mode) && S_ISDIR(b->st_mode)) ||
-            (S_ISREG(a->st_mode) && S_ISREG(b->st_mode))) &&
+            (S_ISREG(a->st_mode) && S_ISREG(b->st_mode)) ||
+            (S_ISLNK(a->st_mode) && S_ISLNK(b->st_mode))) &&
            a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
            a->st_gen == b->st_gen && a->st_uid == b->st_uid &&
            a->st_birthtimespec.tv_sec == b->st_birthtimespec.tv_sec &&
@@ -96,6 +97,10 @@ enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TA
 static int package_cache(enum TrashAuthority authority) {
     return authority == NPM_STORE || authority == BREW_CACHE || authority == BREW_ENTRY ||
            authority == GO_MODULES;
+}
+
+static int project_output(enum TrashAuthority authority) {
+    return authority == NAMED_OUTPUT || authority == NODE_MODULES || authority == TAGGED_OUTPUT;
 }
 
 static int pnpm_metadata(const char *relative) {
@@ -658,7 +663,7 @@ static int removable_fd(int fd, const struct stat *expected) {
         (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
     if (S_ISDIR(expected->st_mode))
         return checked_dir(fd, 0, &st) && unchanged(expected, &st);
-    return S_ISREG(expected->st_mode) && expected->st_nlink == 1 &&
+    return (S_ISREG(expected->st_mode) || S_ISLNK(expected->st_mode)) && expected->st_nlink == 1 &&
            !devtrim_check_ownership(fd) && !devtrim_config_acl(fd) &&
            !fstat(fd, &st) && unchanged(expected, &st);
 }
@@ -667,6 +672,8 @@ static int removable_fd(int fd, const struct stat *expected) {
 static int open_removable(int parent, const char *name, const struct stat *expected) {
     int flags = dir_flags;
     if (S_ISREG(expected->st_mode)) flags &= ~O_DIRECTORY;
+    // Darwin's O_SYMLINK opens the link itself. O_NOFOLLOW would reject it.
+    else if (S_ISLNK(expected->st_mode)) flags = O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_CLOEXEC;
     else if (!S_ISDIR(expected->st_mode)) return -1;
     int fd = openat(parent, name, flags);
     if (fd < 0) return -1;
@@ -675,7 +682,7 @@ static int open_removable(int parent, const char *name, const struct stat *expec
     return -1;
 }
 
-enum MarkerPolicy { STRICT_MARKERS, PACKAGE_MARKERS, BREW_MARKERS, CODEX_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
+enum MarkerPolicy { STRICT_MARKERS, OUTPUT_MARKERS, PACKAGE_MARKERS, BREW_MARKERS, CODEX_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
                     UV_TRASH_UNTAGGED, UV_TRASH_ROOT, UV_WHEELS };
 
 static int uv_bucket(const char *name, const char *prefix) {
@@ -761,6 +768,7 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
     int package = markers == PACKAGE_MARKERS || markers == BREW_MARKERS;
     int allow_link = markers == UV_WHEELS || markers == BREW_MARKERS || markers == CODEX_MARKERS;
     if (depth > 64 || !removable_fd(fd, expected) || (head && (uv_trash || allow_link))) return 0;
+    if (S_ISLNK(expected->st_mode)) return depth && markers == OUTPUT_MARKERS && !latest;
     if (S_ISREG(expected->st_mode)) {
         const struct timespec modified = expected->st_mtimespec;
         return !latest || modified.tv_sec < latest->tv_sec ||
@@ -799,6 +807,10 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
             if (depth >= 64 || !cache_link(fd, name, &observed, depth, markers)) break;
             continue;
         }
+        // Only an approved output tree can retain a link for unlinkat.
+        // The parent is pinned and the link gets the same name, identity,
+        // quarantine and post-unlink checks as every other leaf.
+        if (S_ISLNK(observed.st_mode) && markers != OUTPUT_MARKERS) break;
         // Only the destructive pass reuses this snapshot. Validation alone
         // needs the current ancestry, independent of the number of files.
         struct ShredNode **children = NULL;
@@ -814,7 +826,7 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         }
         int child = open_removable(fd, name, &observed);
         if (child < 0) break;
-        enum MarkerPolicy next = package ? markers : STRICT_MARKERS;
+        enum MarkerPolicy next = (package || markers == OUTPUT_MARKERS) ? markers : STRICT_MARKERS;
         if (!depth && (markers == UV_TAGGED_ROOT || markers == UV_TRASH_ROOT) &&
             uv_bucket(name, "sdists-v")) next = UV_SDIST_BUCKET;
         if (markers == UV_WHEELS || (!depth && markers == UV_TRASH_ROOT &&
@@ -920,6 +932,7 @@ static int permanent_snapshot(int fd, const char *leaf, const struct stat *expec
     int tagged = (policy == UV_TRASH_TREE || policy == UV_PERMANENT_TREE) &&
                  tagged_output(fd, "uv", expected->st_dev);
     enum MarkerPolicy markers = policy == UV_TRASH_TREE ? UV_TRASH_UNTAGGED : STRICT_MARKERS;
+    if (policy == OUTPUT_TREE) markers = OUTPUT_MARKERS;
     if (policy == PACKAGE_TREE) markers = PACKAGE_MARKERS;
     if (policy == BREW_TRASH_TREE) markers = BREW_MARKERS;
     if (policy == CODEX_TREE) markers = CODEX_MARKERS;
@@ -1067,7 +1080,8 @@ static int shred_entry(int parent, const char *parent_path, const char *leaf, in
     int status = MOVE_REFUSED;
     struct stat begin, end;
     enum SnapshotPolicy policy = package_cache(authority) ? PACKAGE_TREE :
-                                 authority == UV_CACHE ? UV_PERMANENT_TREE : STANDARD_TREE;
+                                 authority == UV_CACHE ? UV_PERMANENT_TREE :
+                                 (project_output(authority) || authority == TOOLCHAIN) ? OUTPUT_TREE : STANDARD_TREE;
     if (checked_dir(parent, 0, &begin) &&
         (authority != TRASH_CHILD || (begin.st_mode & 0777) == 0700) &&
         permanent_snapshot(fd, leaf, expected, &children, policy) &&
@@ -1142,7 +1156,7 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     const char *relative = path + n + 1;
     const char *last = strrchr(relative, '/');
     if (!last || last == relative || !last[1]) return MOVE_REFUSED;
-    int project = authority == NAMED_OUTPUT || authority == NODE_MODULES || authority == TAGGED_OUTPUT;
+    int project = project_output(authority);
     if (!project && ((authority != CODEX_RELEASE && checkout != -1) ||
         !non_project_shape(authority, relative, disposition == TO_TRASH)))
         return MOVE_REFUSED;
@@ -1318,6 +1332,10 @@ static int32_t permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint3
 
 int32_t devtrim_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
     return permanent_preflight(fd, dev, ino, generation, STANDARD_TREE);
+}
+
+int32_t devtrim_output_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, OUTPUT_TREE);
 }
 
 int32_t devtrim_uv_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {

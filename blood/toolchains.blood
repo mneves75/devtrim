@@ -300,7 +300,7 @@ priv fn writable_toolchain(home: str, path: str, row: Finding, dir: std.os.DirFd
         if !outside_cache(home, custom, target) { return false }
     }
     // Despite the ABI name, the probe examines all same-user mappings.
-    let policy: LinkPolicy = if row.action.kind == "shred" { .Strict } else { .MoveProject }
+    let policy: LinkPolicy = if row.action.kind == "shred" { .PermanentOutput } else { .MoveProject }
     if !safe_output_tree(dir, path, settings, policy) ||
         Volume.codex_mapped(dir.borrow().raw_fd()) != 0 { return false }
     let .Some(current) = toolchain_candidate(home, path, row, settings, .Some(pinned)) else { return false }

@@ -213,7 +213,7 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
     let snapshot = snapshot_identity(st)
     let project: Option<PlanIdentity> = .None
     if row.project is .Some(root) {
-        let links: LinkPolicy = if row.action.kind == "trash" { .MoveProject } else { .Strict }
+        let links: LinkPolicy = if row.action.kind == "trash" { .MoveProject } else { .PermanentOutput }
         if !safe_output_tree(dir, path, settings, links) ||
             project_review_size(dir, path, expected.dev) != .Some(row.size_bytes) { return .None }
         let .Some(id) = target_project(home, roots, root, path, row, dir, scope, settings) else { return .None }
