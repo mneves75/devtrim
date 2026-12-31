@@ -9,6 +9,16 @@
   exploratory runs matched 561, 1,320, 42 and 29 cases with overlap.
 - Keep empty paths distinct from absent paths. No suggestion changes
   dispatch. The CLI continues to reject empty roots for writes.
+- At `0dc3425` all [seven checks](https://github.com/mneves75/devtrim/actions/runs/53003984774)
+  passed, including the package on macOS 15.8.3. Mac release checks,
+  16 Desktop scenes, five Linux suites and 175 configurations of 23
+  bounded models passed. A populated project verified that an explicit
+  empty root skips the default tree. Both write requests were refused.
+- Against Rust 0.28.0 the argument comparison passed 803/803, populated
+  plans 52/52, packages 48/48 and recorded commands 10/10. The two
+  broader comparisons exited 1 at 102/106 and 146/150. See the
+  [feature matrix](docs/blood-compatibility.md) for every difference.
+  The Mac preview remains ad hoc signed. Production remains on Rust.
 
 ## Blood 0.29.0-alpha.17 (2026-12-31)
 

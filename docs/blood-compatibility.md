@@ -13,12 +13,13 @@ All comparisons use disposable profiles. The writes in recorder builds
 are confined to synthetic inputs. A matching preview is evidence for
 selection, ordering and output only.
 
-The previous optimized Mac build at `57cebf7` matched **103/106** general cases and
-**148/150** expanded cases. Both comparisons exited 1. All 85 expanded
-CLI cases matched. One differing MCP reply sampled available space.
-Dashboard JSON and embedded data matched in this sample.
-The current responsive stylesheet is 241 bytes longer than the one in
-the release. Its JavaScript matched. No fields were normalized away.
+The optimized Mac build at `0dc3425` matched **102/106** general cases and
+**146/150** expanded cases. Both comparisons exited 1. All 106 exit codes
+and stderr streams matched. The general differences were in the manual,
+both live status displays and the MCP version. All 85 expanded CLI cases
+matched. Three MCP replies and the dashboard sampled different available
+space. The current dashboard stylesheet is 241 bytes longer than the one
+in the release. Its JavaScript matched. No fields were normalized away.
 
 All 52 populated plan comparisons, 48 package previews and 10 recorded
 command comparisons passed. The two terminal interactions are assertion
@@ -32,7 +33,10 @@ alpha.17 build at `5701809` matched 221. Of the 582 differences, 28 included
 a different exit code. The updated parser matched all 803 on the same
 fixture. These checks exercise spelling errors, short flags, literal
 arguments, numeric bounds, empty paths and competing diagnostics. Each
-invocation must leave the disposable profile unchanged. A suggestion
+invocation must leave the disposable profile unchanged. A separate check
+put a populated project under `~/dev`. An empty `--root=` skipped it,
+adding a second valid root selected only that project, and an empty
+root alone blocked both cleanup and snapshot recording. A suggestion
 never selects a command. An explicit empty root cannot grant permission
 to clean the working directory or select the default project folders.
 
@@ -103,9 +107,9 @@ and terminal interaction. The two columns have different denominators.
 | `suggest [--top N]` | 1/1 | Reports unclassified folders. Also checked with a limit and in Desktop Growth. |
 | `growth [--since DAYS] [--record]` | 3/3 | The seeded baseline matched on this run. Only the CLI writes a complete sample under lock. Live bytes and time can vary. |
 | `snapshots` | 2/2 | Both binaries handle sandbox denial. A fake Time Machine response checks successful parsing separately. No host snapshots were requested. |
-| `status [--watch]` | 2/3 | Only JSON differed in this run. The list of active processes and their CPU and memory measurements changed. The general run includes refusal of watch with JSON. |
+| `status [--watch]` | 1/3 | Both live reports differed. In JSON the only difference was process resident memory. Both rejected watch with JSON. |
 | `disk [--warn-below SIZE]` | 6/6 | Threshold, invalid input and live capacity checks. |
-| `dashboard [PATH] [--output FILE] [--no-open]` | Separate | Private HTML and schema v1, nested map, links, summary limits, category commands, search, sorting and localization. Only the responsive stylesheet differed in this sample. |
+| `dashboard [PATH] [--output FILE] [--no-open]` | Separate | Private HTML and schema v1, nested map, links, summary limits, category commands, search, sorting and localization. The responsive stylesheet and live free space differed. |
 | `worktrees` | 2/2 | Read-only registry inspection. The fixture suite checks reciprocal links and untrusted markers. |
 | `app-storage` | 2/2 | WhatsApp container metadata and explicitly rooted Screen Studio bundles. Checked with and without a root. |
 | `icloud` | 2/2 | Sparse-file fixture and local allocation reporting. No download or eviction. |
@@ -162,8 +166,8 @@ with explicit consent and a pinned fixture.
 | `suggest` | 1/1 | Limited result. |
 | `history` | 1/1 | One-entry limit. |
 | `free_plan` | 2/2 | Valid and invalid sizes. |
-| `growth` | 1/1 | The sample matched on this run. The timestamp and free space can vary. |
-| `disk` | 2/2 | Fractional and invalid warnings. |
+| `growth` | 0/1 | The current free-space sample changed. |
+| `disk` | 1/2 | The sample with a fractional warning changed. The invalid warning matched. |
 | `snapshots` | 1/1 | Denied probe. |
 
 ## Terminal and Desktop
@@ -202,7 +206,7 @@ moves. Neither interface can empty Trash.
 
 The menu can navigate or request previews. No menu action approves a
 write. The Apple Silicon archive is ad hoc signed. The
-[macOS 15.8.3 job](https://github.com/mneves75/devtrim/actions/runs/52998109502/job/164100620700)
+[macOS 15.8.3 job](https://github.com/mneves75/devtrim/actions/runs/53003984774/job/164120262185)
 downloaded the macOS 26 job's exact archive by ID, checked its signature,
 rendered both locales, ran CLI guard and status checks, and exercised
 installation and rollback. Live menu behavior, a Developer ID signature, notarization and release

@@ -387,6 +387,11 @@ def exercise(binary, home, external):
     result = report("purge", "--root", package, code=1)
     assert [f["path"] for f in result["findings"]] == [str(deps)]
     assert result["findings"][0]["size_bytes"] == (deps / "data").stat().st_blocks * 512
+    # The fixture lives below the default ~/dev root. Explicitly missing
+    # roots must never fall back to that tree or the working directory.
+    assert not report("purge", "--root=")["findings"]
+    assert report("purge", "--root=", "--root", package, code=1)["findings"] == result["findings"]
+    assert not report("analyze", "", code=1)["findings"]
     candidates = report("worktrees", "--root", projects, "--root", project)
     assert [row["path"] for row in candidates["findings"]] == [str(project), None]
     assert candidates["findings"][-1]["label"] == "not assessed"
@@ -751,7 +756,8 @@ def exercise(binary, home, external):
                  ("--apply", "optimize", "--task=fonts", "--expect-digest", "0" * 64),
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
                  ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--confirm", "-1"),
-                 ("purge", "--expect-digest", "bad"), ("disk", "--shred"), ("analyze", b"\xff")):
+                 ("purge", "--expect-digest", "bad"), ("disk", "--shred"), ("analyze", b"\xff"),
+                 ("purge", "--root=", "--apply"), ("growth", "--root=", "--record")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]
     assert before == {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
