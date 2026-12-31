@@ -1,0 +1,119 @@
+namespace devtrim
+
+priv const MAP_DEPTH: u64 = 6
+priv const MAP_NODES: u64 = 10000
+priv const MAP_ROOT_RESERVE: u64 = 1024
+
+priv struct MapChild { index: u64, bytes: u64, name: str }
+
+priv struct MapNode {
+    name: str
+    path: str
+    kind: str
+    bytes: u64 = 0
+    partial: bool = false
+    summarized_bytes: u64 = 0
+    summarized_entries: u64 = 0
+    children: Vec<MapChild> = []
+}
+
+@derive(std.Json)
+priv struct MapCoverage {
+    partial: bool
+    issue_count: u64
+    errors: Vec<str>
+    summarized_entries: u64
+    retained_nodes: u64
+    max_depth: u64 = MAP_DEPTH
+    max_nodes: u64 = MAP_NODES
+}
+
+// The walk always measures the subtree. Only the display tree is bounded.
+// Unretained descendants accumulate at the closest retained ancestor.
+priv fn map_begin(mut walk: Walk, depth: u64, path: str, name: str, st: std.sys.CStat)
+    needs { std.os.Libc } {
+    let count = walk.nodes.len()
+    if depth > MAP_DEPTH || count >= MAP_NODES || (depth > 1 && count >= MAP_NODES - MAP_ROOT_RESERVE) {
+        walk.nodes[walk.parent].summarized_entries += 1
+        walk.summarized += 1
+        return
+    }
+    let kind = match std.sys.stat_meta(st).kind {
+        .Dir => "directory"
+        .File => "file"
+        .Symlink => "symlink"
+        _ => "special"
+    }
+    walk.parent = count
+    walk.nodes.push(MapNode { name: name.clone(), path: path.clone(), kind })
+}
+
+priv fn map_finish(mut walk: Walk, parent: u64, name: str, size: u64, partial: bool, directory: bool) {
+    let current = walk.parent
+    if current == parent {
+        if !directory {
+            let previous = walk.nodes[parent].summarized_bytes
+            walk.nodes[parent].summarized_bytes = std.u64.saturating_add(previous, size)
+        }
+        return
+    }
+    walk.nodes[current].bytes = size
+    walk.nodes[current].partial = partial
+    walk.nodes[parent].children.push(MapChild { index: current, bytes: size, name: name.clone() })
+    walk.parent = parent
+}
+
+priv fn dashboard_map(root: str) -> Result<(Vec<MapNode>, MapCoverage), str> needs { std.os.Libc } {
+    let dir = open_inventory_root(root, false) catch {
+        e => return .Err(analyze_root_error(root, e.code))
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch { e => return .Err("cannot inspect $root (errno ${e.code})") }
+    let name = std.path.file_name(root) ?? root
+    let walk = Walk { mode: .Dashboard }
+    walk.nodes.push(MapNode { name: name.clone(), path: root.clone(), kind: "directory" })
+    let total = inventory_total(mut walk, dir, root, std.sys.stat_dev(st))
+    let partial = walk.issue_count != 0
+    walk.nodes[0].bytes = total
+    walk.nodes[0].partial = partial
+    for i in 0..walk.nodes.len() {
+        walk.nodes[i].children.sort_by { a, b =>
+            if a.bytes == b.bytes { a.name.cmp(b.name) } else { b.bytes.cmp(a.bytes) }
+        }
+    }
+    let coverage = MapCoverage {
+        partial, issue_count: walk.issue_count, errors: move walk.report.errors
+        summarized_entries: walk.summarized, retained_nodes: walk.nodes.len()
+    }
+    .Ok((move walk.nodes, move coverage))
+}
+
+// Match the compact HTML tuple and the full CLI JSON object with one
+// bounded traversal. Filenames and paths always go through the JSON codec.
+priv fn map_json(mut text: str, nodes: Vec<MapNode>, index: u64, compact: bool) {
+    let node = nodes[index]
+    let name = std.json.encode(node.name)
+    let size = node.bytes
+    let count = node.summarized_entries
+    let omitted = node.summarized_bytes
+    if compact {
+        let code = match node.kind { "directory" => "d", "file" => "f", "symlink" => "l", _ => "s" }
+        text.push("[$name,\"$code\"")
+        let flags = node.partial || count > 0 || omitted > 0
+        if flags || size > 0 || !node.children.is_empty() { text.push(",$size") }
+        if flags {
+            let partial = if node.partial { "1" } else { "0" }
+            text.push(",$partial,$omitted,$count")
+        }
+        if node.children.is_empty() { text.push("]"); return }
+        text.push(",[")
+    } else {
+        text.push("{\"name\":$name,\"path\":${std.json.encode(node.path)},\"kind\":\"${node.kind}\",\"bytes\":$size,")
+        text.push("\"partial\":${node.partial},\"summarized_bytes\":$omitted,\"summarized_entries\":$count,\"children\":[")
+    }
+    for i in 0..node.children.len() {
+        if i > 0 { text.push(",") }
+        map_json(mut text, nodes, node.children[i].index, compact)
+    }
+    text.push(if compact { "]]" } else { "]}" })
+}

@@ -69,7 +69,7 @@ priv fn run(opts: Options, home: str) -> u8
     match opts.command {
         "disk" => disk(home, opts.warn, opts.json)?
         "growth" => growth(home, opts.roots, opts.since ?? 7, opts.record, opts.json, opts.settings)?
-        "dashboard" => dashboard(home, opts.operand ?? home.clone(), opts.output_file, opts.no_open, opts.json)?
+        "dashboard" => dashboard(home, opts)?
         "trash-empty" => trash_empty(home, opts.only_devtrim, opts.json, opts.settings.protect)?
         "status" if opts.watch => watch_status()?
         "status" => status(opts.json)?

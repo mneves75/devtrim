@@ -26,12 +26,19 @@ priv struct Walk {
     links: Set<LinkId> = Set.new()
     buffer: std.bytes.Bytes = std.bytes.Bytes.new()
     findings: Vec<Finding> = []
+    nodes: Vec<MapNode> = []
+    parent: u64 = 0
+    summarized: u64 = 0
 }
 
 // The count also tracks errors after the display limit so that later
 // subtrees still report their own partial results.
 priv fn walk_error(mut walk: Walk, move message: str) {
     walk.issue_count += 1
+    if !walk.nodes.is_empty() {
+        if walk.issue_count <= 256 { walk.report.errors.push(move message) }
+        return
+    }
     if walk.issue_count <= 32 {
         walk.report.errors.push(move message)
     } else if walk.issue_count == 33 {
@@ -135,6 +142,7 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
     let names = inventory_names_until(dir, path, mut walk.buffer, mut errors, stop)
     for message in move errors { walk_error(mut walk, move message) }
     let mode = walk.mode
+    let mapping = !walk.nodes.is_empty()
     let total: u64 = 0
     for name in move names {
         if stop.load(.Acquire) { return 0 }
@@ -152,11 +160,13 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
             .Analyze | .Dashboard => depth == 0
             .Totals | .Cloud(_) => false
         }
-        if !directory && !show {
+        if !directory && !show && !mapping {
             if !(kind is .File) { continue }
             if depth == 0 && mode is .Largest { continue }
         }
         let before = walk.issue_count
+        let parent = walk.parent
+        if mapping { map_begin(mut walk, depth + 1, child, name, st) }
         let size = if mode is .Analyze && depth == 0 {
             analyze_child(mut walk, dir, name, child, st, device, stop)
         } else if std.sys.stat_dev(st) != device {
@@ -173,7 +183,10 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
             allocated_file(mut walk, st, child)
         }
         if stop.load(.Acquire) { return 0 }
-        if show {
+        if mapping {
+            let partial = walk.issue_count != before
+            map_finish(mut walk, parent, name, size, partial, directory)
+        } else if show {
             walk.report.rows.push(Row {
                 path: child
                 size_bytes: size

@@ -187,18 +187,33 @@ def exercise(binary, home, external):
                 break
     snapshot = home / "report.html"
     view = report("dashboard", mapped, "--output", snapshot, "--no-open")
-    assert not view["opened"] and view["output_file"] == str(snapshot)
+    assert view["schema_version"] == 1 and view["output_file"] == str(snapshot)
     assert view["inventory"]["children"][0]["path"] == str(mapped / name)
-    assert view["inventory"]["size_bytes"] == (mapped / name).stat().st_blocks * 512
+    assert view["inventory"]["bytes"] == (mapped / name).stat().st_blocks * 512
+    assert view["coverage"]["retained_nodes"] == 2 and not view["coverage"]["partial"]
     assert snapshot.stat().st_mode & 0o777 == 0o600
     page = snapshot.read_text()
-    assert "<img" not in page and "&lt;img" in page and "&amp; report" in page
+    assert "<img" not in page and r"\u003cimg" in page and r"\u0026 report" in page
     assert "default-src 'none'" in page and "unsafe-inline" not in page
+    embedded = page.split('<script id="snapshot" type="application/json">')[1].split("</script>")[0]
+    assert json.loads(embedded)["inventory"][3][0] == [name, "f", view["inventory"]["bytes"]]
+    assert page.count("<script") == page.count("</script>") == 2
     for tag in ("style", "script"):
-        assert page.count(f"<{tag}") == page.count(f"</{tag}>") == 1
+        assert page.count(f"<{tag}>") == 1
         body = page.split(f"<{tag}>")[1].split(f"</{tag}>")[0]
         digest = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
         assert f"{tag}-src 'sha256-{digest}'" in page
+    # More detailed nodes must not duplicate hard links, follow the link
+    # out of the tree, or drop bytes after the display depth is reached.
+    deep = mapped / "a/b/c/d/e/f/g"
+    deep.mkdir(parents=True)
+    (deep / "data").write_bytes(os.urandom(8192))
+    (mapped / "alias").symlink_to(outside)
+    os.link(mapped / name, mapped / "second")
+    detail = report("dashboard", mapped, "--output", home / "detail.html", "--no-open")
+    assert detail["coverage"]["summarized_entries"] == 2
+    assert detail["inventory"]["bytes"] == view["inventory"]["bytes"] + (deep / "data").stat().st_blocks * 512 + (mapped / "alias").lstat().st_blocks * 512
+    assert next(n for n in detail["inventory"]["children"] if n["name"] == "alias")["children"] == []
     report("dashboard", project, "--output", snapshot, code=1)
     assert snapshot.read_text() == page
     report("dashboard", mapped, "--output", project / "link" / "redirect.html", code=1)
