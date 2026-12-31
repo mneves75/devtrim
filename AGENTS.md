@@ -33,6 +33,10 @@ After changing src/dashboard, run `python3 -B scripts/blood-dashboard.py`.
 Keep embedded report JSON inert and keep the CLI tree and HTML tuple
 in sync. Compare populated output with scripts/tests/blood-features.py.
 Compare current Rust and Blood interfaces with scripts/tests/blood-surface.py.
+Keep Blood aligned with each Rust feature change and update the comparison
+matrix in the same change. Keep both pinned comparisons strict. Log live sampling differences in
+same-checkout CI and validate their fields before accepting variation.
+Withhold permanent toolchain approval for trees containing links.
 The TUI's s key changes the filesystem disposition. Require a fresh
 digest and the whole GB challenge for permanent removal and empty Trash.
 Preserve declaration order for plans and rank only the free-space selection.

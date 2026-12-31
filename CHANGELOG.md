@@ -10,17 +10,26 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   simulator actions to Desktop and the terminal through the guarded CLI.
   The terminal also reviews selected Trash entries. Each permanent file
   operation requires typed confirmation. Agent data remains Trash-only.
+  During execution the terminal shows the current item, elapsed time,
+  item count and estimated bytes processed.
 - Desktop now reports disk usage, estimated days until full and the seven
   largest categories. A global size sort previously split some category totals.
 - Apple Silicon CI now compares the Rust and Blood command lists, help,
-  completions, history and four MCP modes on the same fixture.
+  completions, history, four MCP modes, populated previews, both terminal
+  languages and the dashboard on shared fixtures.
+- Blood now refuses a permanent preview of a Swift toolchain containing
+  internal links before asking for consent. A fresh Trash review remains
+  available for eligible bundles.
+- A short-lived process could prevent a Codex or Swift review. Blood
+  now rechecks a changing process before withholding the plan. A file
+  still mapped by a running process continues to block cleanup.
 - Blood 0.29.0-alpha.15 restores the nested offline disk map, coverage
   counts and category previews. Dashboard JSON now follows Rust 0.28.0
   and replaces the earlier alpha's flat inventory. Use `inventory.bytes`
   and `volume.capacity_bytes`. The `opened` field is gone.
 - Populated scans show actionable bytes, grouped project findings and
-  a Trash-first review suggestion. The terminal's `s` key previews
-  permanent deletion risk and blocks approval until you switch back.
+  a Trash-first review suggestion. The terminal's `s` key switches
+  eligible files between Trash and permanent deletion.
 - Preview commands accept prompt flags without applying anything.
   The CLI preserves literal paths for explain and uninstall, reports
   missing operands consistently and shows the Trash size acknowledgment

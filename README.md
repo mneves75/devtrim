@@ -30,7 +30,8 @@ to open the parent folder. In the TUI, press `1` to watch all ten categories,
 then `v` to open the report or `/` in results to search. Press `s` to toggle
 permanent mode for eligible files. Use `0` to review Trash contents.
 Press `a`, review every page and type the plan challenge. Permanent file
-removal requires the size in whole GB. Press `x` to stop before the next attempt.
+removal requires the size in whole GB. Follow the current item, bytes
+processed and elapsed time. Press `x` to stop before the next attempt.
 Incomplete plans return an error.
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)

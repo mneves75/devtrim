@@ -308,7 +308,9 @@ def stop_before_attempt(cli, home, environment, pt, first, expected):
         second.write_bytes(expected)
         start = len(s.output)
         s.send(b"\r")
-        s.wait_for_screen("x parar após este item" if pt else "x stop after this item")
+        # Respond to the new progress frame inside the first stop window.
+        # Replaying the full review transcript first can consume that window.
+        s.wait_for("x parar após este item" if pt else "x stop after this item")
         s.send(b"q\x03xx")
         stopped = "2 não tentados." if pt else "2 not attempted."
         s.wait_for_screen(stopped)

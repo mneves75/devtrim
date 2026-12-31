@@ -1,4 +1,4 @@
-# Rust 0.28.0 and Blood 0.29.0-alpha.15
+# Rust 0.28.0 and Blood 0.29.0-alpha.16
 
 **Keep Rust as the production executable.** Blood exposes all 25 Rust
 command names, all ten categories and all 12 MCP tools. Some operations
@@ -13,10 +13,10 @@ All comparisons use disposable profiles. The writes in recorder builds
 are confined to synthetic inputs. A matching preview is evidence for
 selection, ordering and output only.
 
-The optimized Mac build at `fbe1502` matched **103/106** general cases and
-**147/150** expanded cases. Both comparisons exited 1. All 85 expanded
-CLI cases matched. The two differing MCP replies sampled available space
-and time. Dashboard JSON and embedded data differed in available space.
+The optimized Mac build at `55fd1b2` matched **101/106** general cases and
+**148/150** expanded cases. Both comparisons exited 1. All 85 expanded
+CLI cases matched. One differing MCP reply sampled available space.
+Dashboard JSON and embedded data differed in available space.
 The current responsive stylesheet is 241 bytes longer than the one in
 the release. Its JavaScript matched. No fields were normalized away.
 
@@ -24,6 +24,28 @@ All 48 populated plan comparisons, 48 package previews and 10 recorded
 command comparisons passed. The two terminal interactions are assertion
 checks, separate from these counts. No combined percentage describes the
 remaining write or packaging differences.
+
+### Process activity during a review
+
+With 800 short-lived processes, a read-only Mac experiment found 19
+inconclusive observations in 60 samples before the fix and zero in 60
+after it. Blood rechecks a process that is changing identity or has
+no named mapping yet. After two 10 ms waits, an inconclusive reading
+still withholds the plan. A mapped file in the fixture blocked a
+previously reviewed operation. Closing the mapping restored the digest.
+These checks never repeat a move.
+
+### How future changes are checked
+
+Apple Silicon CI runs [the interface comparison](../scripts/tests/blood-surface.py)
+against Rust and Blood from the same checkout. It checks command names,
+complete help, all three completions, seeded history, MCP in four modes,
+populated CLI output, tool calls, the dashboard and both terminal locales.
+It logs differences in live free space and time after validating the types,
+bounds and sample time. A missing sample, altered stylesheet or changed
+plan fails CI. The release comparisons above still count live differences.
+The two checks answer different questions. The current Rust sources
+already include the same responsive dashboard styles as Blood.
 
 ## CLI
 
@@ -39,16 +61,16 @@ and terminal interaction. The two columns have different denominators.
 | `clean [all\|CATEGORY]` | 15/15 | Same category names and selected populated plan digests. A partial report cannot authorize a write. See the category checks below. |
 | `purge` | 2/2 | Shared project walk for build output and dependencies. Explicit root, Git and paused checkout rules still apply. |
 | `free SIZE` | 2/2 | Ranks by recovery cost and danger, then size. Populated checks compare selection and shortfall. Incomplete reviews select zero bytes. |
-| `trash-empty [--only-devtrim] [--confirm=N]` | 3/3 | Distinguishes missing, unreadable, mixed and measurable Trash. The journal filter is preview-only. Only the CLI may request a purge. |
+| `trash-empty [--only-devtrim] [--confirm=N]` | 3/3 | Distinguishes missing, unreadable, mixed and measurable Trash. The journal filter is preview-only. The CLI and TUI can request a purge. |
 | `explain PATH` | 3/3 | Includes explicit roots and protected paths. A literal tilde from an argv element stays literal. |
 | `history [--limit N]` | 4/4 | Reads the journal and rotations. Checks include an absent file, a seeded result and invalid limits. |
 | `tui` or no command | 1/1 | This count covers rejection of JSON. Both languages have separate interactive checks below. |
 | `analyze [PATH]` | 3/3 | Folder sizes and hard links, explorer navigation and noninteractive JSON. |
 | `largest [--top N]` | 5/5 | Ranks directories. Checks include explicit roots and the single-result limit. |
 | `suggest [--top N]` | 1/1 | Reports unclassified folders. Also checked with a limit and in Desktop Growth. |
-| `growth [--since DAYS] [--record]` | 3/3 | Reads a seeded baseline. Only the CLI writes a complete sample under lock. Live bytes and time can vary. |
+| `growth [--since DAYS] [--record]` | 2/3 | The current free bytes, delta and daily consumption differed on a seeded baseline. Only the CLI writes a complete sample under lock. Live bytes and time can vary. |
 | `snapshots` | 2/2 | Both binaries handle sandbox denial. A fake Time Machine response checks successful parsing separately. No host snapshots were requested. |
-| `status [--watch]` | 2/3 | Live process and volume samples can differ. The general run includes refusal of watch with JSON. |
+| `status [--watch]` | 1/3 | The text and JSON samples differed in the live run. The general run includes refusal of watch with JSON. |
 | `disk [--warn-below SIZE]` | 6/6 | Threshold, invalid input and live capacity checks. |
 | `dashboard [PATH] [--output FILE] [--no-open]` | Separate | Private HTML and schema v1, nested map, links, summary limits, category commands, search, sorting and localization. Live bytes and stylesheet differ from the release. |
 | `worktrees` | 2/2 | Read-only registry inspection. The fixture suite checks reciprocal links and untrusted markers. |
@@ -57,7 +79,7 @@ and terminal interaction. The two columns have different denominators.
 | `uninstall APP` | 1/1 | Added populated text and JSON checks for an exact bundle identifier and an unrelated prefix match. Inspection only. |
 | `optimize [--task NAME]…` | 2/2 | Quick Look, fonts and Launch Services previews, task order and invalid names. Actual account-wide maintenance was excluded. |
 | `completions SHELL` | 3/3 | Bash, Zsh and Fish output. |
-| `manpage` | 0/1 | The date, source wrapping and truthful version differ. |
+| `manpage` | 0/1 | The title case, date, source wrapping and version differ. Blood passes `mandoc -Tlint`. The rendered command descriptions match. |
 | `mcp [--structured-only] [--allow-apply]` | 3/4 | The server reports its own version. See tool calls below. |
 | `skill` | 1/1 | Embedded reference compared with the release. |
 
@@ -76,10 +98,10 @@ the suggestion shown by a permanent-mode inventory.
 | `node-modules` | Project markers, Git state and activity can withhold a target. Unreadable directories are disclosed. |
 | `artifacts` | Checks include a cache tag and Git exclusions. A renamed or busy target cannot reuse the review. |
 | `simulators` | Available and unavailable device records use a recorder. Live device removal was excluded. |
-| `xcode` | Populated previews and exclusions. Archives stay protected. |
+| `xcode` | DeviceSupport permanent removal and split DerivedData controls. Removing the checkout evidence blocks dispatch. Archives stay protected. |
 | `docker` | Recorded image, builder and Buildx cases. Blood requires verified local endpoint and owner evidence. No live daemon or volume operations. |
-| `toolchains` | Swiftly, active links and process checks. Desktop verifies the configured owner in a disposable home. |
-| `installers` | Age threshold and fresh identity checks on synthetic downloads. |
+| `toolchains` | Swiftly, active links and process checks. The Desktop worker permanently removed an unlinked fixture. A bundle with an internal symlink can move to Trash, but Blood withholds a permanent digest. Rust can unlink symlinks. |
+| `installers` | Age threshold and fresh identity checks. A regular fixture succeeded. A package directory and a hard-linked disk image were refused. |
 | `agents` | Cache, history, active writers and standalone release contention. Metadata checks do not inspect transcript contents. No permanent removal. |
 | `leftovers` | Report-only Git and scratch evidence, local models and incomplete traversal. |
 
@@ -107,7 +129,7 @@ with explicit consent and a pinned fixture.
 | `suggest` | 1/1 | Limited result. |
 | `history` | 1/1 | One-entry limit. |
 | `free_plan` | 2/2 | Valid and invalid sizes. |
-| `growth` | 0/1 | The current sample timestamp differed. |
+| `growth` | 1/1 | The sample matched on this run. The timestamp and free space can vary. |
 | `disk` | 2/2 | Fractional and invalid warnings. |
 | `snapshots` | 1/1 | Denied probe. |
 
@@ -117,23 +139,33 @@ Both interfaces support English and Brazilian Portuguese. The terminal
 pair test uses real pseudo-terminals to select a cache, compare the
 permanent risk, switch back to Trash and quit without mutation. The Blood
 suite also exercises navigation, search, resizing, confirmation, stopping
-between attempts and lost receipts. Rust can request permanent actions,
-empty Trash and issue owner commands from the terminal. Blood's terminal
-can inspect these operations and request reviewed Trash moves only.
+between attempts and lost receipts. Both terminals can request permanent
+file actions, empty Trash and issue Docker and simulator commands. Blood
+binds each confirmation to eight digest digits. Permanent deletion adds
+the whole GB to the challenge. Its progress screen shows the current item,
+time elapsed, item count and estimated bytes processed. A stop lets the
+current attempt finish. Nothing is retried automatically.
 
-Desktop has 14 Blood scene tests and a real sibling CLI worker test.
+Desktop has 16 Blood scene tests and a real sibling CLI worker test.
 The comparison below maps the seven Rust sections by purpose. It does
 not establish identical pixels, accessibility behavior or keyboard coverage.
 
 | Rust Desktop section | Blood | Evidence or remaining difference |
 | --- | --- | --- |
-| Overview | Category totals, recommended Trash review and free-space target | Rejects invalid goals and stale replies. A preview never approves itself. |
+| Overview | Disk usage, capacity forecast, seven largest category totals, suggested Trash review and free-space target | Aggregates interleaved rows before ranking. Rejects invalid goals and stale replies. |
 | Categories | Category links, inspector, search, cost filters, marks, Largest 6 | Ranking and marks change display only. Approval requires an unfiltered full plan. |
 | Disk Explorer | Typed paths, parent navigation, Back and largest folders | Scene tests exercise navigation and restoration. |
 | Growth & Runway | Baseline, current free space, remaining days, spikes, local snapshots and unexplained folders | Shared-scale bars replace Rust's chart. Both locales were rendered with a fixture. Saving a sample requires the CLI. |
 | Machine Vitals | Status report and missing metrics | A live sample is time-dependent. No paired native screen run. |
 | History | Journal entries and outcome details | Unknown results block another attempt in that session. |
-| Settings & MCP | Scope, effective settings, theme, language, MCP guidance and permanent preview | The Blood sibling accepts reviewed Trash moves only. Rust can request permanent and typed command actions. |
+| Settings & MCP | Scope, effective settings, theme, language, MCP guidance and permanent mode | The sibling verifies the digest for Trash, permanent files and typed commands. Wrong GB, stale revisions and duplicate confirmation cannot approve a second action. |
+
+The worker sent one Trash move and four permanent file actions through the
+disposable CLI. Docker and simulator requests reached recorders. The
+ordered receipt must match the reviewed actions, paths, sizes and totals.
+After a lost receipt the app refuses further applies in that session.
+MCP still requires explicit opt-in and remains limited to eligible Trash
+moves. Neither interface can empty Trash.
 
 The menu can navigate or request previews. No menu action approves a
 write. The Apple Silicon archive is ad hoc signed. Minimum-OS execution,

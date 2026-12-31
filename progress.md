@@ -1,5 +1,39 @@
 # Progress
 
+## Blood 0.29.0-alpha.16 (2026-12-31)
+
+- [The comparison](docs/blood-compatibility.md) covers 25 CLI commands,
+  ten categories, 12 MCP tools, both TUI languages and seven Desktop
+  sections. The optimized Mac build at `55fd1b2` matched 101/106 general
+  and 148/150 expanded cases. Both strict runs exited 1. All 106 exit
+  codes and stderr streams matched. Differences involved the manual,
+  version metadata, process readings, free space and its derived growth
+  estimates, and the responsive dashboard stylesheet.
+- All 85 expanded CLI cases, 48 populated plans, 48 package previews and
+  ten recorded command comparisons matched. The new same-checkout Mac
+  check ran all 150 expanded cases and both terminal languages on GitHub
+  at `54a08bc`. The hosted Foundation check verified two receipts on an
+  isolated APFS volume. It did not use a personal Trash.
+- Desktop grouped interleaved findings correctly and passed 16 scenes.
+  Its fixture worker completed a Trash move, four permanent operations
+  and two recorded commands. The TUI also handled selected Trash entries
+  and stopping after the current item. A linked Swift bundle no longer
+  receives a permanent digest. Its Trash move preserved the link.
+- A standalone Codex plan comparison stopped on a missing structured MCP
+  reply. More precise diagnostics identified an inconclusive process
+  check. With 800 short-lived children, the read-only probe went from
+  19 inconclusive samples in 60 to zero in 60. All 60 paired comparisons
+  across 20 fresh profiles passed after the change. A file held in memory
+  still prevented the reviewed operation.
+- The optimized Mac suite, ad hoc package, installation and rollback
+  passed. All five generic Linux suites passed. The first Linux run
+  missed the early stop window during terminal transcript replay. The
+  test now waits for the new frame, with the same outcome assertions.
+  Both locales passed on both platforms with unchanged executables.
+  The bounded checks produced 175 expected results in 23 models.
+  Raw output, linked-file handling, interactive coverage, minimum macOS,
+  signing and distribution remain open. Keep Rust 0.28.0 in production.
+
 ## Blood 0.29.0-alpha.15 (2026-12-31)
 
 - [The comparison with Rust](docs/blood-compatibility.md) maps all 25 CLI

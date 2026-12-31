@@ -74,7 +74,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.15 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.16 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -86,12 +86,23 @@ mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
 
-See the [feature comparison](blood-compatibility.md) for the alpha.15
-results and the present differences in write permissions. The extra
+See the [feature comparison](blood-compatibility.md) for the alpha.16
+results and the remaining differences. The extra
 feature suite checks populated command output, unreadable directories,
 all advertised MCP tools, bilingual terminal interaction and the offline
 dashboard. It exits nonzero on any difference, including sampled values.
 Keep its result separate from the general byte comparison below.
+
+Apple Silicon CI also runs
+`python3 -B scripts/tests/blood-surface.py <rust-cli> <blood-cli>`
+against the two builds from the same checkout. It checks command and
+category discovery, both help forms, shell completions, the skill,
+seeded history and four MCP modes. It also runs the populated feature
+comparisons and both terminal languages. It rejects identical binaries,
+unexpected fixture changes, missing replies and changes to the dashboard
+assets. The only live values allowed to vary are individually checked
+timestamps and free-space samples. Differences remain visible in CI.
+Keep the comparison against the published binary as a separate check.
 
 On the Mac mini, optimized alpha.14 at `798e2b6` matched all 48 populated
 cases and all 48 package comparisons. The separate recorder matched
@@ -279,10 +290,16 @@ finishes in the background and its result is discarded. A new scan can
 start after it finishes. Use `v` for the last completed report, then `r`
 to refresh it. At least 64 columns and 18 rows are required. On supported
 category results, mark the items with Space and press `a` to review.
-Press `s` on a selection to compare permanent deletion risk. This view
-blocks review. Press `s` again to return to Trash mode. Agent data cannot
-enter a permanent preview. After opening a Trash review, scroll to the end, type the eight hexadecimal digits shown for this plan, then
-press Return. The terminal checks the exact selection again. Press
+Press `s` to switch eligible files between Trash and permanent deletion.
+Agent data can only go to Trash. Press `0` from the menu to select
+entries to delete from Trash. Docker and simulator commands bypass Trash.
+Check the command and every selected item before continuing.
+Scroll to the end of the review. Type the eight displayed hexadecimal
+digits. Permanent deletion and emptying Trash also require the hyphen
+and whole GB shown, including `-0` for less than 1 GiB. Press Return.
+Paste, bulk input or a resize cancels confirmation. The terminal checks
+the selection again and shows the current item, elapsed time, number
+of attempts and estimated bytes processed. Press
 `x` during execution to stop before the next attempt. The current
 attempt finishes and retains its receipt. The result distinguishes
 completed items from those never attempted. Quit is unavailable during
@@ -300,8 +317,12 @@ unless an apply is in progress. A partial scan shows no free-space figure
 in the menu. The menu has no approval action. Windowless runs skip it.
 Settings (⌘,) offers System, Light and Dark for the current session.
 The MCP example in Settings starts the server read-only.
-System follows the app's effective appearance. The permanent deletion
-option requests a read-only preview. Switch it off to request Trash moves.
+System follows the app's effective appearance. Changing the permanent
+deletion setting requires a fresh preview. To confirm a permanent file
+operation, enter the whole GB shown for that review and choose
+**Delete permanently**. A new review clears the field. Turn permanent
+deletion off to request Trash moves. Docker and simulator commands
+always bypass Trash and have a separate command review.
 
 Select a recovery cost to filter a successful inventory. Each subtotal
 counts eligible bytes in the original result. Search and marks can narrow
@@ -313,7 +334,10 @@ items with actions, ordered by size. Ties keep their scan order.
 The view preserves marks and blocks approval. Choose **Scan order**
 to restore the list. Neither view changes the plan.
 
-A complete overview can suggest the largest category eligible
+A complete overview groups findings by category before ranking the
+seven largest totals. It shows disk usage and estimates days until full
+when a prior sample and the current measurement show a decline in free
+space. It can suggest the largest category eligible
 for Trash. Preview opens a fresh review and requires separate confirmation.
 The inspector can also request a new preview of the entire category.
 Growth compares baseline and current free space on one scale. Save a
@@ -325,11 +349,11 @@ in Trash. Those items still occupy storage and remain recoverable in Finder.
 Choose a category with Tab and Return or enter a target such
 as `1.5GiB` and press Return to preview a plan. A zero or invalid target
 disables Preview. Command-comma shows the effective settings. To request
-a move, review an eligible full plan and explicitly confirm it. Desktop
+an action, review an eligible full plan and explicitly confirm it. Desktop
 requires a matching native `devtrim` next to the executable, under a trusted
 directory hierarchy. It binds the version, executable identity and preview
-roots and checks the reply against the ordered paths and byte count.
-An unknown outcome blocks further moves in that session, even if you
+roots and checks the ordered paths, typed actions, sizes and receipt totals.
+An unknown outcome blocks further requests to apply in that session, even if you
 dismiss the result. Check history and Trash before doing anything else.
 
 | Surface | Behavior in this build |
@@ -460,8 +484,9 @@ measured bytes. Its recorded path is never opened. Activity, uncommitted work
 and removal eligibility remain unknown.
 
 In a TUI category, Space toggles a reviewed row and A toggles all eligible
-rows. Enter shows details. The selection changes the size and risk summary
-only. A new scan resets it. Press R at the menu for project roots. In results,
+rows. Enter shows details. The selection determines which items enter
+review and updates the size and risk summary. A new scan resets it.
+Press R at the menu for project roots. In results,
 use / to search and n or N to move between matches without changing marks.
 The dashboard supports literal search, English and Brazilian Portuguese,
 sorting by size or name, a navigable map and category previews. Search
@@ -556,8 +581,9 @@ Typed CLI commands bypass Trash even without `--shred`. Inspect every
 command in a mixed plan, including goal-based and aggregate plans.
 An interrupted child with an unknown outcome leaves a pending attempt.
 Selected agent caches, retained history older than the cutoff, standalone
-Codex releases, Xcode output, Swift toolchains and installers
-support only Trash moves. The whole
+Codex releases and the Go module cache support only Trash moves.
+Eligible Xcode output, inactive Swift toolchains and aged installers also
+support permanent removal after tree validation. The whole
 selection must pass preflight. Unsupported targets, unverified owner
 layouts and state directories outside the home block execution.
 The published Rust CLI remains the supported way to clean.
@@ -594,7 +620,9 @@ is an unknown outcome and stops the batch.
 
 The CLI accepts `--shred` on compatible filesystem previews. A permanent
 preview raises the danger to at least 9 and changes the plan digest.
-Only the CLI may execute permanent deletion. `-y` cannot skip the typed
+Only the CLI may execute permanent deletion. The TUI uses the CLI writer
+in process. Desktop sends the reviewed digest to the verified sibling
+CLI after confirmation. MCP remains Trash-only. `-y` cannot skip the typed
 size prompt. `--yolo` skips typing, including on a noninteractive terminal,
 but still requires the Trash acknowledgment where applicable. Permanent
 operations quarantine each root with exclusive rename and reject unsafe
@@ -638,6 +666,9 @@ Toolchain inventory includes Swiftly-managed installations for context.
 Review and execution exclude those rows. Blood checks every local link,
 including `swift-latest.xctoolchain`, and refuses a mapped or ambiguous
 target. A custom Swiftly home must be inside HOME and outside the target.
+The planner withholds a permanent digest for bundles with internal
+symlinks, including a compiler link pointing to `swift-frontend`.
+Use a fresh Trash review for those bundles.
 Finder may omit `SWIFTLY_HOME_DIR`. Desktop withholds approval when it
 cannot see the owner configuration. Review the plan from a terminal with
 the correct `SWIFTLY_HOME_DIR` in that case. This blocks the complete
