@@ -3,21 +3,25 @@ namespace devtrim_desktop
 priv fn plan_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     let pt = s.pt
     if s.phase is .Applying {
-        v.text_box("applying", if pt { "Conferindo o plano e movendo os itens para a Lixeira…" }
-            else { "Checking the plan and moving items to Trash…" }, .Fill, .Hug, p.warning)
+        v.text_box("applying", if pt { "Conferindo e aplicando o plano aprovado…" }
+            else { "Checking and applying the approved plan…" }, .Fill, .Hug, p.warning)
         v.describe_live_polite()
         return
     }
     if s.phase is .Finished {
-        let (message, completed) = match s.result.outcome {
-            .Completed { category, items, bytes } => {
+        let (message, recoverable) = match s.result.outcome {
+            .Completed { category, items, bytes, trashed } => {
                 let scope = if category == "free" {
                     if pt { "Limpeza por meta de espaço" } else { "Space target cleanup" }
                 } else { category_label(category, pt) }
                 let size = devtrim.gb(bytes)
-                let summary = if pt { "$scope · Itens movidos para a Lixeira: $items · Tamanho estimado: $size" }
+                let summary = if trashed != bytes {
+                    let moved = devtrim.gb(trashed)
+                    if pt { "$scope · Ações concluídas: $items · Total estimado: $size · Na Lixeira: $moved" }
+                    else { "$scope · Completed actions: $items · Estimated total: $size · Moved to Trash: $moved" }
+                } else if pt { "$scope · Itens movidos para a Lixeira: $items · Tamanho estimado: $size" }
                     else { "$scope · Items moved to Trash: $items · Estimated size: $size" }
-                (summary, true)
+                (summary, trashed > 0)
             }
             .NotStarted => (if pt { "A operação não começou. Confira a instalação do aplicativo e da CLI da mesma versão." }
                 else { "Nothing started. Check the app and its matching CLI installation." }, false)
@@ -26,11 +30,11 @@ priv fn plan_view(s: State, mut v: ui.View<Msg>, p: Palette) {
             .Unknown => (if pt { "Resultado incerto. Não repita a operação. Confira o histórico e a Lixeira." }
                 else { "Outcome unknown. Do not retry. Check History and Trash." }, false)
         }
-        v.text_box("outcome", message, .Fill, .Hug, if completed { p.primary } else { p.warning })
+        v.text_box("outcome", message, .Fill, .Hug, if s.result.outcome is .Completed { .. } { p.primary } else { p.warning })
         v.describe_live_polite()
-        if completed {
-            v.text_box("recovery", if pt { "Os itens ainda ocupam espaço. Você pode restaurá-los pelo Finder enquanto estiverem na Lixeira." }
-                else { "These items still use disk space. You can restore them in Finder while they remain in Trash." }, .Fill, .Hug, p.secondary)
+        if recoverable {
+            v.text_box("recovery", if pt { "Somente os itens na Lixeira podem ser restaurados pelo Finder. Eles ainda ocupam espaço." }
+                else { "Only items in Trash can be restored in Finder. They still use disk space." }, .Fill, .Hug, p.secondary)
         }
         if s.result.outcome is .Refused(reason) {
             v.scroll("refusal", ui.Box { h: .Fill }) { mut v =>
@@ -60,8 +64,13 @@ priv fn plan_view(s: State, mut v: ui.View<Msg>, p: Palette) {
                 else { "Goal $goal · Shortfall $gap" }, .Fill, .Hug, p.secondary)
         }
         v.text_box("digest", "SHA-256 · $digest", .Fill, .Hug, p.secondary)
-        v.text_box("notice", if pt { "A CLI recusará o plano se os itens mudarem. A Lixeira ainda ocupa espaço." }
-            else { "The CLI will refuse a changed plan. Trash still uses disk space." }, .Fill, .Hug, p.secondary)
+        if s.result.shred || s.result.commands {
+            v.text_box("notice", if pt { "A CLI recusará alterações. Exclusões permanentes e comandos não podem ser desfeitos." }
+                else { "The CLI will refuse changes. Permanent deletions and commands cannot be undone." }, .Fill, .Hug, p.warning)
+        } else {
+            v.text_box("notice", if pt { "A CLI recusará o plano se os itens mudarem. A Lixeira ainda ocupa espaço." }
+                else { "The CLI will refuse a changed plan. Trash still uses disk space." }, .Fill, .Hug, p.secondary)
+        }
         for i in s.offset..end {
             finding(s.result.findings[i], mut v, i, pt, p, true)
         }
@@ -80,6 +89,16 @@ priv fn plan_view(s: State, mut v: ui.View<Msg>, p: Palette) {
         }
     }
     if end == count {
+        if s.result.shred {
+            let revision = s.revision
+            let amount = s.result.selected / 1073741824
+            let key = "typed-$revision"
+            v.text_box("challenge", if pt { "Digite $amount (GB inteiros) para excluir permanentemente." }
+                else { "Type $amount (whole GB) to delete permanently." }, .Fill, .Hug, p.warning)
+            let spec = input_spec(mut v, key, p)
+            v.field(key, if pt { "GB inteiros" } else { "Whole GB" }, s.typed, spec,
+                { move text => Msg.Typed { revision, value: move text } })
+        }
         let check: ui.kit.CheckState = if s.acknowledged { .Checked } else { .Unchecked }
         ui.kit.checkbox(mut v, "acknowledge", if pt { "Revisei tudo e aceito o risco de perda de dados." }
             else { "I reviewed all items and accept the risk of data loss." }, check, .Acknowledge(s.revision), p.kit)
@@ -88,8 +107,13 @@ priv fn plan_view(s: State, mut v: ui.View<Msg>, p: Palette) {
         ui.kit.button(mut v, "cancel", if pt { "Cancelar" } else { "Cancel" },
             ui.kit.ButtonStyle { kind: .Secondary }, p.kit, .CancelPlan)
         if end == count {
-            ui.kit.button(mut v, "confirm", if pt { "Mover para a Lixeira" } else { "Move all to Trash" },
-                ui.kit.ButtonStyle { kind: .Danger, disabled: !s.acknowledged }, p.kit, .ConfirmPlan(s.revision))
+            let label = if s.result.shred {
+                if pt { "Excluir permanentemente" } else { "Delete permanently" }
+            } else if s.result.commands {
+                if pt { "Aplicar plano irreversível" } else { "Apply irreversible plan" }
+            } else if pt { "Mover para a Lixeira" } else { "Move all to Trash" }
+            ui.kit.button(mut v, "confirm", label,
+                ui.kit.ButtonStyle { kind: .Danger, disabled: !confirmed(s) }, p.kit, .ConfirmPlan(s.revision))
         }
     }
 }

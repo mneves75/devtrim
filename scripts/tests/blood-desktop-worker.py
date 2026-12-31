@@ -1,4 +1,4 @@
-"""macOS integration of the real Desktop worker and a fixture-only Trash CLI."""
+"""Run Desktop through its real sibling with pinned files and command recorders."""
 
 import argparse
 import json
@@ -13,6 +13,8 @@ import tempfile
 
 
 TESTS = Path(__file__).resolve().parent
+DOCKER = runpy.run_path(str(TESTS / "blood-docker.py"))
+SIM = runpy.run_path(str(TESTS / "blood-simulator.py"))
 
 
 def build_pair(home, work):
@@ -21,7 +23,16 @@ def build_pair(home, work):
     # Build the guarded CLI FIRST. Its only Trash sink is the fixture's
     # inode-checked rename. Do not rebuild it with the Desktop test profile.
     guarded = runpy.run_path(str(TESTS / "blood-guarded.py"))
-    cli = guarded["build"](home, work)
+    def prepare(copy):
+        guarded["allow_fixture_permanent"](copy)
+        assert Path(sys.executable).is_absolute() and not any(c.isspace() for c in sys.executable)
+        for name, fixture in (("client", DOCKER), ("probe", SIM)):
+            fake = home / f"fixture-{name}"
+            fake.write_text(f"#!{sys.executable} -IB\n" + fixture["FAKE"])
+            fake.chmod(0o700)
+            fixture["prepare"](copy, home, fake)
+
+    cli = guarded["build"](home, work, prepare=prepare)
     assert cli == work / "devtrim" and cli.is_file() and not cli.is_symlink()
     move = (work / "blood/trash_move.c").read_text()
     assert "TO_TRASH, fixture_rename" in move and "TO_TRASH, foundation_move" not in move
@@ -78,6 +89,10 @@ def exercise(home, work, install):
         # for a missing, redirected, untrusted or mismatched native sibling.
         env = dict(HOME=str(home), TMPDIR=str(home), PATH=str(work),
                    LANG="en_US.UTF-8", TEST_SCENARIO=scenario)
+        if scenario == "docker":
+            env.update(PATH=str(home / "bin"), DOCKER_HOST=f"unix://{home}/.docker/run/docker.sock")
+        if scenario == "simulators":
+            env["PATH"] = "/usr/bin:/bin"
         result = subprocess.run([executable], cwd=work, env=env, input=b"",
                                 capture_output=True, timeout=90)
         assert result.returncode == 0, (executable.parent.name, scenario,
@@ -120,6 +135,65 @@ def exercise(home, work, install):
     assert rows[0]["id"] == rows[1]["id"] and rows[1]["status"] == "ok"
     assert rows[0]["identity"]["ino"] == inode and rows[0]["target"] == str(target)
 
+    def receipt(operation, **expected):
+        start, finish = [json.loads(line) for line in journal.read_bytes().splitlines()[len(rows):]]
+        assert start["op"] == operation and start["phase"] == "attempt" and all(start[key] == value for key, value in expected.items()), start
+        assert finish["id"] == start["id"] and finish["phase"] == "result" and finish["status"] == "ok"
+        rows.extend((start, finish))
+
+    # All four permanent workflows must leave the original Trash move intact.
+    swift = home / "Library/Developer/Toolchains"
+    active = swift / "swift-6.4-RELEASE.xctoolchain"
+    active.mkdir(parents=True)
+    (swift / "swift-latest.xctoolchain").symlink_to(active.name)
+    (home / ".swiftly").mkdir()
+    (home / ".swiftly/config.json").write_text(json.dumps(dict(inUse=None, installedToolchains=[])))
+    for name, path in (
+        ("shred", home / "Library/Caches/pip"),
+        ("installers", home / "Downloads/archive.dmg"),
+        ("xcode", home / "Library/Developer/Xcode/iOS DeviceSupport/Device 19"),
+        ("toolchains", swift / "swift-6.0-RELEASE.xctoolchain"),
+    ):
+        content = path if name == "installers" else path / "payload"
+        content.parent.mkdir(parents=True)
+        content.write_bytes(payload)
+        os.utime(content, (1577836800, 1577836800))
+        invoke(runner, name)
+        receipt("caches" if name == "shred" else name, action="shred", target=str(path))
+        assert not path.exists() and list(trash.iterdir()) == [moved] and active.is_dir()
+
+    log = home / "calls.jsonl"
+    config = home / "scenario.json"
+    (home / "bin").mkdir(mode=0o700)
+    with DOCKER["fixture_socket"](home):
+        host = f"unix://{home}/.docker/run/docker.sock"
+        prefix = ["--host", host]
+        image = [*prefix, "image", "prune", "-a", "-f"]
+        df = [*prefix, "system", "df", "--format", DOCKER["FORMAT"]]
+        version = [*prefix, "version"]
+        env = dict(HOME="/var/empty", DOCKER_CONFIG="/var/empty", PATH="/usr/bin:/bin",
+                   LC_ALL="C", DOCKER_HOST=host, DOCKER_BUILDKIT="0")
+        config.write_text(json.dumps(dict(version=version, df=df, image=image, builder=[], env=env, mode="ok",
+                                          output=DOCKER["IMAGES"] + DOCKER["OTHER"], remaining=DOCKER["OTHER"])))
+        log.write_bytes(b"")
+        invoke(runner, "docker")
+        receipt("docker", argv=["docker", *image])
+        calls = [json.loads(line)[0] for line in log.read_bytes().splitlines()]
+        assert [call for call in calls if call not in (version, df)] == [image], calls
+
+    data = home / "Library/Developer/CoreSimulator/Devices" / SIM["OLD"] / "data"
+    data.mkdir(parents=True)
+    (data / "payload").write_bytes(payload)
+    device = dict(udid=SIM["OLD"], dataPath=str(data), name="fixture", dataPathSize=len(payload), isAvailable=False)
+    config.write_text(json.dumps(dict(devices=[device], delete=SIM["DELETE"], swap_data=False, lost=False,
+                                      after_admission=False, available_at=1000)))
+    log.write_bytes(b"")
+    invoke(runner, "simulators")
+    receipt("simulators", argv=["xcrun", *SIM["DELETE"]])
+    calls = [json.loads(line)[0] for line in log.read_bytes().splitlines()]
+    assert [call for call in calls if call not in (["--version"], SIM["LIST"])] == [SIM["DELETE"]], calls
+    assert (data / "payload").read_bytes() == payload
+
     # The guarded sink deliberately loses the receipt for this leaf. The CLI
     # exits 1 with an applied batch, which must never be labeled a refusal.
     target, inode = prepare("mise")
@@ -128,7 +202,7 @@ def exercise(home, work, install):
     assert not target.exists() and moved.stat().st_ino == inode
     assert (moved / "payload").read_bytes() == payload
     after = [json.loads(line) for line in journal.read_bytes().splitlines()]
-    assert len(after) == 3 and after[:2] == rows
+    assert after[:-1] == rows
     assert after[-1]["phase"] == "attempt" and after[-1]["target"] == str(target)
     assert after[-1]["identity"]["ino"] == inode and after[-1]["id"] != rows[0]["id"]
 
@@ -156,7 +230,7 @@ def main():
             tempfile.TemporaryDirectory(prefix="devtrim-desktop-build-") as workspace, \
             tempfile.TemporaryDirectory(dir=parent, prefix="devtrim-desktop-pair-") as install:
         exercise(Path(profile), Path(workspace).resolve(), Path(install))
-    print("Blood Desktop verified sibling identity, cache and all refusals, guarded Trash and unknown receipt passed")
+    print("Blood Desktop sibling checks, guarded Trash, permanent actions, both recorders and unknown receipt passed")
 
 
 if __name__ == "__main__":

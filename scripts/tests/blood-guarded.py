@@ -18,6 +18,38 @@ from tui import Session, render_screen, screen_text
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def allow_fixture_permanent(work):
+    """Opt in only after build() installed the inode-pinned fixture in this copy."""
+    if not __debug__:
+        raise RuntimeError("Fixture checks require enabled assertions")
+    sink = work / "blood/trash_move.c"
+    source = sink.read_text()
+    assert not sink.samefile(ROOT / "blood/trash_move.c")
+    fixture = Path(__file__).with_name("blood-fixture.c").read_text()
+    assert source.count(fixture) == 1 and "TO_TRASH, fixture_rename" in source
+    home = Path(json.loads(re.search(r"^#define FIXTURE_HOME (.+)$", source, re.M)[1]))
+    assert home.resolve(strict=True) == home and home.parent == Path("/private/tmp")
+    assert home.is_dir() and home.name.startswith("devtrim-")
+    st = home.stat()
+    assert f"#define FIXTURE_DEVICE {st.st_dev}ULL\n#define FIXTURE_INODE {st.st_ino}ULL\n{fixture}" in source
+    assert source.count("if (!fixture_home(home)) return MOVE_REFUSED;") == 1
+    for name in ("devtrim_shred", "devtrim_empty_entry"):
+        first = source.index(f"int32_t {name}(")
+        end = source.index("\n}", first) + 2
+        entry = source[first:end]
+        assert entry.count("devtrim_account_home(home)") == 1
+        source = source[:first] + entry.replace("devtrim_account_home(home)", "fixture_home(home)") + source[end:]
+    sink.write_text(source)
+
+
+def prepare_terminal(work, home):
+    allow_fixture_permanent(work)
+    source = work / "blood/tui_progress.blood"
+    text = source.read_text()
+    assert text.count("account_home_matches(home)") == 1
+    source.write_text(text.replace("account_home_matches(home)", f"(home == {json.dumps(str(home))})"))
+
+
 def build(home, work, *, prepare=None):
     for name in ("workspace.blood", "package.lock"):
         shutil.copyfile(ROOT / name, work / name)
@@ -28,9 +60,8 @@ def build(home, work, *, prepare=None):
             if source.suffix in (".blood", ".c", ".h", ".m"):
                 shutil.copyfile(source, dest / source.name)
 
-    # Scope the two substitutions to the public Trash move in this copy.
-    # Keep the reviewed authority, post-move verification and every other
-    # entry point, including the permanent-removal account checks, intact.
+    # By default scope the substitutions to the public Trash move in this
+    # copy. Only allow_fixture_permanent can opt in other entry points.
     sink = work / "blood/trash_move.c"
     source = sink.read_text()
     first = source.index("int32_t devtrim_trash_move(")
@@ -52,6 +83,33 @@ def build(home, work, *, prepare=None):
                    cwd=work, timeout=300, check=True)
 
     return cli
+
+
+def confirm(s, *, permanent=False, omit_size=False):
+    screen = screen_text(render_screen(s.output, s.rows, s.columns))
+    challenge = re.search(r"Type ([0-9a-f]{8}(?:-\d+)?) ", screen)[1]
+    assert challenge.endswith("-0") if permanent else "-" not in challenge
+    assert "SHA-256 · " + challenge[:8] in screen
+    if omit_size:
+        challenge = challenge[:8]
+    for index, digit in enumerate(challenge):
+        s.send(digit.encode())
+        s.wait_for_screen("Input: " + challenge[:index + 1])
+    s.send(b"\r")
+
+
+def terminal_commands(cli, home, env, key, count, digest, command):
+    session = Session(cli, home, arguments=["tui"])
+    session.environment = dict(env, TERM="xterm-256color")
+    with session as s:
+        s.wait_for_screen("Caches")
+        s.send(key)
+        s.wait_for_screen(f"Selected {count}/{count}")
+        s.send(b"a")
+        s.wait_for_screen("Review selection", "run commands", command, digest, "Type ")
+        confirm(s)
+        s.wait_for_screen(f"{count} command(s) completed.")
+        s.quit()
 
 
 def exercise(cli, home):
@@ -103,6 +161,57 @@ def exercise(cli, home):
         out = run(*args, "--apply", "--expect-digest", plan["plan_digest"], "-y", "--json")
         assert out["summary"]["items_touched"] == 1 and not out["errors"], out
         check(target, inode)
+
+    # A same-size replacement below the selected directory leaves the root
+    # identity intact. The old confirmation must not admit the replacement.
+    purge, _ = prepare(".Trash/purge")
+    session = Session(cli, home, arguments=["tui"])
+    session.environment = dict(env, TERM="xterm-256color")
+    with session as s:
+        s.wait_for_screen("Caches")
+        s.send(b"0")
+        s.wait_for_screen("Selected 1/1")
+        s.send(b"a")
+        s.wait_for_screen("Review selection", "Irreversible", str(purge), "Type ")
+        confirm(s, permanent=True, omit_size=True)
+        s.wait_for_screen("Confirmation mismatch", "Selected 1/1")
+        assert (purge / "payload").read_bytes() == data and not journal.exists()
+        s.send(b"a")
+        s.wait_for_screen("Review selection", "Irreversible", str(purge), "Type ")
+        (purge / "payload").rename(home / "old-payload")
+        (purge / "payload").write_bytes(data)
+        confirm(s, permanent=True)
+        s.wait_for_screen("Plan changed. Nothing deleted.")
+        assert (purge / "payload").read_bytes() == data and not journal.exists()
+        s.quit(expected_status=1)
+
+    cache, _ = prepare("Library/Caches/pip")
+    permanent = run("clean", "caches", "--shred", "--json")["plan_digest"]
+    assert permanent != run("clean", "caches", "--json")["plan_digest"]
+    for key, target, operation in ((b"2", cache, "caches"), (b"0", purge, "trash-empty")):
+        session = Session(cli, home, arguments=["tui"])
+        session.environment = dict(env, TERM="xterm-256color")
+        with session as s:
+            s.wait_for_screen("Caches")
+            s.send(key)
+            s.wait_for_screen("Selected 1/1")
+            if key == b"2":
+                s.send(b"s")
+                s.wait_for_screen("PERMANENT")
+            s.send(b"a")
+            s.wait_for_screen("Review selection", "Irreversible", str(target), "Type ")
+            if key == b"2":
+                s.wait_for_screen(permanent)
+            confirm(s, permanent=True)
+            s.wait_for_screen("1 item(s) permanently deleted.")
+            s.quit()
+        assert not target.exists() and not (trash / target.name).exists()
+        start, finish = map(json.loads, journal.read_bytes().splitlines()[-2:])
+        assert (start["phase"], start["op"], start["action"], start["target"]) == (
+            "attempt", operation, "shred", str(target))
+        assert finish["phase"] == "result" and finish["status"] == "ok" and finish["id"] == start["id"]
+        completed.add(start["id"])
+    assert (home / "old-payload").read_bytes() == data
 
     apply("Library/Caches/Yarn", "clean", "caches")
     apply("Library/Caches/pnpm/v10/metadata", "free", "1")
@@ -263,6 +372,22 @@ def exercise(cli, home):
     assert out["summary"]["items_touched"] == 1 and not out["errors"], out
     check(installer, inode)
     apply(".claude/cache", "clean", "agents")
+    agent, identity = prepare(".pi/web-search-cache")
+    digest = run("clean", "agents", "--json")["plan_digest"]
+    session = Session(cli, home, arguments=["tui"])
+    session.environment = dict(env, TERM="xterm-256color")
+    with session as s:
+        s.wait_for_screen("Caches")
+        s.send(b"a")
+        s.wait_for_screen("Selected 1/1", str(agent))
+        s.send(b"s")
+        s.wait_for_screen("Agent data can only be moved to Trash.")
+        s.send(b"a")
+        s.wait_for_screen("Review selection", "move to Trash", digest, "Type ")
+        confirm(s)
+        s.wait_for_screen("1 item(s) moved to Trash.")
+        s.quit()
+    check(agent, identity)
     apply("Library/Developer/Xcode/iOS DeviceSupport/Device 19", "clean", "xcode")
 
     root = home / "Library/Developer/Toolchains"
@@ -304,14 +429,6 @@ def exercise(cli, home):
     for directory in (active, managed):
         assert directory.stat().st_ino == identities[directory] and (directory / "compiler").read_bytes() == data
         assert not (trash / directory.name).exists()
-
-    def confirm(s):
-        screen = screen_text(render_screen(s.output, s.rows, s.columns))
-        challenge = re.search(r"Type ([0-9a-f]{8}) ", screen)[1]
-        for index, digit in enumerate(challenge):
-            s.send(digit.encode())
-            s.wait_for_screen("Input: " + challenge[:index + 1])
-        s.send(b"\r")
 
     target, inode = prepare("Library/Caches/pip")
     session = Session(cli, home, arguments=["tui"])
@@ -418,5 +535,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-fixture-") as directory, \
             tempfile.TemporaryDirectory(prefix="devtrim-build-") as workspace:
         home = Path(directory)
-        exercise(build(home, Path(workspace)), home)
+        exercise(build(home, Path(workspace), prepare=lambda work: prepare_terminal(work, home)), home)
     print("Blood guarded CLI, MCP, TUI, stop and lost receipt controls passed")

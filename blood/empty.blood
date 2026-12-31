@@ -130,8 +130,8 @@ priv fn empty_root(dir: std.os.DirFd, home: str) -> Option<PlanIdentity> needs {
     plan_identity(dir).ok()
 }
 
-priv fn empty_plan(home: str, dir: std.os.DirFd, root: PlanIdentity, protected: Vec<Protection>)
-    -> Vec<EmptyItem> needs { std.os.Libc, Volume, std.sys.Stdio } fails { DirectoryError } {
+priv fn empty_plan(home: str, dir: std.os.DirFd, root: PlanIdentity, protected: Vec<Protection>, mut notices: Vec<str>)
+    -> Vec<EmptyItem> needs { std.os.Libc, Volume } fails { DirectoryError } {
     let items: Vec<EmptyItem> = []
     let buffer = std.bytes.Bytes.new()
     let errors: Vec<str> = []
@@ -140,7 +140,7 @@ priv fn empty_plan(home: str, dir: std.os.DirFd, root: PlanIdentity, protected: 
     for name in move names {
         let path = "$home/.Trash/$name"
         if builtin_protection(path, home).is_some() || protected_path(path, protected).is_some() {
-            std.sys.Stdio.eprintln("info skipping protected path: ${terminal_safe(path)}")
+            notices.push("info skipping protected path: ${terminal_safe(path)}")
             continue
         }
         let nodes: Vec<EmptyNode> = []
@@ -186,7 +186,7 @@ priv fn empty_current(home: str, state: str, root: PlanIdentity, item: EmptyItem
 }
 
 priv fn empty_one(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
-                  item: EmptyItem, mut result: CacheResult)
+                  item: EmptyItem, stop: std.sync.Atomic<bool>, mut result: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, EmptyWriter, std.sys.Clock }
     fails { HistoryError } {
     let .Some(path) = result.path else { fail HistoryError { message: "missing Trash entry path" } }
@@ -198,6 +198,7 @@ priv fn empty_one(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
     if !empty_current(home, state, root, item, fd.borrow()) {
         fail HistoryError { message: "Trash item changed or is protected: $path" }
     }
+    if stop.load(.Acquire) { return }
     let ticket = journal_shred_begin(state, "trash-empty", path, item.finding.size_bytes)?
     defer journal_close(ticket)
     if !empty_current(home, ticket.dir, root, item, fd.borrow()) {
@@ -224,15 +225,23 @@ priv fn empty_one(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
 }
 
 priv fn empty_run(home: str, state: str, dir: std.os.DirFd, root: PlanIdentity,
-                  move items: Vec<EmptyItem>) -> CacheOutcome
+                  move items: Vec<EmptyItem>, stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>) -> CacheOutcome
     needs { std.os.Libc, Volume, Journal, JournalWriter, EmptyWriter, std.sys.Clock } {
     let out = CacheOutcome { operation: "trash-empty", findings: [], summary: CacheSummary { op: "trash-empty" } }
     let before = free_space(home)
+    let count = items.len()
     for item in move items {
         let result = CacheResult { finding: out.findings.len(), path: item.finding.path.clone() }
         if out.errors.is_empty() {
-            empty_one(home, state, dir, root, item, mut result) catch {
-                HistoryError { message } => out.errors.push(move message)
+            if !stop.load(.Acquire) {
+                empty_one(home, state, dir, root, item, stop, mut result) catch {
+                    HistoryError { message } => out.errors.push(move message)
+                }
+            }
+            if result.status != "not_attempted" { done.store(result.finding + 1, .Release) }
+            else if out.errors.is_empty() {
+                let remaining = count - result.finding
+                out.errors.push("stopped by you: $remaining not attempted")
             }
             if result.status == "ok" {
                 out.summary.items_touched += 1
@@ -298,9 +307,11 @@ priv fn apply_empty(home: str, opts: Options) -> u8
     let .Some(root) = empty_root(dir, home) else {
         return cli_failure("trash-empty", "expected a private Trash directory owned by the current user: $home/.Trash", 1, opts.json)?
     }
-    let items = empty_plan(home, dir, root, opts.settings.protect) catch {
+    let notices: Vec<str> = []
+    let items = empty_plan(home, dir, root, opts.settings.protect, mut notices) catch {
         DirectoryError { message } => return cli_failure("trash-empty", message, 1, opts.json)?
     }
+    for notice in notices { std.sys.Stdio.eprintln(notice) }
     let total: u64 = 0
     let text = ""
     for item in items {
@@ -344,7 +355,9 @@ priv fn apply_empty(home: str, opts: Options) -> u8
     journal_check_writable(state) catch {
         HistoryError { message } => return empty_refusal(items, message, opts.json)?
     }
-    let out = empty_run(home, state, dir, root, move items)
+    let stop = std.sync.Atomic.new<bool>(false)
+    let done = std.sync.Atomic.new<u64>(0)
+    let out = empty_run(home, state, dir, root, move items, stop, done)
     if opts.json { let _ = output("${std.json.encode(out)}\n")? }
     else if out.findings.is_empty() { return output("✓ nothing to purge in the Trash\n")? }
     else {

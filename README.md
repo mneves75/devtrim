@@ -11,7 +11,7 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.15 build and installation guide](docs/blood.md) covers the
+[0.29.0-alpha.16 build and installation guide](docs/blood.md) covers the
 CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The
 [feature comparison](docs/blood-compatibility.md) lists the tested behavior
 and remaining differences for each Rust command, category, MCP tool and
@@ -19,16 +19,18 @@ Desktop section. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save an offline disk map with folder navigation and category previews. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
-Desktop can show the six largest eligible items, preview the largest
-Trash category, show recovery costs and compare marked items. Use
+Desktop groups the seven largest categories, estimates days until the disk
+fills from prior samples and previews the largest Trash-only category.
+You can inspect recovery costs, compare marks and rank the six largest items. Use
 **Scan order** to leave the ranked view before reviewing a plan.
 The macOS menu bar opens a 20 GiB preview. Growth compares free space
 with a prior sample. Settings includes a read-only MCP configuration.
-Use ⌘, for appearance and read-only permanent previews. Use ⌘↑ in Explorer
+Use ⌘, for appearance and permanent deletion settings. Use ⌘↑ in Explorer
 to open the parent folder. In the TUI, press `1` to watch all ten categories,
-then `v` to open the report or `/` in results to search. Press `s` to compare permanent deletion risk without enabling a write.
-For an eligible Trash selection, press `a`, review every page and type the eight digits shown
-for that plan. Press `x` during a batch to stop before the next attempt.
+then `v` to open the report or `/` in results to search. Press `s` to toggle
+permanent mode for eligible files. Use `0` to review Trash contents.
+Press `a`, review every page and type the plan challenge. Permanent file
+removal requires the size in whole GB. Press `x` to stop before the next attempt.
 Incomplete plans return an error.
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
@@ -43,7 +45,9 @@ also move an unreferenced Swift toolchain to Trash while keeping versions
 managed by Swiftly. The CLI can also review unavailable simulator devices
 and selected Docker storage on a verified local endpoint, including
 running Buildx container builders. A worker change cancels the prune. These actions
-are irreversible. MCP, Desktop and the TUI can request only Trash moves.
+are irreversible. Desktop and the TUI can request these actions through
+the guarded CLI. Only the CLI and TUI can empty Trash. Agent data and
+opt-in MCP cleanup remain Trash-only.
 Desktop Growth shows local snapshots and uncategorized folders. After a
 verified move, Desktop shows the item count and estimated size in Trash.
 Review the [execution limits](docs/blood.md#execution-and-recovery)

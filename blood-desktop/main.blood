@@ -46,6 +46,8 @@ priv struct Reply {
     reclaimable: u64 = 0
     costs: Map<str, u64> = Map.new()
     preview: bool = false
+    shred: bool = false
+    commands: bool = false
     digest: Option<str> = .None
     cli: Option<devtrim.DesktopCli> = .None
     roots: Vec<str> = []
@@ -161,9 +163,13 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
     let reclaimable: u64 = 0
     let costs: Map<str, u64> = Map.new()
     let preview = request.category == "free" || request.preview
+    let commands = false
     if preview {
         if !data.errors.is_empty() { data.findings.clear() }
-        for row in data.findings { selected = std.u64.saturating_add(selected, row.size_bytes) }
+        for row in data.findings {
+            if row.action.kind == "command" { commands = true }
+            selected = std.u64.saturating_add(selected, row.size_bytes)
+        }
     } else if data.errors.is_empty() {
         for row in data.findings {
             if actionable(row) {
@@ -179,7 +185,9 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
         devtrim.desktop_runway(root, space)
     } else { .Unknown }
     Reply {
-        digest: if preview && !request.shred_preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
+        digest: if preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
+        shred: request.shred_preview
+        commands
         runway
         preview
         roots: move roots
@@ -201,6 +209,7 @@ priv enum Msg {
     PreviewCategory(u64)
     ReviewPlan(u64)
     Acknowledge(u64)
+    Typed { revision: u64, value: str }
     ConfirmPlan(u64)
     CancelPlan
     Language
@@ -252,6 +261,7 @@ priv struct State {
     matches: Vec<u64> = []
     review: Review = Review {}
     acknowledged: bool = false
+    typed: str = ""
     outcome_unknown: bool = false
     goal: str = "10GiB"
     result: Reply = Reply {}
@@ -347,6 +357,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             .CancelPlan => {
                 s.phase = .Results
                 s.acknowledged = false
+                s.typed = ""
                 s.revision += 1
             }
             .Page { offset, revision } => {
@@ -355,13 +366,19 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                 s.offset = offset
                 s.revision += 1
                 s.acknowledged = false
+                s.typed = ""
+            }
+            .Typed { revision, value } if revision == s.revision && s.result.shred &&
+                s.offset + PAGE_SIZE >= s.result.findings.len() => {
+                s.typed = if value.len() <= 11 && std.text.escape_term_hazards(value) == value { value.clone() } else { "" }
             }
             .Acknowledge(revision) if revision == s.revision &&
                 s.offset + PAGE_SIZE >= s.result.findings.len() => s.acknowledged = !s.acknowledged
-            .ConfirmPlan(revision) if revision == s.revision && s.acknowledged => {
+            .ConfirmPlan(revision) if revision == s.revision && confirmed(s) => {
                 let .Some(ticket) = approval(s) else { return }
                 s.revision += 1
                 s.acknowledged = false
+                s.typed = ""
                 s.review = Review {}
                 s.result = Reply {}
                 let request = Request { path: s.home.clone(), largest: false, approved: .Some(move ticket), revision: s.revision }
@@ -425,7 +442,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                 }
             }
         }
-        .Language | .Poll | .Acknowledge(_) | .ConfirmPlan(_) | .CancelPlan => return
+        .Language | .Poll | .Acknowledge(_) | .Typed { .. } | .ConfirmPlan(_) | .CancelPlan => return
         .SetAppearance(choice) => {
             if !s.explorer && s.category == "settings" && s.phase is .Results { s.appearance = choice }
             return
@@ -464,6 +481,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
             s.revision += 1
             s.offset = 0
             s.acknowledged = false
+            s.typed = ""
             s.phase = .Confirming
             return
         }
@@ -610,7 +628,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
         return
     }
     let target = if s.category == "free" { devtrim.parse_size(s.goal) ?? 0 } else { 0 }
-    let shred_preview = s.shred_preview && (clean_scope(s.category) || s.category == "free")
+    let shred_preview = permanent_scope(s)
     let request = Request { path, largest: s.largest, category: s.category.clone(), target, revision: s.revision, preview, shred_preview }
     if requests.try_send(move request) is .Err(_) {
         s.phase = .Unavailable

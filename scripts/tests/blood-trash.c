@@ -252,9 +252,8 @@ static void check_scope(const char *relative, enum TrashAuthority authority, int
     CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
                        authority, checkout, 60, &secs, &nanos, TO_TRASH, count_dispatch) == MOVE_REFUSED);
     CHECK(calls == allowed && secs == -1 && nanos == -1);
-    if (allowed && (authority == AGENT_CACHE || authority == XCODE_DIRECTORY ||
-                    authority == HISTORY_FILE || authority == SESSION_DAY || authority == CODEX_RELEASE ||
-                    authority == INSTALLER || authority == TOOLCHAIN || authority == GO_MODULES))
+    if (allowed && (authority == AGENT_CACHE || authority == HISTORY_FILE || authority == SESSION_DAY ||
+                    authority == CODEX_RELEASE || authority == GO_MODULES))
         CHECK(move_in_home(fd, test_home, path, (uint32_t)plan.st_dev, plan.st_ino, plan.st_gen,
                            authority, checkout, 0, &secs, &nanos, PERMANENT, NULL) == MOVE_REFUSED);
     CHECK(close(fd) == 0);

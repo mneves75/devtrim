@@ -12,8 +12,13 @@ priv struct TuiTally {
     errors: Vec<str> = []
 }
 
-priv struct TuiCandidate { original: Finding, identity: PlanIdentity }
-priv struct TuiInventory { report: Report, candidates: Vec<Option<TuiCandidate>> = [], skipped: u64 = 0 }
+priv struct TuiCandidate { original: Finding, source: ReviewSource, empty: Option<EmptyItem> = .None }
+priv struct TuiInventory {
+    report: Report
+    candidates: Vec<Option<TuiCandidate>> = []
+    skipped: u64 = 0
+    trash_root: Option<PlanIdentity> = .None
+}
 priv enum TuiReply { Progress(TuiTally), Complete(TuiInventory) }
 
 priv struct TuiState {
@@ -46,6 +51,7 @@ priv struct TuiState {
     marked: Vec<bool> = []
     choices: u64 = 0
     candidates: Vec<Option<TuiCandidate>> = []
+    trash_root: Option<PlanIdentity> = .None
     review: Option<ReviewedPlan> = .None
     feedback: Vec<str> = []
     report: Report = Report { operation: "", findings: [], errors: [] }
@@ -76,27 +82,32 @@ priv fn tui_scan(home: str, opts: Options, category: str) -> TuiInventory
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     if category == "icloud" { return TuiInventory { report: icloud(home) } }
     if category == "trash-empty" {
+        if tui_trash_selection(home, opts.settings.protect) is .Some(inventory) { return move inventory }
+        // Keep inspection available when a complete purge plan cannot be pinned.
         let moves: Set<TrashMove> = Set.new()
         let notices: Vec<str> = []
         let report = trash_inventory(home, false, moves, opts.settings.protect, mut notices)
         return TuiInventory { report: move report, skipped: notices.len() }
     }
     let settings = worker_settings(home, category, opts.settings)
-    let scan = scan_with_settings(home, opts.roots, category, category, settings)
+    // An actionable category uses the CLI's declaration order for the
+    // displayed selection, the digest, command dispatch and the receipt.
+    let scan = collect_scan(home, opts.roots, category, category, settings)
     let candidates: Vec<Option<TuiCandidate>> = []
     if tui_can_review(category, scan, settings) {
         let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
         for i in 0..scan.findings.len() {
             let candidate: Option<TuiCandidate> = .None
             if review_item(home, roots, scan.findings[i], settings) is .Some(item) {
-                if item.source is .Filesystem(identity) && target_scope(home, item.finding).is_some() {
-                    candidate = .Some(TuiCandidate { original: scan.findings[i].clone(), identity })
+                if (item.source is .Filesystem && target_scope(home, item.finding).is_some()) ||
+                    item.source is .Docker || item.source is .Simulator {
+                    candidate = .Some(TuiCandidate { original: scan.findings[i].clone(), source: move item.source })
                 }
                 scan.findings[i] = move item.finding
             }
             candidates.push(move candidate)
         }
-    }
+    } else { sort_inventory(mut scan) }
     TuiInventory { report: move scan, candidates: move candidates }
 }
 
@@ -167,7 +178,6 @@ priv fn tui_show(mut s: TuiState, move report: Report) {
     s.view = .Results
 }
 
-// This is a comparison of the selection's risk, never a second plan.
 priv fn tui_toggle_preview(mut s: TuiState) {
     if s.permanent_preview {
         s.permanent_preview = false
@@ -177,10 +187,10 @@ priv fn tui_toggle_preview(mut s: TuiState) {
                    else { "Agent data can only be moved to Trash." }
     } else if s.report.operation == "trash-empty" {
         s.notice = if s.pt { "Esvaziar o Lixo já é permanente." } else { "Emptying the Trash is already permanent." }
-    } else if s.choices > 0 && s.marked.contains(true) {
+    } else if s.choices > 0 && s.marked.contains(true) && !tui_commands(s.report.operation) {
         s.permanent_preview = true
-        s.notice = if s.pt { "Sem recuperação pelo Lixo. Apenas prévia." }
-                   else { "No recovery from Trash. Preview only." }
+        s.notice = if s.pt { "Exclusão permanente. Sem recuperação pelo Lixo." }
+                   else { "Permanent deletion. No recovery from Trash." }
     } else {
         s.notice = if s.pt { "Selecione um item que possa ir para o Lixo." }
                    else { "Select an item that can move to Trash." }
@@ -212,14 +222,16 @@ priv fn tui_toggle(mut s: TuiState, all: bool) {
 // This only guides navigation. Opening a category always requests a fresh
 // scan and obtains its own candidates, never a selection from this report.
 priv fn tui_scan_offer(home: str, row: Finding) -> bool {
-    tui_writable_category(row.category ?? "") && row.action.kind == "trash" && target_scope(home, row).is_some()
+    let category = row.category ?? ""
+    if row.action.kind == "command" { return tui_commands(category) }
+    tui_writable_category(category) && row.action.kind == "trash" && target_scope(home, row).is_some()
 }
 
 priv fn tui_review_category(s: TuiState) -> Option<u64> {
     let errors = s.report.errors.len()
     if s.cursor < errors || s.cursor - errors >= s.report.findings.len() { return .None }
     let row = s.report.findings[s.cursor - errors]
-    if row.action.kind != "trash" { return .None }
+    if row.action.kind != "trash" && row.action.kind != "command" { return .None }
     let category = row.category ?? ""
     for i in 1..s.items.len() {
         if s.items[i].category == category && s.items[i].review_bytes > 0 { return .Some(i) }
@@ -491,7 +503,7 @@ priv fn tui_request(mut s: TuiState, home: str, key: str, page: u64) -> bool {
 }
 
 priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Channel<str>, replies: std.sync.Channel<TuiReply>) -> u8
-    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Volume, Journal, JournalWriter, TrashWriter, std.tasks.Tasks } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Volume, Journal, JournalWriter, TrashWriter, EmptyWriter, std.tasks.Tasks } fails { std.sys.IoError } {
     let s = TuiState { pt, items: tui_menu(pt), space: tui_space(home, pt) }
     let fd = std.os.from_raw(0)
     defer release_stdin(move fd)
@@ -517,6 +529,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                         let count = inventory.skipped
                         s.notice = if pt { "Itens protegidos ignorados: $count" } else { "Protected items skipped: $count" }
                     }
+                    s.trash_root = inventory.trash_root
                     s.candidates = move inventory.candidates
                     tui_receive(mut s, home, move inventory.report)
                     dirty = true
@@ -524,6 +537,12 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                 .Err(.Closed) => return 1
                 .Err(.Empty) => break
             }
+        }
+        // A Trash selection retains witnesses for every descendant. Release
+        // these on exit, rescan, cancellation or receipt, before another scan.
+        if !s.candidates.is_empty() && (s.view is .Menu || s.view is .Scanning || s.view is .Outcome) {
+            s.candidates = []
+            s.trash_root = .None
         }
         let size = std.sys.Tty.winsize(fd)?
         if s.view is .Scanning {
@@ -641,7 +660,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
 }
 
 priv fn tui(home: str, opts: Options, pt: bool) -> u8
-    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal, JournalWriter, TrashWriter }
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal, JournalWriter, TrashWriter, EmptyWriter }
     fails { std.sys.IoError } {
     let requests = std.sync.Channel.new<str>(1)
     // At most one request is in flight, with one tally per category and a final result.

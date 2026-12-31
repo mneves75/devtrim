@@ -360,10 +360,11 @@ test "Growth distinguishes partial coverage and unavailable snapshots from empty
 }
 
 test "Desktop only accepts a complete canonical receipt for the approved Trash targets" {
-    let finding = std.json.encode(devtrim.Finding {
+    let target = devtrim.Finding {
         label: "Cache", path: .Some("/fixture/cache"), size_bytes: 8192
         note: "Fixture", action: devtrim.Info { kind: "trash" }
-    })
+    }
+    let finding = std.json.encode(target)
     let summary = r#"{"op":"caches","items_touched":1,"bytes_freed_estimate":8192,"bytes_trashed_estimate":8192,"notes":[]}"#
     let result = r#"{"finding":0,"path":"/fixture/cache","status":"ok"}"#
     let valid = "{\"operation\":\"caches\",\"applied\":true,\"findings\":[$finding],\"summary\":$summary,\"results\":[$result],\"errors\":[]}\n"
@@ -371,12 +372,55 @@ test "Desktop only accepts a complete canonical receipt for the approved Trash t
         valid.clone(), valid.replace("\"applied\":true,", ""),
         valid.replace("\"applied\":true", "\"applied\":false,\"applied\":true"),
         valid.replace("\"size_bytes\":8192", "\"size_bytes\":4096"),
-        valid.replace("/fixture/cache", "/fixture/other"), "$valid$valid"
+        valid.replace("/fixture/cache", "/fixture/other"), valid.replace("\"trash\"", "\"shred\""),
+        valid.replace("\"bytes_freed_estimate\":8192", "\"bytes_freed_estimate\":0"), "$valid$valid"
     ] {
         let bytes: Vec<u8> = []
         for i in 0..text.len() { bytes.push(text.byte(i)) }
-        let accepted = devtrim.desktop_confirmed(bytes[0..bytes.len()], "caches", ["/fixture/cache"], 8192)
+        let accepted = devtrim.desktop_confirmed(bytes[0..bytes.len()], "caches", [target.clone()], 8192)
         assert accepted == (text == valid)
+    }
+}
+
+test "Desktop binds typed permanent consent to the current review and clears it on escape" {
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let reply = Reply {
+        preview: true, shred: true, selected: 3221225472, digest: .Some(std.text.repeat("d", 64))
+        cli: .Some(devtrim.DesktopCli { path: "/fixture/devtrim", dev: 1, ino: 2, sec: 3, nsec: 0 })
+        findings: [devtrim.Finding {
+            label: "Cache", path: .Some("/fixture/Library/Caches/pip"), size_bytes: 3221225472
+            note: "Fixture", action: devtrim.Info { kind: "shred" }, danger: 9
+        }]
+    }
+    let state = State { home: "/fixture", pt: true, category: "caches", phase: .Results,
+                        shred_preview: true, result: move reply, review: Review { marked: [false] } }
+    let scene = ui.Scene.open<Msg>(2048, 390.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let root = ui.key("root")
+    let submit = root.child("actions").child("confirm")
+    for cancel in [true, false] {
+        interact(mut scene, mut shell, mut state, .Activate { id: root.child("review-plan") }, requests, replies)
+        assert state.phase is .Confirming && state.typed.is_empty() && !state.acknowledged
+        assert scene.a11y.speak(root.child("challenge")).contains("Digite 3")
+        interact(mut scene, mut shell, mut state, .Activate { id: root.child("acknowledge").child("action") }, requests, replies)
+        interact(mut scene, mut shell, mut state, .Activate { id: submit }, requests, replies)
+        assert state.phase is .Confirming && requests.try_recv() is .Err(.Empty)
+        interact(mut scene, mut shell, mut state, .Focus { id: root.child("typed-${state.revision}") }, requests, replies)
+        interact(mut scene, mut shell, mut state, .Commit { text: "3" }, requests, replies)
+        assert state.typed == "3"
+        if cancel {
+            interact(mut scene, mut shell, mut state, .Key { key: .Escape }, requests, replies)
+            assert state.phase is .Results && requests.try_recv() is .Err(.Empty)
+        } else {
+            interact(mut scene, mut shell, mut state, .Activate { id: submit }, requests, replies)
+            let .Ok(job) = requests.try_recv() else { assert false; return }
+            let .Some(ticket) = job.approved else { assert false; return }
+            assert state.phase is .Applying && ticket.shred && ticket.selected == 3221225472
+        }
     }
 }
 
@@ -438,10 +482,10 @@ test "Desktop requires fresh full-plan consent and never resends after worker di
         let .Ok(request) = requests.try_recv() else { assert false; return }
         let .Some(ticket) = request.approved else { assert false; return }
         assert ticket.digest == digest && ticket.category == "caches" && ticket.selected == 8192
-        assert ticket.paths.len() == 1 && ticket.paths[0] == "/fixture/Library/Caches/test"
+        assert !ticket.shred && ticket.reviewed.len() == 1 && ticket.reviewed[0].path == .Some("/fixture/Library/Caches/test")
         assert ticket.roots.len() == 1 && ticket.roots[0] == "/fixture/projects"
         assert state.result.digest.is_none()
-        let receipt = Outcome.Completed { category: "caches", items: 1, bytes: 8192 }
+        let receipt = Outcome.Completed { category: "caches", items: 1, bytes: 8192, trashed: 8192 }
         assert replies.try_send(Reply { revision: stale, outcome: receipt.clone() }) is .Ok(_)
         update(mut state, .Poll, mut cmds, requests, replies)
         assert state.phase is .Applying
@@ -701,7 +745,7 @@ test "Desktop worker preserves the configured Swiftly owner and current toolchai
                               std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
         measure(request, stop, env)
     }
-    assert permanent.digest.is_none() && permanent.findings.len() == 1
+    assert permanent.digest.is_some() && permanent.digest != preview.digest && permanent.findings.len() == 1
     assert permanent.findings[0].action.kind == "shred" && permanent.findings[0].danger >= 9
     request.shred_preview = false
     env.environment.swiftly_home = .None

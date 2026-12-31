@@ -25,9 +25,9 @@ priv fn category_label(name: str, pt: bool) -> str {
 
 priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bool, p: Palette) {
     let pt = s.pt
-    if s.shred_preview && (s.category.is_empty() || clean_scope(s.category) || s.category == "free") {
-        v.text_box("permanent", if pt { "Simulação de exclusão permanente. Desative em Configurações para usar a Lixeira." }
-            else { "Permanent deletion preview. Turn it off in Settings to use Trash." }, .Fill, .Hug, p.warning)
+    if (s.shred_preview && s.category.is_empty()) || permanent_scope(s) {
+        v.text_box("permanent", if pt { "Exclusão permanente ativada. Desative em Configurações para usar a Lixeira." }
+            else { "Permanent deletion is on. Turn it off in Settings to use Trash." }, .Fill, .Hug, p.warning)
     }
     if s.category.is_empty() {
         let heading = v.style(ui.Style { color: .Some(p.theme.text), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
@@ -280,10 +280,14 @@ priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
             let risk = if pt { "Risco" } else { "Danger" }
             let cost = rebuild_label(devtrim.rebuild_cost(row), pt)
             let preview = if row.action.kind == "shred" {
-                if pt { "Exclusão permanente simulada" } else { "Permanent deletion preview" }
+                if pt { "Prévia de exclusão permanente" } else { "Permanent deletion preview" }
             } else if row.action.kind == "command" {
-                if pt { "Comando exclusivo da CLI" } else { "CLI-only command" }
+                if pt { "Comando irreversível" } else { "Irreversible command" }
             } else if pt { "Prévia da Lixeira" } else { "Trash preview" }
+            if row.action.program is .Some(program) && row.action.args is .Some(args) {
+                let command = devtrim.terminal_safe("$program ${std.text.join(args, " ")}")
+                v.text_box("command", command, .Fill, .Hug, p.warning)
+            }
             v.text_box("review", "$preview · $risk ${row.danger}/10 · $cost", .Fill, .Hug,
                 if row.danger >= 4 { p.warning } else { p.primary })
         }

@@ -2,7 +2,7 @@
 
 ## Blood successor
 
-Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.15
+Keep the Rust 0.28.0 release contract below intact. The separate 0.29.0-alpha.16
 workspace lives in `blood/` (engine), `blood-cli/` (CLI) and `blood-desktop/` (Blood UI).
 Use pinned Blood 0.0.27, `./init.sh` and [the port contract](docs/blood.md).
 Maintenance accepts only the closed task list. Never derive deletion authority
@@ -11,8 +11,9 @@ versions together with `blood/main.blood`, `scripts/ci/blood.sh` and
 `scripts/install-blood.sh`. Only `dashboard` may create a new private HTML report.
 Only CLI `growth --record` can publish a complete snapshot under the state lock.
 Only the CLI provides JournalWriter, TrashWriter and EmptyWriter. MCP is
-read-only by default. Its opt-in apply, TUI review and the Desktop sibling
-CLI may request only Trash moves. Require a reviewed plan, explicit consent,
+read-only by default and opt-in apply is Trash-only. The TUI and Desktop
+may request permanent and typed command actions only through the CLI.
+Only the TUI and CLI may request a Trash purge. Require a reviewed plan, explicit consent,
 fresh checks before and after journaling, and matching identities. Never retry an unknown
 result. Exercise the receipt guard with the injected rename in the standalone
 APFS harness, never the account Trash. Keep the dispatch replacement in
@@ -31,12 +32,14 @@ changing src/skill.md with `python3 -B scripts/blood-skill.py`.
 After changing src/dashboard, run `python3 -B scripts/blood-dashboard.py`.
 Keep embedded report JSON inert and keep the CLI tree and HTML tuple
 in sync. Compare populated output with scripts/tests/blood-features.py.
-The TUI's s key only changes the risk display. Block review until Trash
-mode returns. Preserve declaration order for plans and rank only the free-space selection.
+Compare current Rust and Blood interfaces with scripts/tests/blood-surface.py.
+The TUI's s key changes the filesystem disposition. Require a fresh
+digest and the whole GB challenge for permanent removal and empty Trash.
+Preserve declaration order for plans and rank only the free-space selection.
 Desktop's Largest 6 ranks display indices only and blocks approval.
 For npm, bind the exact configured profile and recheck every parent.
 Keep hidden and underscore-prefixed profile components out of scope.
-Only the CLI accepts permanent actions. Bind `--shred` to the digest before
+Only the CLI executes permanent actions. Bind `--shred` to the digest before
 confirmation. Never let `-y` skip typed consent or `--yolo` waive a required
 Trash size acknowledgment. Metadata-only history
 inspection must never read transcript contents. Include disclosures in
@@ -52,7 +55,9 @@ and at native dispatch. Recheck the receipt for a writer that resumed
 across rename. Keep a changed receipt pending. Never request permanent removal of agent data.
 The macOS status menu may navigate and request read-only previews only.
 Keep the menu and the close button from interrupting an accepted apply.
-Filters, marks and permanent previews preclude Desktop approval.
+Filters, marks and rankings preclude Desktop approval. For permanent
+files require a revision-bound typed size before the sibling can receive
+`--shred` and `--yolo`. Compare the ordered actions, paths and sizes on return.
 Reject incomplete selections. Test state writes only in disposable profiles.
 Test the installer and rollback in a throwaway HOME before selecting the CLI.
 Keep `inventory_categories()` in `blood/scan.blood` as the shared category

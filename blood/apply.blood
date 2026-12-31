@@ -320,7 +320,13 @@ priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
             state == path || state.starts_with("$path/") ||
             path.starts_with("$state/") || !outside_cache(home, state, identity) { return false }
         if scope == .Installer || scope == .HistoryFile {
-            if mode == .Permanent || retained_file_witness(home, row, identity, scope).is_none() { return false }
+            if mode == .Permanent {
+                if scope != .Installer { return false }
+                let file = pin_retained_file(home, path) catch { HistoryError { .. } => return false }
+                defer std.os.close_quiet(move file)
+                if Volume.permanent_preflight(file.borrow().raw_fd(), identity.dev, identity.ino, identity.generation) != 1 ||
+                    checked_retained_file(home, row, identity, scope, file.borrow()).is_none() { return false }
+            } else if retained_file_witness(home, row, identity, scope).is_none() { return false }
         } else if scope == .BrewEntry && brew_entry_file(home, path) {
             let fd = pin_brew_file(home, path) catch { std.os.Errno { .. } => return false }
             defer std.os.close_quiet(move fd)

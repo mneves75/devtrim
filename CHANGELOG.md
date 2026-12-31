@@ -6,6 +6,14 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.16 adds permanent file review and typed Docker and
+  simulator actions to Desktop and the terminal through the guarded CLI.
+  The terminal also reviews selected Trash entries. Each permanent file
+  operation requires typed confirmation. Agent data remains Trash-only.
+- Desktop now reports disk usage, estimated days until full and the seven
+  largest categories. A global size sort previously split some category totals.
+- Apple Silicon CI now compares the Rust and Blood command lists, help,
+  completions, history and four MCP modes on the same fixture.
 - Blood 0.29.0-alpha.15 restores the nested offline disk map, coverage
   counts and category previews. Dashboard JSON now follows Rust 0.28.0
   and replaces the earlier alpha's flat inventory. Use `inventory.bytes`

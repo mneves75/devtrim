@@ -203,8 +203,8 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
     if s.category == "settings" {
         appearance_controls(s, mut v, p)
         let check: ui.kit.CheckState = if s.shred_preview { .Checked } else { .Unchecked }
-        ui.kit.checkbox(mut v, "shred", if pt { "Simular exclusão permanente (somente leitura)" }
-            else { "Preview permanent deletion (read only)" }, check, .ToggleShred(s.revision), p.kit)
+        ui.kit.checkbox(mut v, "shred", if pt { "Exclusão permanente após confirmação digitada" }
+            else { "Delete permanently after typed confirmation" }, check, .ToggleShred(s.revision), p.kit)
     }
     let errors = s.result.report.errors.len()
     if s.result.vitals is .Some(text) {
@@ -240,7 +240,11 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
             ui.kit.button(mut v, "preview-largest", if pt { "Ver prévia · $name · $size" }
                 else { "Preview · $name · $size" }, ui.kit.ButtonStyle { size: .Sm }, p.kit, .PreviewLargest(s.revision))
         }
-        let label = if s.category == "all" {
+        let label = if permanent_scope(s) {
+            if pt { "Ver prévia de exclusão permanente" } else { "Preview permanent deletion" }
+        } else if s.category == "docker" || s.category == "simulators" {
+            if pt { "Ver comandos irreversíveis" } else { "Preview irreversible commands" }
+        } else if s.category == "all" {
             if pt { "Ver prévia de todas as categorias" } else { "Preview all categories" }
         } else if pt { "Gerar prévia da Lixeira" } else { "Preview Trash plan" }
         ui.kit.button(mut v, "prepare-plan", label,

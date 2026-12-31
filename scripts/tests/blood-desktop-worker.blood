@@ -4,15 +4,21 @@ namespace devtrim_desktop
 // version probe, worker channels, confirmation reducer and response decoder.
 priv fn send_review(home: str, scenario: str, requests: std.sync.Channel<Request>,
                     replies: std.sync.Channel<Reply>) -> u8 {
-    let scope = if scenario == "stale-all" { "all" } else { "caches" }
-    let preview = Request { path: home.clone(), largest: false, category: scope.clone(), preview: true, revision: 1 }
+    let permanent = scenario == "shred" || scenario == "installers" || scenario == "toolchains" || scenario == "xcode"
+    let commands = scenario == "docker" || scenario == "simulators"
+    let scope = if scenario == "stale-all" { "all" } else if commands || (permanent && scenario != "shred") {
+        scenario.clone()
+    } else { "caches" }
+    let preview = Request { path: home.clone(), largest: false, category: scope.clone(), preview: true,
+        shred_preview: permanent, revision: 1 }
     if requests.try_send(move preview) is .Err(_) { return 10 }
     let reply = replies.recv() catch { std.sync.ChannelClosed { .. } => return 11 }
     if !reply.preview || reply.revision != 1 || !reply.report.errors.is_empty() ||
-        reply.findings.len() != 1 || reply.digest.is_none() || reply.selected == 0 ||
+        reply.findings.len() != 1 || reply.digest.is_none() || reply.selected == 0 || reply.commands != commands ||
+        reply.shred != permanent ||
         reply.roots.len() != 1 || reply.roots[0] != "$home/example" { return 12 }
     let state = State {
-        pt: false, home: home.clone(), category: scope, revision: 1
+        pt: false, home: home.clone(), category: scope.clone(), revision: 1, shred_preview: permanent || commands
         phase: .Results, result: move reply
     }
     let cmds = ui.Cmds.new<Msg>()
@@ -38,6 +44,14 @@ priv fn send_review(home: str, scenario: str, requests: std.sync.Channel<Request
     if !(state.phase is .Confirming) { return 15 }
     let revision = state.revision
     update(mut state, .Acknowledge(revision), mut cmds, requests, replies)
+    if permanent {
+        let expected = reviewed_bytes / 1073741824
+        update(mut state, .Typed { revision, value: "${expected + 1}" }, mut cmds, requests, replies)
+        update(mut state, .Typed { revision: 1, value: "$expected" }, mut cmds, requests, replies)
+        update(mut state, .ConfirmPlan(revision), mut cmds, requests, replies)
+        if !(state.phase is .Confirming) { return 24 }
+        update(mut state, .Typed { revision, value: "$expected" }, mut cmds, requests, replies)
+    }
     update(mut state, .ConfirmPlan(revision), mut cmds, requests, replies)
     if !(state.phase is .Applying) { return 16 }
     // A duplicate click while the child runs cannot enqueue another request.
@@ -52,8 +66,9 @@ priv fn send_review(home: str, scenario: str, requests: std.sync.Channel<Request
         if state.result.outcome is .Refused(reason) && reason.contains("drifted") { return 0 }
     }
     if scenario == "changed" && state.result.outcome is .NotStarted { return 0 }
-    if scenario == "move" && state.result.outcome is .Completed { category, items, bytes } &&
-        category == "caches" && items == 1 && bytes == reviewed_bytes { return 0 }
+    if (scenario == "move" || permanent || commands) &&
+        state.result.outcome is .Completed { category, items, bytes, trashed } && category == scope &&
+        items == 1 && bytes == reviewed_bytes && trashed == (if scenario == "move" { bytes } else { 0 }) { return 0 }
     if scenario == "lost" && state.result.outcome is .Unknown { return 0 }
     19
 }
@@ -64,7 +79,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let parent = std.path.parent(home) catch { std.NotFound {} => return 20 }
     if parent != "/private/tmp" || !home.starts_with("/private/tmp/devtrim-desktop-profile-") ||
         (scenario != "unavailable" && scenario != "stale" && scenario != "stale-all" &&
-         scenario != "changed" && scenario != "move" && scenario != "lost") { return 20 }
+         scenario != "changed" && scenario != "move" && scenario != "lost" && scenario != "shred" &&
+         scenario != "installers" && scenario != "toolchains" && scenario != "xcode" &&
+         scenario != "docker" && scenario != "simulators") { return 20 }
     provide { devtrim.Volume, std.mem.Arena } {
         let path = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => return 21 }
         if devtrim.Volume.account_home(path) != 1 || devtrim.Volume.metadata_only() != 0 { return 22 }

@@ -28,15 +28,15 @@ priv fn tui_menu(pt: bool) -> Vec<TuiItem> {
         TuiItem { key: "a", category: "agents", title: if pt { "Caches e histórico IA" } else { "Agent caches & history" } },
         TuiItem { key: "9", category: "leftovers", title: if pt { "Sobras de agentes" } else { "Agent leftovers" } },
         TuiItem { key: "i", category: "icloud", title: if pt { "Status do iCloud" } else { "iCloud status" } },
-        TuiItem { key: "0", category: "trash-empty", title: if pt { "Ver Lixo" } else { "Inspect Trash" } }
+        TuiItem { key: "0", category: "trash-empty", title: if pt { "Esvaziar Lixo" } else { "Empty Trash" } }
     ]
 }
 
 priv fn tui_help(pt: bool) -> str {
     if pt {
-        return "Atalhos · Navegar\r\n\r\n  ↑/↓, k/j     navegar listas e rolar saída\r\n  PgUp/PgDn    mover uma página; g/G início ou fim\r\n  Enter, o, v  abrir; o categoria, v relatório\r\n  R            raízes dos projetos no menu\r\n  /, n, N      buscar, próxima ou anterior nos resultados\r\n  ←/→, h/l     voltar ou abrir\r\n  b, Esc, ?    voltar; Esc sai do menu; ? ajuda\r\n  q, Ctrl+C    sair\r\n  r            reescanear ou tentar de novo\r\n  Espaço, A    alternar item ou todos na categoria\r\n  s            comparar risco da exclusão permanente (prévia)\r\n  [x] / [ ]    incluído ou não no total da seleção\r\n\r\na revisa a seleção. Cada tentativa exige confirmação."
+        return "Atalhos · Navegar\r\n\r\n  ↑/↓, k/j     navegar listas e rolar saída\r\n  PgUp/PgDn    mover uma página; g/G início ou fim\r\n  Enter, o, v  abrir; o categoria, v relatório\r\n  R            raízes dos projetos no menu\r\n  /, n, N      buscar, próxima ou anterior nos resultados\r\n  ←/→, h/l     voltar ou abrir\r\n  b, Esc, ?    voltar; Esc sai do menu; ? ajuda\r\n  q, Ctrl+C    sair\r\n  r            reescanear ou tentar de novo\r\n  Espaço, A    alternar item ou todos na categoria\r\n  s            alternar Lixo e exclusão permanente\r\n  [x] / [ ]    incluído ou não no total da seleção\r\n\r\na revisa a seleção. Cada tentativa exige confirmação."
     }
-    "Keys · Navigate\r\n\r\n  ↑/↓, k/j     navigate lists and scroll output\r\n  PgUp/PgDn    move a page; g/G the first or last row\r\n  Enter, o, v  open; o a scan's category, v its report\r\n  R            project roots from the menu\r\n  /, n, N      find, next or previous in results\r\n  ←/→, h/l     back or open\r\n  b, Esc, ?    back; Esc quits the menu; ? this reference\r\n  q, Ctrl+C    quit\r\n  r            rescan, or retry after a failure\r\n  Space, A     toggle one or all in a category\r\n  s            compare permanent deletion risk (preview only)\r\n  [x] / [ ]    included in or excluded from the total\r\n\r\na reviews selected Trash moves.\r\nNothing is applied without an explicit, separate approval."
+    "Keys · Navigate\r\n\r\n  ↑/↓, k/j     navigate lists and scroll output\r\n  PgUp/PgDn    move a page; g/G the first or last row\r\n  Enter, o, v  open; o a scan's category, v its report\r\n  R            project roots from the menu\r\n  /, n, N      find, next or previous in results\r\n  ←/→, h/l     back or open\r\n  b, Esc, ?    back; Esc quits the menu; ? this reference\r\n  q, Ctrl+C    quit\r\n  r            rescan, or retry after a failure\r\n  Space, A     toggle one or all in a category\r\n  s            toggle Trash and permanent deletion\r\n  [x] / [ ]    included in or excluded from the total\r\n\r\na reviews the selected actions.\r\nNothing is applied without an explicit, separate approval."
 }
 
 priv fn tui_space(home: str, pt: bool) -> str needs { Volume } {
@@ -110,7 +110,7 @@ priv fn tui_description(category: str, pt: bool) -> str {
         "agents" => if pt { "Caches de agentes e sessões antigas." } else { "Agent caches and session history." }
         "leftovers" => if pt { "Avisos somente leitura; worktrees nunca são apagados." } else { "Read-only hints; whole worktrees are never deleted." }
         "icloud" => if pt { "Status local somente leitura de arquivos grandes." } else { "Read-only local-materialization status for large uploads." }
-        _ => if pt { "Prévia do Lixo. Nenhum arquivo será removido." } else { "Trash preview. No files will be removed." }
+        _ => if pt { "Revise os itens do Lixo antes da exclusão permanente." } else { "Review Trash items before permanent deletion." }
     }
 }
 
@@ -202,7 +202,7 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
     let status = if s.choices > 0 {
         if s.pt { "Revise cada item" } else { "Review every finding" }
     } else if s.pt { "Resultado somente leitura" } else { "Read-only result" }
-    let mode = if s.permanent_preview {
+    let mode = if s.permanent_preview || (s.choices > 0 && (s.report.operation == "trash-empty" || tui_commands(s.report.operation))) {
         if s.pt { "PERMANENTE · PRÉVIA" } else { "PERMANENT · PREVIEW" }
     } else if s.choices > 0 {
         if s.pt { "PRÉVIA" } else { "PREVIEW" }
@@ -235,8 +235,8 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
             if row.action.kind == "command" {
                 line.push(if s.pt { "  [prévia] " } else { "  [preview] " })
                 if i == s.cursor {
-                    status = if s.pt { "Prévia de comando · sem execução · Enter detalhes" }
-                             else { "Command preview · never executed · Enter details" }
+                    status = if s.pt { "Prévia de comando · Enter detalhes" }
+                             else { "Command preview · Enter details" }
                 }
             } else {
                 line.push("  ")
@@ -268,11 +268,13 @@ priv fn tui_results(mut screen: str, s: TuiState, width: u64, page: u64) {
         }
     }
     let keys = if s.permanent_preview {
-        if s.pt { "s voltar ao Lixo · Espaço item · A todos · Enter detalhes" }
-        else { "s restore Trash · Space item · A all · Enter details" }
+        if s.pt { "a revisar · s voltar ao Lixo · Espaço item · A todos" }
+        else { "a review · s restore Trash · Space item · A all" }
     } else if s.choices > 0 {
         let hints = if s.pt { "Espaço item · A todos · a revisar" } else { "Space item · A all · a review" }
-        if s.report.operation != "agents" { hints.push(if s.pt { " · s risco" } else { " · s risk" }) }
+        if s.report.operation != "agents" && s.report.operation != "trash-empty" && !tui_commands(s.report.operation) {
+            hints.push(if s.pt { " · s permanente" } else { " · s permanent" })
+        }
         hints.push(if s.pt { " · / buscar" } else { " · / find" })
         hints
     } else if s.report.operation == "all" && tui_review_category(s).is_some() {
@@ -326,14 +328,16 @@ priv fn tui_details(s: TuiState, width: u64) -> Vec<str> {
         if row.path is .Some(path) { tui_wrap(mut lines, terminal_safe(path), width) }
         tui_wrap(mut lines, terminal_safe(row.label), width)
         let label = if s.pt { "risco" } else { "danger" }
-        let mode = if s.permanent_preview && s.marked[index] {
+        let mode = if s.choices > 0 && s.candidates[index].is_some() && row.action.kind == "command" {
+            if s.pt { "Comando permanente" } else { "Permanent command" }
+        } else if s.choices > 0 && s.candidates[index].is_some() && (s.permanent_preview || row.action.kind == "shred") {
             if s.pt { "Prévia permanente" } else { "Permanent preview" }
-        } else if s.choices > 0 && s.candidates[index].is_some() && !s.permanent_preview {
+        } else if s.choices > 0 && s.candidates[index].is_some() && row.action.kind == "trash" {
             if s.pt { "Lixo" } else { "Trash" }
         } else if s.pt { "somente leitura" } else { "read-only" }
         lines.push("${gb(row.size_bytes)} · $label-${tui_danger(s, index)} · $mode")
         if row.action.kind == "command" {
-            lines.push(if s.pt { "Prévia de comando · sem execução" } else { "Command preview · never executed" })
+            lines.push(if s.pt { "Prévia de comando" } else { "Command preview" })
             if row.action.program is .Some(program) {
                 let field = if s.pt { "Programa" } else { "Program" }
                 tui_wrap(mut lines, "$field: ${terminal_safe(program)}", width)

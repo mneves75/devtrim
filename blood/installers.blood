@@ -61,7 +61,7 @@ priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain
 priv fn retained_file_witness(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope) -> Option<u64>
     needs { std.os.Libc, std.sys.Clock, Volume } {
     let .Some(path) = row.path else { return .None }
-    if row.action.kind != "trash" || row.project.is_some() || target_scope(home, row) != .Some(scope) {
+    if row.project.is_some() || target_scope(home, row) != .Some(scope) {
         return .None
     }
     let .Ok(settings) = configured_settings(home) else { return .None }
@@ -76,6 +76,7 @@ priv fn retained_file_witness(home: str, row: Finding, expected: PlanIdentity, s
     }
     let .Some(reviewed) = item else { return .None }
     let .Filesystem(identity) = reviewed.source else { return .None }
+    preview_action(mut reviewed.finding, row.action.kind == "shred")
     reviewed.finding.category = .None
     if identity == expected && std.json.encode(reviewed.finding) == std.json.encode(row) { .Some(0) } else { .None }
 }
@@ -98,14 +99,7 @@ priv fn checked_retained_file(home: str, row: Finding, expected: PlanIdentity, s
     })
 }
 
-priv fn move_retained_file(home: str, state: str, operation: str, row: Finding, expected: PlanIdentity, scope: TargetScope,
-                       stop: std.sync.Atomic<bool>, mut item: CacheResult)
-    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
-    fails { HistoryError } {
-    let .Some(path) = item.path else { fail HistoryError { message: "missing retained file path" } }
-    if target_scope(home, row) != .Some(scope) || row.path != item.path {
-        fail HistoryError { message: "unrecognized retained file: $path" }
-    }
+priv fn pin_retained_file(home: str, path: str) -> std.os.Fd needs { std.os.Libc } fails { HistoryError } {
     let relative = path[home.len() + 1..].clone()
     let parent = std.path.parent(relative) catch { std.NotFound {} => fail HistoryError { message: "missing parent" } }
     let leaf = std.path.file_name(relative) ?? ""
@@ -114,9 +108,20 @@ priv fn move_retained_file(home: str, state: str, operation: str, row: Finding, 
     }
     defer std.os.DirFd.close_quiet(move dir)
     let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
-    let fd = dir.open_at_bytes(leaf, flags, 0) catch {
+    dir.open_at_bytes(leaf, flags, 0) catch {
         std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed file: $path" }
     }
+}
+
+priv fn move_retained_file(home: str, state: str, operation: str, row: Finding, expected: PlanIdentity, scope: TargetScope,
+                       stop: std.sync.Atomic<bool>, mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    let .Some(path) = item.path else { fail HistoryError { message: "missing retained file path" } }
+    if target_scope(home, row) != .Some(scope) || row.path != item.path {
+        fail HistoryError { message: "unrecognized retained file: $path" }
+    }
+    let fd = pin_retained_file(home, path)?
     defer std.os.close_quiet(move fd)
     let .Some(checked) = checked_retained_file(home, row, expected, scope, fd.borrow()) else {
         fail HistoryError { message: "retained file changed since preview: $path" }

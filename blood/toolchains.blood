@@ -292,7 +292,7 @@ priv fn toolchain_candidate(home: str, path: str, row: Finding, settings: Settin
 // generation and repeats the check under the journal lock.
 priv fn writable_toolchain(home: str, path: str, row: Finding, dir: std.os.DirFd, settings: Settings)
     -> bool needs { std.os.Libc, Volume } {
-    if row.action.kind != "trash" || row.size_bytes == 0 || row.danger > 8 ||
+    if target_scope(home, row) != .Some(.Toolchain) ||
         builtin_protection(path, home).is_some() { return false }
     let pinned = tagged_directory(dir, path) catch { std.os.Errno { .. } => return false }
     if settings.environment.swiftly_home is .Some(custom) {
@@ -300,9 +300,11 @@ priv fn writable_toolchain(home: str, path: str, row: Finding, dir: std.os.DirFd
         if !outside_cache(home, custom, target) { return false }
     }
     // Despite the ABI name, the probe examines all same-user mappings.
-    if !safe_output_tree(dir, path, settings, .MoveProject) ||
+    let policy: LinkPolicy = if row.action.kind == "shred" { .Strict } else { .MoveProject }
+    if !safe_output_tree(dir, path, settings, policy) ||
         Volume.codex_mapped(dir.borrow().raw_fd()) != 0 { return false }
     let .Some(current) = toolchain_candidate(home, path, row, settings, .Some(pinned)) else { return false }
+    preview_action(mut current, row.action.kind == "shred")
     current.category = row.category.clone()
     std.json.encode(current) == std.json.encode(row)
 }

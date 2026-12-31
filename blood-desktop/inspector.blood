@@ -89,7 +89,7 @@ priv fn rank_item(mut s: State, index: u64) {
 }
 
 priv fn complete_scope(s: State) -> bool {
-    !s.outcome_unknown && !s.shred_preview && !s.explorer && s.review.count == 0 &&
+    !s.outcome_unknown && !s.explorer && s.review.count == 0 &&
         !filtered(s) && s.result.report.errors.is_empty() && !s.result.findings.is_empty()
 }
 
@@ -101,9 +101,15 @@ priv fn inspector_category(s: State) -> Option<str> {
     if s.review.explanation is .Some(doc) && !doc.errors.is_empty() { return .None }
     let row = s.result.findings[position]
     let .Some(category) = row.category else { return .None }
+    if category == "all" || !clean_scope(category) || (s.category != "all" && s.category != category) { return .None }
+    if row.action.kind == "command" && (category == "docker" || category == "simulators") {
+        return .Some(category.clone())
+    }
     let .Some(path) = row.path else { return .None }
-    if category == "all" || !clean_scope(category) || (s.category != "all" && s.category != category) ||
-        row.action.kind != "trash" || row.danger > 8 || row.size_bytes == 0 ||
+    if s.shred_preview {
+        if row.action.kind != "shred" || category == "agents" { return .None }
+    } else if row.action.kind != "trash" || row.danger > 8 { return .None }
+    if row.size_bytes == 0 ||
         !path.starts_with("${s.home}/") || !std.path.is_normalized(path) { return .None }
     .Some(category.clone())
 }

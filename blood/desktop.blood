@@ -52,21 +52,34 @@ pub fn desktop_preview(home: str, roots: Vec<str>, category: str, target: u64, s
                 result.errors.push("Missing reviewed identities")
                 return move result
             }
-            let eligible = plan.actionable_bytes > 0 && plan.plan_danger <= 8
+            let eligible = plan.actionable_bytes > 0 && (plan.plan_danger <= 8 ||
+                (config.preview_shred && plan.plan_danger == 9))
             let has_cache = false
             let has_toolchain = false
             let i: u64 = 0
             for row in move plan.findings {
-                let identified = plan.sources[i] is .Filesystem(_)
+                let source = plan.sources[i]
                 i += 1
                 if reviewed_note(row) {
-                    if identified { eligible = false }
+                    if !(source is .Disclosure) { eligible = false }
                     continue
                 }
-                let scope = target_scope(home, row)
-                if !identified || scope.is_none() || row.action.kind != "trash" { eligible = false }
-                if cache_scope(scope) { has_cache = true }
-                if scope == .Some(.Toolchain) { has_toolchain = true }
+                match source {
+                    .Filesystem(_) => {
+                        let scope = target_scope(home, row)
+                        let expected = if config.preview_shred { "shred" } else { "trash" }
+                        if scope.is_none() || row.action.kind != expected { eligible = false }
+                        if cache_scope(scope) { has_cache = true }
+                        if scope == .Some(.Toolchain) { has_toolchain = true }
+                    }
+                    .Simulator(device) => if !simulator_matches(row, device) { eligible = false }
+                    .Docker(owner) => {
+                        let expected = docker_finding(owner)
+                        expected.category = .None
+                        if std.json.encode(row) != std.json.encode(expected) { eligible = false }
+                    }
+                    .Disclosure => eligible = false
+                }
                 result.findings.push(move row)
             }
             // Finder may not inherit a shell's SWIFTLY_HOME_DIR. Without
@@ -154,27 +167,26 @@ pub fn desktop_refusal(bytes: [u8], category: str) -> Option<str> {
     .Some(report.errors[0].clone())
 }
 
-pub fn desktop_confirmed(bytes: [u8], category: str, paths: Vec<str>, selected: u64) -> bool {
-    let count = paths.len()
+pub fn desktop_confirmed(bytes: [u8], category: str, reviewed: Vec<Finding>, selected: u64) -> bool {
+    let count = reviewed.len()
     let parser = std.json.Pull.with_surrogates(bytes, .Reject)
     let out: CacheOutcome = parser.decode() catch { std.json.Bad { .. } => return false }
     let operation = if category == "all" { "clean" } else { category.clone() }
     if !parser.at_end() || !out.applied || !out.errors.is_empty() || out.operation != operation ||
         out.summary.op != operation || out.summary.items_touched != count || count == 0 ||
-        out.summary.bytes_trashed_estimate != selected || out.results.len() != count ||
+        out.summary.bytes_freed_estimate != selected || out.results.len() != count ||
         out.findings.len() != count { return false }
-    let seen: Set<str> = Set.new()
+    let trashed: u64 = 0
     let total: u64 = 0
     for i in 0..count {
         let row = out.results[i]
         let finding = out.findings[i]
-        let .Some(path) = row.path else { return false }
-        if row.finding != i || row.status != "ok" || row.error.is_some() || path != paths[i] ||
-            finding.path != row.path || finding.action.kind != "trash" ||
-            !seen.insert(path.clone()) || finding.size_bytes == 0 ||
+        if row.finding != i || row.status != "ok" || row.error.is_some() || finding.path != row.path ||
+            std.json.encode(finding) != std.json.encode(reviewed[i]) ||
             finding.size_bytes > std.u64.MAX - total { return false }
         total += finding.size_bytes
+        if finding.action.kind == "trash" { trashed += finding.size_bytes }
     }
     let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => return false }
-    total == selected && text == "${std.json.encode(out)}\n"
+    total == selected && trashed == out.summary.bytes_trashed_estimate && text == "${std.json.encode(out)}\n"
 }

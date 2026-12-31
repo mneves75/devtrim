@@ -178,11 +178,20 @@ def exercise(cli, home):
     assert attempt["phase"] == "attempt" and attempt["argv"] == start["argv"]
     assert refused["phase"] == "result" and refused["status"] == "error" and refused["id"] == attempt["id"]
 
+    invoke(clean)
+    terminal_commands(cli, home, env, b"5", 1, digest, "xcrun simctl delete " + OLD)
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    assert [a for a, _ in events if a not in (["--version"], LIST)] == [DELETE], events
+    assert [LIST, 5] in events and events[-1] == [DELETE, 5], events
+    rows = [json.loads(line) for line in journal.read_bytes().splitlines()]
+    assert len(rows) == 6 and rows[-2]["argv"] == start["argv"]
+    assert rows[-1]["id"] == rows[-2]["id"] and rows[-1]["status"] == "ok"
+
     unknown, _ = invoke(apply, lost=True, dispatch=True, code=1)
     assert unknown["errors"] and unknown["summary"]["items_touched"] == 0, unknown
     pending = journal.read_bytes()
     rows = [json.loads(line) for line in pending.splitlines()]
-    assert len(rows) == 5 and rows[-1]["phase"] == "attempt" and rows[-1]["argv"] == start["argv"]
+    assert len(rows) == 7 and rows[-1]["phase"] == "attempt" and rows[-1]["argv"] == start["argv"]
     assert len({start["id"], attempt["id"], rows[-1]["id"]}) == 3
     for _ in range(2):
         blocked, _ = invoke(apply, code=1)
@@ -195,7 +204,8 @@ def exercise(cli, home):
 if __name__ == "__main__":
     if sys.platform != "darwin" or not __debug__:
         raise SystemExit("Requires macOS and enabled assertions")
-    build = runpy.run_path(str(Path(__file__).with_name("blood-guarded.py")))["build"]
+    guarded = runpy.run_path(str(Path(__file__).with_name("blood-guarded.py")))
+    build, terminal_commands = guarded["build"], guarded["terminal_commands"]
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-sim-") as directory, \
             tempfile.TemporaryDirectory(prefix="devtrim-sim-build-") as workspace:
         home = Path(directory)

@@ -208,11 +208,22 @@ def exercise(cli, home):
     assert [item["status"] for item in failed["results"]] == ["error", "not_attempted"], failed
     pair(6, image, "error")
 
+    # Exercise the same pinned recorder from the PTY, including rechecks
+    # under each journal lock and receipt accounting for both commands.
+    invoke(clean)
+    terminal_commands(cli, home, env, b"7", 2, digest, "image prune -a -f")
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    assert [a for a, _ in events if a not in (version, df)] == [image, builder], events
+    assert len(rows()) == 12
+    for offset, command in ((8, image), (10, builder)):
+        pair(offset, command, "ok")
+        assert events.index([df, offset + 1]) < events.index([command, offset + 1]), events
+
     lost, _ = invoke(apply, mode="lost", code=1, dispatch=(image,))
     assert lost["errors"] and lost["summary"]["items_touched"] == 0, lost
     assert [item["status"] for item in lost["results"]] == ["unknown", "not_attempted"], lost
     pending = journal.read_bytes()
-    assert len(rows()) == 9 and rows()[-1]["phase"] == "attempt" and rows()[-1]["argv"] == ["docker", *image]
+    assert len(rows()) == 13 and rows()[-1]["phase"] == "attempt" and rows()[-1]["argv"] == ["docker", *image]
     blocked, _ = invoke(apply, code=1)
     assert "previous apply outcome unknown" in blocked["errors"][0] and journal.read_bytes() == pending
 
@@ -220,7 +231,8 @@ def exercise(cli, home):
 if __name__ == "__main__":
     if sys.platform != "darwin" or not __debug__:
         raise SystemExit("Requires macOS and enabled assertions")
-    build = runpy.run_path(str(Path(__file__).with_name("blood-guarded.py")))["build"]
+    guarded = runpy.run_path(str(Path(__file__).with_name("blood-guarded.py")))
+    build, terminal_commands = guarded["build"], guarded["terminal_commands"]
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-docker-") as directory, \
             tempfile.TemporaryDirectory(prefix="devtrim-docker-build-") as workspace:
         home = Path(directory)

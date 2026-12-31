@@ -63,21 +63,24 @@ priv fn target_scope(home: str, row: Finding) -> Option<TargetScope> {
         if row.label == "stale CACHEDIR.TAG cache" { return .Some(.TaggedCache) }
         return .Some(.ProjectArtifact)
     }
+    let leaf = std.path.file_name(path) ?? ""
+    if path == "$home/Library/Developer/Toolchains/$leaf" && toolchain_name(leaf) &&
+        !leaf.starts_with(".") && !leaf.eq_ignore_ascii_case("swift-latest.xctoolchain") {
+        return .Some(.Toolchain)
+    }
+    if installer_path(home, path) { return .Some(.Installer) }
+    if extra_directory_scope(home, path) is .Some(scope) {
+        if scope == .XcodeDirectory || row.action.kind == "trash" { return .Some(scope) }
+        return .None
+    }
     if row.action.kind == "trash" {
         if path == "$home/go/pkg/mod" { return .Some(.GoModules) }
-        let leaf = std.path.file_name(path) ?? ""
-        if path == "$home/Library/Developer/Toolchains/$leaf" && toolchain_name(leaf) &&
-            !leaf.starts_with(".") && !leaf.eq_ignore_ascii_case("swift-latest.xctoolchain") {
-            return .Some(.Toolchain)
-        }
-        if installer_path(home, path) { return .Some(.Installer) }
         if row.rebuild_cost == .Some("irreplaceable") {
             return history_scope(path[home.len() + 1..])
         }
         if row.rebuild_cost == .Some("none") && codex_release_path(path[home.len() + 1..]) {
             return .Some(.CodexRelease)
         }
-        if extra_directory_scope(home, path) is .Some(scope) { return .Some(scope) }
     }
     if path == "$home/.cache/uv" { return .Some(.UvCache) }
     if owner_cache_scope(home, path) is .Some(scope) { return .Some(scope) }
@@ -239,6 +242,7 @@ priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanI
         let candidate = if scope == .AgentCache { review_agent_cache(home, path, row.size_bytes, settings) }
             else { review_xcode(home, path, row, settings) }
         let .Some(current) = candidate else { return .None }
+        preview_action(mut current, row.action.kind == "shred")
         current.category = .None
         if std.json.encode(current) != std.json.encode(row) { return .None }
     } else {

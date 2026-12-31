@@ -417,11 +417,11 @@ static int non_project_shape(enum TrashAuthority authority, const char *relative
     case UV_CACHE: return !strcmp(relative, ".cache/uv");
     case GRADLE_CACHE: return !strcmp(relative, ".gradle/caches") || !strcmp(relative, ".gradle/wrapper/dists");
     case PNPM_METADATA: return pnpm_metadata(relative);
-    case INSTALLER: return to_trash && installer(relative);
+    case INSTALLER: return installer(relative);
     case TOOLCHAIN:
-        return to_trash && !strncmp(relative, toolchain_root, sizeof toolchain_root - 1) &&
+        return !strncmp(relative, toolchain_root, sizeof toolchain_root - 1) &&
                toolchain_leaf(relative + sizeof toolchain_root - 1);
-    case XCODE_DIRECTORY: return to_trash && xcode_output(relative);
+    case XCODE_DIRECTORY: return xcode_output(relative);
     case HISTORY_FILE:
     case SESSION_DAY: return to_trash && history_shape(authority, relative);
     case CODEX_RELEASE: {
@@ -1071,6 +1071,8 @@ static int shred_entry(int parent, const char *parent_path, const char *leaf, in
     if (checked_dir(parent, 0, &begin) &&
         (authority != TRASH_CHILD || (begin.st_mode & 0777) == 0700) &&
         permanent_snapshot(fd, leaf, expected, &children, policy) &&
+        ((authority != TOOLCHAIN && authority != XCODE_DIRECTORY) ||
+         directory_evidence(authority, fd, parent, relative, expected->st_dev)) &&
         (checkout == -1 || verified_output(authority, checkout, parent, fd, leaf, expected->st_dev)) &&
         (authority != UV_CACHE || (lock && uv_lock_current(fd, lock))) &&
         (authority != GRADLE_CACHE || gradle_evidence(cache_home, parent, fd, leaf, expected->st_dev)) &&
