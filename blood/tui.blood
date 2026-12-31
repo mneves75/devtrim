@@ -42,6 +42,7 @@ priv struct TuiState {
     query: str = ""
     draft: str = ""
     searching: bool = false
+    permanent_preview: bool = false
     marked: Vec<bool> = []
     choices: u64 = 0
     candidates: Vec<Option<TuiCandidate>> = []
@@ -153,6 +154,7 @@ priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, re
 priv fn tui_show(mut s: TuiState, move report: Report) {
     s.query = ""
     s.marked = []
+    s.permanent_preview = false
     s.choices = 0
     for i in 0..report.findings.len() {
         let candidate = report.errors.is_empty() && tui_writable_category(report.operation) &&
@@ -163,6 +165,26 @@ priv fn tui_show(mut s: TuiState, move report: Report) {
     s.report = move report
     s.cursor = 0
     s.view = .Results
+}
+
+// This is a comparison of the selection's risk, never a second plan.
+priv fn tui_toggle_preview(mut s: TuiState) {
+    if s.permanent_preview {
+        s.permanent_preview = false
+        s.notice = if s.pt { "Modo Lixo restaurado." } else { "Trash-first mode restored." }
+    } else if s.report.operation == "agents" {
+        s.notice = if s.pt { "Dados de agentes só podem ir para o Lixo." }
+                   else { "Agent data can only be moved to Trash." }
+    } else if s.report.operation == "trash-empty" {
+        s.notice = if s.pt { "Esvaziar o Lixo já é permanente." } else { "Emptying the Trash is already permanent." }
+    } else if s.choices > 0 && s.marked.contains(true) {
+        s.permanent_preview = true
+        s.notice = if s.pt { "Sem recuperação pelo Lixo. Apenas prévia." }
+                   else { "No recovery from Trash. Preview only." }
+    } else {
+        s.notice = if s.pt { "Selecione um item que possa ir para o Lixo." }
+                   else { "Select an item that can move to Trash." }
+    }
 }
 
 priv fn tui_toggle(mut s: TuiState, all: bool) {
@@ -427,7 +449,7 @@ priv fn tui_request(mut s: TuiState, home: str, key: str, page: u64) -> bool {
             } else if key == " " || key == "A" {
                 tui_toggle(mut s, key == "A")
             } else if key == "s" {
-                s.notice = if s.pt { "A exclusão permanente não está disponível." } else { "Permanent deletion is unavailable." }
+                tui_toggle_preview(mut s)
             } else if key == "a" {
                 s.notice = if s.pt { "Somente leitura. Nenhum arquivo será removido." } else { "Read-only. No files will be removed." }
             } else if key == "r" {

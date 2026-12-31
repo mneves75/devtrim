@@ -177,16 +177,7 @@ priv fn mcp_hint(plan: ReviewedPlan, request: McpApply) -> str {
         _ => "devtrim clean $operation"
     }
     let scoped: Vec<str> = ["free", "clean", "purge", "node-modules", "artifacts"]
-    let flags = std.text.with_capacity(64)
-    if request.explicit_roots && scoped.contains(operation) {
-        for root in plan.roots {
-            if terminal_safe(root) != root || root.contains("\n") {
-                return "$command --root … --apply --expect-digest ${plan.plan_digest}"
-            }
-            let quoted = root.replace("'", "'\\''")
-            flags.push(" --root '$quoted'")
-        }
-    }
+    let flags = if request.explicit_roots && scoped.contains(operation) { explicit_root_flags(plan.roots) } else { "" }
     "$command${flags} --apply --expect-digest ${plan.plan_digest}"
 }
 

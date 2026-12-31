@@ -347,13 +347,13 @@ pub fn configured_settings(home: str) -> Result<Settings, str>
     }
 }
 
-priv fn warn_named_root(root: str, spelling: str, home: str) needs { std.os.Libc, std.sys.Stdio } {
+priv fn warn_named_root(root: str, spelling: str, home: str) -> bool needs { std.os.Libc, std.sys.Stdio } {
     let dir = open_inventory_root(root, true) catch {
         e => {
             if e.code == std.os.ENOENT {
                 std.sys.Stdio.eprintln("warn scan root does not exist and was skipped: ${terminal_safe(spelling)}")
             }
-            return
+            return e.code != std.os.ENOENT
         }
     }
     std.os.DirFd.close_quiet(move dir)
@@ -365,6 +365,7 @@ priv fn warn_named_root(root: str, spelling: str, home: str) needs { std.os.Libc
     if protected_system_root(folded) is .Some(base) {
         std.sys.Stdio.eprintln("warn scan root $shown is inside $base, which devtrim never removes from; nothing under it is offered")
     }
+    true
 }
 
 // A protected descendant also prevents recommending its enclosing directory.

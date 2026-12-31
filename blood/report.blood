@@ -41,12 +41,16 @@ priv fn scaled(bytes: u64, unit: u64, precision: u64) -> u64 {
 }
 
 pub fn gb(bytes: u64) -> str {
-    if bytes >= 1073741824 {
+    scaled_size(bytes, bytes)
+}
+
+priv fn scaled_size(bytes: u64, basis: u64) -> str {
+    if basis >= 1073741824 {
         let tenths = scaled(bytes, 1073741824, 10)
         return "${tenths / 10}.${tenths % 10} GB"
     }
-    if bytes >= 1048576 { return "${scaled(bytes, 1048576, 1)} MB" }
-    if bytes >= 1024 { return "${scaled(bytes, 1024, 1)} KB" }
+    if basis >= 1048576 { return "${scaled(bytes, 1048576, 1)} MB" }
+    if basis >= 1024 { return "${scaled(bytes, 1024, 1)} KB" }
     "$bytes B"
 }
 
@@ -168,8 +172,33 @@ priv fn show_finding(mut text: str, row: Finding) {
     text.push("; action: $action\n")
 }
 
+priv fn show_rows(mut text: str, rows: Vec<Finding>, start: u64, end: u64) {
+    let next_project: u64 = 0
+    for i in start..end {
+        let row = rows[i]
+        if i >= next_project && row.project is .Some(root) {
+            next_project = i
+            let bytes: u64 = 0
+            while next_project < end && rows[next_project].project == row.project {
+                bytes = std.u64.saturating_add(bytes, rows[next_project].size_bytes)
+                next_project += 1
+            }
+            text.push("\n${terminal_safe(root)} · ${gb(bytes)} in ${next_project - i} item(s)\n")
+        }
+        show_finding(mut text, row)
+    }
+}
+
+priv fn print_errors(errors: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    for message in errors { std.sys.Stdio.eprintln("error: ${terminal_safe(message)}") }
+    1
+}
+
 priv fn print_report(report: Report, json: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if report.operation == "uninstall" && !json && report.findings.is_empty() && !report.errors.is_empty() {
+        return print_errors(report.errors)
+    }
     print_report_with_note(report, json, "")?
 }
 
@@ -181,19 +210,8 @@ priv fn print_report_with_note(report: Report, json: bool, note: str) -> u8
         let text = ""
         let total: u64 = 0
         let actionable: u64 = 0
-        let next_project: u64 = 0
-        for i in 0..report.findings.len() {
-            let row = report.findings[i]
-            if i >= next_project && row.project is .Some(root) {
-                next_project = i
-                let bytes: u64 = 0
-                while next_project < report.findings.len() && report.findings[next_project].project == row.project {
-                    bytes = std.u64.saturating_add(bytes, report.findings[next_project].size_bytes)
-                    next_project += 1
-                }
-                text.push("\n${terminal_safe(root)} · ${gb(bytes)} in ${next_project - i} item(s)\n")
-            }
-            show_finding(mut text, row)
+        show_rows(mut text, report.findings, 0, report.findings.len())
+        for row in report.findings {
             total = std.u64.saturating_add(total, row.size_bytes)
             if row.action.kind == "trash" || row.action.kind == "shred" || row.action.kind == "command" {
                 actionable = std.u64.saturating_add(actionable, row.size_bytes)
@@ -212,4 +230,18 @@ priv fn print_report_with_note(report: Report, json: bool, note: str) -> u8
         for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
     }
     if report.errors.is_empty() { 0 } else { 1 }
+}
+
+// Preserve the caller's explicit scope in suggested commands. Suppress
+// unprintable roots instead of suggesting a wider default scan.
+priv fn explicit_root_flags(roots: Vec<str>) -> str {
+    let flags = std.text.with_capacity(64)
+    for root in roots {
+        if terminal_safe(root) != root || root.contains("\n") {
+            return " --root …"
+        }
+        let quoted = root.replace("'", "'\\''")
+        flags.push(" --root '$quoted'")
+    }
+    flags
 }

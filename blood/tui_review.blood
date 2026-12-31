@@ -8,6 +8,11 @@ priv fn tui_writable_category(name: str) -> bool {
 priv fn tui_begin_review(mut s: TuiState, home: str, roots: Vec<str>)
     needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
     s.review = .None
+    if s.permanent_preview {
+        s.notice = if s.pt { "Somente prévia. Use s para voltar ao modo Lixo." }
+                   else { "Preview only. Press s to return to Trash-first mode." }
+        return
+    }
     if s.apply_blocked {
         s.notice = if s.pt { "Operação incompleta. Verifique o histórico e o Lixo." }
                    else { "Incomplete operation. Check history and Trash." }

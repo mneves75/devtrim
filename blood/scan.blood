@@ -113,37 +113,6 @@ priv fn append_report(mut result: Report, move part: Report) {
     for message in move part.errors { result.errors.push(move message) }
 }
 
-// Findings are already ordered by size and path. Never hide a withheld scope.
-priv fn print_scan(report: Report, all: bool) -> u8
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if report.findings.is_empty() && report.errors.is_empty() {
-        return print_report(report, false)?
-    }
-    let text = "Disk inventory · report only\n"
-    let groups = inventory_categories()
-    groups.push("Not measured")
-    for name in groups {
-        let count: u64 = 0
-        for row in report.findings {
-            if (row.category ?? "Not measured") == name { count += 1 }
-        }
-        if count == 0 { continue }
-        text.push("\n$name · $count\n")
-        let limit = if all || count <= 8 || name == "Not measured" { count } else { 5 }
-        let shown: u64 = 0
-        for row in report.findings {
-            if (row.category ?? "Not measured") != name { continue }
-            show_finding(mut text, row)
-            shown += 1
-            if shown == limit { break }
-        }
-        if shown < count { text.push("${count - shown} more · use scan --all for the full list\n") }
-    }
-    let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
-    for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
-    if report.errors.is_empty() { 0 } else { 1 }
-}
-
 priv fn scan(home: str, opts: Options) -> u8
     needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Volume, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let category = if opts.command == "purge" { "purge" } else { opts.operand ?? "all" }
@@ -158,7 +127,7 @@ priv fn scan(home: str, opts: Options) -> u8
         }
         if category == "all" || category == "artifacts" || category == "node-modules" ||
             category == "leftovers" || category == "purge" {
-            let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            let roots = if opts.display_roots.is_empty() { project_roots(home) } else { opts.display_roots.clone() }
             std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, opts.origin))}")
         }
     }
@@ -167,8 +136,7 @@ priv fn scan(home: str, opts: Options) -> u8
     if opts.command == "scan" {
         qualify_inventory(mut report, home, opts.roots, settings)
         if !opts.json {
-            sort_inventory(mut report)
-            return print_scan(report, opts.all)?
+            return print_scan(report, opts)?
         }
         // The released JSON envelope preserves scan order and omits the
         // internal category field. Only dedicated cleanup plans get digests.

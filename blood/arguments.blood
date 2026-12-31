@@ -5,10 +5,12 @@ priv struct Options {
     operand: Option<str> = .None
     roots: Vec<str> = []
     origin: str = "default"
+    display_roots: Vec<str> = []
     settings: Settings = Settings {}
     implicit: bool = false
     display: str = ""
     usage_flags: Vec<str> = []
+    unexpected_flag: str = ""
     only_devtrim: bool = false
     confirm_gb: Option<u64> = .None
     apply: bool = false
@@ -125,6 +127,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
                     continue
                 }
                 _ => {
+                    opts.unexpected_flag = flag.clone()
                     opts.usage_flags = move seen
                     return .Some("unexpected argument '$flag' found")
                 }
@@ -227,6 +230,7 @@ priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
         return .None
     }
     if opts.command.is_empty() { opts.command = "tui"; opts.implicit = true }
+    opts.usage_flags = move seen
     validate_args(opts)
 }
 
@@ -293,6 +297,14 @@ priv fn operation_name(args: Vec<str>) -> str {
     if clean { "clean" } else { "unknown" }
 }
 
+priv fn selected_operation(opts: Options) -> str {
+    if opts.implicit { return "tui" }
+    if opts.command == "clean" && opts.operand is .Some(target) && target != "all" {
+        return target.clone()
+    }
+    opts.command.clone()
+}
+
 priv fn rejected_flags(opts: Options) -> Option<str> {
     let cmd = opts.command
     let target = opts.operand ?? ""
@@ -310,14 +322,15 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
         rejected.push("--json")
     }
     if !rejected.is_empty() {
-        let name = if cmd == "clean" && target != "all" && !target.is_empty() { target } else { cmd }
+        let name = selected_operation(opts)
         let list = std.text.join(rejected, ", ")
         return .Some("$name does not accept flag(s): $list")
     }
-    // Never silently downgrade a write request to a successful inventory.
-    if cmd == "optimize" && opts.apply { return .None }
-    if cmd == "trash-empty" && opts.apply { return .None }
-    if plan && opts.apply {
+    // The dispatch gate is --apply. Prompt flags alone leave a preview
+    // read-only, and never grant authority to a command rejected above.
+    if !opts.apply { return .None }
+    if cmd == "optimize" || cmd == "trash-empty" { return .None }
+    if plan {
         // Interactive runs can review the fresh plan in apply_reviewed.
         if opts.digest is .Some(digest) {
             if digest.len() != 64 { return .Some("invalid value for --expect-digest") }
@@ -327,10 +340,7 @@ priv fn rejected_flags(opts: Options) -> Option<str> {
         }
         return .None
     }
-    if opts.apply || opts.yes || opts.yolo || opts.digest.is_some() {
-        return .Some("Unsupported cleanup request. No cleanup was started.")
-    }
-    .None
+    .Some("Unsupported cleanup request. No cleanup was started.")
 }
 
 priv fn cli_failure(operation: str, message: str, code: u8, json: bool) -> u8
@@ -367,15 +377,27 @@ priv fn usage_failure(operation: str, opts: Options, message: str) -> u8
         }
     } else if message == "the following required arguments were not provided:" {
         let label = operand_label(cmd)
-        text.push("\n  $label\n\nUsage: devtrim $cmd $label")
+        text.push("\n  $label\n\nUsage: devtrim $cmd")
+        for flag in opts.usage_flags { text.push(" $flag") }
+        text.push(" $label")
     } else if !message.starts_with("a value is required for ") {
         if cmd.is_empty() { text.push(argument_tip(message)) }
-        if opts.usage_flags.is_empty() {
+        let operand = operand_label(cmd)
+        let flag_error = !operand.is_empty() && !opts.unexpected_flag.is_empty()
+        if flag_error {
+            let flag = if json { opts.unexpected_flag.clone() } else { terminal_safe(opts.unexpected_flag) }
+            text.push("\n\n  tip: to pass '$flag' as a value, use '-- $flag'")
+        }
+        if opts.usage_flags.is_empty() && !(flag_error && opts.operand.is_some()) {
             text.push("\n\nUsage: ${usage(cmd)}")
         } else {
             text.push("\n\nUsage: devtrim")
             if !cmd.is_empty() { text.push(" $cmd") }
             for flag in opts.usage_flags { text.push(" $flag") }
+            if flag_error {
+                let label = if opts.operand.is_some() { operand.replace("[", "<").replace("]", ">") } else { operand.clone() }
+                text.push(" $label")
+            }
         }
     }
     text.push("\n\nFor more information, try '--help'.")

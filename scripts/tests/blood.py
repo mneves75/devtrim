@@ -41,6 +41,15 @@ def exercise(binary, home, external):
         assert bool(value["errors"]) == bool(code), value
         return value
 
+    # Prompt flags never imply apply. A link followed by .. must not
+    # silently broaden the scope to the link's lexical parent.
+    assert report("purge", "--yolo") == report("purge")
+    assert report("clean", "caches", "--yes") == report("clean", "caches")
+    assert report("scan", "--root", "tools/..") == report("scan", "--root", ".")
+    (home / "linked").symlink_to(tools)
+    assert not report("scan", "--root", "linked/..", code=2)["applied"]
+    (home / "linked").unlink()
+
     # Start with a measurable, empty profile. Host package managers must not
     # influence this fixture. Both the lock and the snapshot stay inside it.
     empty = home / "empty"
@@ -717,7 +726,7 @@ def exercise(binary, home, external):
                  ("--apply", "optimize", "--task=fonts", "--expect-digest", "0" * 64),
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
                  ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--confirm", "-1"),
-                 ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
+                 ("purge", "--expect-digest", "bad"), ("disk", "--shred"), ("analyze", b"\xff")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]
     assert before == {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}

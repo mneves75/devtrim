@@ -152,12 +152,11 @@ priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<Pr
     needs { std.os.Libc, Volume, Journal, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let report = trash_report(home, only_devtrim, protected)
     if json { return print_report(report, true)? }
-    for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
     if report.findings.is_empty() {
         if report.errors.is_empty() { return output("✓ nothing to purge in the Trash\n")? }
-        let _ = output("✗ nothing offered: the Trash items above could not be measured\n")?
-        return 1
+        return print_errors(report.errors)
     }
+    for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
     let text = ""
     let total: u64 = 0
     for row in report.findings {
@@ -167,8 +166,10 @@ priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<Pr
     text.push("\n${gb(total)} actionable across ${report.findings.len()} finding(s)\n")
     if only_devtrim {
         text.push("\npreview-only no changes made. This list is what devtrim moved to the Trash; it is never purged from here.\n")
+    } else if report.errors.is_empty() {
+        text.push("\ndry-run no changes made. Re-run with --apply and --confirm=${total / 1073741824} to act.\n")
     } else {
-        text.push("\npreview-only no changes made. This build cannot purge the Trash.\n")
+        text.push("\nIncomplete preview. Check the errors before attempting a purge.\n")
     }
     let _ = output(text)?
     if report.errors.is_empty() { 0 } else { 1 }
