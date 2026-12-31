@@ -5,6 +5,7 @@ priv struct Review {
     cost: str = ""
     largest_items: bool = false
     suggestion: Option<Suggestion> = .None
+    breakdown: Vec<Suggestion> = []
     marked: Vec<bool> = []
     count: u64 = 0
     only_marked: bool = false
@@ -13,38 +14,47 @@ priv struct Review {
     errors: Vec<str> = []
 }
 
-priv struct Suggestion { category: str, bytes: u64 }
+priv struct Suggestion { category: str, bytes: u64, start: u64 }
 
 // The inventory groups each category once, in declaration order. Keep the
-// first tie and skip the whole group if any row lacks an exact Trash target.
-priv fn largest_trash_category(home: str, rows: Vec<devtrim.Finding>) -> Option<Suggestion> {
-    let best: Option<Suggestion> = .None
+// first tie. A command counts toward size but rules out a Trash shortcut.
+priv fn summarize_categories(mut review: Review, home: str, rows: Vec<devtrim.Finding>, trash: bool) {
     let largest: u64 = 0
     let i: u64 = 0
     while i < rows.len() {
         let category = rows[i].category ?? ""
-        let eligible = category != "all" && clean_scope(category)
+        let start = i
+        let eligible = trash && category != "all" && clean_scope(category)
         let bytes: u64 = 0
         let paths: Set<str> = Set.new()
         while i < rows.len() && (rows[i].category ?? "") == category {
             let row = rows[i]
             i += 1
-            if !eligible { continue }
-            let path = row.path ?? ""
-            if row.action.kind != "trash" || row.danger > 8 || row.size_bytes == 0 ||
-                !path.starts_with("$home/") || !std.path.is_normalized(path) ||
-                !paths.insert(path.clone()) || row.size_bytes > std.u64.MAX - bytes {
+            if row.action.kind == "none" || row.action.kind == "info" { continue }
+            if !actionable(row) || row.size_bytes > std.u64.MAX - bytes {
                 eligible = false
                 continue
             }
             bytes += row.size_bytes
+            if !eligible { continue }
+            let path = row.path ?? ""
+            if row.action.kind != "trash" || row.danger > 8 || row.size_bytes == 0 ||
+                !path.starts_with("$home/") || !std.path.is_normalized(path) ||
+                !paths.insert(path.clone()) {
+                eligible = false
+            }
         }
+        if bytes == 0 || category.is_empty() { continue }
+        let summary = Suggestion { category: category.clone(), bytes, start }
         if eligible && bytes > largest {
             largest = bytes
-            best = .Some(Suggestion { category: category.clone(), bytes })
+            review.suggestion = .Some(summary.clone())
         }
+        review.breakdown.push(move summary)
     }
-    best
+    review.breakdown.sort_by { a, b =>
+        if a.bytes == b.bytes { a.start.cmp(b.start) } else { b.bytes.cmp(a.bytes) }
+    }
 }
 
 priv fn filtered(s: State) -> bool {

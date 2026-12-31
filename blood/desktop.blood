@@ -29,7 +29,8 @@ priv fn worker_settings(home: str, category: str, settings: Settings) -> Setting
 pub fn desktop_inventory(home: str, roots: Vec<str>, category: str, settings: Settings) -> Report
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     let config = worker_settings(home, category, settings)
-    let scan = scan_with_settings(home, roots, category, "scan", config)
+    let scan = collect_scan(home, roots, category, "scan", config)
+    if category != "all" { sort_inventory(mut scan) }
     qualify_inventory(mut scan, home, roots, config)
     scan
 }

@@ -135,11 +135,18 @@ test "Desktop suggests a complete category and requests a fresh preview without 
     let costs: Map<str, u64> = Map.new()
     costs.insert("rebuild", 8192)
     costs.insert("redownload", 49152)
-    assert replies.try_send(Reply { revision: scan.revision, findings: move rows, costs: move costs, reclaimable: 57344 }) is .Ok(_)
+    assert replies.try_send(Reply { revision: scan.revision, findings: move rows, costs: move costs, reclaimable: 57344,
+        volume: .Some(devtrim.FreeSpace { available: 1024, total: 4096 }), runway: .Days(2.5) }) is .Ok(_)
     update(mut state, .Poll, mut cmds, requests, replies)
     scene.invalidate()
     let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     assert scene.a11y.speak(shortcut).contains("Tool caches") && scene.a11y.speak(shortcut).contains("8 KB")
+    let chart = root.child("rows-${scan.revision}-0").child("breakdown")
+    assert scene.a11y.speak(chart.index(0).child("label")).contains("Xcode")
+    assert scene.a11y.speak(chart.index(0).child("amount")).contains("40 KB")
+    assert scene.a11y.speak(chart.index(1).child("label")).contains("Tool caches")
+    let measurement = scene.a11y.speak(root.child("capacity"))
+    assert measurement.contains("75% used") && measurement.contains("2.5 days until full")
     let top = root.child("search").child("largest-items")
     assert scene.a11y.speak(top).contains("Largest 6")
     interact(mut scene, mut shell, mut state, .Activate { id: top }, requests, replies)
@@ -632,6 +639,30 @@ test "Desktop growth worker reports the snapshot count and keeps a failed catego
     }
 }
 
+test "Desktop overview measures whole categories in registry order before ranking" {
+    let home = provide { std.sys.SystemEnv } { std.sys.Env.var("HOME") ?? "" }
+    assert home.starts_with("/private/tmp/devtrim-worker-")
+    let env = provide { std.sys.SystemEnv } { inputs(home) }
+    env.environment.probe_simulators = false
+    env.environment.cache_search_path = .Some("$home/empty")
+    env.environment.docker_host = .None
+    env.state_root = .Ok("$home/forecast")
+    let request = Request { category: "all", largest: false, path: home.clone() }
+    let stop = std.sync.Atomic.new<bool>(false)
+    let reply = provide { std.os.Libc, devtrim.Volume, devtrim.Journal,
+                          std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live } {
+        measure(request, stop, env)
+    }
+    assert reply.report.errors.is_empty() && reply.digest.is_none()
+    let overview = Review {}
+    summarize_categories(mut overview, home, reply.findings, true)
+    let .Some(best) = overview.suggestion else { assert false; return }
+    assert best.category == "caches" && best.bytes == 16384
+    assert reply.runway is .Days(_)
+    assert reply.findings[0].category == .Some("caches") && reply.findings[1].category == .Some("caches")
+    assert reply.findings[reply.findings.len() - 1].category == .Some("installers")
+}
+
 test "Desktop worker preserves the configured Swiftly owner and current toolchain" {
     let home = provide { std.sys.SystemEnv } { std.sys.Env.var("HOME") ?? "" }
     assert home.starts_with("/private/tmp/devtrim-worker-")
@@ -643,6 +674,10 @@ test "Desktop worker preserves the configured Swiftly owner and current toolchai
         measure(request, stop, env)
     }
     assert reply.report.errors.is_empty() && reply.findings.len() == 2
+    let overview = Review {}
+    summarize_categories(mut overview, home, reply.findings, true)
+    let .Some(best) = overview.suggestion else { assert false; return }
+    assert best.category == "toolchains" && best.bytes == 4096
     for row in reply.findings {
         let .Some(path) = row.path else { assert false; return }
         if path.ends_with("/swift-6.1-RELEASE.xctoolchain") {

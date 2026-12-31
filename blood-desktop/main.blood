@@ -36,6 +36,7 @@ priv struct Reply {
     report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
     findings: Vec<devtrim.Finding> = []
     volume: Option<devtrim.FreeSpace> = .None
+    runway: devtrim.Runway = .Unknown
     entries: Vec<devtrim.JournalRecord> = []
     truncated: bool = false
     growth: Option<devtrim.DesktopGrowth> = .None
@@ -173,8 +174,13 @@ priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> R
             }
         }
     }
+    let runway: devtrim.Runway = if request.category == "all" && !preview && data.errors.is_empty() &&
+        volume is .Some(space) && env.state_root is .Ok(root) {
+        devtrim.desktop_runway(root, space)
+    } else { .Unknown }
     Reply {
         digest: if preview && !request.shred_preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
+        runway
         preview
         roots: move roots
         report: devtrim.Inventory { rows: [], errors: data.errors }
@@ -385,8 +391,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
                         s.review.explanation = report.explanation.clone()
                         s.review.errors = report.report.errors.clone()
                     } else {
-                        if s.category == "all" && !s.shred_preview && !report.preview && report.report.errors.is_empty() {
-                            s.review.suggestion = largest_trash_category(s.home, report.findings)
+                        if s.category == "all" && !report.preview && report.report.errors.is_empty() {
+                            summarize_categories(mut s.review, s.home, report.findings, !s.shred_preview)
                         }
                         for _ in report.findings { s.review.marked.push(false) }
                         s.result = report.clone()

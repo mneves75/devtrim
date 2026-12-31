@@ -322,6 +322,7 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
     }
     let end = if total - s.offset > PAGE_SIZE { s.offset + PAGE_SIZE } else { total }
     v.scroll("rows-${s.revision}-${s.offset}", ui.Box { h: .Fill, style: card, pad: ui.Insets.all(10.0) }) { mut v =>
+        breakdown(s, mut v, p)
         for i in s.offset..end {
             if i != s.offset { ui.kit.divider_h(mut v, "line$i", p.kit) }
             if i < errors {

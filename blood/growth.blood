@@ -173,6 +173,27 @@ pub fn growth_report_at(home: str, since: u64, root: str, roots: Vec<str>, setti
     .Ok(move report)
 }
 
+@derive(Copy)
+pub enum Runway { Unknown, Stable, Days(f64) }
+
+// Reuse the overview's own measurement. Reading the prior sample must
+// never start another scan or record the current one.
+pub fn desktop_runway(root: str, space: FreeSpace) -> Runway needs { std.os.Libc, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if now <= 0 || !std.path.is_abs(root) || space.total == 0 || space.available > space.total { return .Unknown }
+    let trend = GrowthReport {
+        since_days: 7
+        current: GrowthSnapshot {
+            ts: now.to_u64(), free_bytes: space.available, total_bytes: space.total, categories: Map.new()
+        }
+    }
+    growth_history(mut trend, root)
+    if !trend.errors.is_empty() { return .Unknown }
+    if trend.days_until_full is .Some(days) { return .Days(days) }
+    let .Some(burn) = trend.daily_burn_bytes else { return .Unknown }
+    if burn <= 1 { .Stable } else { .Days(0.0) }
+}
+
 pub struct DesktopGrowth {
     trend: GrowthReport
     snapshot_count: u64

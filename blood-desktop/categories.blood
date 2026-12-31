@@ -88,10 +88,43 @@ priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bo
     } else {
         if pt { "Espaço livre indisponível" } else { "Free space unavailable" }
     }
-    v.text_box("capacity", capacity, .Fill, .Hug, p.secondary)
     if s.result.volume is .Some(space) && space.total > 0 && space.available <= space.total {
         let used = (space.total - space.available).to_f32() / space.total.to_f32()
-        ui.kit.progress_bar(mut v, "usage", used, 0.0, p.kit)
+        let pct = std.text.fmt_f64_fixed_ties_even(used.to_f64() * 100.0, 0)
+        capacity = if pt { "$capacity · $pct% em uso" } else { "$capacity · $pct% used" }
+        if s.category == "all" && !s.result.preview && s.result.report.errors.is_empty() {
+            let trend = match s.result.runway {
+                .Stable => if pt { "Espaço livre estável" } else { "Free space stable" }
+                .Unknown => if pt { "Projeção não medida" } else { "Runway not measured" }
+                .Days(days) => {
+                    let count = std.text.fmt_f64_fixed_ties_even(days, 1)
+                    if pt { "~$count dias até encher" } else { "~$count days until full" }
+                }
+            }
+            capacity = "$capacity · $trend"
+        }
+        v.text_box("capacity", capacity, .Fill, .Hug, p.secondary)
+        ui.kit.meter(mut v, "usage", used, 0.85, 0.95, 0.0, p.kit)
+    } else { v.text_box("capacity", capacity, .Fill, .Hug, p.secondary) }
+}
+
+priv fn breakdown(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let groups = s.review.breakdown
+    if groups.is_empty() || s.offset != 0 || filtered(s) || s.review.count != 0 { return }
+    v.col("breakdown", ui.Box { gap: 6.0, pad: ui.Insets.xy(2.0, 8.0) }) { mut v =>
+        let total = devtrim.gb(s.result.reclaimable)
+        let heading = if s.pt { "Medido por categoria · $total" } else { "Measured by category · $total" }
+        v.text_box("heading", heading, .Fill, .Hug, p.primary)
+        v.describe_heading()
+        for i in 0..std.num.min(groups.len(), 7) {
+            let group = groups[i]
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("label", category_label(group.category, s.pt), .Fill, .Hug, p.secondary)
+                v.text("amount", devtrim.gb(group.bytes), p.primary)
+            }
+            ui.kit.progress_bar(mut v, "bar$i", group.bytes.to_f32() / groups[0].bytes.to_f32(), 0.0, p.kit)
+        }
+        ui.kit.divider_h(mut v, "bottom", p.kit)
     }
 }
 
