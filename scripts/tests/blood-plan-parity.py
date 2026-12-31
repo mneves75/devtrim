@@ -442,14 +442,21 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--candidate-sha256", required=True)
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("requires the macOS reference executable")
+    if sys.platform != "darwin" or not __debug__:
+        parser.error("requires macOS and enabled assertions")
     binaries = [p.resolve(strict=True) for p in (args.reference, args.candidate)]
     hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries]
     manifest = json.loads((Path(__file__).resolve().parents[2] / "tests.json").read_bytes())
     if hashes[0] == hashes[1] or hashes != [manifest["blood_candidate"]["rust_reference_sha256"],
                                           args.candidate_sha256.lower()]:
         parser.error("binary identity mismatch")
+    report = compare_plans(binaries)
+    print(json.dumps(dict(sha256=hashes, **report)))
+    return int(not report["total"] or report["matched"] != report["total"])
+
+
+def compare_plans(binaries):
+    """Exercise the same disposable projects for the pinned release and checkout builds."""
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         home = Path(tmp)
         COMMON["seed"](home, "caches")
@@ -558,9 +565,8 @@ def main():
     passed = sum(not result["different"] for result in results)
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         states = check_liveness(binaries[1], Path(tmp))
-    print(json.dumps(dict(sha256=hashes, cases=results, matched=passed, total=len(results),
-                          candidate_liveness=states, growth_bytes=totals)))
-    return int(passed != len(results))
+    return dict(cases=results, matched=passed, total=len(results),
+                candidate_liveness=states, growth_bytes=totals)
 
 
 if __name__ == "__main__":

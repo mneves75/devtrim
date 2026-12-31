@@ -98,7 +98,7 @@ Apple Silicon CI also runs
 against the two builds from the same checkout. It checks command and
 category discovery, both help forms, shell completions, argument parsing, the skill,
 seeded history and four MCP modes. It also runs the populated feature
-comparisons and both terminal languages. It rejects identical binaries,
+and plan comparisons and both terminal languages. It rejects identical binaries,
 unexpected fixture changes, missing replies and changes to the dashboard
 assets. The only live values allowed to vary are individually checked
 timestamps and free-space samples. Differences remain visible in CI.

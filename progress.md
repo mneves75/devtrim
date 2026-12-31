@@ -19,6 +19,9 @@
   broader comparisons exited 1 at 102/106 and 146/150. See the
   [feature matrix](docs/blood-compatibility.md) for every difference.
   The Mac preview remains ad hoc signed. Production remains on Rust.
+- The Apple Silicon CI comparison now reuses the populated plan fixtures.
+  The pinned release run produced the same 52 results before and after
+  extraction. A wrong candidate digest was refused before launching it.
 
 ## Blood 0.29.0-alpha.17 (2026-12-31)
 

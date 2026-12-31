@@ -78,6 +78,8 @@ Apple Silicon CI runs [the interface comparison](../scripts/tests/blood-surface.
 against Rust and Blood from the same checkout. It checks command names,
 complete help, all three completions, seeded history, MCP in four modes,
 populated CLI output, tool calls, the dashboard and both terminal locales.
+The same check runs the 52 populated plan cases, including selection order,
+excluded paths, disclosures, digest changes and active project checks.
 It logs differences in live free space and time after validating the types,
 bounds and sample time. A missing sample, altered stylesheet or changed
 plan fails CI. The release comparisons above still count live differences.

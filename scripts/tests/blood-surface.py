@@ -10,6 +10,7 @@ import tempfile
 
 
 FEATURES = runpy.run_path(str(Path(__file__).with_name("blood-features.py")))
+PLANS = runpy.run_path(str(Path(__file__).with_name("blood-plan-parity.py")))
 COMMON = FEATURES["COMMON"]
 
 
@@ -122,6 +123,11 @@ def main():
             raise SystemExit(f"Rust and Blood argument differences: {arguments}")
         print(f"Checked {arguments['total']} CLI argument vectors and unchanged fixtures")
     check_features(binaries)
+    plans = PLANS["compare_plans"](binaries)
+    differences = [case for case in plans["cases"] if case["different"]]
+    if not plans["total"] or differences:
+        raise SystemExit(f"Rust and Blood plan differences: {differences}")
+    print(f"Checked {plans['total']} populated previews, including ordering, exclusions and plan digests")
 
 
 if __name__ == "__main__":
