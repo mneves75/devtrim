@@ -366,6 +366,18 @@ priv fn results(s: State, mut v: ui.View<Msg>, p: Palette, compact: bool) {
                 }
             }
         }
+        if s.category == "settings" && end == total {
+            ui.kit.divider_h(mut v, "mcp-divider", p.kit)
+            v.text_box("mcp-title", if pt { "Integração MCP para agentes" } else { "MCP for coding agents" },
+                .Fill, .Hug, p.primary)
+            v.text_box("mcp-access", if pt {
+                "Somente leitura por padrão. Com --allow-apply, o agente pode pedir que itens de risco até 8 sejam movidos para o Lixo. A exclusão permanente e a limpeza do Docker e dos simuladores ficam bloqueadas."
+            } else {
+                "Read-only by default. With --allow-apply, an agent can request Trash moves for plans rated 8 or lower. Permanent deletion, Docker cleanup and simulator cleanup stay disabled."
+            }, .Fill, .Hug, p.secondary)
+            v.text_box("mcp-config", r#"{ "mcpServers": { "devtrim": { "command": "devtrim", "args": ["mcp"] } } }"#,
+                .Fill, .Hug, p.primary)
+        }
     }
     if total > PAGE_SIZE {
         v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>

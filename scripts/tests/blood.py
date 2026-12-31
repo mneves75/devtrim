@@ -737,8 +737,12 @@ def exercise(binary, home, external):
     assert len(partial["findings"]) == 37
     assert all("lower bound" in item["note"] for item in partial["findings"])
     refused = report("purge", "--root", denied, code=1)
-    assert not refused["findings"]
-    assert len(refused["errors"]) == 33 and "5 additional" in refused["errors"][-1]
+    assert "plan_digest" not in refused and not refused["applied"]
+    rows = refused["findings"]
+    assert [r["label"] for r in rows] == ["node_modules: unreadable folders", "artifacts: unreadable folders"]
+    assert all(r["action"]["type"] == "info" and r["path"] is None and r["size_bytes"] == 0 for r in rows)
+    assert refused["errors"] == [r["note"] for r in rows]
+    assert all(m.startswith("37 folder(s)") and m.endswith("and 34 more") for m in refused["errors"])
 
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply", "--allow-apply"),

@@ -585,6 +585,9 @@ test "Desktop settings display effective scope and reject stale data after refre
     assert scene.a11y.speak(rows.index(1).child("value")).contains("45 days")
     assert scene.a11y.speak(rows.index(2).child("value")).contains("/fixture/state/devtrim/journal.jsonl")
     assert scene.a11y.speak(rows.index(3).child("value")).contains("/fixture/projects")
+    assert scene.a11y.speak(rows.child("mcp-access")).contains("Read-only by default")
+    let snippet = scene.a11y.speak(rows.child("mcp-config"))
+    assert snippet.contains("mcpServers") && snippet.contains("devtrim") && !snippet.contains("--allow-apply")
     // ui.Access.speak replaces each non-ASCII byte of the arrow with '?'.
     let paths = scene.a11y.speak(rows.index(4).child("value"))
     assert paths.contains("/fixture/a\\tb ") && paths.contains(" /fixture/real")
@@ -604,6 +607,7 @@ test "Desktop settings display effective scope and reject stale data after refre
     scene.invalidate()
     let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     assert scene.a11y.speak(root.child("rows-${next.revision}-0").child("error0")).contains("invalid configuration")
+    assert scene.a11y.speak(root.child("rows-${next.revision}-0").child("mcp-access")).contains("Trash")
 }
 
 test "Desktop growth worker reports the snapshot count and keeps a failed category out of suggestions" {

@@ -163,8 +163,10 @@ priv fn scan(home: str, opts: Options) -> u8
     }
     if report.plan_digest is .None {
         sort_inventory(mut report)
-        if opts.json && category != "all" && category != "purge" {
-            for i in 0..report.findings.len() { report.findings[i].category = .None }
+        if opts.json {
+            for i in 0..report.findings.len() {
+                if scan_issue(report.findings[i]) { report.findings[i].category = .None }
+            }
         }
     }
     if !opts.json && report.findings.is_empty() && report.errors.is_empty() {
