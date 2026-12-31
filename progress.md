@@ -1,5 +1,31 @@
 # Progress
 
+## Blood 0.29.0-alpha.15 (2026-12-31)
+
+- [The comparison with Rust](docs/blood-compatibility.md) maps all 25 CLI
+  commands, ten categories, 12 MCP tools and seven Desktop sections.
+  On Apple Silicon at `fbe1502`, 103/106 general cases and 147/150
+  expanded cases matched. Both strict commands exited 1. The differences
+  involved manual formatting and version, live disk and process data,
+  the MCP server version, a sample timestamp and dashboard CSS.
+- All 85 expanded CLI cases matched, including an installed fixture app,
+  unreadable folders, control characters in roots and prompt flags. The
+  37-folder purge fixture matched both error rows and withheld approval.
+  The 48 populated plans, 48 package comparisons and ten recorded command
+  cases passed. No live device, Docker daemon or user Trash was used.
+- The new terminal risk preview returns to Trash in both locales. Desktop
+  shows a free-space comparison and a read-only MCP configuration. All
+  14 Desktop scenes, the private sibling worker, installation, rollback
+  and the ad hoc Mac package passed. All five generic Linux suites passed.
+- The offline dashboard retained 10,000 nodes and all allocated bytes in
+  the summary test. Chromium showed no layout shifts in two runs with
+  80 total interactions. One of eight largest-contentful-paint samples
+  exceeded one second at 1,160 ms. Its repeat was 600 ms.
+- All 175 formal configurations returned the expected outcomes. The
+  models cover bounded states. Additional TUI and Desktop write requests
+  need permission. Signing, notarization and minimum-OS verification
+  remain open. Rust is still the production release.
+
 ## Blood 0.29.0-alpha.14 (2026-12-30)
 
 - The optimized Mac mini build at `798e2b6` passed the CLI, bilingual PTY,

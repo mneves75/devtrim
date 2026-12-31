@@ -74,7 +74,7 @@ clang -O0 -ffp-contract=off -fPIC -march=x86-64 --target=x86_64-unknown-linux-gn
 ```
 
 The five CLI, PTY, apply, status and installer suites passed on an Intel
-Core i7-2620M with Clang 23.1.5 using alpha.14 and this procedure.
+Core i7-2620M with Clang 23.1.5 using alpha.15 and this procedure.
 The unoptimized executable is for compatibility checks. It cannot validate
 the production optimizer, an Apple application bundle or a macOS Trash move.
 
@@ -85,6 +85,13 @@ checkout lets the tests check rejection of dashboard output on a volume
 mounted with `noowners`. Built-in protection still covers `/Volumes`.
 
 ## Compare with Rust 0.28.0
+
+See the [feature comparison](blood-compatibility.md) for the alpha.15
+results and the present differences in write permissions. The extra
+feature suite checks populated command output, unreadable directories,
+all advertised MCP tools, bilingual terminal interaction and the offline
+dashboard. It exits nonzero on any difference, including sampled values.
+Keep its result separate from the general byte comparison below.
 
 On the Mac mini, optimized alpha.14 at `798e2b6` matched all 48 populated
 cases and all 48 package comparisons. The separate recorder matched
@@ -128,6 +135,8 @@ directory for `FIXTURE_PARENT` outside protected paths such as `/Volumes`.
 ```sh
 python3 -B scripts/tests/blood-parity.py "$RUST_CLI" target/blood/dev/devtrim \
   --candidate-sha256 "$CANDIDATE_SHA256" --parent "$FIXTURE_PARENT"
+python3 -B scripts/tests/blood-features.py "$RUST_CLI" target/blood/dev/devtrim \
+  --candidate-sha256 "$CANDIDATE_SHA256"
 python3 -B scripts/tests/blood-plan-parity.py "$RUST_CLI" target/blood/dev/devtrim \
   --candidate-sha256 "$CANDIDATE_SHA256"
 python3 -B scripts/tests/blood-packages.py "$RUST_CLI" target/blood/dev/devtrim \
@@ -290,6 +299,7 @@ previews a 20 GiB goal or opens Explorer or Growth. It can quit the app
 unless an apply is in progress. A partial scan shows no free-space figure
 in the menu. The menu has no approval action. Windowless runs skip it.
 Settings (⌘,) offers System, Light and Dark for the current session.
+The MCP example in Settings starts the server read-only.
 System follows the app's effective appearance. The permanent deletion
 option requests a read-only preview. Switch it off to request Trash moves.
 
@@ -306,6 +316,8 @@ to restore the list. Neither view changes the plan.
 A complete overview can suggest the largest category eligible
 for Trash. Preview opens a fresh review and requires separate confirmation.
 The inspector can also request a new preview of the entire category.
+Growth compares baseline and current free space on one scale. Save a
+complete sample from the terminal with `devtrim growth --record`.
 Growth shows local snapshots that may retain blocks, and up to eight
 uncategorized folders. If coverage is incomplete it withholds the folder
 list. A verified move shows the category, item count and estimated size

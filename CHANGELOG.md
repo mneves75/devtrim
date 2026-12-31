@@ -17,6 +17,14 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
   The CLI preserves literal paths for explain and uninstall, reports
   missing operands consistently and shows the Trash size acknowledgment
   needed for a separate purge.
+- Desktop Growth compares baseline and current free space and explains
+  how to record a sample. Settings includes the read-only MCP setup.
+- The uninstall report matches exact bundle identifiers and discloses
+  the scope of inspection in both text and JSON. Unreadable folders
+  have separate category totals. A partial preview cannot authorize cleanup.
+- Scan suggestions preserve unusual root names, including newlines, and
+  keep agent data Trash-only even in a permanent preview. The
+  [comparison with Rust](docs/blood-compatibility.md) lists differences.
 
 - Blood 0.29.0-alpha.14 previews local Buildx container builders and
   rechecks their workers before a CLI prune. Aliases for the same workers

@@ -6,6 +6,273 @@
     "rust_reference_sha256": "dfc91818978b3567b7b6d8670f121ffa90711e6b216930d557d265ba70026c88",
     "production_ready": false,
     "installed": false,
+    "alpha15": {
+      "source": "fbe1502cc84cb41819cd5de3b8b117f4dcfab19b",
+      "date": "2026-12-31",
+      "comparison": "docs/blood-compatibility.md",
+      "mac": {
+        "system": "arm64 macOS 27.3.1",
+        "toolchain": "Blood 0.0.27",
+        "cli_sha256": "a3fc666f9874bebf4f7db5bbeea3fa02d1baecc7212842c171b7cf74d0de689e",
+        "desktop_sha256": "0c4725d65c5c9250d2a1064f6640793b87951ad0dfcd33be30a37c8bcf6c1b70",
+        "adhoc_zip_sha256": "22282b5408032c337d636bccec37654ed63361a4d4a5be4d971a03989ebad559",
+        "release_suite_exit": 0,
+        "package_only_exit": 0,
+        "desktop_scenes_passed": 14,
+        "checks": [
+          "check and lint",
+          "CLI and bilingual PTY",
+          "reviewed apply, journal and unknown receipts",
+          "installer and rollback",
+          "injected APFS rename",
+          "history and installer contention",
+          "Docker, Buildx and simulator recorders",
+          "Desktop sibling worker with private install parent",
+          "headless Metal in en-US and pt-BR for Overview, Growth and Settings"
+        ]
+      },
+      "general": {
+        "exit": 1,
+        "matched": 103,
+        "total": 106,
+        "stderr_and_exit_matched": 106,
+        "missing_witnesses": {
+          "reference": [],
+          "candidate": []
+        },
+        "differences": [
+          {
+            "command": "manpage",
+            "fixture": null,
+            "different": [
+              "stdout"
+            ],
+            "exit": [
+              0,
+              0
+            ],
+            "category": "manpage"
+          },
+          {
+            "command": "status --json",
+            "fixture": null,
+            "different": [
+              "stdout"
+            ],
+            "exit": [
+              1,
+              1
+            ],
+            "category": "status",
+            "json_differences": [
+              "$.disk.available_bytes",
+              "$.disk.used_bytes",
+              "$.top_processes[].command",
+              "$.top_processes[].cpu_percent",
+              "$.top_processes[].pid",
+              "$.top_processes[].resident_bytes"
+            ]
+          },
+          {
+            "command": "mcp --structured-only",
+            "fixture": "initialize",
+            "different": [
+              "stdout"
+            ],
+            "exit": [
+              0,
+              0
+            ],
+            "category": "mcp",
+            "witness": {
+              "reference": true,
+              "candidate": true
+            },
+            "json_differences": [
+              "$.result.serverInfo.version"
+            ]
+          }
+        ]
+      },
+      "features": {
+        "exit": 1,
+        "matched": 147,
+        "total": 150,
+        "cli": {
+          "matched": 85,
+          "total": 85
+        },
+        "mcp": {
+          "overview": {
+            "matched": 0,
+            "total": 1
+          },
+          "scan": {
+            "matched": 11,
+            "total": 11
+          },
+          "list_findings": {
+            "matched": 12,
+            "total": 12
+          },
+          "plan": {
+            "matched": 14,
+            "total": 14
+          },
+          "apply": {
+            "matched": 16,
+            "total": 16
+          },
+          "explain_path": {
+            "matched": 2,
+            "total": 2
+          },
+          "suggest": {
+            "matched": 1,
+            "total": 1
+          },
+          "history": {
+            "matched": 1,
+            "total": 1
+          },
+          "free_plan": {
+            "matched": 2,
+            "total": 2
+          },
+          "growth": {
+            "matched": 0,
+            "total": 1
+          },
+          "disk": {
+            "matched": 2,
+            "total": 2
+          },
+          "snapshots": {
+            "matched": 1,
+            "total": 1
+          }
+        },
+        "differences": [
+          {
+            "tool": "overview",
+            "arguments": {},
+            "differences": [
+              "$.result.structuredContent.disk.available_bytes"
+            ]
+          },
+          {
+            "tool": "growth",
+            "arguments": {
+              "since_days": 1
+            },
+            "differences": [
+              "$.result.structuredContent.current.ts"
+            ]
+          },
+          {
+            "command": "dashboard",
+            "differences": [
+              "css",
+              "embedded.volume.available_bytes",
+              "json.volume.available_bytes"
+            ]
+          }
+        ],
+        "terminal_outside_count": [
+          {
+            "flow": "cache selection, permanent risk preview, restore Trash, quit",
+            "locale": "en-US"
+          },
+          {
+            "flow": "cache selection, permanent risk preview, restore Trash, quit",
+            "locale": "pt-BR"
+          }
+        ]
+      },
+      "plans": {
+        "exit": 0,
+        "matched": 48,
+        "total": 48
+      },
+      "packages": {
+        "exit": 0,
+        "matched": 48,
+        "guarded_moves": 5,
+        "mcp_moves": 2
+      },
+      "recorded_commands": {
+        "exit": 0,
+        "matched": 10,
+        "total": 10,
+        "skipped": [],
+        "recorder_build_sha256": "28229c6d21b92dd3e8ebb7e7dc5f702b654053286ff4e6ef39668f94d495c702"
+      },
+      "controls": [
+        "An agent cache reported shred before ff97626. It now stays Trash-only, while an eligible ordinary cache still previews permanent deletion.",
+        "37 unreadable project folders gave identical purge JSON, two information rows, exit 1 and no digest.",
+        "The dashboard retained 10000 nodes and summarized 154 entries. Both executables retained all 12288 allocated bytes."
+      ],
+      "browser": {
+        "target": "local generated HTML, Chromium with cold cache, slow-flows, no network assets",
+        "sample_order": [
+          "1280x800 en-US",
+          "1280x800 pt-BR",
+          "390x844 en-US",
+          "390x844 pt-BR"
+        ],
+        "load_ms": [
+          [
+            800.8,
+            443.8,
+            333.5,
+            534
+          ],
+          [
+            529.3,
+            237.5,
+            296.4,
+            469.8
+          ]
+        ],
+        "largest_contentful_paint_ms": [
+          [
+            1160,
+            820,
+            376,
+            620
+          ],
+          [
+            600,
+            468,
+            476,
+            540
+          ]
+        ],
+        "interactions": 80,
+        "layout_shifts": 0,
+        "csp_errors": 0,
+        "lcp_over_1000ms": 1
+      },
+      "formal": {
+        "model_count": 23,
+        "expected_configurations": 175,
+        "exit": 0,
+        "scope": "Existing bounded models and their controls. No proof of executable equivalence."
+      },
+      "linux": {
+        "target": "generic x86_64, development LLVM IR, Clang 23.1.5",
+        "archive_sha256": "61d02eb261e791a8b243922e4212c781e81839061deecb7c297c9472e289395e",
+        "native_sources_identical": 7,
+        "cli_sha256": "b2a0b6678996ec2ac0d355e7565b6c5be25d56dadf85d8a04005bf7f682a72e6",
+        "suites_passed": 5
+      },
+      "open": [
+        "Raw comparisons exit 1. The manual, live readings, MCP version and dashboard styling differ.",
+        "TUI and Desktop requests are Trash-only. Neither requests permanent removal or typed owner commands. TUI cannot empty Trash.",
+        "Some safety policies, path handling and partial reports still differ. Full behavioral and UI parity are unproved.",
+        "macOS 15 runtime, live menu behavior, production signing, notarization, packaging and distribution remain unverified."
+      ]
+    },
     "alpha14": {
       "source": "798e2b64a38bb61f97138616df6b63b949e063b3",
       "ci": {

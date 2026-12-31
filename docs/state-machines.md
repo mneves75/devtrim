@@ -587,7 +587,7 @@ Responses carrying a previous scan number are ignored.
 
 ## 19. Blood aggregate TUI scan
 
-The read-only terminal in `blood/tui.blood` allows one request at a time.
+The aggregate scan in `blood/tui.blood` allows one request at a time.
 The worker sends a `Progress` message per category, including the two
 categories sharing one project walk. A single `Complete` carries findings
 and errors. The channel has space for both the ten tallies and this reply.
@@ -609,6 +609,13 @@ hide a failure. The model assumes one producer in registry-sized batches.
 It does not establish filesystem accuracy, OS signal handling or eventual
 completion of a blocking call. The PTY checks cover the real renderer,
 resize recovery and repeat scans in English and Portuguese.
+
+Category results have a separate display mode. With eligible items marked,
+`s` changes the displayed risk to permanent and a second `s` restores
+Trash. Agent data cannot enter permanent mode. While it is active,
+`tui_begin_review` clears the review and refuses to build a plan. The
+paired terminal fixture in `scripts/tests/blood-features.py` exercises
+both directions. The aggregate scan model does not cover this toggle.
 
 ## 20. Blood guarded Trash request
 

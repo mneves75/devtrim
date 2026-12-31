@@ -12,14 +12,18 @@ This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
 [0.29.0-alpha.15 build and installation guide](docs/blood.md) covers the
-CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
+CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The
+[feature comparison](docs/blood-compatibility.md) lists the tested behavior
+and remaining differences for each Rust command, category, MCP tool and
+Desktop section. The CLI
 can inspect ten categories, show live system metrics, compare free space
 and save an offline disk map with folder navigation and category previews. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
 Desktop can show the six largest eligible items, preview the largest
 Trash category, show recovery costs and compare marked items. Use
 **Scan order** to leave the ranked view before reviewing a plan.
-The macOS menu bar opens a 20 GiB preview.
+The macOS menu bar opens a 20 GiB preview. Growth compares free space
+with a prior sample. Settings includes a read-only MCP configuration.
 Use ⌘, for appearance and read-only permanent previews. Use ⌘↑ in Explorer
 to open the parent folder. In the TUI, press `1` to watch all ten categories,
 then `v` to open the report or `/` in results to search. Press `s` to compare permanent deletion risk without enabling a write.
