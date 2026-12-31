@@ -97,7 +97,7 @@ Apple Silicon CI also runs
 `python3 -B scripts/tests/blood-surface.py <rust-cli> <blood-cli>`
 against the two builds from the same checkout. It checks command and
 category discovery, both help forms, shell completions, argument parsing, the skill,
-seeded history and four MCP modes. It also runs the populated feature
+seeded history and six MCP configurations. It also runs the populated feature
 and plan comparisons and both terminal languages. It rejects identical binaries,
 unexpected fixture changes, missing replies and changes to the dashboard
 assets. The only live values allowed to vary are individually checked

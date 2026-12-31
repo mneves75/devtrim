@@ -22,6 +22,9 @@
 - The Apple Silicon CI comparison now reuses the populated plan fixtures.
   The pinned release run produced the same 52 results before and after
   extraction. A wrong candidate digest was refused before launching it.
+- Review follow-up restored the bare-filename diagnostic and Rust's
+  scan hint for an unresolved root. Two read-only MCP configurations
+  now run in CI. An empty root still precludes a write-capable plan.
 
 ## Blood 0.29.0-alpha.17 (2026-12-31)
 

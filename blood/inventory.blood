@@ -340,7 +340,9 @@ priv fn analyze_root_error(root: str, code: i32) -> str needs { std.os.Libc } {
     if code == std.os.EACCES { return "cannot read $root: Permission denied (os error $code)" }
     if code == std.os.ENOTDIR || code == std.os.ELOOP {
         let parent = std.path.parent(root) catch { std.NotFound {} => "." }
-        let dir = open_inventory_root(parent, false) catch {
+        // A bare filename has a valid implicit parent even though an
+        // explicit empty root must never open the working directory.
+        let dir = open_inventory_root(if parent.is_empty() { "." } else { parent }, false) catch {
             err => return "cannot open inventory root $root (errno ${err.code})"
         }
         defer std.os.DirFd.close_quiet(move dir)

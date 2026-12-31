@@ -40,6 +40,12 @@ root alone blocked both cleanup and snapshot recording. A suggestion
 never selects a command. An explicit empty root cannot grant permission
 to clean the working directory or select the default project folders.
 
+When a root is empty the scan prints Rust's `--root …` placeholder.
+Read-only MCP calls keep the empty selection. With `--allow-apply`,
+Blood still rejects `plan`, `free_plan` and `apply` until all explicit
+roots can be resolved. In a disposable cache fixture Rust reported
+eligibility for that same empty root. No live write was attempted.
+
 ### Nested links in reviewed output
 
 In six paired cases the original Blood build at `f3beb1a` matched all
@@ -76,7 +82,7 @@ These checks never repeat a move.
 
 Apple Silicon CI runs [the interface comparison](../scripts/tests/blood-surface.py)
 against Rust and Blood from the same checkout. It checks command names,
-complete help, all three completions, seeded history, MCP in four modes,
+complete help, all three completions, seeded history, six MCP configurations,
 populated CLI output, tool calls, the dashboard and both terminal locales.
 The same check runs the 52 populated plan cases, including selection order,
 excluded paths, disclosures, digest changes and active project checks.

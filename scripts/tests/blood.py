@@ -46,6 +46,8 @@ def exercise(binary, home, external):
     assert report("purge", "--yolo") == report("purge")
     assert report("clean", "caches", "--yes") == report("clean", "caches")
     assert report("scan", "--root", "tools/..") == report("scan", "--root", ".")
+    (home / "plain").touch()
+    assert report("analyze", "plain", code=1)["errors"] == ["not a directory: plain"]
     (home / "linked").symlink_to(tools)
     assert not report("scan", "--root", "linked/..", code=2)["applied"]
     (home / "linked").unlink()
@@ -136,6 +138,7 @@ def exercise(binary, home, external):
     cache.mkdir(parents=True)
     data = cache / "artifact"
     data.write_bytes(os.urandom(8192))
+    assert "devtrim purge --root …" in run("scan", "--root=").decode()
     saved_report = report("growth", "--record")
     assert saved_report["recorded"] and saved_report["current"]["categories"]["caches"] == data.stat().st_blocks * 512
     measured = home / "measured/devtrim/snapshots.jsonl"
@@ -488,6 +491,14 @@ def exercise(binary, home, external):
         assert [r["id"] for r in replies] == list(range(len(calls)))
         return [r["result"] for r in replies]
 
+    # A missing root does not disable read-only tools. Never grant approval
+    # from a plan whose original scope cannot be reproduced.
+    listing, refused_plan, refused_apply = mcp_calls(
+        ("scan", {"category": "artifacts"}), ("plan", {"operation": "artifacts"}),
+        ("apply", {"operation": "artifacts", "dry_run": True}), flags=("--allow-apply", "--root="))
+    assert not listing["isError"] and not listing["structuredContent"]["findings"]
+    for refused in (refused_plan, refused_apply):
+        assert refused["isError"] and "root must not be empty" in refused["content"][0]["text"]
     enabled = ("--allow-apply", "--root", empty)
     empty_plan, = mcp_calls(("plan", {"operation": "artifacts"}), flags=enabled)
     clean = empty_plan["structuredContent"]
@@ -757,7 +768,8 @@ def exercise(binary, home, external):
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
                  ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--confirm", "-1"),
                  ("purge", "--expect-digest", "bad"), ("disk", "--shred"), ("analyze", b"\xff"),
-                 ("purge", "--root=", "--apply"), ("growth", "--root=", "--record")):
+                 ("purge", "--root=", "--apply"), ("growth", "--root=", "--record"),
+                 ("dashboard", "--root=", "--no-open", "--output", home / "blank.html")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]
     assert before == {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}

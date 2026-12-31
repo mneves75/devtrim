@@ -233,6 +233,9 @@ priv fn print_report_with_note(report: Report, json: bool, note: str) -> u8
 // Keep pasteable roots in the user's order, including names with newlines.
 // Three octal digits keep a following digit literal in Bash and zsh.
 priv fn explicit_root_flags(roots: Vec<str>) -> str {
+    // An empty argument cannot be made absolute. Leave Rust's visible gap
+    // instead of suggesting a command that drops or changes the scope.
+    if roots.contains("") { return " --root …" }
     let flags = std.text.with_capacity(64)
     for root in roots {
         if terminal_safe(root) == root {

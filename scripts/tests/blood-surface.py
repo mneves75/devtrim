@@ -55,7 +55,8 @@ def check_mcp(binaries, home):
     # Never submit a live apply, even when checking opt-in capability reporting.
     data = FEATURES["tool_frames"]([("apply", dict(operation="artifacts", dry_run=True)), ("apply", {})])
     expected = sorted({name for name, _ in FEATURES["calls"]()})
-    for mode in ("mcp", "mcp --structured-only", "mcp --allow-apply", "mcp --allow-apply --structured-only"):
+    for mode in ("mcp", "mcp --structured-only", "mcp --allow-apply", "mcp --allow-apply --structured-only",
+                 "mcp --root=", "mcp --structured-only --root= --root=example"):
         replies = [json.loads(line) for line in compare(binaries, home, mode, data).splitlines()]
         if [reply["id"] for reply in replies] != [0, 1, 2]:
             raise SystemExit(f"{mode} returned incomplete or reordered replies")
@@ -116,7 +117,7 @@ def main():
         COMMON["seed"](home, "history")
         check_cli(binaries, home)
         check_mcp(binaries, home)
-    print("Rust and Blood CLI help, completions, history and four MCP modes matched")
+    print("Rust and Blood CLI help, completions, history and six MCP configurations matched")
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="devtrim-argv-") as folder:
         arguments = COMMON["compare_arguments"](binaries, Path(folder))
         if arguments["differences"] or not arguments["total"]:
