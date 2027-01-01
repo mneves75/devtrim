@@ -2,7 +2,11 @@ namespace devtrim
 
 // Resolve an exact path or an unambiguous app name from the two approved roots.
 priv fn installed_bundle(home: str, app: str, mut errors: Vec<str>) -> Option<(str, LinkId)> needs { std.os.Libc } {
-    if !std.path.is_normalized(home) || app.is_empty() || app.contains("\n") || app.contains("\r") {
+    if app.is_empty() {
+        errors.push("name an application, for example `devtrim uninstall AltTab`")
+        return .None
+    }
+    if !std.path.is_normalized(home) || app.contains("\n") || app.contains("\r") {
         errors.push("invalid application name or home directory")
         return .None
     }
@@ -169,7 +173,7 @@ priv fn bundle_support(mut walk: Walk, home: str, id: str) needs { std.os.Libc }
             label: "$relative entry"
             path: .Some(path)
             size_bytes: size
-            note: if before == walk.issue_count { "Exact identifier match for $id." } else { "Partial measurement for $id, lower bound only." }
+            note: if before == walk.issue_count { "report-only; belongs to this bundle identifier" } else { "Partial measurement for $id, lower bound only." }
         })
     }
 }
@@ -178,7 +182,7 @@ priv fn uninstall_failure(move message: str) -> Report {
     Report { operation: "uninstall", findings: [], errors: [message] }
 }
 
-priv fn uninstall_report(home: str, app: str) -> Report needs { std.os.Libc, std.sys.Process } {
+priv fn uninstall_report(home: str, app: str, mut identifier: str) -> Report needs { std.os.Libc, std.sys.Process } {
     let walk = Walk { mode: .Totals }
     let .Some((path, identity)) = installed_bundle(home, app, mut walk.report.errors) else {
         return Report { operation: "uninstall", findings: [], errors: walk.report.errors }
@@ -199,14 +203,29 @@ priv fn uninstall_report(home: str, app: str) -> Report needs { std.os.Libc, std
     }
     let .Some(id) = bundle_id(data) else { return uninstall_failure("cannot verify CFBundleIdentifier for $path") }
     let .Some(running) = bundle_running(path) else { return uninstall_failure("cannot verify running applications") }
-    if running { return uninstall_failure("$path is running, quit it before reviewing its files") }
+    if running { return uninstall_failure("$path is running; quit it before reviewing its files") }
     let size = inventory_total(mut walk, dir, path, device)
     walk.findings.push(Finding {
         label: "application bundle"
         path: .Some(path)
         size_bytes: size
-        note: if walk.issue_count == 0 { "Bundle identifier $id. Only exact matches are listed." } else { "Bundle identifier $id. Partial measurement, lower bound only." }
+        note: if walk.issue_count == 0 { "report-only; this command never removes a bundle, in /Applications or ~/Applications" } else { "Bundle identifier $id. Partial measurement, lower bound only." }
     })
     bundle_support(mut walk, home, id)
+    identifier = id.clone()
     Report { operation: "uninstall", findings: walk.findings, errors: walk.report.errors }
+}
+
+priv fn uninstall(home: str, app: str, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let identifier = ""
+    let report = uninstall_report(home, app, mut identifier)
+    if !json && report.findings.is_empty() && !report.errors.is_empty() {
+        return print_errors(report.errors)
+    }
+    let code = print_report(report, json)?
+    if !json && !identifier.is_empty() {
+        let _ = output("\nbundle identifier: ${terminal_safe(identifier)}\n\nreport-only: these are the paths macOS keys by that identifier, and only those. An app that stores data under a product name is not listed — Visual Studio Code keeps ~/Library/Application Support/Code, which contains no identifier — so treat this as a conservative report, not an inventory. devtrim does not remove them: this command only reports, and /Applications and all of ~/Library outside a closed allowlist of developer-managed paths are refused by the protected-path boundary, for every command rather than only this one.\n")?
+    }
+    code
 }

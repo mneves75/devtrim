@@ -2,27 +2,47 @@ namespace devtrim
 
 // Only this reader owns the terminal during a batch. It has no journal or
 // filesystem writer. The caller joins it before drawing the receipt.
-priv fn tui_progress_keys(pt: bool, total: u64, queued: str, stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>,
+priv fn tui_progress_keys(pt: bool, home: str, plan: ReviewedPlan, stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>,
                           finished: std.sync.Atomic<bool>, ready: std.sync.Atomic<bool>) -> bool
-    needs { std.sys.Stdio, std.os.Libc } {
+    needs { std.sys.Stdio, std.os.Libc, std.sys.Clock } {
     let bytes = std.bytes.Bytes.new()
     let pasting = false
-    let refused = queued.contains("q") || queued.contains("\x03") || queued.contains("\x04")
+    let refused = false
     let previous = ""
+    let started = std.sys.Clock.now()
+    let total = plan.findings.len()
+    let size = gb(plan.actionable_bytes)
+    let counted: u64 = 0
+    let processed: u64 = 0
+    let subject = ""
     loop {
         if finished.load(.Acquire) { return true }
         let count = done.load(.Acquire)
+        while counted < count && counted < total {
+            processed += plan.findings[counted].size_bytes
+            counted += 1
+            subject = ""
+        }
+        if subject.is_empty() && count < total {
+            let next = plan.findings[count]
+            let title = next.path ?? next.label
+            let short = if title.starts_with("$home/") { "~${title[home.len()..]}" } else { title.clone() }
+            subject = explorer_clip(terminal_safe(short), 60)
+        }
+        let elapsed = std.u64.saturating_sub(std.sys.Clock.now(), started) / 1_000_000_000
+        let amount = gb(processed)
         let screen = "\x1b[H\x1b[2J"
-        screen.push(if pt { "Aplicando apenas os itens revisados\r\n$count de $total · " }
-                    else { "Applying only the exact previewed findings\r\n$count of $total · " })
+        screen.push(if pt { " Aplicando apenas os itens revisados\r\n $count de $total · $amount de $size · $elapsed s decorridos" }
+                    else { " Applying only the exact previewed findings\r\n $count of $total · $amount of $size · $elapsed s elapsed" })
+        screen.push("\r\n $subject\r\n ")
         if stop.load(.Acquire) {
             screen.push(if pt { "Parando após o item atual…" } else { "Stopping after the current item…" })
         } else {
             screen.push(if pt { "x parar após este item" } else { "x stop after this item" })
         }
         if refused {
-            screen.push(if pt { "\r\nAguarde o fim da operação para sair." }
-                        else { "\r\nQuitting is refused until this apply returns." })
+            screen.push(if pt { "\r\n Aguarde o fim da operação para sair." }
+                        else { "\r\n Quitting is refused until this apply returns." })
         }
         if screen != previous {
             std.sys.Stdio.write_out(screen) catch {
@@ -30,7 +50,9 @@ priv fn tui_progress_keys(pt: bool, total: u64, queued: str, stop: std.sync.Atom
             }
             previous = move screen
         }
-        let wait: i32 = if ready.load(.Acquire) { 35 } else { 0 }
+        // Give the first progress frame a stop window even for a tiny
+        // selection. Drain any stop/quit input before releasing preflight.
+        let wait: i32 = if ready.load(.Acquire) { 35 } else if stop.load(.Acquire) { 0 } else { 200 }
         let available = std.os.term_poll(0, std.os.POLLIN, wait)
         if finished.load(.Acquire) { return true }
         if available < 0 { stop.store(true, .Release); ready.store(true, .Release); return false }
@@ -54,16 +76,56 @@ priv fn tui_progress_keys(pt: bool, total: u64, queued: str, stop: std.sync.Atom
     }
 }
 
-priv fn tui_execute(home: str, opts: Options, s: TuiState, plan: ReviewedPlan, queued: str) -> (Result<CacheOutcome, str>, bool)
-    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter, std.sys.Stdio, std.tasks.Tasks } {
-    let stop = std.sync.Atomic.new<bool>(queued.contains("x"))
+// Consume only the selected, pinned witnesses. Preflight every item before
+// opening the journal, then let the CLI repeat its checks around each attempt.
+priv fn tui_empty(home: str, mut s: TuiState, plan: ReviewedPlan, stop: std.sync.Atomic<bool>,
+                  done: std.sync.Atomic<u64>) -> Result<CacheOutcome, str>
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Env, Journal, JournalWriter, EmptyWriter } {
+    let changed = if s.pt { "O plano mudou. Nada foi excluído." } else { "Plan changed. Nothing deleted." }
+    if !account_home_matches(home) {
+        return .Err(if s.pt { "Use a pasta pessoal da conta atual do macOS." }
+                    else { "Trash purge requires the current macOS account's home directory." })
+    }
+    let .Some(root) = s.trash_root else { return .Err(move changed) }
+    let dir = inspect_home_dir(home, ".Trash") catch { std.os.Errno { .. } => return .Err(move changed) }
+    defer std.os.DirFd.close_quiet(move dir)
+    if empty_root(dir, home) != .Some(root) || plan.sources.len() != plan.findings.len() ||
+        s.candidates.len() != s.marked.len() { return .Err(move changed) }
+    let state = journal_root(home) catch { HistoryError { message } => return .Err(move message) }
+    let items: Vec<EmptyItem> = []
+    for i in 0..s.marked.len() {
+        if !s.marked[i] { continue }
+        let none: Option<TuiCandidate> = .None
+        let .Some(candidate) = std.mem.replace(mut s.candidates[i], move none) else { return .Err(move changed) }
+        let .Some(item) = move candidate.empty else { return .Err(move changed) }
+        let index = items.len()
+        if index >= plan.findings.len() || std.json.encode(plan.findings[index]) != std.json.encode(item.finding) {
+            return .Err(move changed)
+        }
+        let .Filesystem(identity) = plan.sources[index] else { return .Err(move changed) }
+        let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+        let fd = dir.open_at_bytes(item.name, flags, 0) catch { std.os.Errno { .. } => return .Err(move changed) }
+        defer std.os.close_quiet(move fd)
+        if identity != item.identity || !empty_current(home, state, root, item, fd.borrow()) { return .Err(move changed) }
+        items.push(move item)
+    }
+    if items.is_empty() || items.len() != plan.findings.len() { return .Err(move changed) }
+    if !stop.load(.Acquire) {
+        journal_check_writable(state) catch { HistoryError { message } => return .Err(move message) }
+    }
+    .Ok(empty_run(home, state, dir, root, move items, stop, done))
+}
+
+priv fn tui_execute(home: str, opts: Options, mut s: TuiState, plan: ReviewedPlan) -> (Result<CacheOutcome, str>, bool, bool)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process, std.sys.Env, Journal, JournalWriter, TrashWriter, EmptyWriter, std.sys.Stdio, std.tasks.Tasks } {
+    let stop = std.sync.Atomic.new<bool>(false)
     let done = std.sync.Atomic.new<u64>(0)
     let finished = std.sync.Atomic.new<bool>(false)
     let ready = std.sync.Atomic.new<bool>(false)
     let pt = s.pt
     let total = plan.findings.len()
     scope {
-        let reader = fork { tui_progress_keys(pt, total, queued, stop, done, finished, ready) }
+        let reader = fork { tui_progress_keys(pt, home, plan, stop, done, finished, ready) }
         let started = std.sys.Clock.now()
         while !ready.load(.Acquire) {
             if std.u64.saturating_sub(std.sys.Clock.now(), started) > 5_000_000_000 {
@@ -72,18 +134,21 @@ priv fn tui_execute(home: str, opts: Options, s: TuiState, plan: ReviewedPlan, q
             }
             std.tasks.sleep(std.time.millis(1)) catch { std.tasks.Cancelled {} => { stop.store(true, .Release); break } }
         }
-        let unchanged = !stop.load(.Acquire) && tui_unchanged(home, opts, s, plan)
+        let empty = plan.operation == "trash-empty"
+        let unchanged = !stop.load(.Acquire) && (empty || tui_unchanged(home, opts, s, plan))
         let receipt: Result<CacheOutcome, str> = if stop.load(.Acquire) {
             if pt { .Err("Interrompido antes do primeiro item. $total não tentados.") }
             else { .Err("Stopped before the first attempt. $total not attempted.") }
         } else if !unchanged {
             if pt { .Err("O plano mudou ou não pôde ser verificado. Nada foi movido.") }
             else { .Err("Plan changed or could not be verified. No files moved.") }
+        } else if empty {
+            tui_empty(home, mut s, plan, stop, done)
         } else {
-            execute_reviewed_until(home, plan, stop, done)
+            execute_batch_until(home, plan, tui_mode(s), stop, done)
         }
         finished.store(true, .Release)
         let connected = std.tasks.Task.join_ok(move reader)
-        (move receipt, connected)
+        (move receipt, connected, stop.load(.Acquire))
     }
 }

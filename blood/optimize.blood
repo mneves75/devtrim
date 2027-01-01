@@ -122,7 +122,7 @@ priv struct MaintenanceOutcome {
     errors: Vec<str> = []
 }
 
-priv fn maintenance_account(home: str) -> bool needs { Volume } {
+priv fn account_home_matches(home: str) -> bool needs { Volume } {
     if !std.os.macos() || !std.path.is_normalized(home) { return false }
     provide { std.mem.Arena } {
         let root = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => return false }
@@ -156,19 +156,18 @@ priv fn dispatch_maintenance(home: str, state: str, task: MaintenanceTask, mut i
     defer journal_close(ticket)
     // Leave the durable attempt pending when the child outcome is uncertain.
     item.status = "unknown"
+    item.error = command_failure(command, display)?
+    let _ = journal_finish(ticket, item.error, .None)?
+    item.status = if item.error.is_none() { "ok" } else { "error" }
+}
+
+// An ordinary exit can close the journal pair. An ambiguous child outcome
+// must propagate without a result, so recovery prevents a second attempt.
+priv fn command_failure(command: std.sys.Command, display: str) -> Option<str>
+    needs { std.sys.Process } fails { HistoryError } {
     let result = std.sys.run_bytes(command, 65536) catch {
-        std.sys.IoError { kind: .NotFound, .. } => {
-            item.status = "error"
-            item.error = .Some("cannot run `$display`: No such file or directory (os error 2)")
-            let _ = journal_finish(ticket, item.error, .None)?
-            return
-        }
-        std.sys.IoError { kind: .Denied, .. } => {
-            item.status = "error"
-            item.error = .Some("cannot run `$display`: Permission denied (os error 13)")
-            let _ = journal_finish(ticket, item.error, .None)?
-            return
-        }
+        std.sys.IoError { kind: .NotFound, .. } => return .Some("cannot run `$display`: No such file or directory (os error 2)")
+        std.sys.IoError { kind: .Denied, .. } => return .Some("cannot run `$display`: Permission denied (os error 13)")
         e => fail HistoryError { message: "cannot run `$display`: $e; check history before retrying" }
     }
     if result.timed_out || !(result.status is .Code(_)) {
@@ -179,12 +178,9 @@ priv fn dispatch_maintenance(home: str, state: str, task: MaintenanceTask, mut i
         let detail = std.text.from_utf8_lossy(result.stderr.view_of()).trim()
         if !detail.is_empty() { message.push(": $detail") }
         if result.truncated { message.push(" [truncated]") }
-        item.status = "error"
-        item.error = .Some(move message)
-    } else {
-        item.status = "ok"
+        return .Some(move message)
     }
-    let _ = journal_finish(ticket, item.error, .None)?
+    .None
 }
 
 priv fn run_maintenance(home: str, state: str, tasks: Vec<MaintenanceTask>, move report: MaintenanceReport)
@@ -263,7 +259,7 @@ priv fn apply_maintenance(home: str, opts: Options) -> u8
     if prompt && (!std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2)) {
         return refuse_maintenance(move report, "non-interactive run: re-run with -y to confirm danger-$danger operations", opts.json)?
     }
-    if !maintenance_account(home) {
+    if !account_home_matches(home) {
         return refuse_maintenance(move report, "optimize requires the current non-root macOS account's home directory", opts.json)?
     }
     let state = journal_root(home) catch {

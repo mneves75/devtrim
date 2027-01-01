@@ -24,12 +24,14 @@ priv fn plan_identity(dir: std.os.DirFd) -> Result<PlanIdentity, str>
     })
 }
 
+@derive(Eq)
 priv struct PlanNode {
     name: str
     endpoint: str
     ids: Vec<str>
 }
 
+@derive(Eq)
 priv struct PlanBuildx {
     host: str
     builder: str

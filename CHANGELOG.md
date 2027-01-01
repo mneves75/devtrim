@@ -6,6 +6,119 @@ All notable changes to devtrim. Format follows Keep a Changelog; versioning is s
 
 ### Added
 
+- Blood 0.29.0-alpha.20 measures the disk when Desktop opens. Overview
+  shows free space, usage, estimated days until full, the reclaimable
+  total and a size on each measured category. The menu bar keeps that
+  figure while you browse. The launch reply cannot replace a page you
+  opened meanwhile or authorize a cleanup. An approved plan clears it, and
+  leaving the receipt measures the disk again. A category filter keeps its
+  text and results when the language changes. A process that starts, exits
+  or runs `ps` or `sudo` during a review no longer makes the CLI refuse
+  Gradle, Xcode, Codex and toolchain plans.
+- Blood 0.29.0-alpha.19 matches Rust's project selection when an empty
+  root accompanies a valid one. A fresh digest can authorize a separate
+  cache move. CLI and MCP explanations share the reviewed action, risk
+  and rebuild guidance. CI compares both programs on populated roots.
+  MCP reports plan eligibility before enforcing the journal checks at
+  execution. With no health signals, macOS preserves Rust's JSON score
+  and missing inputs, displays an unknown verdict and exits 1.
+- Blood 0.29.0-alpha.18 matches Rust's command suggestions, short flag
+  groups, integer limits and error ordering in the new CLI comparison.
+  An explicitly empty scan root no longer selects the current directory
+  or default projects.
+- Blood 0.29.0-alpha.17 can permanently remove verified project output
+  and Swift toolchain bundles containing symlinks. It checks and removes
+  the link itself. Hard-linked files still block permanent removal.
+  The packaged CLI now has a separate macOS 15 check in CI.
+- Blood 0.29.0-alpha.16 adds permanent file review and typed Docker and
+  simulator actions to Desktop and the terminal through the guarded CLI.
+  The terminal also reviews selected Trash entries. Each permanent file
+  operation requires typed confirmation. Agent data remains Trash-only.
+  During execution the terminal shows the current item, elapsed time,
+  item count and estimated bytes processed.
+- Desktop now reports disk usage, estimated days until full and the seven
+  largest categories. A global size sort previously split some category totals.
+- Apple Silicon CI now compares the Rust and Blood command lists, help,
+  completions, history, four MCP modes, populated previews, both terminal
+  languages and the dashboard on shared fixtures.
+- A short-lived process could prevent a Codex or Swift review. Blood
+  now rechecks a changing process before withholding the plan. A file
+  still mapped by a running process continues to block cleanup.
+- Blood 0.29.0-alpha.15 restores the nested offline disk map, coverage
+  counts and category previews. Dashboard JSON now follows Rust 0.28.0
+  and replaces the earlier alpha's flat inventory. Use `inventory.bytes`
+  and `volume.capacity_bytes`. The `opened` field is gone.
+- Populated scans show actionable bytes, grouped project findings and
+  a Trash-first review suggestion. The terminal's `s` key switches
+  eligible files between Trash and permanent deletion.
+- Preview commands accept prompt flags without applying anything.
+  The CLI preserves literal paths for explain and uninstall, reports
+  missing operands consistently and shows the Trash size acknowledgment
+  needed for a separate purge.
+- Desktop Growth compares baseline and current free space and explains
+  how to record a sample. Settings includes the read-only MCP setup.
+- The uninstall report matches exact bundle identifiers and discloses
+  the scope of inspection in both text and JSON. Unreadable folders
+  have separate category totals. A partial preview cannot authorize cleanup.
+- Scan suggestions preserve unusual root names, including newlines, and
+  keep agent data Trash-only even in a permanent preview. The
+  [comparison with Rust](docs/blood-compatibility.md) lists differences.
+
+- Blood 0.29.0-alpha.14 previews local Buildx container builders and
+  rechecks their workers before a CLI prune. Aliases for the same workers
+  count once. A failed journal append leaves the result unknown. A separate
+  temporary file cleanup error preserves an already confirmed result.
+- Explicit npm cache profiles under `~/.npm` and `~/.cache/npm` can now
+  supply a reviewed `_cacache`. The native writer checks every parent.
+  Changing the profile invalidates approval even at the same size.
+- Desktop can open a fresh category preview from the inspector. Growth
+  shows local snapshots and folders outside measured categories. The
+  completion view shows how much moved to Trash and how to restore it.
+  **Largest 6** ranks the visible items without changing the plan.
+  In the TUI, refreshing a category keeps the other measurements and
+  avoids duplicating skipped projects. After a voluntary stop with
+  confirmed receipts, press `r` for a new scan.
+
+- Blood 0.29.0-alpha.13 can move eligible old Claude Code shell snapshots,
+  Codex history and older standalone packages to Trash. A resumed session
+  or a changed installer selection cancels the move. Unsupported history
+  layouts stay out of the plan. Desktop adds a bilingual macOS status menu,
+  System, Light and Dark appearance, rebuild-cost filters and a read-only
+  permanent deletion preview. Closing the window cannot cancel an accepted
+  move.
+
+- Blood 0.29.0-alpha.12 previews pinned npm, Homebrew and Go caches.
+  A split Homebrew cache leaves its Git checkouts in place. The terminal
+  keeps measured totals visible when an owner could not be verified.
+  Desktop can open a fresh preview of the largest eligible category.
+  Explorer opens the parent folder with ⌘↑ and restores the previous
+  view with Escape. Dry runs distinguish actionable and excluded bytes.
+  The CLI checks unavailable simulator devices and selected local Docker
+  actions again after journaling. It blocks retries after an unknown result.
+
+- Blood 0.29.0-alpha.11 checks the uv lock and Gradle activity before
+  removing their caches. A tagged uv wheel cache can go to Trash with its
+  shared lock files and relative archive links intact. Desktop requires a
+  visible Swiftly configuration before it offers toolchain cleanup.
+  A protected Swiftly installation stays visible
+  in the inventory without blocking a separate, unreferenced toolchain.
+  Interactive macOS dashboards open after the private file is saved.
+  Use `--no-open` to keep the report on disk without launching a browser.
+- Native preflight now validates directory entries without retaining
+  a full tree in memory. A 32,768-file APFS fixture used 63% less median
+  peak memory for that check. Permanent removal still retains the exact
+  snapshot it needs to recheck every entry in quarantine.
+
+- Blood 0.29.0-alpha.10 binds terminal consent to eight digits of the
+  reviewed digest. Paste, bulk input and resizing interrupt confirmation.
+  Desktop pins the companion executable, forwards the reviewed roots and
+  checks the returned paths and byte total. A lost reply disables further
+  apply requests for that session.
+- A build tool in a deleted, unrelated directory no longer blocks every
+  checkout on the Mac. Ambiguous names and replaced directories still
+  block approval. Strict cache previews count allocated bytes during
+  validation. Apply retains its separate measurement.
+
 - Blood 0.29.0-alpha.9 lets terminal users stop a reviewed batch between
   attempts with `x`. The Desktop integration now exercises the actual CLI
   resolver, stale digests and unknown outcomes in a disposable profile.

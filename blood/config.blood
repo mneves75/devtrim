@@ -183,10 +183,11 @@ priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.by
 pub struct Protection { literal: str, resolved: str }
 
 pub struct ScanEnvironment {
+    docker_host: Option<str> = .None
     probe_simulators: bool = false
     default_cache_paths: bool = false
     cache_search_path: Option<str> = .None
-    npm_cache_pinned: bool = false
+    npm_cache_root: Option<str> = .None
     brew_cache_pinned: bool = false
     go_module_cache: Option<str> = .None
     swiftly_home: Option<str> = .Some("")
@@ -196,8 +197,9 @@ pub struct ScanEnvironment {
 // recheck paths on every scan without consulting the process environment.
 pub fn scan_environment(home: str) -> ScanEnvironment needs { std.sys.Env } {
     ScanEnvironment {
+        docker_host: docker_host_setting(home)
         cache_search_path: std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
-        npm_cache_pinned: package_cache_pinned(home, "npm")
+        npm_cache_root: npm_cache_root(home)
         brew_cache_pinned: package_cache_pinned(home, "brew")
         go_module_cache: std.sys.Env.var_strict("GOMODCACHE") catch { std.Malformed { .. } => .None }
         default_cache_paths: cache_environment_clear(home)
@@ -210,7 +212,8 @@ pub struct Settings {
     environment: ScanEnvironment = ScanEnvironment {}
     preview_shred: bool = false
     cache_layout_verified: bool = false
-    simulators: Option<Report> = .None
+    simulators: Option<SimulatorInventory> = .None
+    docker: Option<DockerInventory> = .None
     roots: Vec<str> = []
     protect: Vec<Protection> = []
     codex_homes: Vec<str> = []
@@ -344,13 +347,13 @@ pub fn configured_settings(home: str) -> Result<Settings, str>
     }
 }
 
-priv fn warn_named_root(root: str, home: str) needs { std.os.Libc, std.sys.Stdio } {
+priv fn warn_named_root(root: str, spelling: str, home: str) -> bool needs { std.os.Libc, std.sys.Stdio } {
     let dir = open_inventory_root(root, true) catch {
         e => {
             if e.code == std.os.ENOENT {
-                std.sys.Stdio.eprintln("warn scan root does not exist and was skipped: ${terminal_safe(root)}")
+                std.sys.Stdio.eprintln("warn scan root does not exist and was skipped: ${terminal_safe(spelling)}")
             }
-            return
+            return e.code != std.os.ENOENT
         }
     }
     std.os.DirFd.close_quiet(move dir)
@@ -362,6 +365,7 @@ priv fn warn_named_root(root: str, home: str) needs { std.os.Libc, std.sys.Stdio
     if protected_system_root(folded) is .Some(base) {
         std.sys.Stdio.eprintln("warn scan root $shown is inside $base, which devtrim never removes from; nothing under it is offered")
     }
+    true
 }
 
 // A protected descendant also prevents recommending its enclosing directory.

@@ -17,6 +17,7 @@ esac
 
 output="$PWD/target/blood/${1:-dev}"
 python3 -B scripts/blood-skill.py --check
+python3 -B scripts/blood-dashboard.py --check
 mkdir -p "$output"
 blood pkg fetch
 export BLOOD_OFFLINE=1
@@ -32,7 +33,14 @@ if [[ "$(uname -s)" == Darwin ]]; then
   clang -Wall -Wextra -Werror scripts/tests/blood-trash.c blood/volume.c \
     -framework Foundation -lobjc -o "$output/blood-trash-test"
   "$output/blood-trash-test"
+  clang -Wall -Wextra -Werror -fobjc-arc scripts/tests/blood-menu.m -framework AppKit -o "$output/blood-menu-test"
+  "$output/blood-menu-test" --headless-daemon
   python3 -B scripts/tests/blood-guarded.py
+  python3 -B scripts/tests/blood-history-guard.py
+  python3 -B scripts/tests/blood-codex-guard.py
+  python3 -B scripts/tests/blood-simulator.py
+  python3 -B scripts/tests/blood-docker.py
+  python3 -B scripts/tests/blood-buildx.py
   blood build devtrim_desktop.main "$mode" --frozen -o "$output/devtrim-desktop"
   python3 -B scripts/tests/blood-desktop.py
   if [[ -n "${BLOOD_TEST_INSTALL_PARENT:-}" ]]; then

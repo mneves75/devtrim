@@ -1,222 +1,109 @@
 namespace devtrim
 
 @derive(std.Json)
-priv struct DashboardInventory {
-    children: Vec<Row>
-    size_bytes: u64
-    partial: bool
-}
-
-@derive(Copy, std.Json)
 priv struct DashboardVolume {
-    available_bytes: u64
-    total_bytes: u64
+    capacity_bytes: Option<u64> = .None
+    available_bytes: Option<u64> = .None
+    error: Option<str> = .None
 }
 
 @derive(std.Json)
+priv struct Recommendation {
+    label: str
+    path: str
+    bytes: u64
+    kind: str
+    note: str
+}
+
+@derive(std.Json)
+priv struct DashboardCategory {
+    category: str
+    preview_command: Option<str>
+    preview_unavailable: Option<str> = .None
+    findings: Vec<Recommendation> = []
+}
+
+@derive(std.Json)
+priv struct Recommendations {
+    categories: Vec<DashboardCategory> = []
+    errors: Vec<str>
+    diagnostics: Vec<str> = []
+    roots_note: str
+}
+
 priv struct Dashboard {
-    operation: str = "dashboard"
     root: str
     output_file: str
     generated_unix_seconds: u64
-    inventory: DashboardInventory
-    volume: Option<DashboardVolume> = .None
-    opened: bool = false
+    nodes: Vec<MapNode>
+    coverage: MapCoverage
+    volume: DashboardVolume
+    recommendations: Recommendations
     errors: Vec<str>
 }
 
-// Only use escaped values in HTML text nodes. No paths become URLs or markup.
+// Category owners supply previews. Neither a tree node nor its display
+// order provides authority to run anything from the HTML report.
+priv fn dashboard_recommendations(home: str, root: str, opts: Options) -> Recommendations
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let config = worker_settings(home, "all", opts.settings)
+    let scan = collect_scan(home, opts.roots, "all", "scan", config)
+    qualify_preview_rows(mut scan, home, opts.roots, config)
+    let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+    let flags = if opts.origin == "flag" { explicit_root_flags(opts.roots) } else { "" }
+    let result = Recommendations {
+        errors: move scan.errors
+        roots_note: roots_note(home, roots, opts.origin)
+    }
+    if config.simulators is .Some(devices) { result.diagnostics = devices.diagnostics.clone() }
+    for name in inventory_categories() {
+        let command = scan_command(name, flags)
+        let section = DashboardCategory { category: name.clone(), preview_command: .Some(command) }
+        for row in scan.findings {
+            if (row.category ?? "") != name || row.action.kind == "command" { continue }
+            let .Some(path) = row.path else { continue }
+            if !suggest_under(path, root) { continue }
+            let ordinary = row.action.kind == "trash" && name != "agents" && name != "installers"
+            section.findings.push(Recommendation {
+                label: row.label.clone(), path: path.clone(), bytes: row.size_bytes
+                kind: if ordinary { "preview" } else { "review" }
+                note: row.note.clone()
+            })
+        }
+        if !section.findings.is_empty() { result.categories.push(move section) }
+    }
+    result
+}
+
+priv fn dashboard_json(doc: Dashboard, compact: bool) -> str {
+    let text = std.text.with_capacity(1024 + doc.nodes.len() * 48)
+    text.push("{\"schema_version\":1,\"operation\":\"dashboard\",\"root\":${std.json.encode(doc.root)},")
+    text.push("\"output_file\":${std.json.encode(doc.output_file)},\"generated_unix_seconds\":${doc.generated_unix_seconds},\"inventory\":")
+    map_json(mut text, doc.nodes, 0, compact)
+    text.push(",\"coverage\":${std.json.encode(doc.coverage)},\"volume\":${std.json.encode(doc.volume)},")
+    text.push("\"recommendations\":${std.json.encode(doc.recommendations)},\"errors\":${std.json.encode(doc.errors)}}")
+    text
+}
+
 priv fn dashboard_text(text: str) -> str {
-    terminal_safe(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    terminal_safe(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 }
 
-// Only these static bytes are authorized by the CSP. Keep inventory data in
-// escaped text nodes, including when filtering and reordering the list.
-priv const DASHBOARD_CSS: str = r#":root{color-scheme:light dark;--ink:#182327;--muted:#455862;--rule:#c7d2d8;--accent:#006855;--paper:white}
-body{font:1rem/1.5 system-ui,sans-serif;background:var(--paper);color:var(--ink);margin:auto;max-width:52rem;padding:clamp(1rem,5vw,4rem);overflow-wrap:anywhere}
-header{border-bottom:2px solid var(--ink);padding-bottom:1.5rem}
-h1{font-size:clamp(2rem,6vw,3rem);line-height:1.1;letter-spacing:-.035em;margin:.6rem 0}
-h2{font-size:1.2rem;margin:1.8rem 0 .4rem}
-p{margin:.35rem 0;color:var(--muted)}
-strong{font-size:1.1rem;color:var(--accent)}
-.controls{display:flex;flex-wrap:wrap;gap:.6rem 1rem}
-fieldset{border:0;padding:0;margin:0;min-width:0}
-legend{padding:0;font-weight:600}
-label{display:inline-block;padding:.55rem .8rem .55rem 0}
-input,meter{accent-color:var(--accent)}
-input[type=search]{display:block;box-sizing:border-box;width:100%;padding:.6rem;font:inherit;border:1px solid var(--muted);background:var(--paper);color:inherit}
-button{font:inherit;padding:.4rem .65rem;color:inherit;background:var(--paper);border:1px solid var(--rule)}
-button[aria-pressed=true]{color:var(--paper);background:var(--accent)}
-#languages{float:right}
-button,label,summary{cursor:pointer}
-a,summary:hover,label:hover{color:var(--accent)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-ul{padding:0;list-style:none;margin:.5rem 0 1.5rem}
-li{border-bottom:1px solid var(--rule);padding:.7rem 0}
-summary{padding:.4rem 0}
-summary::marker{color:var(--accent)}
-bdi{white-space:pre-wrap}
-.size{float:right;margin-left:1rem;font-variant-numeric:tabular-nums;font-weight:600}
-meter{display:block;width:100%;height:.65rem}
-aside{border-inline-start:4px solid var(--accent);padding-inline-start:1rem}
-@media(max-width:30rem){.size{float:none;display:block;margin:0}#languages{float:none;margin-bottom:.7rem}}
-@media(prefers-color-scheme:dark){:root{--paper:#11191c;--ink:#ecf2f4;--muted:#b4c4cb;--rule:#38484f;--accent:#6de2c4}}"#
-
-priv const DASHBOARD_JS: str = r#"(() => {
-'use strict';
-const byId = id => document.getElementById(id);
-const list = byId('entries');
-const search = byId('search');
-const rows = Array.from(document.querySelectorAll('#entries li'));
-const labels = Array.from(document.querySelectorAll('[data-pt]'), node => [node, node.textContent]);
-const buttons = document.querySelectorAll('#languages button');
-const filename = row => row.querySelector('summary bdi').textContent;
-const fold = name => name.normalize('NFC').toLowerCase();
-let visible = [];
-
-function filter() {
-    const query = fold(search.value);
-    const kind = document.querySelector('input[name=kind]:checked')?.value || 'all';
-    visible = [];
-    for (const row of list.children) {
-        row.hidden = (kind !== 'all' && row.className !== kind) || !fold(filename(row)).includes(query);
-        if (!row.hidden) visible.push(row.querySelector('summary'));
-    }
-    const pt = document.documentElement.lang === 'pt-BR';
-    byId('matches').textContent = visible.length
-        ? (pt ? 'Resultados: ' : 'Results: ') + visible.length
-        : (pt ? 'Nenhum resultado.' : 'No matches.');
+priv fn dashboard_script_data(doc: Dashboard) -> str {
+    let raw = dashboard_json(doc, true)
+    raw.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029")
 }
 
-function sort() {
-    if (!list) return;
-    const ordered = rows.slice();
-    if (byId('name')?.checked) {
-        const collator = new Intl.Collator(document.documentElement.lang, {numeric:true});
-        ordered.sort((a,b) => collator.compare(filename(a), filename(b)));
-    }
-    list.append(...ordered);
-    filter();
-}
-
-function language(lang) {
-    document.documentElement.lang = lang;
-    for (const [node,en] of labels) node.textContent = lang === 'pt-BR' ? node.dataset.pt : en;
-    for (const button of buttons) button.setAttribute('aria-pressed', String(button.lang === lang));
-    sort();
-}
-for (const button of buttons) button.addEventListener('click', () => language(button.lang));
-const preferred = navigator.languages?.length ? navigator.languages : [navigator.language];
-language(preferred.some(tag => /^pt(-|_|$)/i.test(tag)) ? 'pt-BR' : 'en-US');
-byId('languages').hidden = false;
-if (!list) return;
-byId('tools').hidden = false;
-search.addEventListener('input', filter);
-byId('tools').addEventListener('change', event => {
-    if (event.target.name === 'order') sort();
-    if (event.target.name === 'kind') filter();
-});
-document.addEventListener('keydown', event => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
-    const index = visible.indexOf(event.target);
-    if (event.key === '/' && event.target !== search) {
-        event.preventDefault();
-        search.focus();
-        search.select();
-    } else if (event.key === 'Escape' && (index >= 0 || event.target === search)) {
-        event.preventDefault();
-        if (index >= 0 && event.target.parentElement.open) event.target.parentElement.open = false;
-        else {
-            search.value = '';
-            filter();
-            search.focus();
-        }
-    } else if (visible.length && (index >= 0 || event.target === search)) {
-        let next;
-        if (event.key === 'ArrowDown' || (event.target === search && event.key === 'Enter')) next = index + 1;
-        else if (event.key === 'ArrowUp') next = index < 0 ? visible.length - 1 : index - 1;
-        else if (index >= 0 && event.key === 'Home') next = 0;
-        else if (index >= 0 && event.key === 'End') next = visible.length - 1;
-        else return;
-        event.preventDefault();
-        (visible[next] || search).focus();
-    }
-});
-})();"#
-
-priv fn dashboard_entries(tree: DashboardInventory) -> str {
-    let count = tree.children.len()
-    let shown = std.num.min(count, 250)
-    let folders: u64 = 0
-    for i in 0..shown {
-        if tree.children[i].directory { folders += 1 }
-    }
-    let html = "<p data-pt=\"Maiores entradas: $shown de $count. As barras mostram a parcela do espaço medido. Expanda uma entrada para ver o caminho e o tamanho em bytes.\">Largest entries: $shown of $count. Bars show each share of measured space. Expand an entry for its path and byte count.</p>"
-    html.push(r#"<div id="tools" hidden>
-<label for="search" data-pt="Buscar por nome">Search by name</label>
-<input id="search" type="search" autocomplete="off" spellcheck="false" aria-describedby="keys">
-<p id="keys" data-pt="/ para buscar · ↑ ↓ para navegar · Enter para abrir ou fechar · Esc para fechar ou limpar">/ to search · ↑ ↓ to navigate · Enter to expand or collapse · Esc to close or clear</p>"#)
-    if shown > 1 {
-        html.push(r#"<div class="controls">
-<fieldset><legend data-pt="Ordenar por">Sort by</legend>
-<label><input type="radio" name="order" checked> <span data-pt="Tamanho">Size</span></label>
-<label><input type="radio" name="order" id="name"> <span data-pt="Nome">Name</span></label></fieldset>"#)
-        if folders > 0 && folders < shown {
-            html.push("<fieldset><legend data-pt=\"Mostrar\">Show</legend><label><input type=\"radio\" name=\"kind\" value=\"all\" checked> <span data-pt=\"Todas\">All</span> ($shown)</label>")
-            html.push("<label><input type=\"radio\" name=\"kind\" value=\"folder\" id=\"folders\"> <span data-pt=\"Pastas\">Folders</span> ($folders)</label>")
-            html.push("<label><input type=\"radio\" name=\"kind\" value=\"other\" id=\"others\"> <span data-pt=\"Outras entradas\">Other entries</span> (${shown - folders})</label></fieldset>")
-        }
-        html.push("</div>")
-    }
-    html.push("<p id=\"matches\" role=\"status\"></p></div><ul id=\"entries\" role=\"list\">")
-    for i in 0..shown {
-        let row = tree.children[i]
-        let name = std.path.file_name(row.path) ?? row.path.clone()
-        let kind = if row.directory { "folder" } else { "other" }
-        let suffix = if row.directory { "/" } else { "" }
-        let qualifier = if row.partial { "<span data-pt=\"Pelo menos \">At least </span>" } else { "" }
-        html.push("<li class=\"$kind\"><details><summary><span class=\"size\">$qualifier${gb(row.size_bytes)}</span><bdi>${dashboard_text(name)}$suffix</bdi></summary>")
-        html.push("<p><bdi>${dashboard_text(row.path)}</bdi></p><p>$qualifier${row.size_bytes} <span data-pt=\"bytes alocados\">bytes allocated</span></p></details>")
-        if tree.size_bytes > 0 {
-            html.push("<meter aria-hidden=\"true\" max=\"${tree.size_bytes}\" value=\"${row.size_bytes}\"></meter>")
-        }
-        html.push("</li>")
-    }
-    html.push("</ul><p><a href=\"#overview\" data-pt=\"Voltar à visão geral\">Back to overview</a></p>")
-    html
-}
-
-priv fn dashboard_html(doc: Dashboard) -> str {
-    let html = "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">"
-    html.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-oILSLSax1d8hVkP5lC250PLj3rj99x26kyme1js9Rx4='; script-src 'sha256-kioeuDpu6uSBVul1G3JHGAQzNxKv9qDnquNDszDek7M='\">")
-    html.push("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title data-pt=\"Inventário do disco · devtrim\">Disk inventory · devtrim</title><style>$DASHBOARD_CSS</style></head><body>")
-    html.push(r#"<header><div id="languages" hidden>
-<button lang="en-US" aria-label="English">EN</button>
-<button lang="pt-BR" aria-label="Português do Brasil">PT</button></div>
-<strong data-pt="devtrim · Relatório offline">devtrim · Offline snapshot</strong>
-<h1 data-pt="Inventário do disco">Disk inventory</h1>"#)
-    html.push("<bdi>${dashboard_text(doc.root)}</bdi></header><main id=\"overview\">")
-    if !doc.errors.is_empty() {
-        html.push("<aside><h2 data-pt=\"Relatório incompleto\">Incomplete snapshot</h2>")
-        for message in doc.errors { html.push("<p lang=\"en\">${dashboard_text(message)}</p>") }
-        html.push("</aside>")
-    }
-    let tree = doc.inventory
-    let prefix = if tree.partial { "<span data-pt=\"Pelo menos \">At least </span>" } else { "" }
-    html.push("<h2>$prefix${gb(tree.size_bytes)} <span data-pt=\"alocados\">allocated</span></h2>")
-    if doc.volume is .Some(volume) {
-        html.push("<p>${gb(volume.available_bytes)} <span data-pt=\"livres de\">free of</span> ${gb(volume.total_bytes)} <span data-pt=\"neste volume\">on this volume</span></p>")
-    }
-    if tree.children.is_empty() {
-        if !tree.partial { html.push("<p data-pt=\"Esta pasta está vazia.\">This directory is empty.</p>") }
-    } else {
-        html.push(dashboard_entries(tree))
-    }
-    html.push(r#"</main><footer>
-<p data-pt="Blocos compartilhados podem ser contados mais de uma vez. O uso estimado não prevê o espaço recuperado pela limpeza.">Shared blocks may overlap. Estimated usage does not predict space recovered by cleanup.</p>
-<p data-pt="Mantenha este arquivo privado. Ele contém caminhos locais.">Keep this file private. It contains local paths.</p></footer>"#)
-    html.push("<script>$DASHBOARD_JS</script></body></html>\n")
-    html
+priv fn dashboard_banner(doc: Dashboard) -> str {
+    if doc.errors.is_empty() { return "" }
+    let text = if doc.coverage.partial { "Map is a partial lower bound." } else { "Map measurement is complete." }
+    if doc.volume.error.is_some() { text.push(" Volume data unavailable.") }
+    let failures: Set<str> = Set.new()
+    for message in doc.recommendations.errors { let _ = failures.insert(message.split(":")[0].clone()) }
+    if failures.len() == 1 { text.push(" 1 cleanup category unavailable.") }
+    else if failures.len() > 1 { text.push(" ${failures.len()} cleanup categories unavailable.") }
+    text
 }
 
 priv fn dashboard_path(path: str, home: str) -> Option<str> needs { std.sys.Fs } {
@@ -229,20 +116,21 @@ priv fn dashboard_path(path: str, home: str) -> Option<str> needs { std.sys.Fs }
 
 // Create a private report in the same pinned directory that was checked
 // before inspection. Never overwrite, follow a link, or unlink by name on error.
-priv fn save_dashboard(dir: std.os.DirFd, leaf: str, html: str)
+priv fn save_dashboard(dir: std.os.DirFd, leaf: str, html: str) -> SnapshotIdentity
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
     let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
     let fd = dir.open_at_bytes(leaf, flags, 0o600u32)?
-    write_dashboard(fd, html) catch {
+    let written = write_dashboard(fd, html) catch {
         e => {
             std.os.close_quiet(move fd)
             fail e
         }
     }
     std.os.close(move fd)?
+    written
 }
 
-priv fn write_dashboard(fd: std.os.Fd, html: str) needs { std.os.Libc, Volume } fails { std.os.Errno } {
+priv fn write_dashboard(fd: std.os.Fd, html: str) -> SnapshotIdentity needs { std.os.Libc, Volume } fails { std.os.Errno } {
     let st = fd.fstat()?
     let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
     if Volume.check_ownership(fd.borrow().raw_fd()) != 0 ||
@@ -258,13 +146,44 @@ priv fn write_dashboard(fd: std.os.Fd, html: str) needs { std.os.Libc, Volume } 
     if std.sys.stat_size(written) != html.len().to_i64() || std.sys.stat_nlink(written) != 1 {
         fail std.os.Errno { code: std.os.EIO }
     }
+    snapshot_identity(written)
 }
 
-priv fn dashboard(home: str, path: str, output: Option<str>, no_open: bool, json: bool) -> u8
-    needs { std.os.Libc, Volume, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn open_dashboard(home: str, file: str, written: SnapshotIdentity) -> Option<str>
+    needs { std.os.Libc, std.sys.Process } {
+    // Launch Services takes a path. Check the named file against the closed
+    // descriptor before passing the absolute path as one argument.
+    let current = std.os.lstat(file) catch { e => return .Some("cannot verify report (errno ${e.code})") }
+    if !std.path.is_abs(file) || !(std.sys.stat_meta(current).kind is .File) || snapshot_identity(current) != written {
+        return .Some("report changed after saving")
+    }
+    let command = std.sys.Command {
+        program: "/usr/bin/open"
+        args: [file.clone()]
+        cwd: "/"
+        env: .Some(["HOME=$home", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 120_000_000_000
+    }
+    let result = std.sys.run_bytes(command, 65536) catch { e => return .Some("cannot run /usr/bin/open: $e") }
+    if result.timed_out { return .Some("/usr/bin/open timed out after 120s") }
+    if !(result.status is .Code(0)) {
+        let detail = std.text.from_utf8_lossy(result.stderr.view_of()).trim()
+        if !detail.is_empty() { return .Some(detail.clone()) }
+        return .Some("/usr/bin/open failed")
+    }
+    .None
+}
+
+priv fn dashboard(home: str, opts: Options) -> u8
+    needs { std.os.Libc, Volume, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let path = opts.operand ?? home
+    let json = opts.json
+    let no_open = opts.no_open
     let now = std.sys.Clock.wall().ns
     if now <= 0 { return error_report("dashboard", "invalid system time", 1, json)? }
-    let target = output ?? "$home/devtrim-dashboard-$now.html"
+    let target = opts.output_file ?? "$home/devtrim-dashboard-$now.html"
     if !target.ends_with(".html") { return error_report("dashboard", "expected a new .html file", 2, json)? }
     let .Some(file) = dashboard_path(target, home) else {
         return error_report("dashboard", "cannot resolve output path", 1, json)?
@@ -288,37 +207,40 @@ priv fn dashboard(home: str, path: str, output: Option<str>, no_open: bool, json
         DirectoryError { message } => return error_report("dashboard", message, 1, json)?
     }
     if existing is .Some { return error_report("dashboard", "output already exists: $file", 1, json)? }
-    let data = inventory([root.clone()], false)
-    if data.rows.is_empty() && !data.errors.is_empty() { return error_report("dashboard", data.errors[0], 1, json)? }
-    let total: u64 = 0
-    for row in data.rows {
-        if row.size_bytes > std.u64.MAX - total { return error_report("dashboard", "inventory size overflow", 1, json)? }
-        total += row.size_bytes
+    let (nodes, coverage) = match dashboard_map(root) {
+        .Ok(result) => move result
+        .Err(message) => return error_report("dashboard", message, 1, json)?
     }
-    let partial = !data.errors.is_empty()
-    let volume: Option<DashboardVolume> = match free_space(root) {
-        .Ok(info) => .Some(DashboardVolume { available_bytes: info.available, total_bytes: info.total })
+    let errors: Vec<str> = []
+    if coverage.partial { errors.push("inventory is a partial lower bound (${coverage.issue_count} issues)") }
+    let volume = match free_space(root) {
+        .Ok(info) => DashboardVolume { available_bytes: .Some(info.available), capacity_bytes: .Some(info.total) }
         .Err(reason) => {
-            data.errors.push("cannot read volume: $reason")
-            .None
+            errors.push(reason.clone())
+            DashboardVolume { error: .Some(reason.clone()) }
         }
     }
+    let recommendations = dashboard_recommendations(home, root, opts)
+    for message in recommendations.errors { errors.push(message.clone()) }
     let doc = Dashboard {
-        root: root.clone()
-        output_file: file.clone()
+        root: root.clone(), output_file: file.clone()
         generated_unix_seconds: now.to_u64() / 1000000000
-        inventory: DashboardInventory { children: data.rows, size_bytes: total, partial }
-        volume
-        errors: data.errors
+        nodes: move nodes, coverage: move coverage, volume: move volume
+        recommendations: move recommendations, errors: move errors
     }
-    save_dashboard(dir, leaf, dashboard_html(doc)) catch {
+    let written = save_dashboard(dir, leaf, dashboard_html(doc)) catch {
         e => return error_report("dashboard", "cannot save a private report at $file (errno ${e.code})", 1, json)?
     }
     if json {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${dashboard_json(doc, false)}\n")?
     } else {
-        let note = if no_open { "Dashboard saved" } else { "Dashboard saved. Open it manually" }
-        let _ = std.sys.Stdio.write_out_or_broken_pipe("$note: ${terminal_safe(file)}\n")?
+        if !no_open && std.os.macos() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) &&
+            std.sys.Stdio.is_tty(2) && std.sys.Env.var("CI").is_none() && std.sys.Env.var("DEVTRIM_TEST_TOOLS").is_none() {
+            if open_dashboard(home, file, written) is .Some(reason) {
+                doc.errors.push("cannot open dashboard; report preserved at $file: $reason")
+            }
+        }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("Dashboard: ${terminal_safe(file)}\nSnapshot only; rerun devtrim dashboard to refresh.\n")?
         for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
     }
     if doc.errors.is_empty() { 0 } else { 1 }

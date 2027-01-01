@@ -1,5 +1,313 @@
 # Progress
 
+## Blood 0.29.0-alpha.20 (2026-12-31)
+
+- Desktop measures the disk once when it opens and again after an applied
+  plan. A runner test drives the real timer. Nine deliberate breaks each
+  failed the intended test.
+- A repeated comparison on a busy Mac found 8 refusals in 612 cache
+  previews that Rust accepted. The Gradle and Xcode process check gave up
+  on processes that were starting, exiting or running `ps`. `ecac49c`
+  follows Rust and the same measurement found 0 in 531. Repeat a preview
+  under load before calling a single match parity.
+- `blood-history-guard.py` failed once with no results in the apply reply
+  and passed five later runs. The cause is unknown.
+- An unrelated `xcodebuild` stopped the plan comparison, which passed
+  52/52 on the same binary once it had ended. A stand-in process then
+  showed a real difference: with Xcode running, Blood refuses the whole
+  Xcode plan and Rust skips only the DerivedData in use. Match that next,
+  in the preview and again before each move.
+
+## Blood 0.29.0-alpha.19 (2026-12-31)
+
+- Compare exact responses, including failure paths, on a tagged checkout
+  under the default root and a separate cache. Confirm that changing
+  project scope invalidates the original digest before journaling.
+- Replayed the populated comparison on alpha.18 and the updated Mac CLI.
+  CLI matches rose from 54/96 to 96/96 and MCP from 112/192 to 192/192.
+  A blank root anywhere suppresses the entire project selection. The
+  earlier mixed-root assumption was incorrect. Explanations now use
+  verified findings on both surfaces.
+- At `d78b9e4`, Mac release and preview packaging passed. One comparison
+  differed on the MCP explanation of project output. A diagnostic
+  repeat and 1,920 more calls across ten profiles did not reproduce it.
+  Retain the failure and log field paths on any future disagreement.
+- An empty tool search path exposed a separate Mac JSON difference.
+  Rust returns 100 with all four health inputs missing, while the
+  headline is unknown and the process exits 1. Check all three outcomes.
+- At `5bf648f` the diagnostic identified a difference in
+  `eligible_for_mcp_apply`. A separate controlled fixture reproduced a
+  policy discrepancy with two journal locations. The preview now reports
+  the Rust policy and the confirmed operation still rejects an unsafe
+  journal. No confirmed request went to the released Rust executable.
+- The release build at `2aca732` matched the 96 CLI and 192 MCP scope
+  cases, 803 argument vectors, 52 plans, 48 package cases and 10 command
+  recordings. Both raw comparisons exited 1, with 102/106 and 146/150
+  matches. See [the comparison](docs/blood-compatibility.md).
+- The Mac release suite, 16 Desktop scenes, packaging, manual lint and
+  175 configurations across 23 bounded models passed. After independent
+  review, `85de12f` verified blank-root refusal with an interactive
+  terminal and digest drift across MCP server launches. The CLI and MCP
+  refused the changed selection without writing to the fixture journal.
+- All five Linux suites passed using the generic x86-64 build from the
+  same sources. The two Mac CLIs produced identical previews on the
+  2,048-file benchmark. Blood reduced median time by 42–46% and median
+  peak RSS by 8–17% on these three commands.
+
+## Blood 0.29.0-alpha.18 (2026-12-31)
+
+- Require identical exit code, stdout and stderr on the released Rust
+  CLI and a pristine disposable home after each argument comparison.
+- At `5701809` the new comparison matched 221/803 argument vectors with
+  28 different exits. The revised parser matched 803/803. Separate
+  exploratory runs matched 561, 1,320, 42 and 29 cases with overlap.
+- Keep empty paths distinct from absent paths. No suggestion changes
+  dispatch. The CLI continues to reject empty roots for writes.
+- At `0dc3425` all [seven checks](https://github.com/mneves75/devtrim/actions/runs/53003984774)
+  passed, including the package on macOS 15.8.3. Mac release checks,
+  16 Desktop scenes, five Linux suites and 175 configurations of 23
+  bounded models passed. A populated project verified that an explicit
+  empty root skips the default tree. Both write requests were refused.
+- Against Rust 0.28.0 the argument comparison passed 803/803, populated
+  plans 52/52, packages 48/48 and recorded commands 10/10. The two
+  broader comparisons exited 1 at 102/106 and 146/150. See the
+  [feature matrix](docs/blood-compatibility.md) for every difference.
+  The Mac preview remains ad hoc signed. Production remains on Rust.
+- The Apple Silicon CI comparison now reuses the populated plan fixtures.
+  The pinned release run produced the same 52 results before and after
+  extraction. A wrong candidate digest was refused before launching it.
+- Review follow-up restored the bare-filename diagnostic and Rust's
+  scan hint for an unresolved root. Two read-only MCP configurations
+  now run in CI. An empty root still precludes a write-capable plan.
+- On the rebuilt `15869ae` Mac package, all six MCP configurations matched.
+  The same eight raw differences remained in the broader comparisons.
+  The safety difference for opt-in planning with an empty root is
+  recorded separately in `tests.json`.
+
+## Blood 0.29.0-alpha.17 (2026-12-31)
+
+- Compare linked output trees with the published Rust 0.28.0 CLI.
+  Require matching permanent previews, no access to the destination,
+  restoration after a stale snapshot and refusal for hard links.
+- On the Mac mini the six paired preview checks changed from three to
+  six matches. All 52 populated cases, the APFS harness, the guarded
+  terminal and the Desktop sibling tests passed at `eb3d2ab`.
+- [Seven checks passed](https://github.com/mneves75/devtrim/actions/runs/52998109502)
+  at `57cebf7`. A macOS 15.8.3 runner retrieved the macOS 26 artifact
+  by ID, verified the ad hoc signature, rendered both locales and exercised
+  CLI guards, status, installation and rollback. The workflow policy rejects
+  a different artifact ID or relaxed checksum.
+- The Mac release suite, 16 Desktop scenes, five Linux suites and 175
+  configurations of 23 bounded models passed. Raw comparisons matched
+  103/106 and 148/150. Both exited 1. See [the matrix](docs/blood-compatibility.md)
+  for the five differences. All 52 populated plans, 48 package previews
+  and ten recorded commands matched.
+- The extended CLI fixture removed named, tagged and Node output with links
+  to Git metadata. All three receipts matched and the metadata and previous
+  Trash copies survived. The review still lacks live interactive Mac
+  evidence, signing, notarization and production packaging.
+- In the same Swift bundle a single symlink allowed review and adding
+  a hard link to the compiler blocked it. The APFS harness also refused
+  a symlink with two names. The command guard blocked the separate
+  permission probes before execution. That comparison is unverified.
+
+## Blood 0.29.0-alpha.16 (2026-12-31)
+
+- [The comparison](docs/blood-compatibility.md) covers 25 CLI commands,
+  ten categories, 12 MCP tools, both TUI languages and seven Desktop
+  sections. The optimized Mac build at `55fd1b2` matched 101/106 general
+  and 148/150 expanded cases. Both strict runs exited 1. All 106 exit
+  codes and stderr streams matched. Differences involved the manual,
+  version metadata, process readings, free space and its derived growth
+  estimates, and the responsive dashboard stylesheet.
+- All 85 expanded CLI cases, 48 populated plans, 48 package previews and
+  ten recorded command comparisons matched. The new same-checkout Mac
+  check ran all 150 expanded cases and both terminal languages on GitHub
+  at `54a08bc`. The hosted Foundation check verified two receipts on an
+  isolated APFS volume. It did not use a personal Trash.
+- Desktop grouped interleaved findings correctly and passed 16 scenes.
+  Its fixture worker completed a Trash move, four permanent operations
+  and two recorded commands. The TUI also handled selected Trash entries
+  and stopping after the current item. A linked Swift bundle no longer
+  receives a permanent digest. Its Trash move preserved the link.
+- A standalone Codex plan comparison stopped on a missing structured MCP
+  reply. More precise diagnostics identified an inconclusive process
+  check. With 800 short-lived children, the read-only probe went from
+  19 inconclusive samples in 60 to zero in 60. All 60 paired comparisons
+  across 20 fresh profiles passed after the change. A file held in memory
+  still prevented the reviewed operation.
+- The optimized Mac suite, ad hoc package, installation and rollback
+  passed. All five generic Linux suites passed. The first Linux run
+  missed the early stop window during terminal transcript replay. The
+  test now waits for the new frame, with the same outcome assertions.
+  Both locales passed on both platforms with unchanged executables.
+  The bounded checks produced 175 expected results in 23 models.
+  Raw output, linked-file handling, interactive coverage, minimum macOS,
+  signing and distribution remain open. Keep Rust 0.28.0 in production.
+
+## Blood 0.29.0-alpha.15 (2026-12-31)
+
+- [The comparison with Rust](docs/blood-compatibility.md) maps all 25 CLI
+  commands, ten categories, 12 MCP tools and seven Desktop sections.
+  On Apple Silicon at `fbe1502`, 103/106 general cases and 147/150
+  expanded cases matched. Both strict commands exited 1. The differences
+  involved manual formatting and version, live disk and process data,
+  the MCP server version, a sample timestamp and dashboard CSS.
+- All 85 expanded CLI cases matched, including an installed fixture app,
+  unreadable folders, control characters in roots and prompt flags. The
+  37-folder purge fixture matched both error rows and withheld approval.
+  The 48 populated plans, 48 package comparisons and ten recorded command
+  cases passed. No live device, Docker daemon or user Trash was used.
+- The new terminal risk preview returns to Trash in both locales. Desktop
+  shows a free-space comparison and a read-only MCP configuration. All
+  14 Desktop scenes, the private sibling worker, installation, rollback
+  and the ad hoc Mac package passed. All five generic Linux suites passed.
+- The offline dashboard retained 10,000 nodes and all allocated bytes in
+  the summary test. Chromium showed no layout shifts in two runs with
+  80 total interactions. One of eight largest-contentful-paint samples
+  exceeded one second at 1,160 ms. Its repeat was 600 ms.
+- All 175 formal configurations returned the expected outcomes. The
+  models cover bounded states. Additional TUI and Desktop write requests
+  need permission. Signing, notarization and minimum-OS verification
+  remain open. Rust is still the production release.
+
+## Blood 0.29.0-alpha.14 (2026-12-30)
+
+- The optimized Mac mini build at `798e2b6` passed the CLI, bilingual PTY,
+  14 Desktop scenes, real sibling worker, installer and rollback tests.
+  The extracted preview passed its ad hoc signature and CLI checks.
+  Metal rendered distinct English and Portuguese overviews. All five
+  Linux suites passed on the generic development build.
+- Against Rust 0.28.0, 48/48 populated cases, 48/48 package comparisons,
+  10/10 command recorder cases and 14 additional parser pairs matched.
+  The strict run exited 1 at 102/106. Only stdout differed, in the
+  manual, MCP version, process and disk samples, and growth free bytes.
+  [The verification record](tests.json) preserves the differing fields.
+- On the same 2,048-file fixture, median cache preview time fell from
+  25.23 to 14.04 ms. Both binaries ran without simulator tools on PATH.
+  These measurements describe previews and exclude actual cleanup.
+- Two populated npm stores with identical sizes produced distinct plans.
+  Switching the store blocked the approved MCP move before journaling.
+  The first nested-profile writer reached the injected dispatch for a
+  `.TFSTATE` parent. The corrected writer rejected it and still accepted
+  valid profiles in both namespaces. The guarded fixture recorded five
+  CLI and two MCP moves.
+- A changed Buildx worker blocked dispatch even at the same estimate.
+  A failed journal write left the command pending. A failure removing
+  temporary files preserved a confirmed command and stopped the batch.
+  All 175 configurations of 23 models gave the expected outcomes,
+  including six deliberately faulty Buildx variants.
+- The [macOS 15 arm64 check](https://github.com/mneves75/devtrim/actions/runs/52840836420/job/163573779786)
+  established that Apple Git 2.39.5 rejected `--no-lazy-fetch`. The
+  shared arm64 gate now requests macOS 26. The local workflow policy
+  rejected the old runner and passed with the new pin. Packaging
+  rejected a mismatched deployment target and accepted both macOS 15.0
+  executables. Actual Blood runtime coverage on macOS 15 remains open.
+  The release jobs and the Rust production package remain unchanged.
+- Hosted Foundation verification, live menu behavior, additional
+  installation layouts, full interaction parity and distribution signing
+  still need evidence. No alpha installation or production deployment.
+
+## Blood 0.29.0-alpha.13 (2026-12-30)
+
+- Verified the optimized Mac mini build at `0d2246f`. The 11 Desktop scenes,
+  disposable sibling CLI, macOS menu routing, terminal interactions, guarded
+  writers, installer, rollback, archive checks and two Metal renders passed.
+  The five Linux development suites passed on the same CLI sources.
+- Matched 48/48 populated, 24/24 package and 6/6 recorded command cases.
+  Both strict runs exited 1 at 102/106. The manual, process sample, growth
+  sample and MCP version differed. No exit, stderr or required finding
+  differed. Field diagnostics now identify differences on the original run.
+- A session resumed after journal sync stayed in place. On `155914b` a
+  resumed transcript across rename was reported as success. The new
+  receipt check returned unknown, kept the attempt pending and prevented
+  a second dispatch. The standalone installer test held off macOS `lockf`
+  through the receipt and detected a late directory lock.
+- All 162 configurations of 22 bounded models gave expected results.
+  Desktop review raised the risk of discarding selection when raising
+  the window. Activation now preserves the preview and marks. The menu
+  can quit during a scan and after a result. An accepted move must finish.
+- No real Trash, simulator, package store or daemon was used for cleanup.
+  Live menu registration, the hosted Foundation move, broader package
+  layouts, Buildx, full interaction parity and signing remain open.
+
+## Blood 0.29.0-alpha.12 (2026-12-30)
+
+- On the Mac mini, `2418309` passed the optimized build, 10 Desktop
+  scenes, sibling worker, installer and rollback, guarded fixture moves,
+  archive inspection and both Metal renders. All five Linux suites passed.
+  All 149 configurations of 21 bounded models returned expected results.
+- Matched Rust 0.28.0 in 48 populated cases, 24 owner and goal comparisons,
+  and six CLI and MCP previews using recorders. The strict general run
+  exited 1 with 103/106 matches. Manual formatting, candidate version and
+  live resident memory differed. No exit, stderr or witness mismatch.
+- The Docker fixture now verifies a private socket and rejects a file,
+  symlink or writable path before probing. The simulator fixture rejects
+  replacement of the data directory even at the same size. Neither test
+  validates a real installation. Unknown outcomes block another dispatch.
+- A new disposable profile exposed the next gap. Blood offered an old
+  shell snapshot, a session day and an archive, then refused the reviewed
+  batch at preflight. Rust remains the release line.
+
+## Blood 0.29.0-alpha.11 (2026-12-30)
+
+- Reproduced a native preflight that accepted a nameless shared wheel
+  lock. The APFS control failed on `2ea6101`, then passed on `bb66f34`.
+  The corrected Mac build passed all eight Desktop scenes, installer,
+  guarded writers, offline uv test and packaging. It matched 48/48 seeded
+  and 102/106 general comparisons. The strict run exited 1 for the manual,
+  text and JSON status, and MCP version. Growth matched on this run.
+  All five Linux suites also passed with the corrected source.
+- Verified `2ea6101` on Apple Silicon and Linux x86-64. All 48 populated
+  previews matched Rust 0.28.0. The strict comparison exited 1 with
+  102/106 matches. The manual and MCP version differ. The status sample
+  captured different processes. Growth matched on repeat. All exits,
+  stderr, required findings and 14 additional parser cases matched.
+- Fixed a false refusal by installing a local wheel offline with uv 0.14.0
+  in a fresh Mac profile. Both binaries measured 28,672 bytes and returned
+  the same digest. A shared lock prevented dispatch. After release the
+  fixture moved the exact inode and kept the installed package. The
+  journal showed the refusal and success. The tag, empty lock and relative
+  wheel pointer exceptions remain narrowly scoped. Permanent removal
+  accepts neither shared modes nor links.
+- Checked Gradle layout and activity, Swiftly ownership and link changes,
+  dashboard launch suppression, eight Desktop scenes and the paired CLI
+  worker. The optimized release suite, ad hoc package, two Metal renders
+  and five portable Linux suites passed. All 134 configurations of 20
+  bounded models produced their expected outcomes.
+- Measured a 62.9% reduction in median peak RSS for a 32,768-file
+  preflight at `44dbc86` versus `c1ccef9`. Both medians were 450 ms. The
+  cache preview at `2ea6101` took 13.83 ms versus Rust's 26.20 ms. Full scan
+  and free-space planning were within 1 ms. See `tests.json` for samples.
+- Keep the candidate separate from the Rust release. The Mac used an
+  exclusive rename in disposable fixtures. The hosted Foundation probe
+  remains unverified locally. Docker and simulator commands, owner-managed
+  stores, category coverage and interactive equivalence remain open.
+  An independent reviewer inspected metadata in an existing uv cache.
+  No cleanup was performed there. The reproduction used a fresh profile.
+
+## Blood 0.29.0-alpha.10 (2026-12-30)
+
+- Verified source `6f25d82` on the Mac mini and Linux x86-64. See
+  `tests.json` for executable hashes, paired samples and check outcomes.
+  The Mac release suite passed, including eight Desktop scenes, a real
+  Desktop worker with a fixture CLI, stop between moves, lost receipt,
+  repeated MCP refusal, installation and rollback. Both Metal renders and
+  the extracted ad hoc signature passed. All five Linux suites passed.
+- Reproduced an unrelated deleted working directory blocking every apply.
+  Compared against Rust's kernel path rules, then checked eight cases.
+  A whole removed tree outside the selection can now be distinguished
+  from an active or removed child inside it. Replaced and possibly
+  truncated names still withhold the plan.
+- Matched 46/46 populated comparisons and 102/106 raw cases. All exit
+  codes, stderr and required findings matched. The raw check exits 1.
+  The remaining stdout differences were the generated manpage, MCP
+  version, live status JSON and free bytes in growth JSON.
+- Pinned everystate returned all 125 expected results across 19 models.
+  The cache preview took 14.07 ms versus 26.46 ms in Rust. Full scan and
+  goal selection were slightly slower. No production release or real
+  account Trash operation was performed.
+
 ## Blood 0.29.0-alpha.9 (2026-12-30)
 
 - The terminal accepts stop before or between reviewed attempts. A test
@@ -60,6 +368,37 @@
   checks. See tests.json for exact binary hashes and outstanding gates.
 
 ## Blood parity with Rust 0.28.0 (2026-12-30)
+
+- `939dfce` defers the extra output walk until a client requests eligibility.
+  The writer still checks each target before and after journaling.
+  With 12 alternating pairs the median cache preview fell from 17.81 ms
+  in the previous run to 14.29 ms. The Rust reference took 29.57 ms.
+  The full Mac suite and archive verification on local APFS passed.
+- The two-scan model explores 2,645 distinct states. A warning in the
+  first scan cannot satisfy a partial second scan. The guarded move
+  model explores 26 states, including lost receipts and a blocked request
+  after restart. All 122 configurations across 19 models produced the
+  expected results. The two new models have 14 mutation controls.
+- The manual passed `mandoc -Tlint` and seven Bash completion contexts
+  passed on the mini. Zsh syntax passed. Fish was unavailable.
+- `dc94589` adds one guarded writer for the CLI, opt-in MCP and TUI.
+  Desktop delegates to a verified CLI beside the executable. It distinguishes
+  a known refusal from a lost response. The optimized build passed
+  `./init.sh release` on the Mac mini, including all six Desktop checks.
+- A separate build confined nine successful moves to an APFS fixture.
+  Dropping a receipt after another rename left the attempt pending and
+  blocked a new operation. No test used the account Trash.
+- The packaged app timed out during a macOS volume inspection on external
+  storage. The same ZIP passed strict signature verification after extraction
+  on local APFS, matched the embedded CLI and rendered both languages.
+- All 46 populated comparisons matched Rust, including two uv plans.
+  The reference withheld DerivedData while another Xcode build was
+  active. The full comparison ran after that build ended.
+- The general comparison matched 71/106 byte streams. Every exit status,
+  stderr stream and required finding matched. See `tests.json` for the
+  remaining stdout differences. This build remains experimental.
+
+### Earlier alpha.6 measurements
 
 - The optimized Mac mini build with the category progress board passed all
   five native Desktop checks. Both terminal locales recovered after resize

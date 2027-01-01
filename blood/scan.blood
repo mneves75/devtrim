@@ -113,37 +113,6 @@ priv fn append_report(mut result: Report, move part: Report) {
     for message in move part.errors { result.errors.push(move message) }
 }
 
-// Findings are already ordered by size and path. Never hide a withheld scope.
-priv fn print_scan(report: Report, all: bool) -> u8
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if report.findings.is_empty() && report.errors.is_empty() {
-        return print_report(report, false)?
-    }
-    let text = "Disk inventory · report only\n"
-    let groups = inventory_categories()
-    groups.push("Not measured")
-    for name in groups {
-        let count: u64 = 0
-        for row in report.findings {
-            if (row.category ?? "Not measured") == name { count += 1 }
-        }
-        if count == 0 { continue }
-        text.push("\n$name · $count\n")
-        let limit = if all || count <= 8 || name == "Not measured" { count } else { 5 }
-        let shown: u64 = 0
-        for row in report.findings {
-            if (row.category ?? "Not measured") != name { continue }
-            show_finding(mut text, row)
-            shown += 1
-            if shown == limit { break }
-        }
-        if shown < count { text.push("${count - shown} more · use scan --all for the full list\n") }
-    }
-    let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
-    for message in report.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
-    if report.errors.is_empty() { 0 } else { 1 }
-}
-
 priv fn scan(home: str, opts: Options) -> u8
     needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Volume, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let category = if opts.command == "purge" { "purge" } else { opts.operand ?? "all" }
@@ -158,17 +127,16 @@ priv fn scan(home: str, opts: Options) -> u8
         }
         if category == "all" || category == "artifacts" || category == "node-modules" ||
             category == "leftovers" || category == "purge" {
-            let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            let roots = if opts.display_roots.is_empty() { project_roots(home) } else { opts.display_roots.clone() }
             std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, opts.origin))}")
         }
     }
     let settings = opts.settings.clone()
     let report = cli_inventory(home, opts.roots, category, operation, mut settings)
     if opts.command == "scan" {
-        qualify_inventory(mut report, home, opts.roots, settings)
+        qualify_preview_rows(mut report, home, opts.roots, settings)
         if !opts.json {
-            sort_inventory(mut report)
-            return print_scan(report, opts.all)?
+            return print_scan(report, opts)?
         }
         // The released JSON envelope preserves scan order and omits the
         // internal category field. Only dedicated cleanup plans get digests.
@@ -193,7 +161,14 @@ priv fn scan(home: str, opts: Options) -> u8
             .Err(message) => report.errors.push(move message)
         }
     }
-    if report.plan_digest is .None { sort_inventory(mut report) }
+    if report.plan_digest is .None {
+        sort_inventory(mut report)
+        if opts.json {
+            for i in 0..report.findings.len() {
+                if scan_issue(report.findings[i]) { report.findings[i].category = .None }
+            }
+        }
+    }
     if !opts.json && report.findings.is_empty() && report.errors.is_empty() {
         if category == "all" { return output("✓ nothing actionable to clean\n")? }
         return output("✓ nothing to clean in '$operation'\n")?
@@ -212,6 +187,7 @@ pub fn scan_with_settings(home: str, roots: Vec<str>, category: str, operation: 
 // Join before ranking or issuing a digest.
 priv fn cli_inventory(home: str, roots: Vec<str>, category: str, operation: str, mut settings: Settings) -> Report
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio, Volume, std.tasks.Tasks } {
+    if category == "all" || category == "docker" { prepare_docker(home, mut settings) }
     if settings.environment.probe_simulators && category == "all" {
         let protected = settings.protect.clone()
         let (local, devices) = scope {
@@ -220,7 +196,7 @@ priv fn cli_inventory(home: str, roots: Vec<str>, category: str, operation: str,
             (move rows, std.tasks.Task.join_ok(move pending))
         }
         for message in devices.diagnostics { std.sys.Stdio.eprintln("info ${terminal_safe(message)}") }
-        settings.simulators = .Some(move devices.report)
+        settings.simulators = .Some(move devices)
         return finish_inventory(home, category, settings, move local)
     }
     if settings.environment.probe_simulators && category == "simulators" {
@@ -239,13 +215,15 @@ priv fn local_inventory(home: str, roots: Vec<str>, category: str, operation: st
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     let report = Report { operation: operation.clone(), findings: [], errors: [] }
     if category == "all" || category == "caches" {
-        append_report(mut report, cache_report(home))
-        append_report(mut report, package_cache_report(home, settings))
+        append_report(mut report, cache_report(home, settings))
     }
     if category == "all" || category == "agents" { append_report(mut report, agent_report(home, settings)) }
-    if category == "all" || category == "docker" { append_report(mut report, docker_report(home)) }
+    if category == "all" || category == "docker" {
+        if settings.docker is .Some(inventory) { append_report(mut report, inventory.report.clone()) }
+        else { append_report(mut report, docker_report(home)) }
+    }
     if category == "all" || category == "purge" || category == "artifacts" || category == "node-modules" || category == "leftovers" {
-        let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+        let projects = selected_projects(home, roots)
         if category == "all" || category == "leftovers" { append_report(mut report, leftover_report(home, projects, settings)) }
         if category != "leftovers" {
             append_report(mut report, project_output(projects, if category == "all" { "purge" } else { category }))
@@ -259,7 +237,7 @@ priv fn finish_inventory(home: str, category: str, settings: Settings, move repo
     needs { std.os.Libc, std.sys.Clock } {
     if category == "all" || category == "simulators" {
         if settings.simulators is .Some(devices) {
-            append_report(mut report, devices.clone())
+            append_report(mut report, devices.report.clone())
         } else {
             let walk = Walk { mode: .Totals }
             list_source(mut walk, "$home/Library/Developer/CoreSimulator/Devices", .Simulator, "Simulator data", 0)
@@ -286,7 +264,25 @@ priv fn group_inventory(mut scan: Report) {
         while index < names.len() && names[index] != group { index += 1 }
         sections[index].findings.push(move row)
     }
-    for section in move sections { append_report(mut scan, move section) }
+    let grouped: Set<str> = Set.new()
+    let issues: Vec<str> = []
+    for section in move sections {
+        if !scan.errors.is_empty() {
+            for row in section.findings {
+                if scan_issue(row) && scan.errors.contains(row.note) {
+                    let _ = grouped.insert(row.note.clone())
+                    issues.push("${section.operation}: ${row.note}")
+                }
+            }
+        }
+        append_report(mut scan, move section)
+    }
+    if !issues.is_empty() {
+        for message in scan.errors {
+            if !grouped.contains_str(message) { issues.push(message.clone()) }
+        }
+        scan.errors = move issues
+    }
 }
 
 priv fn sort_inventory(mut report: Report) {

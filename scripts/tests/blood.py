@@ -41,6 +41,17 @@ def exercise(binary, home, external):
         assert bool(value["errors"]) == bool(code), value
         return value
 
+    # Prompt flags never imply apply. A link followed by .. must not
+    # silently broaden the scope to the link's lexical parent.
+    assert report("purge", "--yolo") == report("purge")
+    assert report("clean", "caches", "--yes") == report("clean", "caches")
+    assert report("scan", "--root", "tools/..") == report("scan", "--root", ".")
+    (home / "plain").touch()
+    assert report("analyze", "plain", code=1)["errors"] == ["not a directory: plain"]
+    (home / "linked").symlink_to(tools)
+    assert not report("scan", "--root", "linked/..", code=2)["applied"]
+    (home / "linked").unlink()
+
     # Start with a measurable, empty profile. Host package managers must not
     # influence this fixture. Both the lock and the snapshot stay inside it.
     empty = home / "empty"
@@ -65,10 +76,13 @@ def exercise(binary, home, external):
         counts.append(json.loads(out)["sample_count"])
     assert sorted(counts) == [2, 3, 4], counts
     assert report("growth")["sample_count"] == 4
-    history.write_text("".join(json.dumps(dict(first["current"], ts=i)) + "\n" for i in range(720)))
+    # Keep a unique nearest prior sample, even when the latest record
+    # becomes eligible between the two reads at a second boundary.
+    week = first["current"]["ts"] - 7 * 86400
+    history.write_text("".join(json.dumps(dict(first["current"], ts=week - 719 + i)) + "\n" for i in range(720)))
     recorded = report("growth", "--record")
     kept = [json.loads(line) for line in history.read_text().splitlines()]
-    assert len(kept) == 720 and kept[0]["ts"] == 1 and kept[-1] == recorded["current"]
+    assert len(kept) == 720 and kept[0]["ts"] == week - 718 and kept[-1] == recorded["current"]
     assert not (state / ".snapshots.tmp").exists()
     saved = history.read_bytes()
     baseline_read = report("growth")
@@ -76,7 +90,7 @@ def exercise(binary, home, external):
         fcntl.flock(lock, fcntl.LOCK_EX)
         refused = report("growth", "--record", code=1)
         assert not refused["recorded"] and refused["sample_count"] == baseline_read["sample_count"] == 720
-        assert refused["baseline_ts"] == baseline_read["baseline_ts"]
+        assert refused["baseline_ts"] == baseline_read["baseline_ts"] == week
         assert history.read_bytes() == saved
     staging = state / ".snapshots.tmp"
     staging.write_bytes(b"unfinished")
@@ -124,6 +138,7 @@ def exercise(binary, home, external):
     cache.mkdir(parents=True)
     data = cache / "artifact"
     data.write_bytes(os.urandom(8192))
+    assert "devtrim purge --root …" in run("scan", "--root=").decode()
     saved_report = report("growth", "--record")
     assert saved_report["recorded"] and saved_report["current"]["categories"]["caches"] == data.stat().st_blocks * 512
     measured = home / "measured/devtrim/snapshots.jsonl"
@@ -175,18 +190,33 @@ def exercise(binary, home, external):
                 break
     snapshot = home / "report.html"
     view = report("dashboard", mapped, "--output", snapshot, "--no-open")
-    assert not view["opened"] and view["output_file"] == str(snapshot)
+    assert view["schema_version"] == 1 and view["output_file"] == str(snapshot)
     assert view["inventory"]["children"][0]["path"] == str(mapped / name)
-    assert view["inventory"]["size_bytes"] == (mapped / name).stat().st_blocks * 512
+    assert view["inventory"]["bytes"] == (mapped / name).stat().st_blocks * 512
+    assert view["coverage"]["retained_nodes"] == 2 and not view["coverage"]["partial"]
     assert snapshot.stat().st_mode & 0o777 == 0o600
     page = snapshot.read_text()
-    assert "<img" not in page and "&lt;img" in page and "&amp; report" in page
+    assert "<img" not in page and r"\u003cimg" in page and r"\u0026 report" in page
     assert "default-src 'none'" in page and "unsafe-inline" not in page
+    embedded = page.split('<script id="snapshot" type="application/json">')[1].split("</script>")[0]
+    assert json.loads(embedded)["inventory"][3][0] == [name, "f", view["inventory"]["bytes"]]
+    assert page.count("<script") == page.count("</script>") == 2
     for tag in ("style", "script"):
-        assert page.count(f"<{tag}") == page.count(f"</{tag}>") == 1
+        assert page.count(f"<{tag}>") == 1
         body = page.split(f"<{tag}>")[1].split(f"</{tag}>")[0]
         digest = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
         assert f"{tag}-src 'sha256-{digest}'" in page
+    # More detailed nodes must not duplicate hard links, follow the link
+    # out of the tree, or drop bytes after the display depth is reached.
+    deep = mapped / "a/b/c/d/e/f/g"
+    deep.mkdir(parents=True)
+    (deep / "data").write_bytes(os.urandom(8192))
+    (mapped / "alias").symlink_to(outside)
+    os.link(mapped / name, mapped / "second")
+    detail = report("dashboard", mapped, "--output", home / "detail.html", "--no-open")
+    assert detail["coverage"]["summarized_entries"] == 2
+    assert detail["inventory"]["bytes"] == view["inventory"]["bytes"] + (deep / "data").stat().st_blocks * 512 + (mapped / "alias").lstat().st_blocks * 512
+    assert next(n for n in detail["inventory"]["children"] if n["name"] == "alias")["children"] == []
     report("dashboard", project, "--output", snapshot, code=1)
     assert snapshot.read_text() == page
     report("dashboard", mapped, "--output", project / "link" / "redirect.html", code=1)
@@ -360,6 +390,12 @@ def exercise(binary, home, external):
     result = report("purge", "--root", package, code=1)
     assert [f["path"] for f in result["findings"]] == [str(deps)]
     assert result["findings"][0]["size_bytes"] == (deps / "data").stat().st_blocks * 512
+    # The fixture lives below the default ~/dev root. Explicitly missing
+    # roots must never fall back to that tree or the working directory.
+    for flags in (("--root=",), ("--root=", "--root", package), ("--root", package, "--root=")):
+        missing = report("purge", *flags)
+        assert not missing["findings"] and not missing["errors"]
+    assert not report("analyze", "", code=1)["findings"]
     candidates = report("worktrees", "--root", projects, "--root", project)
     assert [row["path"] for row in candidates["findings"]] == [str(project), None]
     assert candidates["findings"][-1]["label"] == "not assessed"
@@ -456,10 +492,19 @@ def exercise(binary, home, external):
         assert [r["id"] for r in replies] == list(range(len(calls)))
         return [r["result"] for r in replies]
 
+    # A missing project scope and an existing empty folder both produce
+    # the same empty plan. Neither can select the default checkout.
+    listing, no_projects, dry = mcp_calls(
+        ("scan", {"category": "artifacts"}), ("plan", {"operation": "artifacts"}),
+        ("apply", {"operation": "artifacts", "dry_run": True}), flags=("--allow-apply", "--root="))
+    assert not listing["isError"] and not listing["structuredContent"]["findings"]
     enabled = ("--allow-apply", "--root", empty)
     empty_plan, = mcp_calls(("plan", {"operation": "artifacts"}), flags=enabled)
     clean = empty_plan["structuredContent"]
     assert not clean["findings"] and clean["eligible_for_mcp_apply"]
+    assert no_projects == empty_plan
+    assert dry["structuredContent"]["plan_digest"] == clean["plan_digest"]
+    assert dry["structuredContent"]["dry_run"] and not dry["structuredContent"]["applied"]
     accepted, = mcp_calls(("apply", dict(operation="artifacts", dry_run=False, approved_by_user=True,
                                          plan_digest=clean["plan_digest"])), flags=enabled)
     assert not accepted["isError"] and not accepted["content"]
@@ -469,6 +514,17 @@ def exercise(binary, home, external):
                  b'"arguments":{"operation":"artifacts","dry_run":false,"approved_by_user":false,'
                  b'"approved_by_user":true}}}\n')
     assert json.loads(run("mcp", *enabled, data=ambiguous))["error"]["code"] == -32602
+    for envelope, fields, extra, code in (
+        ({"approved_by_user": True}, {}, {}, -32600),
+        ({}, {"dry_run": False}, {}, -32602),
+        ({}, {"_meta": False}, {}, -32602),
+        ({}, {}, {"size": "1GiB"}, -32602),
+        ({}, {}, {"plan_digest": "z" * 64}, -32602),
+    ):
+        params = dict(name="apply", arguments=dict(operation="artifacts", **extra), **fields)
+        request = dict(jsonrpc="2.0", method="tools/call", id=1, params=params, **envelope)
+        payload = json.dumps(request).encode() + b"\n"
+        assert json.loads(run("mcp", *enabled, data=payload))["error"]["code"] == code
 
     pnpm = home / "Library/Caches/pnpm/v10"
     for name in ("metadata", "store"):
@@ -539,7 +595,11 @@ def exercise(binary, home, external):
     env = dict(env, XDG_STATE_HOME=str(external))
     stale_cli = report("--apply", "-y", "--expect-digest", preview["plan_digest"], "clean", "caches", code=1)
     assert not stale_cli["applied"] and "plan drifted" in stale_cli["errors"][0]
-    unsafe, = mcp_calls(("apply", dict(live, plan_digest=replacement["plan_digest"])), flags=enabled)
+    request = dict(live, plan_digest=replacement["plan_digest"])
+    dry, unsafe = mcp_calls(("apply", dict(request, dry_run=True)), ("apply", request), flags=enabled)
+    policy = dry["structuredContent"]
+    assert policy["eligible_for_mcp_apply"] and policy["dry_run"] and not policy["applied"]
+    assert policy["plan_digest"] == replacement["plan_digest"]
     assert unsafe["isError"] and "unsupported targets" in unsafe["content"][0]["text"]
     env = dict(original, PATH=str(empty))
     assert (pnpm / "metadata/data").read_bytes() == unchanged
@@ -578,6 +638,12 @@ def exercise(binary, home, external):
     assert by_path[str(cache)]["action"]["type"] == "trash"
     assert by_path[str(models)]["action"]["type"] == "info"
     assert not scan["applied"] and "plan_digest" not in scan
+    permanent = report("scan", "--shred", "--root", project)
+    actions = {r["path"]: r["action"]["type"] for r in permanent["findings"]}
+    assert actions[str(cache)] == "trash", actions[str(cache)]
+    assert "shred" in actions.values()
+    summary = run("scan", "--shred", "--root", project)
+    assert b"devtrim clean agents --apply" in summary and b"agents --apply --shred" not in summary
     env = dict(original, PATH=str(empty))
     goal = report("free", "1.5GiB", "--root", project, code=1)
     env = original
@@ -693,8 +759,12 @@ def exercise(binary, home, external):
     assert len(partial["findings"]) == 37
     assert all("lower bound" in item["note"] for item in partial["findings"])
     refused = report("purge", "--root", denied, code=1)
-    assert not refused["findings"]
-    assert len(refused["errors"]) == 33 and "5 additional" in refused["errors"][-1]
+    assert "plan_digest" not in refused and not refused["applied"]
+    rows = refused["findings"]
+    assert [r["label"] for r in rows] == ["node_modules: unreadable folders", "artifacts: unreadable folders"]
+    assert all(r["action"]["type"] == "info" and r["path"] is None and r["size_bytes"] == 0 for r in rows)
+    assert refused["errors"] == [r["note"] for r in rows]
+    assert all(m.startswith("37 folder(s)") and m.endswith("and 34 more") for m in refused["errors"])
 
     before = {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}
     for args in (("clean", "all", "--apply"), ("mcp", "--allow-apply", "--allow-apply"),
@@ -703,7 +773,9 @@ def exercise(binary, home, external):
                  ("--apply", "optimize", "--task=fonts", "--expect-digest", "0" * 64),
                  ("free", "5G", "--apply"), ("dashboard", "--apply"), ("scan", "--output", snapshot),
                  ("disk", "--record"), ("growth", "--record", "--record"), ("trash-empty", "--confirm", "-1"),
-                 ("purge", "--yolo"), ("disk", "--shred"), ("analyze", b"\xff")):
+                 ("purge", "--expect-digest", "bad"), ("disk", "--shred"), ("analyze", b"\xff"),
+                 ("purge", "--root=", "--apply"), ("growth", "--root=", "--record"),
+                 ("dashboard", "--root=", "--no-open", "--output", home / "blank.html")):
         refusal = report(*args, code=2)
         assert not refusal["applied"] and not refusal["findings"]
     assert before == {p: (p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns) for p in home.rglob("*")}

@@ -38,7 +38,7 @@ def exercise(binary, home, expect):
     assert health["missing_inputs"] == missing
     if missing:
         assert code == 1
-    if len(missing) == len(inputs):
+    if len(missing) == len(inputs) and sys.platform == "linux":
         assert health["score"] is None
     else:
         assert type(health["score"]) is int and 0 <= health["score"] <= 100
@@ -58,7 +58,7 @@ def exercise(binary, home, expect):
         else:
             assert missing == list(inputs)
             assert "\nhealth unknown (no signal could be read)\n" in text
-        if health["score"] is not None:
+        if len(missing) < len(inputs):
             assert f"\nhealth {health['score']}/100 " in text
 
 

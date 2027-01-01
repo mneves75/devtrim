@@ -128,7 +128,7 @@ priv fn mcp_scan(home: str, roots: Vec<str>, category: str, settings: Settings) 
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     let operation = if category == "all" { "scan" } else { category.clone() }
     let scan = collect_scan(home, roots, category, operation, settings)
-    let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+    let projects = selected_projects(home, roots)
     let entries: Vec<PlanEntry> = []
     let total: u64 = 0
     let danger: u8 = 1
@@ -177,16 +177,7 @@ priv fn mcp_hint(plan: ReviewedPlan, request: McpApply) -> str {
         _ => "devtrim clean $operation"
     }
     let scoped: Vec<str> = ["free", "clean", "purge", "node-modules", "artifacts"]
-    let flags = std.text.with_capacity(64)
-    if request.explicit_roots && scoped.contains(operation) {
-        for root in plan.roots {
-            if terminal_safe(root) != root || root.contains("\n") {
-                return "$command --root … --apply --expect-digest ${plan.plan_digest}"
-            }
-            let quoted = root.replace("'", "'\\''")
-            flags.push(" --root '$quoted'")
-        }
-    }
+    let flags = if request.explicit_roots && scoped.contains(operation) { explicit_root_flags(plan.roots) } else { "" }
     "$command${flags} --apply --expect-digest ${plan.plan_digest}"
 }
 
@@ -199,9 +190,10 @@ priv fn mcp_finish(id: str, home: str, plan: ReviewedPlan, tool: str, operation:
         if row.action.kind == "trash" { actionable = true }
         else if row.action.kind != "info" && row.action.kind != "none" { trash_only = false }
     }
-    let eligible = request.enabled && plan.errors.is_empty() && trash_only && plan.plan_danger <= 8 &&
-        (!actionable || execution_supported(home, plan))
     if tool != "apply" || request.dry_run {
+        // Rust's would_apply reports server policy for this exact preview.
+        // The journal and target checks belong to the approved request.
+        let eligible = request.enabled && plan.errors.is_empty() && trash_only && plan.plan_danger <= 8
         let flags = ",\"eligible_for_mcp_apply\":$eligible"
         if tool == "apply" {
             flags = "$flags,\"applied\":false,\"dry_run\":true,\"allow_apply_enabled\":${request.enabled}"
@@ -229,10 +221,12 @@ priv fn mcp_finish(id: str, home: str, plan: ReviewedPlan, tool: str, operation:
         let errors = std.text.join(plan.errors, "; ")
         return mcp_failure(id, "MCP apply refused: fresh scan reported errors ($errors)")
     }
-    if !eligible { return mcp_failure(id, "MCP apply refused: plan contains unsupported targets") }
     let common = "\"operation\":${std.json.encode(operation)},\"dry_run\":false,\"plan_digest\":${std.json.encode(plan.plan_digest)}"
     if !actionable {
         return mcp_output(id, "{$common,\"applied\":false,\"note\":\"nothing actionable to apply\"}", structured_only, false)
+    }
+    if !execution_supported(home, plan) {
+        return mcp_failure(id, "MCP apply refused: plan contains unsupported targets")
     }
     // Dispatch the same typed findings and identities used for the digest.
     let outcome = match execute_reviewed(home, plan) {
@@ -268,18 +262,27 @@ priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings
         }
         if args.get("plan_digest") is .Some(value) {
             let .Some(digest) = value.as_str() else { return rpc_error(id, -32602, "expected string plan_digest") }
+            if digest.len() != 64 { return rpc_error(id, -32602, "expected a 64-character hexadecimal plan_digest") }
+            for i in 0..digest.len() {
+                if !std.text.is_ascii_hexdigit(digest.byte(i)) {
+                    return rpc_error(id, -32602, "expected a 64-character hexadecimal plan_digest")
+                }
+            }
             request.digest = .Some(digest.clone())
             supplied += 1
         }
     }
-    if tool != "plan" && args.get("size") is .Some(value) {
+    if tool != "plan" && operation == "free" && args.get("size") is .Some(value) {
         if !value.is_str() { return rpc_error(id, -32602, "expected string size") }
         supplied += 1
     }
     if args.len() != supplied { return rpc_error(id, -32602, "unexpected $tool arguments") }
+    if operation == "clean" || operation == "docker" || (operation == "free" && tool != "plan") {
+        prepare_docker(home, mut settings)
+    }
     let with_devices: Vec<str> = ["free", "clean", "simulators"]
     if settings.environment.probe_simulators && with_devices.contains(operation) && !(tool == "plan" && operation == "free") {
-        settings.simulators = .Some(simulator_inventory(home, settings.protect).report)
+        settings.simulators = .Some(simulator_inventory(home, settings.protect))
     }
     if operation == "free" {
         if tool == "plan" { return mcp_failure(id, "use `free_plan` to preview a goal-based free plan") }
@@ -299,7 +302,7 @@ priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings
         let reviewed = ReviewedPlan {
             operation: "free"
             roots: plan.roots.clone()
-            identities: move plan.identities
+            sources: move plan.sources
             actionable_bytes: plan.selected_bytes
             plan_danger: plan.plan_danger
             plan_digest: move plan.plan_digest

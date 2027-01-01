@@ -78,6 +78,9 @@ priv fn go_owner(home: str, program: str, settings: Settings) -> bool
     if pin != "$home/go/pkg/mod" || !settings.cache_layout_verified ||
         !std.path.is_abs(home) || !std.path.is_normalized(home) || home == "/" ||
         pin.contains("\n") || pin.contains("\r") { return false }
+    // A Homebrew link is never executed. The explicit pin and verified
+    // installation determine its location. The layout is checked separately.
+    if homebrew_go_installation(program) { return true }
     let before = trusted_go_binary(program) catch { std.os.Errno { .. } => return false }
     if before.is_none() { return false }
     let command = std.sys.Command {
@@ -104,28 +107,13 @@ priv fn go_owner(home: str, program: str, settings: Settings) -> bool
 // repository or pause marker. Neither a path nor the Go answer alone suffices.
 priv fn go_layout(home: str, settings: Settings) -> bool
     needs { std.os.Libc, Volume } fails { std.os.Errno } {
-    let dir = open_inventory_root(home, false)?
+    let relative = "go/pkg/mod"
+    if !package_parent_safe(home, relative)? { return false }
+    let dir = inspect_home_dir(home, relative)?
     defer std.os.DirFd.close_quiet(move dir)
-    let device = std.sys.stat_dev(dir.borrow().fstat()?)
-    let path = home.clone()
-    for part in ["go", "pkg", "mod"] {
-        for marker in [".git", "DISK_SPACE_KEEP"] {
-            let _ = dir.fstatat(marker, std.os.AT_SYMLINK_NOFOLLOW) catch {
-                e => {
-                    if e.code == std.os.ENOENT { continue }
-                    return false
-                }
-            }
-            return false
-        }
-        let child = dir.open_dir_at_nofollow(part)?
-        let old = std.mem.replace(mut dir, move child)
-        std.os.DirFd.close_quiet(move old)
-        path = std.path.join(path, part)
-        let identity = tagged_directory(dir, path)?
-        if identity.dev != device { return false }
-    }
     let st = dir.borrow().fstat()?
+    let device = std.sys.stat_dev(st)
+    if !cache_layout_disjoint(home, relative, storage_identity(st)) { return false }
     if (std.sys.stat_mode(st) & 0o300u16) != 0o300u16 { return false }
     let cache = dir.open_dir_at_nofollow("cache")?
     defer std.os.DirFd.close_quiet(move cache)
@@ -133,48 +121,52 @@ priv fn go_layout(home: str, settings: Settings) -> bool
     defer std.os.DirFd.close_quiet(move download)
     if std.sys.stat_dev(cache.borrow().fstat()?) != device ||
        std.sys.stat_dev(download.borrow().fstat()?) != device { return false }
-    safe_cache_tree(dir, path, settings)
+    safe_cache_tree(dir, "$home/$relative", settings)
 }
 
-priv fn package_cache_report(home: str, settings: Settings) -> Report
+// Other owners need only location evidence. A Go target additionally
+// repeats its owner query and layout checks during review and dispatch.
+priv fn pinned_go_installation(home: str, program: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } {
+    if !settings.cache_layout_verified || settings.environment.go_module_cache != .Some("$home/go/pkg/mod") {
+        return false
+    }
+    if homebrew_go_installation(program) { return true }
+    let verified = trusted_go_binary(program) catch { std.os.Errno { .. } => return false }
+    verified.is_some()
+}
+
+priv fn append_package_cache(mut report: Report, home: str, settings: Settings,
+                             name: str, relative: str, label: str)
     needs { std.os.Libc, Volume, std.sys.Process } {
-    let report = Report { operation: "caches", findings: [], errors: [] }
-    let owners: Vec<(str, str, str)> = [
-        ("npm", ".npm/_cacache", "npm package cache"),
-        ("brew", "Library/Caches/Homebrew", "homebrew downloads cache"),
-        ("go", "go/pkg/mod", "Go module cache")
-    ]
-    for (name, relative, label) in owners {
-        let program = match package_helper(settings.environment.cache_search_path, name) {
-            .Err(message) => { report.errors.push(message.clone()); continue }
-            .Ok(.None) => continue
-            .Ok(.Some(found)) => found.clone()
-        }
-        let verified = if name == "go" { go_owner(home, program, settings) }
-            else { pinned_package_owner(home, name, program, settings) }
-        if !verified { report.errors.push("Cannot verify $name cache location. Inventory only.") }
-        let path = std.path.join(home, relative)
-        let dir = inspect_home_dir(home, relative) catch {
-            e => {
-                if e.code != std.os.ENOENT { report.errors.push("cannot open cache $path (errno ${e.code})") }
-                continue
-            }
-        }
-        defer std.os.DirFd.close_quiet(move dir)
-        let st = dir.borrow().fstat() catch {
-            e => { report.errors.push("cannot inspect cache $path (errno ${e.code})"); continue }
-        }
-        if verified && name == "go" {
-            let safe = go_layout(home, settings) catch { std.os.Errno { .. } => false }
-            if !safe { report.errors.push("Cannot confirm the Go module cache layout. Inventory only.") }
-        }
-        let previous = report.findings.len()
-        measure_cache(mut report, dir, path, std.sys.stat_dev(st), label)
-        if verified && name != "go" && report.findings.len() != previous {
-            report.errors.push("Cannot review nonempty $name cache for cleanup. Inventory only.")
+    let program = match package_helper(settings.environment.cache_search_path, name) {
+        .Err(message) => { report.errors.push(message.clone()); return }
+        .Ok(.None) => return
+        .Ok(.Some(found)) => found.clone()
+    }
+    let verified = if name == "go" { go_owner(home, program, settings) }
+        else { pinned_package_owner(home, name, program, settings) }
+    if !verified { report.errors.push("Cannot verify $name cache location. Inventory only.") }
+    let path = std.path.join(home, relative)
+    let dir = inspect_home_dir(home, relative) catch {
+        e => {
+            if e.code != std.os.ENOENT { report.errors.push("cannot open cache $path (errno ${e.code})") }
+            return
         }
     }
-    report
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => { report.errors.push("cannot inspect cache $path (errno ${e.code})"); return }
+    }
+    if verified && name == "go" {
+        let safe = go_layout(home, settings) catch { std.os.Errno { .. } => false }
+        if !safe { report.errors.push("Cannot confirm the Go module cache layout. Inventory only.") }
+    }
+    if verified && name == "brew" {
+        brew_inventory(mut report, home, dir, path, std.sys.stat_dev(st)) catch {
+            e => report.errors.push("cannot verify Homebrew entries in $path (errno ${e.code})")
+        }
+    } else { measure_cache(mut report, dir, path, std.sys.stat_dev(st), label) }
 }
 
 priv fn review_package_cache(home: str, path: str, row: Finding, settings: Settings) -> Option<Finding>

@@ -1,0 +1,173 @@
+namespace devtrim
+
+priv struct DockerObservation {
+    host: str
+    identity: SnapshotIdentity
+    estimates: Vec<DockerEstimate>
+}
+
+priv fn docker_program() -> str { "/Applications/Docker.app/Contents/Resources/bin/docker" }
+
+priv fn docker_trusted_dir(path: str, root_only: bool) -> std.os.DirFd
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    for part in path.split("/") {
+        if !part.is_empty() {
+            let child = dir.open_dir_at_nofollow(part)?
+            let old = std.mem.replace(mut dir, move child)
+            std.os.DirFd.close_quiet(move old)
+        }
+        let st = dir.borrow().fstat()?
+        if (root_only && std.sys.stat_uid(st) != 0) ||
+            config_permission_error(dir.borrow(), st, "Docker directory", path, false)?.is_some() {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    move dir
+}
+
+// PATH is evidence of installation only. Even a verified link is never
+// passed to the process service. The child uses the fixed bundle executable.
+priv fn docker_binary(program: str) -> bool needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if program == "/usr/local/bin/docker" {
+        let links = docker_trusted_dir("/usr/local/bin", true)?
+        defer std.os.DirFd.close_quiet(move links)
+        let st = links.fstatat("docker", std.os.AT_SYMLINK_NOFOLLOW)?
+        if !(std.sys.stat_meta(st).kind is .Symlink) || std.sys.stat_uid(st) != 0 ||
+            std.sys.stat_nlink(st) != 1 || link_target(links, "docker", st)? != docker_program() { return false }
+    } else if program != docker_program() { return false }
+    docker_executable("/Applications/Docker.app/Contents/Resources/bin", "docker")?
+}
+
+priv fn docker_plugin_dir() -> str { "/Applications/Docker.app/Contents/Resources/cli-plugins" }
+
+priv fn docker_executable(folder: str, name: str) -> bool needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = docker_trusted_dir(folder, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let named = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(named).kind is .File) || std.sys.stat_uid(named) != 0 ||
+        std.sys.stat_nlink(named) != 1 || (std.sys.stat_mode(named) & 0o6001u16) != 1 { return false }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let file = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move file)
+    let meta = file.fstat()?
+    let identity = snapshot_identity(meta)
+    if identity != snapshot_identity(named) ||
+        config_permission_error(file.borrow(), meta, "Docker binary", "$folder/$name", false)?.is_some() { return false }
+    let header: Vec<u8> = Vec.filled(16, 0)
+    if file.read(mut header[0..16])? != 16 { return false }
+    let native = header[0] == 0xcf && header[1] == 0xfa && header[2] == 0xed && header[3] == 0xfe &&
+        header[12] == 2 && header[13] == 0 && header[14] == 0 && header[15] == 0
+    let universal = header[0] == 0xca && header[1] == 0xfe && header[2] == 0xba &&
+        (header[3] == 0xbe || header[3] == 0xbf)
+    (native || universal) && snapshot_identity(file.fstat()?) == identity &&
+        snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) == identity
+}
+
+priv fn docker_empty_config() -> bool needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let root = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move root)
+    let link = root.fstatat("var", std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(link).kind is .Symlink) || std.sys.stat_uid(link) != 0 { return false }
+    let target = link_target(root, "var", link)?
+    if target != "private/var" && target != "/private/var" { return false }
+    let dir = docker_trusted_dir("/private/var/empty", true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    for name in ["config.json", "contexts", "cli-plugins", "buildx", ".docker"] {
+        let _ = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                if e.code == std.os.ENOENT { continue }
+                return false
+            }
+        }
+        return false
+    }
+    true
+}
+
+priv fn docker_socket_identity(home: str, program: str, host: str) -> Option<SnapshotIdentity>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if !package_home(home) || !account_home_matches(home) || !docker_local_host(host) ||
+        host != "unix://$home/.docker/run/docker.sock" || !docker_binary(program)? ||
+        !docker_empty_config()? { return .None }
+    let .Some(uid) = std.os.current_euid() else { return .None }
+    if uid == 0 { return .None }
+    let dir = docker_trusted_dir("$home/.docker/run", false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = dir.borrow().fstat()?
+    let socket = dir.fstatat("docker.sock", std.os.AT_SYMLINK_NOFOLLOW)?
+    let id = snapshot_identity(socket)
+    if std.sys.stat_uid(socket) != uid || std.sys.stat_nlink(socket) != 1 ||
+        id.dev != std.sys.stat_dev(parent) ||
+        Volume.docker_socket(dir.borrow().raw_fd(), id.dev, id.ino, id.sec, id.nsec) != 0 ||
+        snapshot_identity(dir.borrow().fstat()?) != snapshot_identity(parent) { return .None }
+    .Some(id)
+}
+
+priv fn docker_identity(home: str, program: str, host: str) -> Option<SnapshotIdentity>
+    needs { std.os.Libc, Volume } {
+    docker_socket_identity(home, program, host) catch { std.os.Errno { .. } => .None }
+}
+
+// The caller supplies the entire approved argv, including --host and host.
+priv fn docker_command(host: str, args: Vec<str>, config: str) -> std.sys.Command {
+    let env: Vec<str> = ["HOME=/var/empty", "DOCKER_CONFIG=$config", "PATH=/usr/bin:/bin", "LC_ALL=C",
+               "DOCKER_HOST=$host", "DOCKER_BUILDKIT=0"]
+    if config != "/var/empty" { env.push("BUILDX_CONFIG=$config/buildx") }
+    std.sys.Command {
+        program: docker_program()
+        args: args.clone()
+        cwd: "/"
+        env: .Some(move env)
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 900000000000
+    }
+}
+
+priv fn docker_probe(host: str, version: bool) -> Option<str> needs { std.sys.Process } {
+    let args: Vec<str> = if version { ["--host", host.clone(), "version"] } else {
+        ["--host", host.clone(), "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}\t{{.Active}}"]
+    }
+    docker_output(docker_command(host, args, "/var/empty"), if version { 1048576 } else { 65536 })
+}
+
+priv fn docker_output(move command: std.sys.Command, limit: u64) -> Option<str> needs { std.sys.Process } {
+    command.timeout_ns = 120000000000
+    let output = std.sys.run_bytes(command, limit) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    if output.timed_out || output.truncated || !(output.status is .Code(0)) ||
+        output.stderr.len() != 0 { return .None }
+    let text = std.bytes.to_str(output.stdout.view_of()) catch { std.Malformed { .. } => return .None }
+    .Some(move text)
+}
+
+priv fn docker_client(home: str, path: Option<str>, host: Option<str>, images: Vec<Finding>, focus: Option<DockerEstimateKind>)
+    -> Result<Option<DockerObservation>, str> needs { std.os.Libc, Volume, std.sys.Process } {
+    let .Some(program) = package_helper(path, "docker")? else { return .Ok(.None) }
+    let unsupported = "Docker requires an explicit local Docker Desktop socket and no context or config overrides"
+    let .Some(endpoint) = host else { return .Err(unsupported) }
+    if !docker_local_host(endpoint) || endpoint != "unix://$home/.docker/run/docker.sock" { return .Err(unsupported) }
+    let .Some(identity) = docker_identity(home, program, endpoint) else {
+        return .Err("cannot verify Docker Desktop executable, isolated configuration or local socket")
+    }
+    let changed = "Docker Desktop executable, configuration or socket changed during inventory"
+    let version = docker_probe(endpoint, true)
+    if docker_identity(home, program, endpoint) != .Some(identity) { return .Err(changed) }
+    if docker_inventory_version_error(version, images) is .Some(reason) { return .Err(move reason) }
+    let .Some(df) = docker_probe(endpoint, false) else {
+        return .Err("docker system df failed or returned incomplete output")
+    }
+    if docker_identity(home, program, endpoint) != .Some(identity) { return .Err(changed) }
+    let estimates = docker_inventory_df(df, endpoint)?
+    // During a journaled attempt, measure only the selected builder. A
+    // full listing still decides whether that name wins among aliases.
+    if focus.is_none() || focus is .Some(.Buildx(_)) {
+        let name: Option<str> = if focus is .Some(.Buildx(plan)) { .Some(plan.builder.clone()) } else { .None }
+        let builders = buildx_inventory(home, program, endpoint, identity, name)?
+        for estimate in move builders { estimates.push(move estimate) }
+    }
+    .Ok(.Some(DockerObservation { host: endpoint.clone(), identity, estimates: move estimates }))
+}

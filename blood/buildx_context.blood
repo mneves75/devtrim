@@ -1,0 +1,138 @@
+namespace devtrim
+
+// Docker hashes the context name. Buildx uses the first 20 hex digits
+// of the endpoint hash for its per-endpoint selection.
+priv fn buildx_hash(value: str) -> str {
+    let hash = std.crypto.Sha256.new()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(value)
+    hash.update(bytes.view_of())
+    std.enc.hex_32(hash.finish())
+}
+
+priv fn buildx_directory(home: str, parts: Vec<str>) -> std.os.DirFd
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = open_inventory_root(home, false) catch {
+        std.os.Errno { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let device = tagged_directory(dir, home)?.dev
+    for part in parts {
+        let named = dir.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !(std.sys.stat_meta(named).kind is .Dir) || std.sys.stat_dev(named) != device {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+        let child = dir.open_dir_at_nofollow(part) catch {
+            std.os.Errno { .. } => fail std.os.Errno { code: std.os.EINVAL }
+        }
+        let old = std.mem.replace(mut dir, move child)
+        defer std.os.DirFd.close_quiet(move old)
+        if tagged_directory(dir, part)? != snapshot_identity(named) {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    move dir
+}
+
+// Only the initial lookup may observe an absent selector. A disappearance
+// during the read is a change to the evidence, not an absent preference.
+priv fn buildx_read_metadata(home: str, parts: Vec<str>, name: str) -> Option<str>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = buildx_directory(home, parts) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = tagged_directory(dir, name)?
+    let expected = tagged_file(dir, name, parent.dev) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let file = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move file)
+    let st = file.fstat()?
+    if snapshot_identity(st) != expected || checked_snapshot_file(file, name, false)? != expected {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let bytes = read_stable_file(file, st, 65536)?
+    let current = buildx_directory(home, parts)?
+    defer std.os.DirFd.close_quiet(move current)
+    if tagged_file(current, name, parent.dev)? != expected || tagged_directory(current, name)? != parent {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let text = std.bytes.to_str(bytes.view_of()) catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    .Some(move text)
+}
+
+priv fn buildx_endpoint(home: str, endpoint: str, host: str) -> Result<bool, str>
+    needs { std.os.Libc, Volume } {
+    if !docker_local_host(host) { return .Err("invalid Buildx host") }
+    if endpoint == host { return .Ok(true) }
+    if !docker_builder_name(endpoint) { return .Ok(false) }
+    let path: Vec<str> = [".docker", "contexts", "meta", buildx_hash(endpoint)]
+    let source = buildx_read_metadata(home, path, "meta.json") catch {
+        e => return .Err("cannot verify Docker context (errno ${e.code})")
+    }
+    let .Some(text) = source else { return .Ok(false) }
+    let invalid = "invalid Docker context metadata"
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return .Err(invalid)
+    }
+    let root = doc.root()
+    if !root.is_object() || !buildx_unique(root, 0) { return .Err(invalid) }
+    let .Some(name) = root.get("Name") else { return .Err(invalid) }
+    if name.as_str() != .Some(endpoint.clone()) { return .Err(invalid) }
+    let .Some(endpoints) = root.get("Endpoints") else { return .Err(invalid) }
+    if !endpoints.is_object() { return .Err(invalid) }
+    let .Some(docker) = endpoints.get("docker") else { return .Ok(false) }
+    if !docker.is_object() { return .Err(invalid) }
+    let .Some(address) = docker.get("Host") else { return .Err(invalid) }
+    let .Some(value) = address.as_str() else { return .Err(invalid) }
+    if value != host { return .Ok(false) }
+    if docker.get("SkipTLSVerify") is .Some(skip) {
+        if skip.as_bool() != .Some(false) || docker.len() != 2 { return .Err(invalid) }
+    } else if docker.len() != 1 { return .Err(invalid) }
+    .Ok(true)
+}
+
+priv fn buildx_current(text: str, host: str) -> Result<Option<str>, str> {
+    let invalid = "invalid Buildx current selection"
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return .Err(invalid)
+    }
+    let root = doc.root()
+    if !root.is_object() || root.len() != 3 || !buildx_unique(root, 0) { return .Err(invalid) }
+    let .Some(label) = root.get("Name") else { return .Err(invalid) }
+    let .Some(name) = label.as_str() else { return .Err(invalid) }
+    let .Some(endpoint) = root.get("Key") else { return .Err(invalid) }
+    let .Some(key) = endpoint.as_str() else { return .Err(invalid) }
+    let .Some(flag) = root.get("Global") else { return .Err(invalid) }
+    let .Some(any_host) = flag.as_bool() else { return .Err(invalid) }
+    if name.is_empty() || (!any_host && key != host) { return .Ok(.None) }
+    if !docker_builder_name(name) { return .Err(invalid) }
+    .Ok(.Some(move name))
+}
+
+priv fn buildx_preferred(home: str, host: str) -> Result<Option<str>, str>
+    needs { std.os.Libc, Volume } {
+    let current = buildx_read_metadata(home, [".docker", "buildx"], "current") catch {
+        e => return .Err("cannot verify Buildx selection (errno ${e.code})")
+    }
+    if current is .Some(text) {
+        let preferred = buildx_current(text, host)?
+        if preferred.is_some() { return .Ok(move preferred) }
+    }
+    let hash = buildx_hash(host)
+    let fallback = buildx_read_metadata(home, [".docker", "buildx", "defaults"], hash[0..20]) catch {
+        e => return .Err("cannot verify Buildx default (errno ${e.code})")
+    }
+    if fallback is .Some(name) && !docker_builder_name(name) { return .Err("invalid Buildx default selection") }
+    .Ok(move fallback)
+}

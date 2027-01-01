@@ -1,16 +1,26 @@
 namespace devtrim
 
-// Environment pins are inventory evidence only. At the write boundary require
-// the original absence of all package helpers, including npm and Homebrew.
-priv fn cache_layout_clear(home: str) -> bool needs { std.os.Libc, std.sys.Env } {
-    let path = std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
-    cache_environment_clear(home) && growth_helpers_absent(["go", "npm", "brew"], path) && cache_locations_clear(home, path)
+// Refresh all owners before the attempt and after the journal sync. The
+// absence of a helper is not evidence for moving its store.
+priv fn write_cache_settings(home: str, mut settings: Settings)
+    needs { std.os.Libc, Volume, std.sys.Env } {
+    settings.environment = scan_environment(home)
+    let path = settings.environment.cache_search_path
+    settings.cache_layout_verified = settings.environment.default_cache_paths &&
+        cache_locations_clear(home, path) && known_gradle_layout(home)
+    if !settings.cache_layout_verified { return }
+    for name in ["npm", "brew", "go"] {
+        let found = package_helper(path, name)
+        if found is .Ok(.None) { continue }
+        let .Ok(.Some(entry)) = found else { settings.cache_layout_verified = false; return }
+        let verified = if name == "go" { pinned_go_installation(home, entry, settings) }
+            else { pinned_package_owner(home, name, entry, settings) }
+        if !verified { settings.cache_layout_verified = false; return }
+    }
 }
 
 priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
     let defaults: Vec<(str, str)> = [
-        ("NPM_CONFIG_CACHE", "$home/.npm"),
-        ("npm_config_cache", "$home/.npm"),
         ("NPM_CONFIG_USERCONFIG", "$home/.npmrc"),
         ("npm_config_userconfig", "$home/.npmrc"),
         ("XDG_CACHE_HOME", "$home/.cache"),
@@ -21,6 +31,10 @@ priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
     for (name, expected) in defaults {
         let value = std.sys.Env.var_strict(name) catch { std.Malformed { .. } => return false }
         if value is .Some(actual) && actual != expected { return false }
+    }
+    for key in ["npm_config_cache", "NPM_CONFIG_CACHE"] {
+        let value = std.sys.Env.var_strict(key) catch { std.Malformed { .. } => return false }
+        if value.is_some() && npm_cache_root(home).is_none() { return false }
     }
     package_cache_environment(home)
 }
@@ -69,24 +83,26 @@ priv fn cache_ancestry(home: str, relative: str) -> Vec<LinkId>
 }
 
 // Both directions matter: a cache might contain an install, or be part
-// of one. Only a verified pnpm metadata leaf may live inside the pnpm root.
+// of one. Only the owner's exact store may live inside its namespace.
 priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
     needs { std.os.Libc } {
     let target = cache_ancestry(home, relative) catch { std.os.Errno { .. } => return false }
     if target.is_empty() || target[target.len() - 1] != pinned { return false }
     let pnpm = "Library/Caches/pnpm"
+    let npm = npm_store_namespace(relative)
     let gradle = relative == ".gradle/caches" || relative == ".gradle/wrapper/dists"
     for root in [".npm", ".cache/npm", ".cache/pnpm", pnpm.clone(), ".gradle", "go/pkg/mod",
                  ".gradle/caches", ".gradle/wrapper/dists",
                  ".npm/_npx", ".cache/npm/_npx", ".cache/pnpm/dlx", "Library/Caches/pnpm/dlx"] {
-        let owns = (root == pnpm && relative.starts_with("$pnpm/")) || (gradle && root == ".gradle")
+        let owns = (root == pnpm && relative.starts_with("$pnpm/")) || (gradle && root == ".gradle") ||
+            (npm is .Some(namespace_root) && root == namespace_root)
         let owner = cache_ancestry(home, root) catch {
             e => {
                 if !owns && e.code == std.os.ENOENT { continue }
                 return false
             }
         }
-        if gradle && root == relative {
+        if (gradle || relative == "go/pkg/mod") && root == relative {
             if owner.is_empty() || owner[owner.len() - 1] != pinned { return false }
             continue
         }
@@ -98,8 +114,8 @@ priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
 
 // Withhold an apparent Go module cache without an owner query and
 // writable-root proof. Recheck protected descendants on the pinned tree.
-priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str) -> Option<u64>
-    needs { std.os.Libc } {
+priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str,
+                          settings: Settings, preview: bool) -> Option<u64> needs { std.os.Libc, Volume } {
     if !path.starts_with("$home/") { return .None }
     for part in path.split("/") {
         if part.eq_ignore_ascii_case(".git") { return .None }
@@ -108,6 +124,13 @@ priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str) 
     let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
     if std.sys.stat_dev(st) != device || !cache_layout_disjoint(home, relative, storage_identity(st)) ||
         !growth_sources_absent(home, ["$relative/cache/download"]) { return .None }
+    // Apply keeps a separate measurement after the preflight walk. Preview
+    // can count strict entries during the second traversal after inventory.
+    let uv = relative == ".cache/uv"
+    let store = owner_cache_scope(home, path)
+    if uv || (preview && (static_cache_label(relative).is_some() || store.is_some() || relative.starts_with("Library/Caches/pnpm/"))) {
+        return strict_cache_bytes(dir, path, settings, cache_policy(uv, settings.preview_shred, store))
+    }
     project_review_size(dir, path, device)
 }
 

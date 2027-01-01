@@ -87,7 +87,11 @@ priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str, origin: str) 
         let .Some(relation) = explain_relation(target, doc.path) else { continue }
         let category = row.category ?? "Not measured"
         text.push("  offered by ${terminal_safe(category)}: ${terminal_safe(target)} ($relation)\n")
-        text.push("    ${gb(row.size_bytes)} · information only · danger:${row.danger} · ${terminal_safe(row.note)}\n")
+        let size = gb(row.size_bytes)
+        if row.frees_at_least_bytes is .Some(floor) {
+            size.push(" (frees at least ${gb(floor)}: APFS clones share the rest)")
+        }
+        text.push("    $size · ${human_action(row)} · danger:${row.danger} · ${terminal_safe(row.note)}\n")
     }
     if doc.findings.is_empty() && doc.errors.is_empty() {
         text.push("  no category offers $shown\n")
@@ -129,10 +133,10 @@ pub fn explain_report(home: str, roots: Vec<str>, path: str, settings: Settings)
         }
     }
     if doc.errors.is_empty() {
-        let report = scan_with_settings(home, roots, "all", "scan", settings)
-        for row in move report.findings {
-            if explain_matches(row, subject) { doc.findings.push(move row) }
-        }
+        let report = collect_scan(home, roots, "all", "scan", settings)
+        report.findings.retain { row => explain_matches(row, subject) }
+        qualify_inventory(mut report, home, roots, settings)
+        doc.findings = move report.findings
         doc.errors = report.errors
     }
     doc
@@ -145,6 +149,9 @@ pub fn explain(home: str, roots: Vec<str>, path: str, origin: str, json: bool, s
     }
     let doc = explain_report(home, roots, path, settings)
     if json {
+        // Rust includes categories in text and MCP offers, but serializes
+        // just the findings in the CLI document.
+        for i in 0..doc.findings.len() { doc.findings[i].category = .None }
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
     } else {
         let _ = std.sys.Stdio.write_out_or_broken_pipe(explain_text(doc, roots, home, origin))?

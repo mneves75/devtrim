@@ -58,59 +58,73 @@ priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain
     .Some(ReviewItem { source: .Filesystem(identity), finding: move finding })
 }
 
-priv fn installer_witness(home: str, row: Finding, expected: PlanIdentity) -> bool
+priv fn retained_file_witness(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope) -> Option<u64>
     needs { std.os.Libc, std.sys.Clock, Volume } {
-    let .Some(path) = row.path else { return false }
-    if row.action.kind != "trash" || row.project.is_some() || target_scope(home, row) != .Some(.Installer) {
-        return false
+    let .Some(path) = row.path else { return .None }
+    if row.project.is_some() || target_scope(home, row) != .Some(scope) {
+        return .None
     }
-    let .Ok(settings) = configured_settings(home) else { return false }
-    if protected_path(path, settings.protect).is_some() { return false }
+    let .Ok(settings) = configured_settings(home) else { return .None }
+    if protected_path(path, settings.protect).is_some() { return .None }
+    if scope == .HistoryFile {
+        if history_witness(home, path, row, expected, settings) { return .Some(settings.retain_days) }
+        return .None
+    }
+    if scope != .Installer { return .None }
     let item = review_installer(home, path[home.len() + 1..], path, row.size_bytes, settings.retain_days) catch {
-        std.os.Errno { .. } => return false
+        std.os.Errno { .. } => return .None
     }
-    let .Some(reviewed) = item else { return false }
-    let .Filesystem(identity) = reviewed.source else { return false }
+    let .Some(reviewed) = item else { return .None }
+    let .Filesystem(identity) = reviewed.source else { return .None }
+    preview_action(mut reviewed.finding, row.action.kind == "shred")
     reviewed.finding.category = .None
-    identity == expected && std.json.encode(reviewed.finding) == std.json.encode(row)
+    if identity == expected && std.json.encode(reviewed.finding) == std.json.encode(row) { .Some(0) } else { .None }
 }
 
-priv fn checked_installer(home: str, row: Finding, expected: PlanIdentity, fd: std.os.BorrowedFd)
+priv fn checked_retained_file(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope, fd: std.os.BorrowedFd)
     -> Option<CheckedTarget> needs { std.os.Libc, std.sys.Clock, Volume } {
     let before = fd.fstat() catch { std.os.Errno { .. } => return .None }
     if !(std.sys.stat_meta(before).kind is .File) || std.sys.stat_nlink(before) != 1 ||
         std.sys.stat_dev(before) != expected.dev || std.sys.stat_ino(before) != expected.ino ||
-        Volume.plan_generation(fd.raw_fd()) != expected.generation.to_u64().to_i64() ||
-        !installer_witness(home, row, expected) { return .None }
+        Volume.plan_generation(fd.raw_fd()) != expected.generation.to_u64().to_i64() { return .None }
+    let .Some(days) = retained_file_witness(home, row, expected, scope) else { return .None }
     let after = fd.fstat() catch { std.os.Errno { .. } => return .None }
     let .Some(birth) = std.sys.stat_birth(after) else { return .None }
     if snapshot_identity(before) != snapshot_identity(after) { return .None }
     .Some(CheckedTarget {
         identity: TrashIdentity { dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec }
-        scope: .Installer
+        scope: scope
+        history_days: days
         project: .None
     })
 }
 
-priv fn move_installer(home: str, state: str, operation: str, row: Finding, expected: PlanIdentity,
-                       stop: std.sync.Atomic<bool>, mut item: CacheResult)
-    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
-    fails { HistoryError } {
-    let path = item.path.clone()
-    if !installer_path(home, path) { fail HistoryError { message: "unrecognized installer: $path" } }
+priv fn pin_retained_file(home: str, path: str) -> std.os.Fd needs { std.os.Libc } fails { HistoryError } {
     let relative = path[home.len() + 1..].clone()
-    let parts = relative.split("/")
-    let dir = inspect_home_dir(home, parts[0]) catch {
-        std.os.Errno { .. } => fail HistoryError { message: "cannot open installer directory: $path" }
+    let parent = std.path.parent(relative) catch { std.NotFound {} => fail HistoryError { message: "missing parent" } }
+    let leaf = std.path.file_name(relative) ?? ""
+    let dir = inspect_home_dir(home, parent) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot open parent directory: $path" }
     }
     defer std.os.DirFd.close_quiet(move dir)
     let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
-    let fd = dir.open_at_bytes(parts[1], flags, 0) catch {
-        std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed installer: $path" }
+    dir.open_at_bytes(leaf, flags, 0) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed file: $path" }
     }
+}
+
+priv fn move_retained_file(home: str, state: str, operation: str, row: Finding, expected: PlanIdentity, scope: TargetScope,
+                       stop: std.sync.Atomic<bool>, mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    let .Some(path) = item.path else { fail HistoryError { message: "missing retained file path" } }
+    if target_scope(home, row) != .Some(scope) || row.path != item.path {
+        fail HistoryError { message: "unrecognized retained file: $path" }
+    }
+    let fd = pin_retained_file(home, path)?
     defer std.os.close_quiet(move fd)
-    let .Some(checked) = checked_installer(home, row, expected, fd.borrow()) else {
-        fail HistoryError { message: "installer changed since preview: $path" }
+    let .Some(checked) = checked_retained_file(home, row, expected, scope, fd.borrow()) else {
+        fail HistoryError { message: "retained file changed since preview: $path" }
     }
     send_reviewed(home, state, operation, [], row, expected, fd.borrow(), checked, -1, stop, mut item)?
 }

@@ -44,10 +44,9 @@ priv fn leftover_child(mut walk: Walk, dir: std.os.DirFd, name: str, path: str, 
         walk_error(mut walk, "skipped another device at $path")
         return .None
     }
-    let child = inventory_child(dir, name, path, st, 1) catch {
+    readable_child(mut walk.unreadable, dir, name, path, st, 1) catch {
         DirectoryError { message } => { walk_error(mut walk, message); return .None }
     }
-    .Some(move child)
 }
 
 priv fn supergoal_rows(mut walk: Walk, mut visited: Set<str>, dir: std.os.DirFd, path: str, device: u64) needs { std.os.Libc } {
@@ -170,5 +169,7 @@ priv fn leftover_report(home: str, roots: Vec<str>, settings: Settings) -> Repor
         }
         if !nested { findings.push(move row) }
     }
-    Report { operation: "leftovers", findings: move findings, errors: walk.report.errors }
+    let report = Report { operation: "leftovers", findings: move findings, errors: walk.report.errors }
+    report_unreadable(walk.unreadable, mut report, "leftovers", "leftovers")
+    report
 }

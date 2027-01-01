@@ -2,7 +2,7 @@ namespace devtrim
 
 // Preview data never carries a writable handle. A command preview cannot
 // supply a filesystem identity to the Trash mover.
-priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(str), Disclosure }
+priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(SimulatorApproval), Docker(DockerApproval), Disclosure }
 
 priv struct ReviewItem {
     finding: Finding
@@ -25,8 +25,9 @@ priv fn review_entry(item: ReviewItem) -> PlanEntry {
             entry.identity = .Some(id)
             if item.finding.action.kind == "shred" { entry.action = .Shred }
         }
-        .Simulator(udid) => entry.action = .Command(PlanCommand {
-            program: "xcrun", args: ["simctl", "delete", udid.clone()], binding: .DeleteSimulator(udid.clone())
+        .Docker(approval) => entry.action = .Command(docker_action(approval))
+        .Simulator(device) => entry.action = .Command(PlanCommand {
+            program: "xcrun", args: ["simctl", "delete", device.udid.clone()], binding: .DeleteSimulator(device.udid.clone())
         })
     }
     entry
@@ -35,7 +36,7 @@ priv fn review_entry(item: ReviewItem) -> PlanEntry {
 priv struct ReviewedPlan {
     operation: str
     roots: Vec<str> = []
-    identities: Vec<Option<PlanIdentity>> = []
+    sources: Vec<ReviewSource> = []
     actionable_bytes: u64
     plan_danger: u8
     plan_digest: str
@@ -45,7 +46,7 @@ priv struct ReviewedPlan {
 
 priv struct ReviewedFree {
     roots: Vec<str> = []
-    identities: Vec<Option<PlanIdentity>> = []
+    sources: Vec<ReviewSource> = []
     target_bytes: u64
     selected_bytes: u64
     shortfall_bytes: u64
@@ -80,6 +81,7 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
     if row.category is .Some("caches") {
         if !settings.cache_layout_verified { return .None }
         if path == "$home/go/pkg/mod" { return review_package_cache(home, path, row, settings) }
+        if owner_cache_scope(home, path).is_some() { return reviewed_owner_cache(home, path, row.size_bytes, settings) }
         if path.starts_with("$home/.gradle/") { return review_gradle(home, path, row.size_bytes) }
         if path.starts_with("$home/Library/Caches/pnpm/") { return review_pnpm(home, path, row.size_bytes) }
         return cache_rule(home, path, row.size_bytes)
@@ -97,7 +99,9 @@ priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, setting
 // replacement has the same allocation as the directory we first saw.
 priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings)
     -> Option<ReviewItem> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    if row.action.kind == "none" { return .None }
     if row.category is .Some("simulators") { return review_simulator(row, settings) }
+    if row.category is .Some("docker") { return review_docker(row, settings) }
     let .Some(path) = row.path else { return .None }
     if row.size_bytes == 0 || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
         !std.path.is_normalized(path) || !path.starts_with("$home/") || home == "/" ||
@@ -105,6 +109,10 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
         return .None
     }
     let relative = path[home.len() + 1..].clone()
+    if row.category is .Some("caches") && owner_cache_scope(home, path) == .Some(.BrewEntry) &&
+        brew_entry_file(home, path) {
+        return review_brew_file(home, path, row, settings)
+    }
     if row.category is .Some("agents") && row.rebuild_cost == .Some("irreplaceable") {
         return review_agent_history(home, path, row, settings)
     }
@@ -124,20 +132,17 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     if invalid.is_some() { return .None }
     let .Ok(identity) = plan_identity(dir) else { return .None }
     let .Some(finding) = review_rule(home, path, row, roots, settings) else { return .None }
-    if finding.project.is_some() {
-        let links: LinkPolicy = if settings.preview_shred { .Strict } else { .MoveProject }
+    if finding.project.is_some() || (settings.preview_shred && row.category == .Some("toolchains")) {
+        let links: LinkPolicy = if settings.preview_shred { .PermanentOutput } else { .MoveProject }
         if !safe_output_tree(dir, path, settings, links) { return .None }
     } else if (row.category is .Some("agents") || row.category is .Some("xcode")) &&
               extra_directory_scope(home, path) is .Some(scope) {
         if !extra_directory_safe(home, dir, path, scope, settings) { return .None }
     }
-    // uv remains read-only. A verified preview neither creates its lock
-    // nor qualifies the directory for a fixed-cache move.
-    if row.category is .Some("caches") && (relative == ".cache/uv" || static_cache_label(relative).is_some() ||
-        relative.starts_with("Library/Caches/pnpm/")) &&
-        !safe_cache_tree(dir, path, settings) { return .None }
+    // The uv preview never creates its lock. The native writer acquires
+    // it only after the journal admits the reviewed attempt.
     let size = if row.category is .Some("caches") && relative != "go/pkg/mod" {
-        cache_review_size(dir, path, identity.dev, home)
+        cache_review_size(dir, path, identity.dev, home, settings, true)
     } else { project_review_size(dir, path, identity.dev) }
     if size != .Some(row.size_bytes) { return .None }
     let again = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
@@ -148,10 +153,10 @@ priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings
     .Some(ReviewItem { finding: move finding, source: .Filesystem(identity) })
 }
 
-// Only the CLI can request permanent removal. Bind its higher danger and
+// Only the CLI executes permanent removal. Bind its higher danger and
 // distinct action before ranking and computing the review digest.
 priv fn preview_action(mut row: Finding, shred: bool) {
-    if shred && row.action.kind == "trash" {
+    if shred && row.action.kind == "trash" && row.category != .Some("agents") {
         row.action.kind = "shred"
         row.danger = std.num.max(row.danger, 9)
     }
@@ -160,7 +165,14 @@ priv fn preview_action(mut row: Finding, shred: bool) {
 priv fn qualify_inventory(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
     needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
     if !scan.errors.is_empty() { return }
-    let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+    qualify_preview_rows(mut scan, home, roots, settings)
+}
+
+// A read-only scan or HTML map can show valid rows alongside errors.
+// Only review_scan can turn a complete report into a plan.
+priv fn qualify_preview_rows(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    let projects = selected_projects(home, roots)
     for i in 0..scan.findings.len() {
         if review_item(home, projects, scan.findings[i], settings) is .Some(item) {
             preview_action(mut item.finding, settings.preview_shred)
@@ -199,18 +211,25 @@ priv fn disclosure(row: Finding) -> bool {
     (row.category is .Some("agents") && row.action.kind == "info" && row.rebuild_cost == .Some("none"))
 }
 
+// Category previews retain exclusions (e.g. Swiftly-managed installs).
+// They have no entry in the digest and must never enter the write queue.
+priv fn reviewed_note(row: Finding) -> bool {
+    (row.action.kind == "none" || (row.action.kind == "info" && row.rebuild_cost == .Some("none"))) &&
+        row.action.program.is_none() && row.action.args.is_none()
+}
+
 priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings, goal: Option<u64>)
     -> Result<ReviewedPlan, str> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     if !scan.errors.is_empty() { return .Err(scan.errors[0].clone()) }
     if (scan.operation == "docker" || scan.operation == "clean" || scan.operation == "free") &&
-        !growth_helpers_absent(["docker"], settings.environment.cache_search_path) {
+        settings.docker.is_none() && !growth_helpers_absent(["docker"], settings.environment.cache_search_path) {
         return .Err("Docker daemon storage has not been verified. Inspect host disk images with scan.")
     }
     if (scan.operation == "caches" || scan.operation == "clean" || scan.operation == "free") &&
         !settings.cache_layout_verified {
         return .Err("Cannot verify owner-managed caches. Use scan to inspect the inventory.")
     }
-    let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+    let projects = selected_projects(home, roots)
     let items: Vec<ReviewItem> = []
     for row in scan.findings {
         if disclosure(row) {
@@ -222,6 +241,9 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         let .Some(item) = review_item(home, projects, row, settings) else {
             return .Err("Incomplete preview for ${scan.operation}. Inspect the inventory with scan.")
         }
+        if settings.preview_shred && row.category == .Some("agents") {
+            return .Err("Agent data can only be moved to Trash. Preview again without --shred.")
+        }
         preview_action(mut item.finding, settings.preview_shred)
         if goal is .Some { item.cost = review_cost(item.finding) }
         items.push(move item)
@@ -232,20 +254,20 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
         }
     }
     let entries: Vec<PlanEntry> = []
-    let identities: Vec<Option<PlanIdentity>> = []
+    let sources: Vec<ReviewSource> = []
     let findings: Vec<Finding> = []
     let total: u64 = 0
     let danger: u8 = 1
     for item in move items {
         if goal is .Some(target) && total >= target { break }
         if item.source is .Disclosure {
-            identities.push(.None)
+            sources.push(.Disclosure)
             item.finding.category = .None
             findings.push(move item.finding)
             continue
         }
         let entry = review_entry(item)
-        identities.push(entry.identity)
+        sources.push(move item.source)
         entries.push(move entry)
         let row = move item.finding
         if row.size_bytes > std.u64.MAX - total { return .Err("preview size overflow") }
@@ -257,7 +279,7 @@ priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings
     .Ok(ReviewedPlan {
         operation: scan.operation.clone()
         roots: move projects
-        identities: move identities
+        sources: move sources
         actionable_bytes: total
         plan_danger: review_danger(danger, total)
         plan_digest: plan_digest(scan.operation, entries)
@@ -290,7 +312,7 @@ priv fn reviewed_free(home: str, roots: Vec<str>, size: str, settings: Settings)
     }
     .Ok(ReviewedFree {
         roots: move plan.roots
-        identities: move plan.identities
+        sources: move plan.sources
         target_bytes: target
         selected_bytes: plan.actionable_bytes
         shortfall_bytes: std.u64.saturating_sub(target, plan.actionable_bytes)

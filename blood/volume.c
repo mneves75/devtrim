@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <string.h>
 #include <unistd.h>
@@ -14,6 +15,19 @@
 #include <sys/xattr.h>
 #endif
 
+int32_t devtrim_docker_socket(int32_t fd, uint64_t dev, uint64_t ino, int64_t sec, int64_t nsec) {
+#ifdef __APPLE__
+    struct stat st;
+    return fstatat(fd, "docker.sock", &st, AT_SYMLINK_NOFOLLOW) ||
+           !S_ISSOCK(st.st_mode) || st.st_uid != geteuid() ||
+           (uint64_t)st.st_dev != dev || st.st_ino != ino ||
+           st.st_ctimespec.tv_sec != sec || st.st_ctimespec.tv_nsec != nsec;
+#else
+    (void)fd; (void)dev; (void)ino; (void)sec; (void)nsec;
+    return -1;
+#endif
+}
+
 int32_t devtrim_account_home(const char *home) {
 #ifdef __APPLE__
     struct passwd user, *found = NULL;
@@ -25,6 +39,20 @@ int32_t devtrim_account_home(const char *home) {
            found && found->pw_dir && !strcmp(found->pw_dir, home);
 #else
     (void)home;
+    return 0;
+#endif
+}
+
+// Homebrew's shared directories on macOS are writable by the admin group.
+// Metadata discovery only. No helper is executed through such a directory.
+int32_t devtrim_homebrew_parent(int32_t fd) {
+#ifdef __APPLE__
+    struct stat st;
+    struct statfs fs;
+    return !fstat(fd, &st) && S_ISDIR(st.st_mode) && st.st_gid == 80 &&
+           !fstatfs(fd, &fs) && (fs.f_flags & MNT_LOCAL) && !(fs.f_flags & MNT_IGNORE_OWNERSHIP);
+#else
+    (void)fd;
     return 0;
 #endif
 }

@@ -33,7 +33,12 @@ def compare(binaries, home, command, request, expected, *, excluded=(), info=(),
             raise AssertionError("a preview changed the fixture")
         doc = json.loads(proc.stdout)
         if request:
-            doc = doc["result"]["structuredContent"]
+            result = doc.get("result", {})
+            if result.get("isError") or "structuredContent" not in result:
+                messages = [item.get("text", "") for item in result.get("content", [])]
+                reason = " ".join(messages) or doc.get("error", {}).get("message", "missing structuredContent")
+                raise AssertionError(f"{binary.name} {request} refused: {reason[:400]!r}")
+            doc = result["structuredContent"]
             if doc.get("eligible_for_mcp_apply") or doc.get("applied"):
                 raise AssertionError("MCP default must be read-only")
         paths = [row["path"] for row in doc["findings"]]
@@ -65,16 +70,36 @@ def compare(binaries, home, command, request, expected, *, excluded=(), info=(),
 
 def check_liveness(binary, home):
     COMMON["seed"](home, "tagged")
-    original = COMMON["snapshot"](home)
     states = []
-    for busy in (False, True, False):
+    for position in ("idle", "inside", "deleted-inside", "deleted-outside",
+                     "deleted-tree", "deleted-long", "deleted-replaced", "idle"):
+        directory = home / "example/cache" if "inside" in position else home
+        removed = position.startswith("deleted-")
+        if removed:
+            if position == "deleted-tree":
+                directory = directory / "prior"
+                directory.mkdir()
+            if position == "deleted-long":
+                directory = directory / ("a" * 140) / ("b" * 140)
+                directory.mkdir(parents=True)
+            directory = directory / "transient"
+            directory.mkdir()
         # The Python process waits on an empty pipe. It cannot write into
         # the checkout and requires no signal to stop.
         with subprocess.Popen(
-            ["/usr/bin/python3", "-B", "-I", "-S", "-"],
-            cwd=home / "example/cache" if busy else home,
-            stdin=subprocess.PIPE,
+            ["/usr/bin/python3", "-B", "-I", "-S", "-c",
+             "import sys; print('ready', flush=True); sys.stdin.read()"],
+            cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         ) as worker:
+            if worker.stdout.readline() != b"ready\n":
+                raise AssertionError("liveness child did not start")
+            if removed:
+                directory.rmdir()
+                if position == "deleted-tree":
+                    directory.parent.rmdir()
+                if position == "deleted-replaced":
+                    directory.mkdir()
+            original = COMMON["snapshot"](home)
             code, raw, _ = COMMON["run"](binary, "clean artifacts --root ./example --json", home)
             if worker.poll() is not None:
                 raise AssertionError("process ended before the liveness check")
@@ -83,8 +108,9 @@ def check_liveness(binary, home):
         if COMMON["snapshot"](home) != original or doc.get("applied"):
             raise AssertionError("a liveness preview changed the fixture")
         states.append((code, "plan_digest" in doc, [row["action"]["type"] for row in doc["findings"]]))
-    if states != [(0, True, ["trash"]), (1, False, ["info"]), (0, True, ["trash"])]:
-        raise AssertionError(f"unexpected idle, busy and idle states {states}")
+    idle, busy = (0, True, ["trash"]), (1, False, ["info"])
+    if states != [idle, busy, busy, idle, idle, busy, busy, idle]:
+        raise AssertionError(f"unexpected working-directory decisions {states}")
     return states
 
 
@@ -213,7 +239,7 @@ def scratch_cases(binaries, home):
     return cases
 
 
-def codex_cases(binaries, home):
+def seed_codex(home):
     standalone = home / ".codex/packages/standalone"
     target = "aarch64-apple-darwin"
     folders = []
@@ -236,10 +262,14 @@ def codex_cases(binaries, home):
         (release / "codex-package.json").write_text(json.dumps(dict(
             layoutVersion=1, version=version, target=target, variant="codex",
             entrypoint="bin/codex", resourcesDir="codex-resources", pathDir="codex-path")))
-    old, current, _newer = folders
-    (standalone / "current").symlink_to(current)
+    (standalone / "current").symlink_to(folders[1])
     lock = standalone / "install.lock"
     lock.touch()
+    return folders, lock
+
+
+def codex_cases(binaries, home):
+    (old, current, _newer), lock = seed_codex(home)
     command = "clean agents --json"
     cases = [compare(binaries, home, command, None, [str(old)])]
     cases.append(compare(binaries, home, "mcp --structured-only",
@@ -312,11 +342,15 @@ def toolchain_cases(binaries, home):
         directory.mkdir(parents=True)
         (directory / "compiler").write_bytes(os.urandom(8192))
     (root / "swift-latest.xctoolchain").symlink_to(active.name)
+    (old / "swiftc").symlink_to("compiler")
+    (old / "external").symlink_to(active)
     config = home / ".swiftly/config.json"
     config.parent.mkdir()
     config.write_text(json.dumps(dict(inUse="6.1.0", installedToolchains=["6.1.0"])))
     previews = [
         compare(binaries, home, "clean toolchains --json", None,
+                [str(old), str(managed)], excluded=[str(managed)]),
+        compare(binaries, home, "clean toolchains --shred --json", None,
                 [str(old), str(managed)], excluded=[str(managed)]),
         compare(binaries, home, "free 1GiB --json", None, [str(old)]),
     ]
@@ -330,35 +364,75 @@ def toolchain_cases(binaries, home):
     return previews
 
 
+def uv_wheel_layout(uv):
+    # Observed with uv 0.14.0 on macOS. chmod bypasses the test runner's
+    # umask so both of uv's empty lock files really are world-writable.
+    archive = uv / "archive-v0/j8aa3przpo3ow7oh1pt910pw"
+    archive.mkdir(parents=True)
+    (archive / "module.py").write_bytes(os.urandom(8192))
+    wheel = uv / "wheels-v8/url/db0124ea25475e1c/trimfixture/0.1-py3-none-any"
+    wheel.parent.mkdir(parents=True)
+    wheel.symlink_to("../../../../archive-v0/j8aa3przpo3ow7oh1pt910pw")
+    nested = wheel.with_name(wheel.name + ".lock")
+    for lock in (uv / ".lock", nested):
+        lock.touch(exist_ok=False)
+        lock.chmod(0o666)
+    return wheel, nested, archive
+
+
 def uv_cases(binaries, home):
     uv = home / ".cache/uv"
     uv.mkdir(parents=True)
     (uv / "archive").write_bytes(os.urandom(8192))
     results = [compare(binaries, home, cmd, None, [str(uv)]) for cmd in
                ("clean caches --json", "free 1 --json")]
+    (uv / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    marker = uv / "sdists-v9/.git"
+    marker.parent.mkdir()
+    marker.touch()
+    results.append(compare(binaries, home, "clean caches --json", None, [str(uv)]))
     compare_growth(binaries, home, required=("caches",))
+    # Real binaries only preview. The fixture-bound Trash sink in
+    # blood-guarded.py exercises both the contested and idle lock.
+    assert not os.path.lexists(uv / ".lock")
     candidate = binaries[1]
-    _, raw, _ = COMMON["run"](candidate, "clean caches --json", home)
-    digest = json.loads(raw)["plan_digest"]
-    original = COMMON["snapshot"](home)
-    command = f"clean caches --apply -y --expect-digest {digest} --json"
-    code, raw, _ = COMMON["run"](candidate, command, home)
-    if not code or not json.loads(raw)["errors"] or COMMON["snapshot"](home) != original:
-        raise AssertionError("a preview must never authorize unlocked uv cleanup")
-    for name in (".git", "alias"):
+
+    def refused(command="clean caches --json"):
+        before = COMMON["snapshot"](home)
+        code, raw, _ = COMMON["run"](candidate, command, home)
+        doc = json.loads(raw)
+        if code != 1 or "plan_digest" in doc or not doc["errors"] or COMMON["snapshot"](home) != before:
+            raise AssertionError(f"an unverified uv tree must withhold the plan for {command}")
+
+    for name in (".git", "alias", "sdists-v9/.git"):
         path = uv / name
-        if name == ".git":
+        if path == marker:
+            marker.write_text("gitdir: ../worktree\n")
+        elif name == ".git":
             path.mkdir()
         else:
             path.symlink_to(uv / "archive")
-        before = COMMON["snapshot"](home)
-        code, raw, _ = COMMON["run"](candidate, "clean caches --json", home)
-        if not code or "plan_digest" in json.loads(raw) or COMMON["snapshot"](home) != before:
-            raise AssertionError("an unverified uv tree must withhold the plan")
-        if path.is_symlink():
+        refused()
+        if path == marker:
+            marker.write_bytes(b"")
+        elif path.is_symlink():
             path.unlink()
         else:
             path.rmdir()
+    wheel, nested, archive = uv_wheel_layout(uv)
+    results.append(compare(binaries, home, "clean caches --json", None, [str(uv)]))
+    refused("clean caches --shred --json")
+    for lock in (uv / ".lock", nested):
+        lock.write_bytes(b"not an empty uv lock")
+        refused()
+        lock.write_bytes(b"")
+    # A fifth parent escapes the cache even when the destination exists.
+    outside = uv.parent / archive.relative_to(uv)
+    outside.parent.mkdir()
+    outside.write_bytes(b"untouched")
+    wheel.unlink()
+    wheel.symlink_to("../../../../../" + str(archive.relative_to(uv)))
+    refused()
     return results
 
 
@@ -368,14 +442,21 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--candidate-sha256", required=True)
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("requires the macOS reference executable")
+    if sys.platform != "darwin" or not __debug__:
+        parser.error("requires macOS and enabled assertions")
     binaries = [p.resolve(strict=True) for p in (args.reference, args.candidate)]
     hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries]
     manifest = json.loads((Path(__file__).resolve().parents[2] / "tests.json").read_bytes())
     if hashes[0] == hashes[1] or hashes != [manifest["blood_candidate"]["rust_reference_sha256"],
                                           args.candidate_sha256.lower()]:
         parser.error("binary identity mismatch")
+    report = compare_plans(binaries)
+    print(json.dumps(dict(sha256=hashes, **report)))
+    return int(not report["total"] or report["matched"] != report["total"])
+
+
+def compare_plans(binaries):
+    """Exercise the same disposable projects for the pinned release and checkout builds."""
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         home = Path(tmp)
         COMMON["seed"](home, "caches")
@@ -430,6 +511,27 @@ def main():
             results.extend(claude_cases(binaries, Path(tmp), bundled))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         results.extend(gradle_cases(binaries, Path(tmp)))
+    for category, output in (("node-modules", "node_modules"), ("artifacts", "target"), ("artifacts", "cache")):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+            home = Path(tmp)
+            COMMON["seed"](home, "tagged")
+            root = home / "example"
+            if output != "cache":
+                (root / "cache").rename(home / "other")
+            if output == "node_modules":
+                (root / "package.json").write_text("{}")
+                (root / "package-lock.json").write_text("{}")
+            if output == "target":
+                (root / "Cargo.toml").write_text("[workspace]\n")
+            nested = root / output / "bin"
+            nested.mkdir(parents=True)
+            (nested / "compiler").write_bytes(os.urandom(8192))
+            (nested / "tool").symlink_to("compiler")
+            (nested / "external").symlink_to(root / ".git")
+            (nested / "loop").symlink_to("loop")
+            (nested / "unresolved").symlink_to("missing")
+            results.append(compare(binaries, home, f"clean {category} --root ./example --shred --json",
+                                   None, [str(root / output)]))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         results.extend(git_cases(binaries, Path(tmp)))
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
@@ -463,9 +565,8 @@ def main():
     passed = sum(not result["different"] for result in results)
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         states = check_liveness(binaries[1], Path(tmp))
-    print(json.dumps(dict(sha256=hashes, cases=results, matched=passed, total=len(results),
-                          candidate_liveness=states, growth_bytes=totals)))
-    return int(passed != len(results))
+    return dict(cases=results, matched=passed, total=len(results),
+                candidate_liveness=states, growth_bytes=totals)
 
 
 if __name__ == "__main__":

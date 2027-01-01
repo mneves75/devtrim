@@ -11,22 +11,48 @@ Swift toolchains.
 This source tree and its packaged documentation describe devtrim v0.28.0.
 
 **Blood development build** · 0.28.0 is the final Rust line. The
-[0.29.0-alpha.9 build and installation guide](docs/blood.md) covers the
-CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The CLI
+[0.29.0-alpha.20 build and installation guide](docs/blood.md) covers the
+CLI on Apple Silicon and Linux, plus Desktop on Apple Silicon. The
+[feature comparison](docs/blood-compatibility.md) lists the tested behavior
+and remaining differences for each Rust command, category, MCP tool and
+Desktop section. The CLI
 can inspect ten categories, show live system metrics, compare free space
-and save a sortable offline dashboard. The CLI and MCP preview supported
+and save an offline disk map with folder navigation and category previews. The CLI and MCP preview supported
 caches, aged installers, agent history, Xcode output and Swift toolchains.
-Desktop can preview a free-space goal, compare marked items and inspect
-effective settings. In the TUI, press `1` to watch all ten categories,
-then `v` to open the report or `/` in results to search. During a reviewed
-batch, press `x` to stop before the next attempt. Incomplete plans return an error.
+Desktop measures the disk when it opens, groups the seven largest
+categories, estimates days until the disk fills from prior samples and
+previews the largest Trash-only category.
+You can inspect recovery costs, compare marks and rank the six largest items. Use
+**Scan order** to leave the ranked view before reviewing a plan.
+The macOS menu bar opens a 20 GiB preview. Growth compares free space
+with a prior sample. Settings includes a read-only MCP configuration.
+Use ⌘, for appearance and permanent deletion settings. Use ⌘↑ in Explorer
+to open the parent folder. In the TUI, press `1` to watch all ten categories,
+then `v` to open the report or `/` in results to search. Press `s` to toggle
+permanent mode for eligible files. Use `0` to review Trash contents.
+Press `a`, review every page and type the plan challenge. Permanent file
+removal requires the size in whole GB. Follow the current item, bytes
+processed and elapsed time. Press `x` to stop before the next attempt.
+Incomplete plans return an error.
 `growth --record` refuses to save a sample
 when any category is unmeasured. The [user installer](docs/blood.md#select-the-cli)
 can select Blood as `devtrim` and restore the previous command.
 The macOS alpha supports reviewed actions on fixed caches, pnpm metadata,
+explicitly configured npm, Homebrew and Go stores,
 eligible project outputs, old installers, selected Xcode output and agent
-caches. Its CLI also includes permanent operations
-and maintenance. Review the [execution limits](docs/blood.md#execution-and-recovery)
+caches. It can move eligible old shell snapshots, Codex session days,
+archives and verified older standalone releases to Trash. Session history
+cannot be regenerated. It checks for active uv and Gradle users before cleanup. It can
+also move an unreferenced Swift toolchain to Trash while keeping versions
+managed by Swiftly. The CLI can also review unavailable simulator devices
+and selected Docker storage on a verified local endpoint, including
+running Buildx container builders. A worker change cancels the prune. These actions
+are irreversible. Desktop and the TUI can request these actions through
+the guarded CLI. Only the CLI and TUI can empty Trash. Agent data and
+opt-in MCP cleanup remain Trash-only.
+Desktop Growth shows local snapshots and uncategorized folders. After a
+verified move, Desktop shows the item count and estimated size in Trash.
+Review the [execution limits](docs/blood.md#execution-and-recovery)
 before use. Keep Rust as the default during verification. The commands and Homebrew
 instructions below describe that release.
 

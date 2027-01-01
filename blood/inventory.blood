@@ -21,17 +21,25 @@ priv enum InventoryMode { Analyze, Dashboard, Largest, Totals, Cloud { relative_
 
 priv struct Walk {
     mode: InventoryMode
+    unreadable: FolderFailures = FolderFailures {}
     issue_count: u64 = 0
     report: Inventory = Inventory { rows: [], errors: [] }
     links: Set<LinkId> = Set.new()
     buffer: std.bytes.Bytes = std.bytes.Bytes.new()
     findings: Vec<Finding> = []
+    nodes: Vec<MapNode> = []
+    parent: u64 = 0
+    summarized: u64 = 0
 }
 
 // The count also tracks errors after the display limit so that later
 // subtrees still report their own partial results.
 priv fn walk_error(mut walk: Walk, move message: str) {
     walk.issue_count += 1
+    if !walk.nodes.is_empty() {
+        if walk.issue_count <= 256 { walk.report.errors.push(move message) }
+        return
+    }
     if walk.issue_count <= 32 {
         walk.report.errors.push(move message)
     } else if walk.issue_count == 33 {
@@ -98,6 +106,42 @@ priv fn allocated_file(mut walk: Walk, st: std.sys.CStat, path: str) -> u64 {
 
 priv struct DirectoryError { message: str }
 
+// Two inventory passes may visit the same folder. Report it once, and
+// keep the same three examples as the Rust category report.
+priv struct FolderFailures {
+    paths: Set<str> = Set.new()
+    examples: Vec<str> = []
+}
+
+priv fn readable_child(mut failures: FolderFailures, dir: std.os.DirFd, name: str,
+                           path: str, st: std.sys.CStat, depth: u64)
+    -> Option<std.os.DirFd> needs { std.os.Libc } fails { DirectoryError } {
+    if depth > 256 { fail DirectoryError { message: "directory depth limit reached at $path" } }
+    let child = dir.open_dir_at_nofollow(name) catch {
+        e => {
+            if e.code != std.os.EACCES { fail DirectoryError { message: "cannot open $path (errno ${e.code})" } }
+            if failures.paths.insert(path.clone()) && failures.examples.len() < 3 {
+                failures.examples.push("$path (Permission denied (os error ${e.code}))")
+            }
+            return .None
+        }
+    }
+    .Some(checked_child(move child, path, st)?)
+}
+
+priv fn report_unreadable(failures: FolderFailures, mut report: Report, category: str, subject: str) {
+    let count = failures.paths.len()
+    if count == 0 { return }
+    let named = std.text.join(failures.examples, ", ")
+    if count > 3 { named.push(" and ${count - 3} more") }
+    let note = "$count folder(s) could not be read while looking for $subject, so nothing in them is offered: $named"
+    report.errors.push(note.clone())
+    report.findings.push(Finding {
+        category: if category.is_empty() { .None } else { .Some(category.clone()) }
+        label: "$subject: unreadable folders", path: .None, size_bytes: 0, note, danger: 5
+    })
+}
+
 priv fn inventory_child(dir: std.os.DirFd, name: str, path: str, st: std.sys.CStat, depth: u64)
     -> std.os.DirFd needs { std.os.Libc } fails { DirectoryError } {
     if depth > 256 {
@@ -106,6 +150,11 @@ priv fn inventory_child(dir: std.os.DirFd, name: str, path: str, st: std.sys.CSt
     let child = dir.open_dir_at_nofollow(name) catch {
         e => fail DirectoryError { message: "cannot open $path (errno ${e.code})" }
     }
+    checked_child(move child, path, st)?
+}
+
+priv fn checked_child(move child: std.os.DirFd, path: str, st: std.sys.CStat)
+    -> std.os.DirFd needs { std.os.Libc } fails { DirectoryError } {
     errdefer std.os.DirFd.close_quiet(move child)
     let opened = child.borrow().fstat() catch {
         e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
@@ -135,6 +184,7 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
     let names = inventory_names_until(dir, path, mut walk.buffer, mut errors, stop)
     for message in move errors { walk_error(mut walk, move message) }
     let mode = walk.mode
+    let mapping = !walk.nodes.is_empty()
     let total: u64 = 0
     for name in move names {
         if stop.load(.Acquire) { return 0 }
@@ -152,15 +202,19 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
             .Analyze | .Dashboard => depth == 0
             .Totals | .Cloud(_) => false
         }
-        if !directory && !show {
+        if !directory && !show && !mapping {
             if !(kind is .File) { continue }
             if depth == 0 && mode is .Largest { continue }
         }
         let before = walk.issue_count
+        let parent = walk.parent
+        if mapping { map_begin(mut walk, depth + 1, child, name, st) }
         let size = if mode is .Analyze && depth == 0 {
             analyze_child(mut walk, dir, name, child, st, device, stop)
         } else if std.sys.stat_dev(st) != device {
-            if !directory || !(mode is .Largest) {
+            if mapping {
+                walk_error(mut walk, "foreign filesystem not traversed: $child")
+            } else if !directory || !(mode is .Largest) {
                 walk_error(mut walk, "skipped another device at $child")
             }
             0
@@ -169,11 +223,16 @@ priv fn measure_inventory(mut walk: Walk, dir: std.os.DirFd, path: str,
         } else if mode is .Cloud(start) {
             record_icloud_file(mut walk, start, child, st)
             continue
+        } else if mapping && !(kind is .File) && !(kind is .Symlink) {
+            0
         } else {
             allocated_file(mut walk, st, child)
         }
         if stop.load(.Acquire) { return 0 }
-        if show {
+        if mapping {
+            let partial = walk.issue_count != before
+            map_finish(mut walk, parent, name, size, partial, directory)
+        } else if show {
             walk.report.rows.push(Row {
                 path: child
                 size_bytes: size
@@ -239,6 +298,7 @@ priv fn inspect_home_dir(home: str, relative: str) -> std.os.DirFd
 // O_NOFOLLOW protects only the final component of each open.
 priv fn open_inventory_root_until(path: str, search_parents: bool, stop: std.sync.Atomic<bool>)
     -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if path.is_empty() { fail std.os.Errno { code: std.os.ENOENT } }
     let dir = std.os.DirFd.open_dir_nofollow(if std.path.is_abs(path) { "/" } else { "." })?
     errdefer std.os.DirFd.close_quiet(move dir)
     let parts = std.text.split(path, "/")
@@ -280,7 +340,9 @@ priv fn analyze_root_error(root: str, code: i32) -> str needs { std.os.Libc } {
     if code == std.os.EACCES { return "cannot read $root: Permission denied (os error $code)" }
     if code == std.os.ENOTDIR || code == std.os.ELOOP {
         let parent = std.path.parent(root) catch { std.NotFound {} => "." }
-        let dir = open_inventory_root(parent, false) catch {
+        // A bare filename has a valid implicit parent even though an
+        // explicit empty root must never open the working directory.
+        let dir = open_inventory_root(if parent.is_empty() { "." } else { parent }, false) catch {
             err => return "cannot open inventory root $root (errno ${err.code})"
         }
         defer std.os.DirFd.close_quiet(move dir)
@@ -332,7 +394,8 @@ pub fn inventory_until(roots: Vec<str>, largest: bool, stop: std.sync.Atomic<boo
         if stop.load(.Acquire) { break }
         if root == "" {
             walk_error(mut walk, "empty inventory root")
-            continue
+            // The first sorted root covers the remaining paths.
+            break
         }
         let covered = for parent in kept {
             if root == parent || root.starts_with(if parent.ends_with("/") { parent.clone() } else { "$parent/" }) {

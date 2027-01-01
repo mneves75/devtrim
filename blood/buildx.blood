@@ -1,0 +1,128 @@
+namespace devtrim
+
+// Buildx can write locks and activity even on a read. Give every invocation
+// its own directory, with no inherited aliases, options or credentials.
+priv struct BuildxConfig {
+    fd: i32
+    path: str
+}
+
+priv fn buildx_write(dir: BuildxConfig, name: str, contents: str) -> bool needs { Volume } {
+    provide { std.mem.Arena } {
+        let key = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => return false }
+        let json = std.ffi.CStr.from_str(contents) catch { std.Malformed { .. } => return false }
+        Volume.buildx_write(dir.fd, key, json) == 0
+    }
+}
+
+priv fn buildx_close(dir: BuildxConfig) -> bool needs { Volume } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(dir.path) catch { std.Malformed { .. } => return false }
+        Volume.buildx_close(dir.fd, path) == 0
+    }
+}
+
+priv fn buildx_populate(dir: BuildxConfig, host: str, builders: Vec<LocalBuilder>) -> bool needs { Volume } {
+    let plugin = std.json.encode(docker_plugin_dir())
+    if !buildx_write(dir, "", "{\"cliPluginsExtraDirs\":[$plugin]}") { return false }
+    for builder in builders {
+        if !docker_builder_name(builder.name) || builder.nodes.is_empty() { return false }
+        let nodes: Vec<str> = []
+        for name in builder.nodes {
+            if !docker_builder_name(name) { return false }
+            nodes.push("{\"Name\":${std.json.encode(name)},\"Endpoint\":${std.json.encode(host)}}")
+        }
+        let json = "{\"Name\":${std.json.encode(builder.name)},\"Driver\":\"docker-container\",\"Dynamic\":false,\"Nodes\":[${std.text.join(nodes, ",")}]}"
+        if !buildx_write(dir, builder.name, json) { return false }
+    }
+    true
+}
+
+priv fn buildx_open(host: str, builders: Vec<LocalBuilder>) -> Result<BuildxConfig, str>
+    needs { Volume, std.os.Libc } {
+    let trusted = docker_executable(docker_plugin_dir(), "docker-buildx") catch { std.os.Errno { .. } => false }
+    if !trusted { return .Err("cannot verify Docker Desktop Buildx plugin") }
+    let bytes: Vec<u8> = Vec.filled(128, 0)
+    let fd = Volume.buildx_open(mut bytes[0..128])
+    if fd < 0 { return .Err("cannot create private Buildx configuration") }
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    let dir = BuildxConfig { fd, path: std.text.from_utf8_lossy(bytes[0..end]) }
+    if !buildx_populate(dir, host, builders) {
+        let _ = buildx_close(dir)
+        return .Err("cannot pin the local Buildx configuration")
+    }
+    .Ok(move dir)
+}
+
+priv fn buildx_probe(host: str, builders: Vec<LocalBuilder>, args: Vec<str>, limit: u64) -> Result<str, str>
+    needs { std.sys.Process, std.os.Libc, Volume } {
+    let dir = buildx_open(host, builders)?
+    let output = docker_output(docker_command(host, args, dir.path), limit)
+    if !buildx_close(dir) { return .Err("cannot remove private Buildx configuration") }
+    let .Some(text) = output else { return .Err("Buildx failed or returned incomplete output") }
+    .Ok(move text)
+}
+
+priv fn observed_builders(host: str, installed: Vec<LocalBuilder>, preferred: Option<str>) -> Result<Vec<PlanBuildx>, str>
+    needs { std.sys.Process, std.os.Libc, Volume } {
+    let args: Vec<str> = ["--host", host.clone(), "buildx", "ls", "--format", "{{json .}}"]
+    let output = buildx_probe(host, installed, args, 1048576)?
+    buildx_plans(output, host, installed, preferred)
+}
+
+priv fn buildx_instance_for(plan: PlanBuildx) -> LocalBuilder {
+    let names: Vec<str> = []
+    for node in plan.nodes { names.push(node.name.clone()) }
+    LocalBuilder { name: plan.builder.clone(), nodes: move names }
+}
+
+priv fn buildx_inventory(home: str, program: str, host: str, identity: SnapshotIdentity, focus: Option<str>)
+    -> Result<Vec<DockerEstimate>, str> needs { std.sys.Process, std.os.Libc, Volume } {
+    let installed = local_builders(home, host)?
+    if installed.is_empty() { return .Ok([]) }
+    let changed = "Docker endpoint or Buildx configuration changed during inventory"
+    let preferred = buildx_preferred(home, host)?
+    let plans = observed_builders(host, installed, preferred)?
+    let estimates: Vec<DockerEstimate> = []
+    for plan in plans {
+        if focus is .Some(name) && name != plan.builder { continue }
+        if docker_identity(home, program, host) != .Some(identity) { return .Err(changed) }
+        let args: Vec<str> = ["--host", host.clone(), "buildx", "du", "--builder", plan.builder.clone()]
+        let output = buildx_probe(host, [buildx_instance_for(plan)], args, 4194304)?
+        let estimate = docker_inventory_du(output, plan)?
+        if estimate is .Some(row) { estimates.push(move row) }
+    }
+    if docker_identity(home, program, host) != .Some(identity) || buildx_preferred(home, host)? != preferred ||
+        local_builders(home, host)? != installed {
+        return .Err(changed)
+    }
+    .Ok(move estimates)
+}
+
+// The estimate may have taken time. Recheck the exact reviewed workers
+// after du and use a fresh, single-builder configuration for the mutation.
+priv fn buildx_dispatch(home: str, identity: SnapshotIdentity, plan: PlanBuildx, args: Vec<str>, display: str,
+                        mut cleanup_failed: bool)
+    -> Option<str> needs { std.sys.Process, std.os.Libc, Volume } fails { HistoryError } {
+    let target = buildx_instance_for(plan)
+    let changed = "Buildx workers or endpoint changed after journaling"
+    let .Ok(installed) = local_builders(home, plan.host) else { return .Some(changed) }
+    if !installed.contains(target) { return .Some(changed) }
+    let .Ok(observed) = observed_builders(plan.host, [target.clone()], .None) else { return .Some(changed) }
+    if observed.len() != 1 || observed[0] != plan ||
+        docker_identity(home, docker_program(), plan.host) != .Some(identity) { return .Some(changed) }
+    let dir = match buildx_open(plan.host, [target]) {
+        .Err(reason) => return .Some(move reason)
+        .Ok(config) => move config
+    }
+    let command = docker_command(plan.host, args, dir.path)
+    let result = command_failure(command, display) catch {
+        e => {
+            let _ = buildx_close(dir)
+            fail HistoryError { message: e.message.clone() }
+        }
+    }
+    cleanup_failed = !buildx_close(dir)
+    move result
+}

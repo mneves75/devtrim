@@ -8,10 +8,17 @@ priv struct TuiTally {
     bytes: u64 = 0
     count: u64 = 0
     issue: Option<str> = .None
+    inventory_only: bool = false
+    errors: Vec<str> = []
 }
 
-priv struct TuiCandidate { original: Finding, identity: PlanIdentity }
-priv struct TuiInventory { report: Report, candidates: Vec<Option<TuiCandidate>> = [] }
+priv struct TuiCandidate { original: Finding, source: ReviewSource, empty: Option<EmptyItem> = .None }
+priv struct TuiInventory {
+    report: Report
+    candidates: Vec<Option<TuiCandidate>> = []
+    skipped: u64 = 0
+    trash_root: Option<PlanIdentity> = .None
+}
 priv enum TuiReply { Progress(TuiTally), Complete(TuiInventory) }
 
 priv struct TuiState {
@@ -29,6 +36,8 @@ priv struct TuiState {
     started: u64 = 0
     elapsed: u64 = 0
     completed: Vec<TuiTally> = []
+    shared_project_errors: bool = true
+    project_omissions: Map<str, str> = Map.new()
     help: bool = false
     incomplete: bool = false
     apply_blocked: bool = false
@@ -38,48 +47,84 @@ priv struct TuiState {
     query: str = ""
     draft: str = ""
     searching: bool = false
+    permanent_preview: bool = false
     marked: Vec<bool> = []
     choices: u64 = 0
     candidates: Vec<Option<TuiCandidate>> = []
+    trash_root: Option<PlanIdentity> = .None
     review: Option<ReviewedPlan> = .None
     feedback: Vec<str> = []
     report: Report = Report { operation: "", findings: [], errors: [] }
     full: Report = Report { operation: "", findings: [], errors: [] }
 }
 
+priv fn tui_can_review(category: str, report: Report, settings: Settings) -> bool {
+    tui_writable_category(category) && report.errors.is_empty() &&
+        (category != "caches" || settings.cache_layout_verified)
+}
+
+// These diagnostics distinguish a measured inventory from a failed walk
+// for display only. Every diagnostic still blocks review of that group.
+priv fn tui_scan_failure(report: Report) -> Option<str> {
+    for message in report.errors {
+        if report.operation == "caches" || report.operation == "all" {
+            if message == "Cannot verify npm cache location. Inventory only." ||
+                message == "Cannot verify brew cache location. Inventory only." ||
+                message == "Cannot verify go cache location. Inventory only." ||
+                message == "Cannot confirm the Go module cache layout. Inventory only." { continue }
+        }
+        return .Some(message.clone())
+    }
+    .None
+}
+
 priv fn tui_scan(home: str, opts: Options, category: str) -> TuiInventory
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
     if category == "icloud" { return TuiInventory { report: icloud(home) } }
+    if category == "trash-empty" {
+        if tui_trash_selection(home, opts.settings.protect) is .Some(inventory) { return move inventory }
+        // Keep inspection available when a complete purge plan cannot be pinned.
+        let moves: Set<TrashMove> = Set.new()
+        let notices: Vec<str> = []
+        let report = trash_inventory(home, false, moves, opts.settings.protect, mut notices)
+        return TuiInventory { report: move report, skipped: notices.len() }
+    }
     let settings = worker_settings(home, category, opts.settings)
-    let scan = scan_with_settings(home, opts.roots, category, category, settings)
+    // An actionable category uses the CLI's declaration order for the
+    // displayed selection, the digest, command dispatch and the receipt.
+    let scan = collect_scan(home, opts.roots, category, category, settings)
     let candidates: Vec<Option<TuiCandidate>> = []
-    if tui_writable_category(category) && scan.errors.is_empty() {
+    if tui_can_review(category, scan, settings) {
         let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
         for i in 0..scan.findings.len() {
             let candidate: Option<TuiCandidate> = .None
             if review_item(home, roots, scan.findings[i], settings) is .Some(item) {
-                if item.source is .Filesystem(identity) && target_scope(home, item.finding).is_some() {
-                    candidate = .Some(TuiCandidate { original: scan.findings[i].clone(), identity })
+                if (item.source is .Filesystem && target_scope(home, item.finding).is_some()) ||
+                    item.source is .Docker || item.source is .Simulator {
+                    candidate = .Some(TuiCandidate { original: scan.findings[i].clone(), source: move item.source })
                 }
                 scan.findings[i] = move item.finding
             }
             candidates.push(move candidate)
         }
-    } else if category == "installers" || category == "xcode" || category == "toolchains" || category == "agents" {
-        qualify_inventory(mut scan, home, opts.roots, settings)
-    }
+    } else { sort_inventory(mut scan) }
     TuiInventory { report: move scan, candidates: move candidates }
 }
 
-priv fn tui_progress(replies: std.sync.Channel<TuiReply>, name: str, part: Report) {
-    let tally = TuiTally { name: name.clone() }
-    if !part.errors.is_empty() { tally.issue = .Some(part.errors[0].clone()) }
+priv fn tui_tally(name: str, part: Report) -> TuiTally {
+    let tally = TuiTally { name: name.clone(), errors: part.errors.clone() }
+    tally.issue = tui_scan_failure(part)
+    tally.inventory_only = !part.errors.is_empty() && tally.issue.is_none()
     for row in part.findings {
         if (row.category ?? "") != name { continue }
         tally.bytes = std.u64.saturating_add(tally.bytes, row.size_bytes)
         tally.count += 1
     }
-    let _ = replies.try_send(.Progress(move tally))
+    move tally
+}
+
+priv fn tui_progress(replies: std.sync.Channel<TuiReply>, name: str, part: Report) {
+    let _ = replies.try_send(.Progress(tui_tally(name, part)))
 }
 
 // Publish counts only. Keep the full findings in the worker until every
@@ -91,10 +136,12 @@ priv fn tui_all(home: str, opts: Options, replies: std.sync.Channel<TuiReply>) -
         if name == "artifacts" || name == "node-modules" { continue }
         let config = worker_settings(home, name, opts.settings)
         let part = collect_scan(home, opts.roots, name, name, config)
+        if tui_can_review(name, part, config) { qualify_inventory(mut part, home, opts.roots, config) }
         tui_progress(replies, name, part)
         append_report(mut full, move part)
     }
     let projects = collect_scan(home, opts.roots, "purge", "purge", opts.settings)
+    if projects.errors.is_empty() { qualify_inventory(mut projects, home, opts.roots, opts.settings) }
     tui_progress(replies, "artifacts", projects)
     tui_progress(replies, "node-modules", projects)
     append_report(mut full, move projects)
@@ -118,6 +165,7 @@ priv fn tui_worker(home: str, opts: Options, requests: std.sync.Channel<str>, re
 priv fn tui_show(mut s: TuiState, move report: Report) {
     s.query = ""
     s.marked = []
+    s.permanent_preview = false
     s.choices = 0
     for i in 0..report.findings.len() {
         let candidate = report.errors.is_empty() && tui_writable_category(report.operation) &&
@@ -130,12 +178,31 @@ priv fn tui_show(mut s: TuiState, move report: Report) {
     s.view = .Results
 }
 
+priv fn tui_toggle_preview(mut s: TuiState) {
+    if s.permanent_preview {
+        s.permanent_preview = false
+        s.notice = if s.pt { "Modo Lixo restaurado." } else { "Trash-first mode restored." }
+    } else if s.report.operation == "agents" {
+        s.notice = if s.pt { "Dados de agentes só podem ir para o Lixo." }
+                   else { "Agent data can only be moved to Trash." }
+    } else if s.report.operation == "trash-empty" {
+        s.notice = if s.pt { "Esvaziar o Lixo já é permanente." } else { "Emptying the Trash is already permanent." }
+    } else if s.choices > 0 && s.marked.contains(true) && !tui_commands(s.report.operation) {
+        s.permanent_preview = true
+        s.notice = if s.pt { "Exclusão permanente. Sem recuperação pelo Lixo." }
+                   else { "Permanent deletion. No recovery from Trash." }
+    } else {
+        s.notice = if s.pt { "Selecione um item que possa ir para o Lixo." }
+                   else { "Select an item that can move to Trash." }
+    }
+}
+
 priv fn tui_toggle(mut s: TuiState, all: bool) {
-    if s.report.operation == "all" {
+    if s.report.operation == "all" && tui_review_category(s).is_some() {
         s.notice = if s.pt { "Use o para revisar a categoria." } else { "Press o to review the category." }
-    } else if !s.report.errors.is_empty() {
+    } else if !s.report.errors.is_empty() && tui_scan_failure(s.report).is_some() {
         s.notice = if s.pt { "Resultado parcial. Use r para tentar de novo." } else { "Incomplete report. Press r to retry." }
-    } else if s.choices == 0 {
+    } else if !s.report.errors.is_empty() || s.choices == 0 {
         s.notice = if s.pt { "Nenhum item disponível para seleção." } else { "No items available for selection." }
     } else if all {
         let mark_all = for i in 0..s.marked.len() {
@@ -152,39 +219,180 @@ priv fn tui_toggle(mut s: TuiState, all: bool) {
     }
 }
 
-priv fn tui_receive(mut s: TuiState, move report: Report) {
+// This only guides navigation. Opening a category always requests a fresh
+// scan and obtains its own candidates, never a selection from this report.
+priv fn tui_scan_offer(home: str, row: Finding) -> bool {
+    let category = row.category ?? ""
+    if row.action.kind == "command" { return tui_commands(category) }
+    tui_writable_category(category) && row.action.kind == "trash" && target_scope(home, row).is_some()
+}
+
+priv fn tui_review_category(s: TuiState) -> Option<u64> {
+    let errors = s.report.errors.len()
+    if s.cursor < errors || s.cursor - errors >= s.report.findings.len() { return .None }
+    let row = s.report.findings[s.cursor - errors]
+    if row.action.kind != "trash" && row.action.kind != "command" { return .None }
+    let category = row.category ?? ""
+    for i in 1..s.items.len() {
+        if s.items[i].category == category && s.items[i].review_bytes > 0 { return .Some(i) }
+    }
+    .None
+}
+
+priv fn tui_covers(operation: str, name: str) -> bool {
+    operation == name || (operation == "purge" && (name == "artifacts" || name == "node-modules"))
+}
+
+// Keep unrelated category measurements. The aggregate and project shortcut
+// are derived views, so neither can be current while any member is stale.
+priv fn tui_invalidate(mut s: TuiState) {
+    if !s.scanned { return }
+    for i in 1..s.items.len() {
+        if tui_covers(s.report.operation, s.items[i].category) || tui_covers(s.items[i].category, s.report.operation) {
+            s.items[i].stale = true
+        }
+    }
+    s.items[0].stale = true
+}
+
+priv fn tui_update_tally(mut item: TuiItem, tally: TuiTally) {
+    item.failed = tally.issue.is_some()
+    item.inventory_only = tally.inventory_only
+    item.errors = tally.errors.clone()
+    item.stale = false
+}
+
+priv fn tui_refresh(mut s: TuiState, report: Report) {
+    let operation = report.operation
+    let project = tui_covers("purge", operation)
+    let unresolved = false
+    let omissions: Map<str, str> = Map.new()
+    if project {
+        s.shared_project_errors = operation == "purge"
+        for row in report.findings {
+            if row.category.is_none() && row.path is .Some(path) {
+                omissions.insert(path.clone(), operation.clone())
+            }
+        }
+    }
+    let empty: Vec<Finding> = []
+    let previous = std.mem.replace(mut s.full.findings, move empty)
+    for row in move previous {
+        // ProjectScan.omit has no category. Keep provenance in the menu
+        // only, never in the finding or the authority used for review.
+        if project && row.category.is_none() && row.path is .Some(path) {
+            let owner = s.project_omissions.get_cloned(path) ?? "purge"
+            if omissions.get_view(path).is_some() {
+                if owner != operation { omissions.insert(path.clone(), "purge") }
+                continue
+            }
+            if tui_covers(operation, owner) { continue }
+            // A single-category scan cannot settle an omission that was
+            // shared and has disappeared. Wait for the other half too.
+            if owner == "purge" { unresolved = true; continue }
+            omissions.insert(path.clone(), owner.clone())
+        }
+        if !tui_covers(operation, row.category ?? "") { s.full.findings.push(move row) }
+    }
+    if project { s.project_omissions = move omissions }
+    for row in report.findings { s.full.findings.push(row.clone()) }
+    group_inventory(mut s.full)
+    sort_inventory(mut s.full)
+    s.full.errors = []
+    for i in 1..s.items.len() {
+        let name = s.items[i].category.clone()
+        if name == "purge" { continue }
+        if tui_covers(operation, name) { tui_update_tally(mut s.items[i], tui_tally(name, report)) }
+        else if unresolved && tui_covers("purge", name) { s.items[i].stale = true }
+        // Only the joint walk shares one error list. Equal messages from
+        // independent category scans still describe separate failures.
+        if s.shared_project_errors && name == "artifacts" { continue }
+        for error in s.items[i].errors { s.full.errors.push(error.clone()) }
+    }
+}
+
+priv fn tui_receive(mut s: TuiState, home: str, move report: Report) {
     s.busy = false
     if !(s.view is .Scanning) { return }
     if !report.errors.is_empty() { s.incomplete = true }
     s.cursor = 0
     if s.selected != 0 {
+        if s.scanned && report.operation != "icloud" && report.operation != "trash-empty" {
+            tui_refresh(mut s, report)
+            tui_totals(mut s, home)
+        }
         tui_show(mut s, move report)
         return
     }
     s.scanned = true
+    s.shared_project_errors = true
+    s.project_omissions = Map.new()
     s.full = move report
     s.items = tui_menu(s.pt)
-    for row in s.full.findings {
-        for i in 0..s.items.len() {
-            let category = row.category ?? ""
-            let project = category == "node-modules" || category == "artifacts"
-            if i == 0 || s.items[i].category == category || (s.items[i].category == "purge" && project) {
-                let total = std.u64.saturating_add(s.items[i].bytes, row.size_bytes)
-                s.items[i].bytes = total
-                s.items[i].count += 1
+    for tally in s.completed {
+        for i in 1..s.items.len() {
+            if s.items[i].category == tally.name {
+                tui_update_tally(mut s.items[i], tally)
             }
         }
     }
+    tui_totals(mut s, home)
+    tui_suggest_category(mut s)
+}
+
+priv fn tui_totals(mut s: TuiState, home: str) {
+    let stale = false
+    let project_stale = false
+    let project_failed = false
+    for i in 0..s.items.len() {
+        s.items[i].count = 0
+        s.items[i].bytes = 0
+        s.items[i].review_bytes = 0
+        if i == 0 || s.items[i].category == "purge" { continue }
+        if s.items[i].stale { stale = true }
+        if tui_covers("purge", s.items[i].category) {
+            if s.items[i].stale { project_stale = true }
+            if s.items[i].failed { project_failed = true }
+        }
+    }
+    s.items[0].stale = stale
+    for i in 1..s.items.len() {
+        if s.items[i].category == "purge" {
+            s.items[i].stale = project_stale
+            s.items[i].failed = project_failed
+        }
+    }
+    for row in s.full.findings {
+        let offer = tui_scan_offer(home, row)
+        let category = row.category ?? ""
+        for i in 0..s.items.len() {
+            if i == 0 || tui_covers(s.items[i].category, category) {
+                let total = std.u64.saturating_add(s.items[i].bytes, row.size_bytes)
+                s.items[i].bytes = total
+                s.items[i].count += 1
+                if offer && !s.items[i].failed && !s.items[i].inventory_only {
+                    let reviewable = std.u64.saturating_add(s.items[i].review_bytes, row.size_bytes)
+                    s.items[i].review_bytes = reviewable
+                }
+            }
+        }
+    }
+}
+
+priv fn tui_suggest_category(mut s: TuiState) {
     let largest: u64 = 0
     for i in 1..s.items.len() {
-        if s.items[i].category != "purge" && s.items[i].bytes > largest {
-            largest = s.items[i].bytes
+        if !s.items[i].failed && s.items[i].category != "purge" && s.items[i].review_bytes > largest {
+            largest = s.items[i].review_bytes
             s.selected = i
         }
     }
-    if !s.full.errors.is_empty() {
+    if tui_scan_failure(s.full).is_some() {
         s.notice = if s.pt { "Varredura parcial. v mostra os erros · 1 repete" }
                    else { "Partial scan. v shows errors · 1 scans again" }
+    } else if !s.full.errors.is_empty() {
+        s.notice = if s.pt { "Caches somente leitura. v mostra os avisos" }
+                   else { "Caches are read-only. v shows warnings" }
     }
     s.view = .Menu
 }
@@ -203,7 +411,7 @@ priv fn tui_move(key: str, current: u64, last: u64, page: u64) -> u64 {
 
 // Only a menu selection or a rescan can request work. Paths and display
 // strings never become commands, even when an input burst spans several keys.
-priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
+priv fn tui_request(mut s: TuiState, home: str, key: str, page: u64) -> bool {
     s.notice = ""
     let enter = key == "\r" || key == "\n"
     let back = key == "b" || key == "\x1b" || key == "h" || key == "\x1b[D" || key == "\x1bOD"
@@ -212,6 +420,11 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
         .Menu => {
             if s.busy { return false }
             if key == "v" {
+                if s.items[0].stale {
+                    s.notice = if s.pt { "Dados desatualizados. Use 1 para reler tudo." }
+                               else { "Outdated report. Press 1 to scan again." }
+                    return false
+                }
                 if !s.scanned {
                     s.notice = if s.pt { "Use 1 para escanear tudo primeiro." } else { "No scan yet. Press 1 to scan everything." }
                     return false
@@ -248,7 +461,7 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
             } else if key == " " || key == "A" {
                 tui_toggle(mut s, key == "A")
             } else if key == "s" {
-                s.notice = if s.pt { "A exclusão permanente não está disponível." } else { "Permanent deletion is unavailable." }
+                tui_toggle_preview(mut s)
             } else if key == "a" {
                 s.notice = if s.pt { "Somente leitura. Nenhum arquivo será removido." } else { "Read-only. No files will be removed." }
             } else if key == "r" {
@@ -256,12 +469,17 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
                 return true
             } else if key == "o" && s.report.operation == "all" {
                 if s.cursor >= s.report.errors.len() && s.cursor < total {
-                    let category = s.report.findings[s.cursor - s.report.errors.len()].category ?? ""
-                    for i in 1..s.items.len() {
-                        if s.items[i].category == category { s.selected = i; return true }
+                    let row = s.report.findings[s.cursor - s.report.errors.len()]
+                    if tui_scan_offer(home, row) && tui_review_category(s) is .Some(index) {
+                        s.selected = index
+                        return true
                     }
+                    s.notice = if s.pt { "Item informativo. Enter mostra os detalhes." }
+                               else { "Informational row. Press Enter for details." }
+                    return false
                 }
-                s.notice = if s.pt { "Esta linha não tem categoria." } else { "This row has no category." }
+                s.notice = if s.pt { "Sem categoria para revisar. Use r para reler." }
+                           else { "No category to review. Press r to rescan." }
             } else if open_row && total > 0 {
                 s.view = .Detail
                 s.scroll = 0
@@ -285,7 +503,7 @@ priv fn tui_request(mut s: TuiState, key: str, page: u64) -> bool {
 }
 
 priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Channel<str>, replies: std.sync.Channel<TuiReply>) -> u8
-    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Volume, Journal, JournalWriter, TrashWriter, std.tasks.Tasks } fails { std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Volume, Journal, JournalWriter, TrashWriter, EmptyWriter, std.tasks.Tasks } fails { std.sys.IoError } {
     let s = TuiState { pt, items: tui_menu(pt), space: tui_space(home, pt) }
     let fd = std.os.from_raw(0)
     defer release_stdin(move fd)
@@ -296,6 +514,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
     let input = std.bytes.Bytes.new()
     let pasting = false
     let review_shown = false
+    let discard_queued = false
     let dirty = true
     let cols: u64 = 0
     let rows: u64 = 0
@@ -303,16 +522,27 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
         loop {
             match replies.try_recv() {
                 .Ok(.Progress(tally)) => {
-                    if s.view is .Scanning { s.completed.push(tally.clone()); dirty = true }
+                    if s.view is .Scanning { s.completed.push(move tally); dirty = true }
                 }
                 .Ok(.Complete(inventory)) => {
-                    s.candidates = inventory.candidates.clone()
-                    tui_receive(mut s, inventory.report.clone())
+                    if s.view is .Scanning && inventory.skipped > 0 {
+                        let count = inventory.skipped
+                        s.notice = if pt { "Itens protegidos ignorados: $count" } else { "Protected items skipped: $count" }
+                    }
+                    s.trash_root = inventory.trash_root
+                    s.candidates = move inventory.candidates
+                    tui_receive(mut s, home, move inventory.report)
                     dirty = true
                 }
                 .Err(.Closed) => return 1
                 .Err(.Empty) => break
             }
+        }
+        // A Trash selection retains witnesses for every descendant. Release
+        // these on exit, rescan, cancellation or receipt, before another scan.
+        if !s.candidates.is_empty() && (s.view is .Menu || s.view is .Scanning || s.view is .Outcome) {
+            s.candidates = []
+            s.trash_root = .None
         }
         let size = std.sys.Tty.winsize(fd)?
         if s.view is .Scanning {
@@ -321,6 +551,14 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
         }
         let w = if size.cols == 0 { 80u64 } else { size.cols.to_u64() }
         let h = if size.rows == 0 { 24u64 } else { size.rows.to_u64() }
+        if s.view is .Review && (w != cols || h != rows) {
+            tui_cancel_review(mut s)
+            discard_queued = true
+        }
+        // Never interpret keys typed during a commit as outcome navigation.
+        if discard_queued && input.is_empty() && std.os.term_poll(0, std.os.POLLIN, 0) == 0 {
+            discard_queued = false
+        }
         // Drain queued keys and bracketed paste before offering an answer.
         // The gesture opening the review can never carry its own approval.
         if s.view is .Review && !review_shown && !pasting && input.is_empty() &&
@@ -337,18 +575,19 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
         let ready = std.os.term_poll(0, std.os.POLLIN, 80)
         if ready < 0 { fail std.sys.io_of(-ready, "<terminal>") }
         if ready > 0 && std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return 1 }
+        let batch = input.len()
         while !input.is_empty() {
             let n = if s.searching { tui_key_size(input) } else { explorer_key_size(input) }
             if n == 0 && ready > 0 { break }
             let count = if n == 0 { input.len() } else { n }
             let key = input.to_str_range(0, count) ?? ""
             input.consume(count)
-            if key == "\x1b[200~" {
-                if s.view is .Review { s.draft = ""; dirty = true }
-                pasting = true
+            if key == "\x1b[200~" || key == "\x1b[201~" {
+                if s.view is .Review { tui_cancel_review(mut s); dirty = true }
+                pasting = key == "\x1b[200~"
                 continue
             }
-            if key == "\x1b[201~" { pasting = false; continue }
+            if discard_queued { continue }
             if pasting && key != "\x03" { continue }
             dirty = true
             let small = cols < 64 || rows < 18
@@ -374,26 +613,37 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
             }
             if key == "\x1b" && s.view is .Menu { return if s.incomplete { 1 } else { 0 } }
             let page = std.num.min(rows - 5, 256)
+            let opening = key == "a" && s.view is .Results && s.choices > 0
+            // Require a fresh frame between review actions, including scrolling
+            // to the last page, entering each digest digit and pressing Enter.
+            if (opening || s.view is .Review) && (batch != count || std.os.term_poll(0, std.os.POLLIN, 0) != 0) {
+                tui_cancel_review(mut s)
+                discard_queued = true
+                continue
+            }
             if s.view is .Review {
                 if !review_shown { continue }
                 if tui_confirm(mut s, key, page) {
-                    // Preserve a stop queued in the same read as Enter. Never
-                    // treat trailing input as a fresh review or another apply.
-                    let queued = input.to_str() catch { std.Malformed { .. } => "x" }
-                    tui_commit(mut s, home, opts, queued)
-                    let pending = input.len()
-                    input.consume(pending)
+                    let current = std.sys.Tty.winsize(fd)?
+                    if current.cols != size.cols || current.rows != size.rows {
+                        tui_cancel_review(mut s)
+                        continue
+                    }
+                    // Enter was the only key. The progress reader now owns
+                    // fresh stop requests until the receipt is available.
+                    tui_commit(mut s, home, opts)
+                    discard_queued = true
                 }
                 continue
             }
             if key == "?" { s.help = true; continue }
-            if key == "a" && s.view is .Results && s.choices > 0 {
+            if opening {
                 review_shown = false
                 tui_begin_review(mut s, home, opts.roots)
                 continue
             }
             let step = if s.view is .Results { page - 4 } else { page }
-            if tui_request(mut s, key, step) {
+            if tui_request(mut s, home, key, step) {
                 let category = s.items[s.selected].category.clone()
                 s.title = s.items[s.selected].title.clone()
                 s.view = .Scanning
@@ -401,10 +651,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
                 s.started = std.sys.Clock.now()
                 s.elapsed = 0
                 s.completed = []
-                if category == "trash-empty" {
-                    let report = trash_report(home, false, opts.settings.protect)
-                    tui_receive(mut s, move report)
-                } else if requests.try_send(move category) is .Err(_) {
+                if requests.try_send(move category) is .Err(_) {
                     return 1
                 }
             }
@@ -413,7 +660,7 @@ priv fn tui_terminal(home: str, opts: Options, pt: bool, requests: std.sync.Chan
 }
 
 priv fn tui(home: str, opts: Options, pt: bool) -> u8
-    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal, JournalWriter, TrashWriter }
+    needs { std.os.Libc, std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume, Journal, JournalWriter, TrashWriter, EmptyWriter }
     fails { std.sys.IoError } {
     let requests = std.sync.Channel.new<str>(1)
     // At most one request is in flight, with one tally per category and a final result.

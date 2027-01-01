@@ -73,10 +73,10 @@ priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, settings
             if !plan.findings.is_empty() { scan.plan_digest = .Some(move plan.plan_digest) }
             else if !json { return output("✓ nothing actionable to reclaim\n")? }
             scan.findings = move plan.findings
-            if !json && plan.actionable_bytes < target {
-                std.sys.Stdio.eprintln("note: selected ${gb(plan.actionable_bytes)} of ${gb(target)} requested (${gb(target - plan.actionable_bytes)} shortfall)")
-            }
-            return print_report(scan, json)?
+            let note = if !json && plan.actionable_bytes < target {
+                "note: selected ${gb(plan.actionable_bytes)} of ${gb(target)} requested (${gb(target - plan.actionable_bytes)} shortfall)"
+            } else { "" }
+            return print_report_with_note(scan, json, note)?
         }
         .Err(reason) => { if scan.errors.is_empty() { scan.errors.push(move reason) } }
     }

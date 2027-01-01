@@ -21,6 +21,64 @@ CATEGORIES = (
 ).split()
 
 
+def argument_vectors():
+    # Always pass an argv array. An empty element, a literal "--" and an
+    # omitted argument are three different inputs to the released CLI.
+    for names, prefix in (([*COMMANDS, "help"], ()), (CATEGORIES, ("clean",))):
+        for name in names:
+            for i in range(len(name)):
+                for typo in (name[:i] + name[i + 1:], name[:i] + name[i:i + 2][::-1] + name[i + 2:]):
+                    if typo not in names:
+                        yield (*prefix, typo)
+    for command in COMMANDS:
+        for flag in ("--version", "--jso", "--json=1", "--help=1", "-x", "--bad-flag"):
+            yield command, flag, "--help"
+    for command, flag in (("history", "--limit"), ("growth", "--since"),
+                          ("largest", "--top"), ("trash-empty", "--confirm")):
+        for value in ("", "+", "--", "--bad", "-5", "--help", "0x01", "4294967296", "+42x",
+                      "9223372036854775808", "18446744073709551616", "18446744073709551616x"):
+            yield command, flag, value, "--help"
+            yield command, f"{flag}={value}", "--help"
+        yield command, flag, "1", flag, "2"
+    for command in ("clean", "free", "analyze", "explain", "uninstall", "completions"):
+        for tail in (("",), ("", "--json"), ("--", "--json"), ("a", "b"), ("a", "--unknown"),
+                     ("-ñ",), ("-yv", "--help"), ("--json", "--help=1"), ("--root", "--")):
+            yield command, *tail
+    for command in ("scan", "purge", "largest", "worktrees", "app-storage", "suggest", "clean"):
+        yield command, "--root=", "--json"
+    for command in (
+        "--all scan", "--top --json suggest", "-- clean", "--json scna", "-yh", "-yy", "-hh",
+        "help help --json", "help clean --help", "help -- scan", "scan --root= --root=./example",
+        "scan --all --root --oops", "scan --root x --all --json=1", "clean --root x --json=1",
+        "clean caches -1", "clean --json --jso", "clean ca --help", "clean --shred --shred",
+        "free 1 --json --json", "free --root= 2 --json", "explain --root= x --json",
+        "history --limit=1 --help=1", "history --limit 1 --help=1", "history --limt=10",
+        "growth --since=-0 --help", "growth --since=-01", "disk --warn-below --json",
+        "disk --warn-below a --help", "mcp --structured-only --help=1", "optimize --task= --json",
+    ):
+        yield tuple(command.split())
+
+
+def compare_arguments(binaries, home):
+    seed(home, "history")
+    pristine = snapshot(home)
+    env = environment(home)
+    vectors = dict.fromkeys(argument_vectors())
+    failures = []
+    for args in vectors:
+        streams = []
+        for binary in binaries:
+            result = subprocess.run(["devtrim", *args], executable=binary, cwd=home, env=env,
+                                    input=b"", capture_output=True, timeout=15)
+            if snapshot(home) != pristine or result.returncode not in (0, 1, 2):
+                raise AssertionError(f"Mutation or unexpected exit {result.returncode} for {binary} {args!r}")
+            streams.append((result.returncode, result.stdout, result.stderr))
+        fields = [k for k, a, b in zip(("exit", "stdout", "stderr"), *streams, strict=True) if a != b]
+        if fields:
+            failures.append(dict(argv=args, different=fields))
+    return dict(total=len(vectors), matched=len(vectors) - len(failures), differences=failures)
+
+
 def cases():
     yield "--help"
     for name in COMMANDS:
@@ -75,7 +133,7 @@ def environment(home):
     return dict(HOME=str(home), TMPDIR=str(home), XDG_STATE_HOME=str(home / ".state"),
                 XDG_CONFIG_HOME=str(home / ".config"), CARGO_HOME=str(home / ".cargo"),
                 NPM_CONFIG_CACHE=str(home / ".npm"), UV_CACHE_DIR=str(home / ".cache/uv"),
-                UV_TOOL_DIR=str(home / ".local/share/uv/tools"), PATH="/usr/bin:/bin", LANG="C")
+                UV_TOOL_DIR=str(home / ".local/share/uv/tools"), PATH=f"{home}/.fixture-bin:/bin", LANG="C")
 
 
 def seed(home, fixture):
@@ -124,6 +182,10 @@ def seed(home, fixture):
             line = 'roots = ["~/other"]' if fixture == "config-root" else 'protect = ["~/other/protected"]'
             (home / ".config/devtrim.toml").write_text(line + "\n")
         elif fixture == "tagged":
+            # Git is the only /usr/bin helper the project fixture needs.
+            tools = home / ".fixture-bin"
+            tools.mkdir(mode=0o700)
+            (tools / "git").symlink_to("/usr/bin/git")
             (target / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
             old = "2020-01-01T00:00:00+0000"
             env = dict(environment(home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
@@ -164,12 +226,25 @@ def request(fixture):
     return (json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=1)) + "\n").encode()
 
 
-def run(binary, command, home, fixture=None):
-    data = request(fixture) if command.split()[0] == "mcp" and "--help" not in command else b""
+def run(binary, command, home, fixture=None, *, data=None):
+    if data is None:
+        data = request(fixture) if command.split()[0] == "mcp" and "--help" not in command else b""
+    env = environment(home)
+    argv = ["devtrim", *command.split()]
+    if argv[1] == "status":
+        env["PATH"] = str(home / ".no-tools") if fixture == "no-status-tools" else "/usr/bin:/bin"
+    if argv[1] == "snapshots" and "--help" not in argv:
+        # Compare the real executables' refusal paths without asking Time
+        # Machine for this host's snapshots. Success uses the fixture parser.
+        profile = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/tmutil"))'
+        argv = ["/usr/bin/sandbox-exec", "-p", profile, str(binary), *argv[1:]]
+        binary = argv[0]
     result = subprocess.run(
-        ["devtrim", *command.split()], executable=binary, env=environment(home), cwd=home,
+        argv, executable=binary, env=env, cwd=home,
         input=data, capture_output=True, timeout=45, check=False,
     )
+    if argv[0] == "/usr/bin/sandbox-exec" and (result.returncode != 1 or b"tmutil" not in result.stdout + result.stderr):
+        raise AssertionError("expected an explicit snapshot probe refusal")
     return result.returncode, result.stdout, result.stderr
 
 
@@ -225,6 +300,25 @@ def check_response(row, side, home, stream):
         row["witness"][side] = ok
         if not ok:
             diff.append(side + " missing witness")
+    return doc
+
+
+def differing_fields(reference, candidate, prefix="$"):
+    """Report field paths from the original pair without retaining process or path values."""
+    if type(reference) is not type(candidate):
+        yield prefix
+    elif isinstance(reference, dict):
+        for key in reference.keys() ^ candidate.keys():
+            yield f"{prefix}.{key}"
+        for key in reference.keys() & candidate.keys():
+            yield from differing_fields(reference[key], candidate[key], f"{prefix}.{key}")
+    elif isinstance(reference, list):
+        if len(reference) != len(candidate):
+            yield f"{prefix}.length"
+        for left, right in zip(reference, candidate):
+            yield from differing_fields(left, right, f"{prefix}[]")
+    elif reference != candidate:
+        yield prefix
 
 
 def compare(reference, candidate, command, home, fixture):
@@ -242,6 +336,7 @@ def compare(reference, candidate, command, home, fixture):
         diff.append("fixture setup")
         return row
     outputs = []
+    documents = []
     for side, binary in (("reference", reference), ("candidate", candidate)):
         try:
             actual = run(binary, command, home, fixture)
@@ -250,7 +345,7 @@ def compare(reference, candidate, command, home, fixture):
             if actual[0] < 0:
                 diff.append(side + " signal")
             if "--json" in command or category == "mcp":
-                check_response(row, side, home, actual[1])
+                documents.append(check_response(row, side, home, actual[1]))
         except subprocess.TimeoutExpired:
             diff.append(side + " timeout")
         except OSError:
@@ -266,6 +361,8 @@ def compare(reference, candidate, command, home, fixture):
             break
     if len(outputs) == 2:
         diff.extend(key for key, a, b in zip(("exit", "stdout", "stderr"), *outputs) if a != b)
+        if "stdout" in diff and len(documents) == 2:
+            row["json_differences"] = sorted(set(differing_fields(*documents)))
     return row
 
 
@@ -274,6 +371,7 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--candidate-sha256", required=True)
+    parser.add_argument("--arguments-only", action="store_true", help="compare parser exits and raw streams")
     parser.add_argument("--parent", type=Path, default=Path("/private/tmp"))
     args = parser.parse_args()
     if sys.platform != "darwin":
@@ -290,11 +388,15 @@ def main():
     results = []
     with tempfile.TemporaryDirectory(dir=args.parent.resolve(strict=True)) as folder:
         root = Path(folder)
-        expected = [b"devtrim 0.28.0\n", b"devtrim 0.29.0-alpha.9\n"]
+        expected = [b"devtrim 0.28.0\n", b"devtrim 0.29.0-alpha.20\n"]
         for exe, version in zip(binaries, expected):
             pristine = snapshot(root)
             if run(exe, "--version", root) != (0, version, b"") or snapshot(root) != pristine:
-                parser.error("Expected read-only devtrim 0.28.0 and devtrim 0.29.0-alpha.9")
+                parser.error("Expected devtrim 0.28.0 and devtrim 0.29.0-alpha.20")
+        if args.arguments_only:
+            result = compare_arguments(binaries, root)
+            print(json.dumps(dict(sha256=hashes, **result)))
+            return int(result["matched"] != result["total"] or not result["total"])
         suite = [(None, command) for command in cases()]
         for fixture, command in suite + list(PROBES):
             with tempfile.TemporaryDirectory(dir=root) as tmp:

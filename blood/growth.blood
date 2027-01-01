@@ -160,14 +160,74 @@ priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64, settings: Setti
     growth_report_at(home, since, root, roots, config)
 }
 
+priv fn growth_roots(home: str, roots: Vec<str>) -> Vec<str> needs { std.os.Libc } {
+    if roots.is_empty() { project_roots(home) } else { roots.clone() }
+}
+
 pub fn growth_report_at(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
-    let report = current_growth(home, since, root, roots, settings)?
+    let coverage: Option<ScanCoverage> = .None
+    let paths = growth_roots(home, roots)
+    let report = current_growth(home, since, root, paths, settings, mut coverage)?
     growth_history(mut report, root)
     .Ok(move report)
 }
 
-priv fn current_growth(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
+@derive(Copy)
+pub enum Runway { Unknown, Stable, Days(f64) }
+
+// Reuse the overview's own measurement. Reading the prior sample must
+// never start another scan or record the current one.
+pub fn desktop_runway(root: str, space: FreeSpace) -> Runway needs { std.os.Libc, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if now <= 0 || !std.path.is_abs(root) || space.total == 0 || space.available > space.total { return .Unknown }
+    let trend = GrowthReport {
+        since_days: 7
+        current: GrowthSnapshot {
+            ts: now.to_u64(), free_bytes: space.available, total_bytes: space.total, categories: Map.new()
+        }
+    }
+    growth_history(mut trend, root)
+    if !trend.errors.is_empty() { return .Unknown }
+    if trend.days_until_full is .Some(days) { return .Days(days) }
+    let .Some(burn) = trend.daily_burn_bytes else { return .Unknown }
+    if burn <= 1 { .Stable } else { .Days(0.0) }
+}
+
+pub struct DesktopGrowth {
+    trend: GrowthReport
+    snapshot_count: u64
+    snapshot_errors: Vec<str>
+    unexplained: Option<Report>
+}
+
+// Use the same roots and evidence for both panels. Incomplete category
+// coverage cannot establish that a folder lies outside every category.
+pub fn desktop_growth_at(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings,
+                         stop: std.sync.Atomic<bool>) -> Result<DesktopGrowth, str>
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let paths = growth_roots(home, roots)
+    let coverage: Option<ScanCoverage> = .Some(ScanCoverage {})
+    let trend = current_growth(home, since, root, paths, settings, mut coverage)?
+    growth_history(mut trend, root)
+    if stop.load(.Acquire) { return .Err("growth cancelled") }
+    let local = snapshots()
+    let unexplained: Option<Report> = .None
+    if coverage is .Some(known) {
+        let ranked = inventory_until(paths, true, stop)
+        if stop.load(.Acquire) { return .Err("growth cancelled") }
+        unexplained = .Some(suggest_uncovered(home, 8, settings, known, move ranked, []))
+    }
+    .Ok(DesktopGrowth {
+        trend: move trend
+        snapshot_count: local.findings.len()
+        snapshot_errors: move local.errors
+        unexplained: move unexplained
+    })
+}
+
+priv fn current_growth(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings,
+                       mut coverage: Option<ScanCoverage>) -> Result<GrowthReport, str>
     needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
     if !std.path.is_abs(root) { return .Err("invalid XDG_STATE_HOME") }
     let report = GrowthReport {
@@ -175,7 +235,7 @@ priv fn current_growth(home: str, since: u64, root: str, roots: Vec<str>, settin
         current: GrowthSnapshot { ts: 0, free_bytes: 0, total_bytes: 0, categories: Map.new() }
     }
     let config = worker_settings(home, "all", settings)
-    growth_measure(mut report, home, roots, config)
+    growth_measure(mut report, home, roots, config, mut coverage)
     // A long scan must not backdate the free-space measurement used for the forecast.
     let space = match free_space(home) {
         .Ok(value) => value
@@ -216,7 +276,9 @@ priv fn growth(home: str, roots: Vec<str>, since: u64, record: bool, json: bool,
     let root = journal_root(home) catch {
         HistoryError { message } => return error_report("growth", message, 1, json)?
     }
-    let report = match current_growth(home, since, root, roots, settings) {
+    let coverage: Option<ScanCoverage> = .None
+    let paths = growth_roots(home, roots)
+    let report = match current_growth(home, since, root, paths, settings, mut coverage) {
         .Ok(value) => value
         .Err(reason) => return error_report("growth", reason, 1, json)?
     }

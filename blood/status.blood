@@ -422,8 +422,9 @@ priv fn status_health(report: StatusReport) -> StatusHealth {
     if report.thermal is .Some(thermal) {
         if (thermal.cpu_speed_limit_percent ?? 100) < 100 { score -= 20 }
     } else if !std.os.linux() { result.missing_inputs.push("thermal") }
-    let expected: u64 = if std.os.linux() { 3 } else { 4 }
-    if result.missing_inputs.len() < expected { result.score = .Some(score) }
+    // Rust's macOS JSON carries the numeric accumulator even when there
+    // was no input. The user-facing verdict must still say unknown.
+    if !std.os.linux() || result.missing_inputs.len() < 3 { result.score = .Some(score) }
     result
 }
 
@@ -463,8 +464,8 @@ priv fn collect_status(path: Option<str>) -> StatusReport needs { std.sys.Proces
 
 priv fn status_headline(health: StatusHealth) -> str {
     let score = match health.score {
-        .Some(value) => value
-        .None => return "health unknown (no signal could be read)"
+        .Some(value) if health.missing_inputs.len() < 4 => value
+        _ => return "health unknown (no signal could be read)"
     }
     let band = if score >= 90 { "healthy" } else if score >= 70 { "degraded" } else { "critical" }
     if !health.missing_inputs.is_empty() {

@@ -3,6 +3,7 @@ namespace devtrim
 // The only content probe is the fixed cache-tag prefix. No Git process or cleanup action.
 priv struct ProjectScan {
     report: Report
+    unreadable: FolderFailures = FolderFailures {}
     issue_count: u64 = 0
     buffer: std.bytes.Bytes = std.bytes.Bytes.new()
 }
@@ -220,7 +221,7 @@ priv fn ProjectScan.directory(mut scan: ProjectScan, parent: std.os.DirFd, name:
     let device = std.sys.stat_dev(st)
     let node = project_fold(name) == "node_modules"
     if node && (name != "node_modules" || scan.report.operation == "artifacts") { return }
-    let dir = inventory_child(parent, name, path, st, depth)?
+    let .Some(dir) = readable_child(mut scan.unreadable, parent, name, path, st, depth)? else { return }
     defer std.os.DirFd.close_quiet(move dir)
     if project_evidence(parent, dir, name)? is .Some(evidence) {
         if !node && scan.report.operation == "node-modules" { return }
@@ -350,5 +351,7 @@ pub fn project_output(roots: Vec<str>, category: str) -> Report needs { std.os.L
             DirectoryError { message } => scan.record_error("$root: $message")
         }
     }
+    if category != "artifacts" { report_unreadable(scan.unreadable, mut scan.report, "node-modules", "node_modules") }
+    if category != "node-modules" { report_unreadable(scan.unreadable, mut scan.report, "artifacts", "artifacts") }
     scan.report
 }

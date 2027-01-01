@@ -13,6 +13,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <fcntl.h>
+#include <limits.h>
 #include <libproc.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
@@ -51,8 +53,7 @@ static int same_folder(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
-// The named path must agree with the kernel's directory identity. Walk
-// component boundaries to catch aliases including Unicode spelling differences.
+// Check the kernel name first, then walk ancestors by identity to catch aliases.
 static int occupied(const struct stat *target, const char *root, char *path,
                     dev_t device, ino_t inode) {
     if (device == target->st_dev && inode == target->st_ino) return 1;
@@ -60,13 +61,32 @@ static int occupied(const struct stat *target, const char *root, char *path,
     size_t len = strlen(root);
     if (!strncasecmp(path, root, len) && (!path[len] || path[len] == '/')) return 1;
     struct stat here;
-    if (lstat(path, &here) || !S_ISDIR(here.st_mode) ||
-        here.st_dev != device || here.st_ino != inode) return -1;
+    int missing = 0;
+    if (lstat(path, &here)) {
+#ifdef __APPLE__
+        // crates/processes::held: a tool may stay in a deleted directory.
+        // vip_path can drop leading components at 1023 - 765 bytes. Only
+        // a shorter kernel name is conclusive without a live inode match.
+        if (errno != ENOENT || strlen(path) >= 1023 - 765) return -1;
+        missing = 1;
+#else
+        return -1;
+#endif
+    } else if (!S_ISDIR(here.st_mode) || here.st_dev != device || here.st_ino != inode) {
+        return -1;
+    }
     for (;;) {
         char *slash = strrchr(path, '/');
         if (!slash || slash == path) return 0;
         *slash = 0;
-        if (lstat(path, &here) || !S_ISDIR(here.st_mode)) return -1;
+        if (lstat(path, &here)) {
+            // A removed tree can have several missing components. Once a
+            // live ancestor is found, any later gap is an inconsistent walk.
+            if (missing && errno == ENOENT) continue;
+            return -1;
+        }
+        missing = 0;
+        if (!S_ISDIR(here.st_mode)) return -1;
         if (same_folder(target, &here)) return 1;
     }
 }
@@ -97,7 +117,24 @@ static int gradle_arg(const char *arg) {
     return strstr(arg, "org.gradle.") || !strcasecmp(slash ? slash + 1 : arg, "gradle-wrapper.jar");
 }
 
-// A failed query is a possible match. Only the folder probe can then
+// Shared with codex_release.c. Follow liveness::settled after a probe gave no
+// answer. A process gives none while it starts a program or exits, which is
+// soon over. One that runs as another user, as ps and sudo do from their
+// start, has left the list. Return 1 to ask again, 0 once it is gone and -1
+// when it stays unreadable for about a second. Never repeat a write.
+int devtrim_ask_again(pid_t pid, int attempt);
+int devtrim_ask_again(pid_t pid, int attempt) {
+    const int cap = 65536 * (int)sizeof(pid_t);
+    pid_t *pids = malloc((size_t)cap);
+    if (!pids) return -1;
+    int n = proc_listpids(PROC_UID_ONLY, geteuid(), pids, cap);
+    int result = n > 0 && n < cap && !(n % (int)sizeof(pid_t)) ? 0 : -1;
+    for (int i = 0; !result && i < n / (int)sizeof(pid_t); i++) result = pids[i] == pid;
+    free(pids);
+    return result == 1 && (attempt >= 100 || usleep(10000)) ? -1 : result;
+}
+
+// A failed query is -1, a possible match. Only the folder probe can then
 // disambiguate by CWD. Stop after argc even when the block has a suffix.
 static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args,
                       enum apple_probe probe) {
@@ -108,20 +145,22 @@ static int apple_tool(pid_t pid, const struct proc_bsdinfo *info, char *args,
     if (probe == GRADLE_GLOBAL && info->pbi_comm[0] && gradle_name((const char *)info->pbi_comm)) return 1;
     int mib[] = { CTL_KERN, KERN_PROCARGS2, pid };
     size_t size = ARG_CAP;
-    if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int) || size >= ARG_CAP) return 1;
+    if (sysctl(mib, 3, args, &size, NULL, 0) || size <= sizeof(int) || size >= ARG_CAP) return -1;
     int count;
     memcpy(&count, args, sizeof count);
-    if (count < 1) return 1;
+    if (count < 1) return -1;
     char *exec = args + sizeof count, *end = args + size;
     char *next = memchr(exec, 0, (size_t)(end - exec));
-    if (!next || matches(exec)) return 1;
+    if (!next) return -1;
+    if (matches(exec)) return 1;
     while (next < end && !*next) next++;
-    if ((size_t)count > (size_t)(end - next)) return 1;
+    if ((size_t)count > (size_t)(end - next)) return -1;
     for (int i = 0; i < count; i++) {
-        if (next == end) return 1;
+        if (next == end) return -1;
         const char *arg = next;
         next = memchr(arg, 0, (size_t)(end - arg));
-        if (!next || (i == 0 && matches(arg))) return 1;
+        if (!next) return -1;
+        if (i == 0 && matches(arg)) return 1;
         if (probe != GRADLE_GLOBAL) return 0;
         if (gradle_arg(arg)) return 1;
         next++;
@@ -141,8 +180,9 @@ static int apple_process(pid_t pid, char *args, enum apple_probe probe,
         !memchr(info.pbi_comm, 0, sizeof info.pbi_comm)) return -1;
     int result = 0;
     // A CWD outside DerivedData or Gradle's cache cannot rule out a writer.
-    if (apple_tool(pid, &info, args, probe)) {
-        if (probe != BUILD_FOLDER) return 1;
+    int tool = apple_tool(pid, &info, args, probe);
+    if (tool) {
+        if (probe != BUILD_FOLDER) return tool;
         struct proc_vnodepathinfo dirs = {0};
         n = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &dirs, sizeof dirs);
         if (n != (int)sizeof dirs) return -1;
@@ -157,7 +197,8 @@ static int apple_process(pid_t pid, char *args, enum apple_probe probe,
         after.pbi_start_tvusec != info.pbi_start_tvusec ||
         memcmp(after.pbi_name, info.pbi_name, sizeof info.pbi_name) ||
         memcmp(after.pbi_comm, info.pbi_comm, sizeof info.pbi_comm)) return -1;
-    return result;
+    // The process held still, so asking again cannot resolve its folder.
+    return result < 0 ? -2 : result;
 }
 
 static int apple_scan(enum apple_probe probe, const struct stat *target, const char *root) {
@@ -171,7 +212,8 @@ static int apple_scan(enum apple_probe probe, const struct stat *target, const c
     for (int i = 0; i < n / (int)sizeof(pid_t); i++) {
         if (pids[i] == getpid()) { saw_self = 1; continue; }
         if (pids[i] <= 0) { result = -1; goto done; }
-        result = apple_process(pids[i], args, probe, target, root);
+        for (int attempt = 0; (result = apple_process(pids[i], args, probe, target, root)) == -1; attempt++)
+            if ((result = devtrim_ask_again(pids[i], attempt)) <= 0) break;
         if (result) goto done;
     }
     result = saw_self ? 0 : -1;
@@ -182,7 +224,7 @@ done:
     }
     free(args);
     free(pids);
-    return result;
+    return result < 0 ? -1 : result;
 }
 
 static int build_scan(const struct stat *target, const char *root) {
@@ -280,7 +322,16 @@ int32_t devtrim_build_busy(int32_t fd, const char *root) {
     struct stat target, named;
     if (!root || *root != '/' || fstat(fd, &target) || !S_ISDIR(target.st_mode) ||
         lstat(root, &named) || !same_folder(&target, &named)) return -1;
+#ifdef __APPLE__
+    // Use the kernel's spelling on both sides, including APFS firmlinks.
+    char canonical[PATH_MAX], after[PATH_MAX];
+    if (fcntl(fd, F_GETPATH, canonical) < 0 || *canonical != '/' ||
+        lstat(canonical, &named) || !same_folder(&target, &named)) return -1;
+    int result = build_scan(&target, canonical);
+    if (fcntl(fd, F_GETPATH, after) < 0 || strcmp(canonical, after)) return -1;
+#else
     int result = build_scan(&target, root);
+#endif
     if (lstat(root, &named) || !same_folder(&target, &named)) return -1;
     return result;
 #else

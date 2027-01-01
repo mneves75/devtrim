@@ -5,7 +5,8 @@
 #endif
 #include <stdint.h>
 
-enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED };
+enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED, MOVE_BUSY = 5 };
+enum SnapshotPolicy { STANDARD_TREE, OUTPUT_TREE, UV_PERMANENT_TREE, UV_TRASH_TREE, PACKAGE_TREE, BREW_TRASH_TREE, CODEX_TREE };
 
 #ifdef __APPLE__
 #include <dirent.h>
@@ -18,6 +19,8 @@ enum { MOVE_OK, MOVE_REFUSED, MOVE_UNSUPPORTED, MOVE_UNKNOWN, MOVE_FAILED };
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
+#include <time.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -44,7 +47,8 @@ static int fixed_cache(const char *relative) {
 
 static int same_item(const struct stat *a, const struct stat *b) {
     return ((S_ISDIR(a->st_mode) && S_ISDIR(b->st_mode)) ||
-            (S_ISREG(a->st_mode) && S_ISREG(b->st_mode))) &&
+            (S_ISREG(a->st_mode) && S_ISREG(b->st_mode)) ||
+            (S_ISLNK(a->st_mode) && S_ISLNK(b->st_mode))) &&
            a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
            a->st_gen == b->st_gen && a->st_uid == b->st_uid &&
            a->st_birthtimespec.tv_sec == b->st_birthtimespec.tv_sec &&
@@ -85,8 +89,19 @@ static const int dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O
 // These discriminants are shared with the Blood dispatcher. A descriptor
 // for the reviewed checkout is mandatory only for project authorities.
 enum TrashAuthority { FIXED_CACHE, PNPM_METADATA, NAMED_OUTPUT, NODE_MODULES, TAGGED_OUTPUT,
-                      AGENT_CACHE = 5, XCODE_DIRECTORY = 6, INSTALLER = 9,
-                      TRASH_CHILD /* internal only, never accepted by move_in_home */ };
+                      AGENT_CACHE = 5, XCODE_DIRECTORY = 6, UV_CACHE = 7, GRADLE_CACHE = 8, INSTALLER = 9,
+                      TRASH_CHILD = 10, /* internal only, never accepted by move_in_home */
+                      TOOLCHAIN = 11, NPM_STORE = 12, BREW_CACHE = 13, BREW_ENTRY = 14, GO_MODULES = 15,
+                      HISTORY_FILE = 16, SESSION_DAY = 17, CODEX_RELEASE = 18 };
+
+static int package_cache(enum TrashAuthority authority) {
+    return authority == NPM_STORE || authority == BREW_CACHE || authority == BREW_ENTRY ||
+           authority == GO_MODULES;
+}
+
+static int project_output(enum TrashAuthority authority) {
+    return authority == NAMED_OUTPUT || authority == NODE_MODULES || authority == TAGGED_OUTPUT;
+}
 
 static int pnpm_metadata(const char *relative) {
     static const char prefix[] = "Library/Caches/pnpm/";
@@ -202,25 +217,247 @@ static int swiftpm_sibling(int parent, dev_t device) {
     return !close(packages) && ok;
 }
 
+// Read the pinned target itself. A similarly named file, symlink or nested
+// distribution cannot establish the Gradle layout.
+static int gradle_layout(int fd, int distributions, dev_t device) {
+    int listing = openat(fd, ".", dir_flags);
+    if (listing < 0) return 0;
+    DIR *stream = fdopendir(listing);
+    if (!stream) { close(listing); return 0; }
+    int found = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) { if (errno) found = 0; break; }
+        const char *name = entry->d_name;
+        if (distributions) {
+            size_t n = strlen(name);
+            if (n <= strlen("gradle--bin") || strncmp(name, "gradle-", 7) ||
+                (strcmp(name + n - 4, "-bin") && strcmp(name + n - 4, "-all"))) continue;
+        } else if (strcmp(name, "modules-2")) continue;
+        int proof = checked_child(fd, name, device);
+        if (proof < 0) { found = 0; break; }
+        int clean = absent(proof, ".git") && absent(proof, "DISK_SPACE_KEEP");
+        if (close(proof) || !clean) { found = 0; break; }
+        found = 1;
+    }
+    return !closedir(stream) && found;
+}
+
+// Reopen from the held HOME and bind the checked parent to the actual
+// parent of the target. Repeat after the permanent snapshot, before rename.
+static int gradle_evidence(int home, int parent, int fd, const char *leaf, dev_t device) {
+    int distributions = !strcmp(leaf, "dists");
+    if (home < 0 || (!distributions && strcmp(leaf, "caches")) ||
+        !gradle_layout(fd, distributions, device)) return 0;
+    int gradle = checked_child(home, ".gradle", device);
+    if (gradle < 0) return 0;
+    int base = distributions ? checked_child(gradle, "wrapper", device) : gradle;
+    struct stat held, current;
+    int ok = base >= 0 && !fstat(base, &current) && !fstat(parent, &held) && unchanged(&held, &current) &&
+             absent(home, ".git") && absent(home, "DISK_SPACE_KEEP") &&
+             absent(gradle, ".git") && absent(gradle, "DISK_SPACE_KEEP") &&
+             absent(parent, ".git") && absent(parent, "DISK_SPACE_KEEP");
+    if (distributions && base >= 0 && close(base)) ok = 0;
+    return !close(gradle) && ok;
+}
+
+static const char toolchain_root[] = "Library/Developer/Toolchains/";
+static const char latest_toolchain[] = "swift-latest.xctoolchain";
+
+static int toolchain_leaf(const char *name) {
+    static const char suffix[] = ".xctoolchain";
+    size_t n = strlen(name);
+    return n > sizeof suffix - 1 && *name != '.' && !strchr(name, '/') && safe_component(name, n) &&
+           !strcmp(name + n - (sizeof suffix - 1), suffix) && strcasecmp(name, latest_toolchain);
+}
+
+// Decode one sibling at a time. Never pass a multi-component link target to
+// the kernel, even when an absolute spelling appears to stay in Toolchains.
+static int other_toolchain(int parent, const char *base, const char *name, const struct stat *target) {
+    char link[PATH_MAX], sibling[NAME_MAX + 1];
+    size_t prefix = strlen(base);
+    for (unsigned depth = 0; depth <= 40; ++depth) {
+        struct stat st, after;
+        if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) || st.st_dev != target->st_dev ||
+            st.st_ino == target->st_ino) return 0;
+        if (S_ISDIR(st.st_mode)) {
+            if (!depth || !toolchain_leaf(name)) return 0;
+            int dir = checked_child(parent, name, target->st_dev);
+            if (dir < 0) return 0;
+            int ok = !fstat(dir, &after) && unchanged(&st, &after);
+            return !close(dir) && ok;
+        }
+        if (!S_ISLNK(st.st_mode) || depth == 40 || st.st_nlink != 1 || st.st_uid != geteuid()) return 0;
+        ssize_t n = readlinkat(parent, name, link, sizeof link);
+        if (n <= 0 || (size_t)n >= sizeof link || fstatat(parent, name, &after, AT_SYMLINK_NOFOLLOW) ||
+            !S_ISLNK(after.st_mode) || st.st_dev != after.st_dev || st.st_ino != after.st_ino ||
+            st.st_gen != after.st_gen || st.st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||
+            st.st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec) return 0;
+        link[n] = '\0';
+        const char *part = link;
+        if (*part == '/') {
+            if (strncmp(part, base, prefix) || part[prefix] != '/') return 0;
+            part += prefix + 1;
+        }
+        if (!strncmp(part, "./", 2)) part += 2;
+        size_t len = strlen(part);
+        if (strchr(part, '/') || !safe_component(part, len)) return 0;
+        memcpy(sibling, part, len + 1);
+        name = sibling;
+    }
+    return 0;
+}
+
+static int toolchain_unreferenced(int parent, int fd) {
+    struct stat before, target, after;
+    char base[PATH_MAX];
+    if (!checked_dir(parent, 0, &before) || !checked_dir(fd, 0, &target) ||
+        before.st_dev != target.st_dev || fcntl(parent, F_GETPATH, base) ||
+        !absent(parent, ".git") || !absent(parent, "DISK_SPACE_KEEP")) return 0;
+    int listing = openat(parent, ".", dir_flags);
+    if (listing < 0) return 0;
+    DIR *stream = fdopendir(listing);
+    if (!stream) { close(listing); return 0; }
+    int latest = 0, complete = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) { complete = !errno; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        struct stat st;
+        if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW)) break;
+        if (!strcasecmp(name, latest_toolchain)) {
+            if (strcmp(name, latest_toolchain) || !S_ISLNK(st.st_mode)) break;
+            latest = 1;
+        }
+        if (S_ISLNK(st.st_mode) && !other_toolchain(parent, base, name, &target)) break;
+    }
+    return !closedir(stream) && complete && latest && !fstat(parent, &after) && unchanged(&before, &after);
+}
+
+// This narrows the native namespace. The Blood witness independently
+// requires a configured profile and re-measures retention under the journal.
+static const char *codex_store(const char *path) {
+    const char *slash = strchr(path, '/');
+    if (!slash || !safe_component(path, (size_t)(slash - path))) return NULL;
+    if (slash - path == 6 && !memcmp(path, ".codex", 6)) return slash + 1;
+    if (slash - path <= 7 || memcmp(path, ".codex-", 7)) return NULL;
+    for (const char *p = path + 7; p < slash; ++p)
+        if (!(*p >= '0' && *p <= '9') && !(*p >= 'a' && *p <= 'z') &&
+            !(*p >= 'A' && *p <= 'Z') && *p != '-' && *p != '_') return NULL;
+    return slash + 1;
+}
+
+static int codex_number(const char **cursor, int core) {
+    const char *s = *cursor;
+    size_t n = strspn(s, "0123456789");
+    if (!n || (n > 1 && *s == '0')) return 0;
+    if (core && (n > 20 || (n == 20 && strncmp(s, "18446744073709551615", n) > 0))) return 0;
+    *cursor += n;
+    return 1;
+}
+
+// Match codex_core, including its bounded numeric core and optional
+// prerelease identifiers. A platform suffix alone is insufficient.
+static int codex_release_name(const char *name) {
+    if (!safe_component(name, strlen(name))) return 0;
+    for (int part = 0; part < 3; ++part) {
+        if (!codex_number(&name, 1) || *name++ != (part == 2 ? '-' : '.')) return 0;
+    }
+    int alpha = !strncmp(name, "alpha", 5);
+    if (alpha || !strncmp(name, "beta", 4)) {
+        name += alpha ? 5 : 4;
+        for (int i = 0; i < 1 + alpha && *name == '.'; ++i) {
+            ++name;
+            if (!codex_number(&name, 0)) return 0;
+        }
+        if (*name++ != '-') return 0;
+    }
+    return !strcmp(name, "aarch64-apple-darwin") || !strcmp(name, "x86_64-apple-darwin");
+}
+
+static int history_shape(enum TrashAuthority authority, const char *path) {
+    const char *store = codex_store(path);
+    if (authority == SESSION_DAY) {
+        if (!store || strncmp(store, "sessions/", 9)) return 0;
+        const char *date = store + 9;
+        return strlen(date) == 10 && date[4] == '/' && date[7] == '/' &&
+               strspn(date, "0123456789") == 4 && strspn(date + 5, "0123456789") == 2 &&
+               strspn(date + 8, "0123456789") == 2;
+    }
+    static const char claude[] = ".claude/shell-snapshots/";
+    static const char shell[] = "shell_snapshots/";
+    static const char archive[] = "archived_sessions/";
+    const char *leaf, *extension = ".sh";
+    if (!strncmp(path, claude, sizeof claude - 1)) leaf = path + sizeof claude - 1;
+    else if (store && !strncmp(store, shell, sizeof shell - 1)) leaf = store + sizeof shell - 1;
+    else if (store && !strncmp(store, archive, sizeof archive - 1)) {
+        leaf = store + sizeof archive - 1;
+        extension = ".jsonl";
+    } else return 0;
+    size_t n = strlen(leaf), suffix = strlen(extension);
+    return *leaf != '.' && !strchr(leaf, '/') && safe_component(leaf, n) &&
+           n > suffix && !strcmp(leaf + n - suffix, extension);
+}
+
 static int non_project_shape(enum TrashAuthority authority, const char *relative, int to_trash) {
     switch (authority) {
+    case NPM_STORE: {
+        const char *leaf = strrchr(relative, '/');
+        return leaf && !strcmp(leaf, "/_cacache") &&
+               (!strncmp(relative, ".npm/", 5) || !strncmp(relative, ".cache/npm/", 11));
+    }
+    case BREW_CACHE: return !strcmp(relative, "Library/Caches/Homebrew");
+    case BREW_ENTRY: {
+        static const char prefix[] = "Library/Caches/Homebrew/";
+        if (strncmp(relative, prefix, sizeof prefix - 1)) return 0;
+        const char *name = relative + sizeof prefix - 1;
+        return *name != '.' && !strchr(name, '/') && strcasecmp(name, "_npx") &&
+               safe_component(name, strlen(name));
+    }
     case FIXED_CACHE: return fixed_cache(relative);
+    case GO_MODULES: return to_trash && !strcmp(relative, "go/pkg/mod");
+    case UV_CACHE: return !strcmp(relative, ".cache/uv");
+    case GRADLE_CACHE: return !strcmp(relative, ".gradle/caches") || !strcmp(relative, ".gradle/wrapper/dists");
     case PNPM_METADATA: return pnpm_metadata(relative);
-    case INSTALLER: return to_trash && installer(relative);
-    case XCODE_DIRECTORY: return to_trash && xcode_output(relative);
-    case AGENT_CACHE:
-        return to_trash && (!strcmp(relative, ".claude/cache") || !strcmp(relative, ".codex/cache") ||
+    case INSTALLER: return installer(relative);
+    case TOOLCHAIN:
+        return !strncmp(relative, toolchain_root, sizeof toolchain_root - 1) &&
+               toolchain_leaf(relative + sizeof toolchain_root - 1);
+    case XCODE_DIRECTORY: return xcode_output(relative);
+    case HISTORY_FILE:
+    case SESSION_DAY: return to_trash && history_shape(authority, relative);
+    case CODEX_RELEASE: {
+        static const char prefix[] = "packages/standalone/releases/";
+        const char *store = codex_store(relative);
+        return to_trash && store && !strncmp(store, prefix, sizeof prefix - 1) &&
+               codex_release_name(store + sizeof prefix - 1);
+    }
+    case AGENT_CACHE: {
+        const char *store = codex_store(relative);
+        return to_trash && (!strcmp(relative, ".claude/cache") || (store && !strcmp(store, "cache")) ||
                             !strcmp(relative, ".pi/web-search-cache") || !strcmp(relative, ".cache/opencode"));
+    }
     default: return 0;
     }
 }
 
 static int directory_evidence(enum TrashAuthority authority, int fd, int parent,
                               const char *relative, dev_t device) {
-    if (!absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP")) return 0;
-    if (authority != XCODE_DIRECTORY) return 1;
-    return absent(fd, "SourcePackages") &&
-           (xcode_output(relative) != 2 || swiftpm_sibling(parent, device));
+    if (!absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP") || !absent(fd, "SourcePackages")) return 0;
+    if (authority == TOOLCHAIN) return toolchain_unreferenced(parent, fd);
+    if (authority == GO_MODULES) {
+        struct stat root;
+        if (fstat(fd, &root) || (root.st_mode & 0300) != 0300) return 0;
+        int cache = checked_child(fd, "cache", device);
+        if (cache < 0) return 0;
+        int download = checked_child(cache, "download", device);
+        int ok = close(cache) == 0;
+        return download >= 0 && !close(download) && ok;
+    }
+    return authority != XCODE_DIRECTORY || xcode_output(relative) != 2 || swiftpm_sibling(parent, device);
 }
 
 static int marker(int dir, const char *name, dev_t dev) {
@@ -232,7 +469,7 @@ static int marker(int dir, const char *name, dev_t dev) {
 static int tagged_output(int fd, const char *leaf, dev_t dev) {
     static const char *const excluded[] = {
         "build", "dist", "out", "vendor", "bin", "obj", "coverage", "node_modules", "deriveddata",
-        ".git", "DISK_SPACE_KEEP", ".", ".."
+        ".git", "DISK_SPACE_KEEP", "SourcePackages", ".", ".."
     };
     for (size_t i = 0; i < sizeof excluded / sizeof *excluded; ++i)
         if (!strcasecmp(leaf, excluded[i])) return 0;
@@ -283,7 +520,7 @@ static int verified_output(enum TrashAuthority authority, int checkout, int pare
     struct stat held, opened, st;
     if (!checked_dir(checkout, 0, &held) || !checked_dir(parent, 0, &opened) ||
         !unchanged(&held, &opened) || held.st_dev != dev || !absent(parent, "DISK_SPACE_KEEP") ||
-        !absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP")) return 0;
+        !absent(fd, ".git") || !absent(fd, "DISK_SPACE_KEEP") || !absent(fd, "SourcePackages")) return 0;
     int git = openat(parent, ".git", dir_flags);
     if (git < 0) return 0;
     int ok = checked_dir(git, 0, &st) && st.st_dev == dev &&
@@ -407,7 +644,7 @@ static void free_tree(struct ShredNode *node) {
 
 static int removable_name(const char *name) {
     if (!*name || !strcmp(name, ".") || !strcmp(name, "..") ||
-        !strcasecmp(name, ".git") || !strcasecmp(name, "DISK_SPACE_KEEP") ||
+        !strcasecmp(name, ".git") || !strcasecmp(name, "DISK_SPACE_KEEP") || !strcasecmp(name, "SourcePackages") ||
         !strncasecmp(name, QUARANTINE_PREFIX, sizeof QUARANTINE_PREFIX - 1)) return 0;
     for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
         if (*p == '/' || *p < 32 || *p >= 127) return 0;
@@ -426,7 +663,7 @@ static int removable_fd(int fd, const struct stat *expected) {
         (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
     if (S_ISDIR(expected->st_mode))
         return checked_dir(fd, 0, &st) && unchanged(expected, &st);
-    return S_ISREG(expected->st_mode) && expected->st_nlink == 1 &&
+    return (S_ISREG(expected->st_mode) || S_ISLNK(expected->st_mode)) && expected->st_nlink == 1 &&
            !devtrim_check_ownership(fd) && !devtrim_config_acl(fd) &&
            !fstat(fd, &st) && unchanged(expected, &st);
 }
@@ -435,6 +672,8 @@ static int removable_fd(int fd, const struct stat *expected) {
 static int open_removable(int parent, const char *name, const struct stat *expected) {
     int flags = dir_flags;
     if (S_ISREG(expected->st_mode)) flags &= ~O_DIRECTORY;
+    // Darwin's O_SYMLINK opens the link itself. O_NOFOLLOW would reject it.
+    else if (S_ISLNK(expected->st_mode)) flags = O_SYMLINK | O_EVTONLY | O_NONBLOCK | O_CLOEXEC;
     else if (!S_ISDIR(expected->st_mode)) return -1;
     int fd = openat(parent, name, flags);
     if (fd < 0) return -1;
@@ -443,10 +682,98 @@ static int open_removable(int parent, const char *name, const struct stat *expec
     return -1;
 }
 
+enum MarkerPolicy { STRICT_MARKERS, OUTPUT_MARKERS, PACKAGE_MARKERS, BREW_MARKERS, CODEX_MARKERS, UV_TAGGED_ROOT, UV_SDIST_BUCKET,
+                    UV_TRASH_UNTAGGED, UV_TRASH_ROOT, UV_WHEELS };
+
+static int uv_bucket(const char *name, const char *prefix) {
+    if (strncmp(name, prefix, strlen(prefix))) return 0;
+    const char *digits = name + strlen(prefix);
+    return *digits && strspn(digits, "0123456789") == strlen(digits);
+}
+
+// uv creates empty 0666 lock files. This exception never authorizes
+// permanent removal, executable files or other writable cache contents.
+static int uv_trash_lock(int fd, const struct stat *expected, int tagged) {
+    struct stat now;
+    if (!S_ISREG(expected->st_mode) || expected->st_nlink != 1 || expected->st_size ||
+        expected->st_uid != geteuid() || (expected->st_mode & 07111) ||
+        (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
+    if (!(expected->st_mode & 0022)) return removable_fd(fd, expected);
+    return tagged && (expected->st_mode & 07777) == 0666 &&
+           !devtrim_check_ownership(fd) && !devtrim_config_acl(fd) &&
+           !fstat(fd, &now) && unchanged(expected, &now);
+}
+
+static int uv_lock_name(enum MarkerPolicy markers, const char *name) {
+    if (markers != UV_WHEELS) return !strcmp(name, ".lock");
+    size_t len = strlen(name);
+    return len > 5 && !strcmp(name + len - 5, ".lock");
+}
+
+static int check_uv_lock_entry(int dir, const char *name, const struct stat *observed, int tagged) {
+    if (!S_ISREG(observed->st_mode)) return 0;
+    int fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    struct stat named;
+    int valid = uv_trash_lock(fd, observed, tagged) &&
+                !fstatat(dir, name, &named, AT_SYMLINK_NOFOLLOW) && unchanged(observed, &named);
+    return !close(fd) && valid;
+}
+
+static int unchanged_link(int dir, const char *name, const struct stat *expected) {
+    struct stat now;
+    return !fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) && S_ISLNK(now.st_mode) &&
+           now.st_uid == expected->st_uid && now.st_nlink == 1 &&
+           now.st_dev == expected->st_dev && now.st_ino == expected->st_ino &&
+           now.st_gen == expected->st_gen && now.st_size == expected->st_size &&
+           now.st_ctimespec.tv_sec == expected->st_ctimespec.tv_sec &&
+           now.st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
+}
+
+static int cache_link(int dir, const char *name, const struct stat *expected,
+                      unsigned depth, enum MarkerPolicy markers) {
+    if (markers == UV_WHEELS && !strcmp(name, ".lock")) return 0;
+    if (expected->st_uid != geteuid() || expected->st_nlink != 1 ||
+        (expected->st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND))) return 0;
+    char link[PATH_MAX];
+    ssize_t n = readlinkat(dir, name, link, sizeof link);
+    if (n <= 0 || (size_t)n >= sizeof link) return 0;
+    link[n] = '\0';
+    if (markers == CODEX_MARKERS) {
+        if (depth || strcmp(name, "codex") || strcmp(link, "bin/codex")) return 0;
+    } else if (markers == BREW_MARKERS) {
+        const char *file = !strncmp(link, "downloads/", 10) ? link + 10 : link;
+        if (*file == '.' || !strcasecmp(file, "_npx") || !safe_component(file, strlen(file)) ||
+            !removable_name(file)) return 0;
+    } else if (markers == UV_WHEELS) {
+        char *bucket = link;
+        for (unsigned i = 0; i < depth; ++i) {
+            if (strncmp(bucket, "../", 3)) return 0;
+            bucket += 3;
+        }
+        char *leaf = strchr(bucket, '/');
+        if (!leaf) return 0;
+        *leaf++ = '\0';
+        static const char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+        if (!uv_bucket(bucket, "archive-v") || !*leaf || strlen(leaf) > 255 ||
+            strspn(leaf, allowed) != strlen(leaf)) return 0;
+    } else return 0;
+    return unchanged_link(dir, name, expected);
+}
+
 static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode **head,
-                         unsigned depth, unsigned *remaining) {
-    if (depth > 64 || !removable_fd(fd, expected)) return 0;
-    if (S_ISREG(expected->st_mode)) return 1;
+                         unsigned depth, unsigned *remaining, enum MarkerPolicy markers,
+                         const struct timespec *latest) {
+    int uv_trash = markers == UV_TRASH_UNTAGGED || markers == UV_TRASH_ROOT || markers == UV_WHEELS;
+    int package = markers == PACKAGE_MARKERS || markers == BREW_MARKERS;
+    int allow_link = markers == UV_WHEELS || markers == BREW_MARKERS || markers == CODEX_MARKERS;
+    if (depth > 64 || !removable_fd(fd, expected) || (head && (uv_trash || allow_link))) return 0;
+    if (S_ISLNK(expected->st_mode)) return depth && markers == OUTPUT_MARKERS && !latest;
+    if (S_ISREG(expected->st_mode)) {
+        const struct timespec modified = expected->st_mtimespec;
+        return !latest || modified.tv_sec < latest->tv_sec ||
+               (modified.tv_sec == latest->tv_sec && modified.tv_nsec <= latest->tv_nsec);
+    }
     int listing = openat(fd, ".", dir_flags);
     if (listing < 0) return 0;
     DIR *stream = fdopendir(listing);
@@ -459,21 +786,52 @@ static int snapshot_tree(int fd, const struct stat *expected, struct ShredNode *
         if (!entry) { ok = !errno && bare != 7; break; }
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
-        if (!*remaining || !removable_name(name)) break;
+        // uv writes an empty file (never a gitfile or directory) here to
+        // prevent source builds from discovering an enclosing checkout.
+        int sentinel = markers == UV_SDIST_BUCKET && depth == 1 && !strcmp(name, ".git");
+        if (!*remaining || (!sentinel && !removable_name(name)) ||
+            (package && !strcasecmp(name, "_npx"))) break;
         --*remaining;
         if (!strcasecmp(name, "HEAD")) bare |= 1;
         if (!strcasecmp(name, "objects")) bare |= 2;
         if (!strcasecmp(name, "refs")) bare |= 4;
-        struct ShredNode *node = calloc(1, sizeof *node + strlen(name) + 1);
-        if (!node) break;
-        memcpy(node->name, name, strlen(name) + 1);
-        node->next = *head;
-        *head = node;
-        if (fstatat(fd, name, &node->expected, AT_SYMLINK_NOFOLLOW) ||
-            node->expected.st_dev != expected->st_dev) break;
-        int child = open_removable(fd, name, &node->expected);
+        struct stat observed;
+        if (fstatat(fd, name, &observed, AT_SYMLINK_NOFOLLOW) ||
+            observed.st_dev != expected->st_dev ||
+            (sentinel && (!S_ISREG(observed.st_mode) || observed.st_size != 0))) break;
+        if (uv_trash && uv_lock_name(markers, name)) {
+            if (depth >= 64 || !check_uv_lock_entry(fd, name, &observed, markers != UV_TRASH_UNTAGGED)) break;
+            continue;
+        }
+        if (allow_link && S_ISLNK(observed.st_mode)) {
+            if (depth >= 64 || !cache_link(fd, name, &observed, depth, markers)) break;
+            continue;
+        }
+        // Only an approved output tree can retain a link for unlinkat.
+        // The parent is pinned and the link gets the same name, identity,
+        // quarantine and post-unlink checks as every other leaf.
+        if (S_ISLNK(observed.st_mode) && markers != OUTPUT_MARKERS) break;
+        // Only the destructive pass reuses this snapshot. Validation alone
+        // needs the current ancestry, independent of the number of files.
+        struct ShredNode **children = NULL;
+        if (head) {
+            size_t size = strlen(name) + 1;
+            struct ShredNode *node = calloc(1, sizeof *node + size);
+            if (!node) break;
+            memcpy(node->name, name, size);
+            node->expected = observed;
+            node->next = *head;
+            *head = node;
+            children = &node->child;
+        }
+        int child = open_removable(fd, name, &observed);
         if (child < 0) break;
-        int safe = snapshot_tree(child, &node->expected, &node->child, depth + 1, remaining);
+        enum MarkerPolicy next = (package || markers == OUTPUT_MARKERS) ? markers : STRICT_MARKERS;
+        if (!depth && (markers == UV_TAGGED_ROOT || markers == UV_TRASH_ROOT) &&
+            uv_bucket(name, "sdists-v")) next = UV_SDIST_BUCKET;
+        if (markers == UV_WHEELS || (!depth && markers == UV_TRASH_ROOT &&
+            uv_bucket(name, "wheels-v"))) next = UV_WHEELS;
+        int safe = snapshot_tree(child, &observed, children, depth + 1, remaining, next, latest);
         if (close(child) || !safe) break;
     }
     struct stat now;
@@ -563,7 +921,7 @@ static int quarantine_entry(int parent, const char *parent_path, const char *lea
 // Batch validation and the final sink use the same bounded snapshot.
 // Nothing from the veto-only pass is reused as deletion authority.
 static int permanent_snapshot(int fd, const char *leaf, const struct stat *expected,
-                              struct ShredNode **children) {
+                              struct ShredNode **children, enum SnapshotPolicy policy) {
     char path[PATH_MAX];
     struct statfs volume;
     if (fcntl(fd, F_GETPATH, path) || path[0] != '/' || fstatfs(fd, &volume) ||
@@ -571,18 +929,168 @@ static int permanent_snapshot(int fd, const char *leaf, const struct stat *expec
     const char *name = strrchr(path, '/') + 1;
     if ((leaf && strcmp(leaf, name)) || !removable_name(name)) return 0;
     unsigned remaining = 250000;
-    return snapshot_tree(fd, expected, children, 0, &remaining) && at_path(fd, path);
+    int tagged = (policy == UV_TRASH_TREE || policy == UV_PERMANENT_TREE) &&
+                 tagged_output(fd, "uv", expected->st_dev);
+    enum MarkerPolicy markers = policy == UV_TRASH_TREE ? UV_TRASH_UNTAGGED : STRICT_MARKERS;
+    if (policy == OUTPUT_TREE) markers = OUTPUT_MARKERS;
+    if (policy == PACKAGE_TREE) markers = PACKAGE_MARKERS;
+    if (policy == BREW_TRASH_TREE) markers = BREW_MARKERS;
+    if (policy == CODEX_TREE) markers = CODEX_MARKERS;
+    if (tagged) markers = policy == UV_TRASH_TREE ? UV_TRASH_ROOT : UV_TAGGED_ROOT;
+    return snapshot_tree(fd, expected, children, 0, &remaining, markers, NULL) && at_path(fd, path) &&
+           (!tagged || tagged_output(fd, "uv", expected->st_dev));
+}
+
+struct UvLock {
+    int fd;
+    int to_trash;
+    struct stat identity;
+};
+
+static int uv_lock_valid(int dir, int fd, const struct stat *identity, int to_trash) {
+    if (to_trash) {
+        int shared = (identity->st_mode & 0022) != 0;
+        return (!shared || tagged_output(dir, "uv", identity->st_dev)) &&
+               uv_trash_lock(fd, identity, shared);
+    }
+    struct stat st;
+    return checked_item(fd, 0, 1, &st) && unchanged(identity, &st);
+}
+
+static int uv_lock_current(int dir, const struct UvLock *lock) {
+    struct stat named;
+    return uv_lock_valid(dir, lock->fd, &lock->identity, lock->to_trash) &&
+           !fstatat(dir, ".lock", &named, AT_SYMLINK_NOFOLLOW) && unchanged(&lock->identity, &named);
+}
+
+// Called only in the journaled sink, after checking the exact root and
+// parent. Never unlink a uv lock: a waiting uv may already hold its inode.
+static int acquire_uv_lock(int dir, struct stat *expected, struct UvLock *lock) {
+    struct stat named, root;
+    int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW;
+    int create = fstatat(dir, ".lock", &named, AT_SYMLINK_NOFOLLOW) != 0;
+    if (create) {
+        if (errno != ENOENT) return MOVE_REFUSED;
+        flags |= O_CREAT | O_EXCL;
+    } else if (!S_ISREG(named.st_mode) || named.st_nlink != 1 || named.st_dev != expected->st_dev) {
+        return MOVE_REFUSED;
+    }
+    int fd = openat(dir, ".lock", flags, 0600);
+    if (fd < 0) return MOVE_REFUSED;
+    if (fstat(fd, &lock->identity) || lock->identity.st_dev != expected->st_dev ||
+        !uv_lock_valid(dir, fd, &lock->identity, lock->to_trash) ||
+        (!create && !unchanged(&named, &lock->identity))) {
+        close(fd);
+        return MOVE_REFUSED;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB)) {
+        int result = errno == EWOULDBLOCK ? MOVE_BUSY : MOVE_REFUSED;
+        close(fd);
+        return result;
+    }
+    lock->fd = fd;
+    if (!uv_lock_current(dir, lock) || !checked_dir(dir, 0, &root) || !same_item(expected, &root) ||
+        expected->st_mode != root.st_mode || expected->st_flags != root.st_flags ||
+        (!create && !unchanged(expected, &root))) return MOVE_REFUSED;
+    // Creating .lock changed directory metadata. Only this pinned object
+    // can supply the updated timestamp for the snapshot and receipt.
+    *expected = root;
+    return MOVE_OK;
+}
+
+// A split cache requires a separate, real checkout. A name ending in
+// --git, a symlink or a gitfile alone cannot establish that authority.
+static int brew_checkout_sibling(int parent, const struct stat *target) {
+    int listing = openat(parent, ".", dir_flags);
+    if (listing < 0) return 0;
+    DIR *stream = fdopendir(listing);
+    if (!stream) { close(listing); return 0; }
+    int found = 0;
+    unsigned remaining = 250000;
+    while (remaining) {
+        struct dirent *entry = readdir(stream);
+        if (!entry) break;
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        --remaining;
+        struct stat st;
+        if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW)) break;
+        if (!S_ISDIR(st.st_mode) || st.st_ino == target->st_ino || st.st_dev != target->st_dev) continue;
+        int sibling = checked_child(parent, name, target->st_dev);
+        if (sibling < 0) break;
+        int git = checked_child(sibling, ".git", target->st_dev);
+        if (git >= 0) {
+            struct stat proof;
+            found = !fstat(git, &proof) && still_named(sibling, ".git", git, &proof) &&
+                    still_named(parent, name, sibling, &st);
+            if (close(git)) found = 0;
+        }
+        if (close(sibling)) { found = 0; break; }
+        if (found) break;
+    }
+    return !closedir(stream) && found;
+}
+
+static int package_parent_clear(int dir) {
+    return absent(dir, ".git") && absent(dir, "DISK_SPACE_KEEP") &&
+           (absent(dir, "HEAD") || absent(dir, "objects") || absent(dir, "refs"));
+}
+
+// Reopen the exact parent from the pinned home after scanning the target.
+// _npx may be its sibling, never a target or a descendant of one.
+static int package_evidence(int home, int parent, enum TrashAuthority authority,
+                            const char *relative, const struct stat *target) {
+    if (home < 0 || !package_parent_clear(home)) return 0;
+    // non_project_shape checks the namespace and final component. Check
+    // every intermediate directory again, including nested npm profiles.
+    int base = home;
+    const char *slash;
+    for (const char *part = relative; (slash = strchr(part, '/')); part = slash + 1) {
+        size_t n = (size_t)(slash - part);
+        if (!safe_component(part, n)) {
+            if (base != home) close(base);
+            return 0;
+        }
+        char name[NAME_MAX + 1];
+        memcpy(name, part, n);
+        name[n] = '\0';
+        if (authority == NPM_STORE && part != relative &&
+            (*name == '.' || *name == '_' || !removable_name(name))) {
+            if (base != home) close(base);
+            return 0;
+        }
+        int next = checked_child(base, name, target->st_dev);
+        if (base != home) close(base);
+        if (next < 0) return 0;
+        base = next;
+        if (!package_parent_clear(base)) { close(base); return 0; }
+    }
+    if (base == home) return 0;
+    struct stat before, after;
+    int ok = !fstat(base, &before) &&
+             (authority != BREW_ENTRY || brew_checkout_sibling(base, target)) &&
+             !fstat(parent, &after) && unchanged(&before, &after);
+    return !close(base) && ok;
 }
 
 static int shred_entry(int parent, const char *parent_path, const char *leaf, int fd,
-                       const struct stat *expected, enum TrashAuthority authority, int checkout) {
+                       const struct stat *expected, enum TrashAuthority authority, int checkout,
+                       const struct UvLock *lock, int cache_home, const char *relative) {
     struct ShredNode *children = NULL;
     int status = MOVE_REFUSED;
     struct stat begin, end;
+    enum SnapshotPolicy policy = package_cache(authority) ? PACKAGE_TREE :
+                                 authority == UV_CACHE ? UV_PERMANENT_TREE :
+                                 (project_output(authority) || authority == TOOLCHAIN) ? OUTPUT_TREE : STANDARD_TREE;
     if (checked_dir(parent, 0, &begin) &&
         (authority != TRASH_CHILD || (begin.st_mode & 0777) == 0700) &&
-        permanent_snapshot(fd, leaf, expected, &children) &&
+        permanent_snapshot(fd, leaf, expected, &children, policy) &&
+        ((authority != TOOLCHAIN && authority != XCODE_DIRECTORY) ||
+         directory_evidence(authority, fd, parent, relative, expected->st_dev)) &&
         (checkout == -1 || verified_output(authority, checkout, parent, fd, leaf, expected->st_dev)) &&
+        (authority != UV_CACHE || (lock && uv_lock_current(fd, lock))) &&
+        (authority != GRADLE_CACHE || gradle_evidence(cache_home, parent, fd, leaf, expected->st_dev)) &&
+        (!package_cache(authority) || package_evidence(cache_home, parent, authority, relative, expected)) &&
         checked_dir(parent, 0, &end) && unchanged(&begin, &end))
         status = quarantine_entry(parent, parent_path, leaf, fd, expected, children);
     free_tree(children);
@@ -592,8 +1100,52 @@ static int shred_entry(int parent, const char *parent_path, const char *leaf, in
 typedef int (*TrashDispatch)(const char *, char *, const struct stat *);
 enum Disposition { TO_TRASH, PERMANENT };
 
+// The package validator checks manifests and process mappings in Blood.
+// Confirm that its lock still names the installer lock and the current
+// link still names a different direct child. Never follow that symlink.
+static int codex_release_guard(int releases, const char *base, int lock, const struct stat *target) {
+    struct stat held, parent, ref, after;
+    if (lock < 0 || !checked_item(lock, 0, 1, &held) || held.st_dev != target->st_dev ||
+        flock(lock, LOCK_SH | LOCK_NB) || !at_path(releases, base)) return 0;
+    int owner = openat(releases, "..", dir_flags);
+    if (owner < 0) return 0;
+    int ok = 0;
+    char link[PATH_MAX];
+    if (!checked_dir(owner, 0, &parent) || parent.st_dev != target->st_dev ||
+        !still_named(owner, "install.lock", lock, &held) || !absent(owner, "install.lock.d") ||
+        fstatat(owner, "current", &ref, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(ref.st_mode) ||
+        ref.st_nlink != 1 || ref.st_uid != geteuid()) goto done;
+    ssize_t n = readlinkat(owner, "current", link, sizeof link);
+    if (n <= 0 || (size_t)n >= sizeof link) goto done;
+    link[n] = '\0';
+    const char *name = !strncmp(link, "./", 2) ? link + 2 : link;
+    if (!strncmp(name, "releases/", 9)) name += 9;
+    else if (!strncmp(name, base, strlen(base)) && name[strlen(base)] == '/') name += strlen(base) + 1;
+    else goto done;
+    if (!codex_release_name(name)) goto done;
+    int active = checked_child(releases, name, target->st_dev);
+    if (active < 0) goto done;
+    ok = !fstat(active, &after) && after.st_ino != target->st_ino &&
+         marker(active, "codex-package.json", target->st_dev) && still_named(releases, name, active, &after) &&
+         unchanged_link(owner, "current", &ref) &&
+         !fstat(owner, &after) && unchanged(&parent, &after);
+    if (close(active)) ok = 0;
+done:
+    return !close(owner) && ok;
+}
+
+// Editing a file within a day need not change the directory's timestamps.
+// Check each file against one cutoff, including the flat history case.
+static int retained_history(int fd, const struct stat *expected, uint64_t days) {
+    struct timespec latest;
+    if (!days || days > UINT32_MAX || clock_gettime(CLOCK_REALTIME, &latest) || latest.tv_sec <= 0) return 0;
+    latest.tv_sec -= (int64_t)days * 86400;
+    unsigned remaining = 250000;
+    return snapshot_tree(fd, expected, NULL, 0, &remaining, STRICT_MARKERS, &latest);
+}
+
 static int move_in_home(int fd, const char *home, const char *path, uint64_t dev, uint64_t ino,
-                        uint32_t generation, enum TrashAuthority authority, int checkout,
+                        uint32_t generation, enum TrashAuthority authority, int checkout, uint64_t history_days,
                         int64_t *changed_secs, int64_t *changed_nanos,
                         enum Disposition disposition, TrashDispatch dispatch) {
     if (!home || !path || !changed_secs || !changed_nanos || *home != '/' ||
@@ -604,14 +1156,21 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     const char *relative = path + n + 1;
     const char *last = strrchr(relative, '/');
     if (!last || last == relative || !last[1]) return MOVE_REFUSED;
-    int project = authority == NAMED_OUTPUT || authority == NODE_MODULES || authority == TAGGED_OUTPUT;
-    if (!project && (checkout != -1 || !non_project_shape(authority, relative, disposition == TO_TRASH)))
+    int project = project_output(authority);
+    if (!project && ((authority != CODEX_RELEASE && checkout != -1) ||
+        !non_project_shape(authority, relative, disposition == TO_TRASH)))
         return MOVE_REFUSED;
     struct stat expected, st, named;
-    if (!checked_item(fd, 0, authority == INSTALLER, &expected) || (uint32_t)expected.st_dev != dev ||
+    int file = authority == INSTALLER || authority == HISTORY_FILE;
+    if (authority == BREW_ENTRY) {
+        if (fstat(fd, &st)) return MOVE_REFUSED;
+        file = S_ISREG(st.st_mode);
+    }
+    if (!checked_item(fd, 0, file, &expected) || (uint32_t)expected.st_dev != dev ||
         expected.st_ino != ino || expected.st_gen != generation) return MOVE_REFUSED;
 
     int result = MOVE_REFUSED;
+    struct UvLock lock = { .fd = -1, .to_trash = disposition == TO_TRASH };
     int root = open("/", dir_flags);
     if (root < 0) return result;
     if (!checked_dir(root, 1, &st)) { close(root); return result; }
@@ -626,19 +1185,39 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     size_t parent_len = (size_t)(leaf - path - 1);
     memcpy(parent_path, path, parent_len);
     parent_path[parent_len] = '\0';
+    int package = package_cache(authority);
+    enum SnapshotPolicy tree = authority == BREW_CACHE || authority == BREW_ENTRY ? BREW_TRASH_TREE : PACKAGE_TREE;
+    int cache_home = authority == GRADLE_CACHE || package ? fcntl(user, F_DUPFD_CLOEXEC, 0) : -1;
     int parent = walk_dirs(user, parent_path + n + 1, expected.st_dev, 0, project);
     if (trash < 0 || parent < 0 || fstat(trash, &st) || (st.st_mode & 0777) != 0700 ||
         (project && !verified_output(authority, checkout, parent, fd, leaf, expected.st_dev)) ||
-        (!project && authority != INSTALLER &&
+        (authority == GRADLE_CACHE && !gradle_evidence(cache_home, parent, fd, leaf, expected.st_dev)) ||
+        (!project && !file &&
          !directory_evidence(authority, fd, parent, relative, expected.st_dev)) ||
+        ((authority == SESSION_DAY || authority == HISTORY_FILE) && !retained_history(fd, &expected, history_days)) ||
+        (authority == CODEX_RELEASE &&
+         (!marker(fd, "codex-package.json", expected.st_dev) ||
+          !permanent_snapshot(fd, leaf, &expected, NULL, CODEX_TREE) ||
+          !codex_release_guard(parent, parent_path, checkout, &expected))) ||
+        (package && disposition == TO_TRASH &&
+         !permanent_snapshot(fd, leaf, &expected, NULL, tree)) ||
+        (package && !package_evidence(cache_home, parent, authority, relative, &expected)) ||
         !at_path(trash, trash_path) || !at_path(parent, parent_path) || !at_path(fd, path) ||
         fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named)) goto done;
 
+    if (disposition != PERMANENT && (disposition != TO_TRASH || !dispatch)) goto done;
+    if (authority == UV_CACHE) {
+        int acquired = acquire_uv_lock(fd, &expected, &lock);
+        if (acquired != MOVE_OK) { result = acquired; goto done; }
+        if (disposition == TO_TRASH && !permanent_snapshot(fd, leaf, &expected, NULL, UV_TRASH_TREE)) goto done;
+        if (!at_path(fd, path) || !at_path(parent, parent_path) || !at_path(trash, trash_path) ||
+            fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) || !unchanged(&expected, &named) ||
+            !uv_lock_current(fd, &lock)) goto done;
+    }
     if (disposition == PERMANENT) {
-        result = shred_entry(parent, parent_path, leaf, fd, &expected, authority, checkout);
+        result = shred_entry(parent, parent_path, leaf, fd, &expected, authority, checkout, &lock, cache_home, relative);
         goto done;
     }
-    if (disposition != TO_TRASH || !dispatch) goto done;
 
     // NSFileManager resolves the path again. A same-account process can race
     // that lookup. Only accept a receipt matching the held object in .Trash.
@@ -646,6 +1225,8 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
     int status = dispatch(path, receipt, &expected);
     if (status == MOVE_REFUSED) goto done;
     result = MOVE_UNKNOWN;
+    if (authority == UV_CACHE && !uv_lock_current(fd, &lock)) goto done;
+    if (authority == CODEX_RELEASE && !codex_release_guard(parent, parent_path, checkout, &expected)) goto done;
     if (status == MOVE_FAILED) {
         if (at_path(fd, path) && at_path(parent, parent_path) &&
             !fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) &&
@@ -661,11 +1242,23 @@ static int move_in_home(int fd, const char *home, const char *path, uint64_t dev
         !at_path(trash, trash_path) || !at_path(fd, receipt) ||
         fstatat(trash, receipt + prefix + 1, &named, AT_SYMLINK_NOFOLLOW) ||
         fstat(fd, &st) || !same_item(&expected, &st) || !unchanged(&st, &named) ||
-        (authority == INSTALLER && st.st_nlink != 1)) goto done;
+        (file && st.st_nlink != 1)) goto done;
+    // A writer can hold a transcript open across the rename. The enclosing
+    // day can keep its identity and timestamps while that transcript changes.
+    // The move happened, so loss of retention evidence is an unknown outcome.
+    if ((authority == SESSION_DAY || authority == HISTORY_FILE) &&
+        (!retained_history(fd, &st, history_days) || !at_path(fd, receipt) ||
+         fstatat(trash, receipt + prefix + 1, &named, AT_SYMLINK_NOFOLLOW) ||
+         !unchanged(&st, &named))) goto done;
     *changed_secs = st.st_ctimespec.tv_sec;
     *changed_nanos = st.st_ctimespec.tv_nsec;
     result = MOVE_OK;
 done:
+    if (cache_home >= 0) close(cache_home);
+    if (lock.fd >= 0) {
+        (void)flock(lock.fd, LOCK_UN);
+        close(lock.fd);
+    }
     if (parent >= 0) close(parent);
     if (trash >= 0) close(trash);
     return result;
@@ -694,7 +1287,7 @@ static int empty_in_home(int fd, const char *home, const char *path, uint64_t de
     const char *leaf = path + n + 1;
     if (!fstat(trash, &st) && unchanged(&held, &st) && at_path(trash, trash_path) &&
         still_named(trash, leaf, fd, &expected))
-        result = shred_entry(trash, trash_path, leaf, fd, &expected, TRASH_CHILD, -1);
+        result = shred_entry(trash, trash_path, leaf, fd, &expected, TRASH_CHILD, -1, NULL, -1, NULL);
     close(trash);
     return result;
 }
@@ -702,35 +1295,55 @@ static int empty_in_home(int fd, const char *home, const char *path, uint64_t de
 
 int32_t devtrim_trash_move(int32_t fd, const char *home, const char *path, uint64_t dev,
                            uint64_t ino, uint32_t generation, int32_t authority, int32_t checkout,
-                           int64_t *changed_secs,
+                           uint64_t history_days, int64_t *changed_secs,
                            int64_t *changed_nanos) {
 #ifdef __APPLE__
     // Do not let an environment override turn a different tree into HOME.
     if (!devtrim_account_home(home)) return MOVE_REFUSED;
     return move_in_home(fd, home, path, dev, ino, generation, (enum TrashAuthority)authority, checkout,
-                        changed_secs, changed_nanos,
+                        history_days, changed_secs, changed_nanos,
                         TO_TRASH, foundation_move);
 #else
     (void)fd; (void)home; (void)path; (void)dev; (void)ino; (void)generation;
     (void)authority; (void)checkout;
-    (void)changed_secs; (void)changed_nanos;
+    (void)history_days; (void)changed_secs; (void)changed_nanos;
     return MOVE_UNSUPPORTED;
 #endif
 }
 
-int32_t devtrim_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+static int32_t permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation,
+                                   enum SnapshotPolicy policy) {
 #ifdef __APPLE__
     struct stat expected;
     if (fstat(fd, &expected) || (uint32_t)expected.st_dev != dev ||
         expected.st_ino != ino || expected.st_gen != generation) return 0;
-    struct ShredNode *children = NULL;
-    int ok = permanent_snapshot(fd, NULL, &expected, &children);
-    free_tree(children);
-    return ok;
+    if (policy == UV_PERMANENT_TREE || policy == UV_TRASH_TREE) {
+        char path[PATH_MAX];
+        static const char suffix[] = "/.cache/uv";
+        if (!S_ISDIR(expected.st_mode) || fcntl(fd, F_GETPATH, path) ||
+            strlen(path) < sizeof suffix || strcmp(path + strlen(path) - (sizeof suffix - 1), suffix)) return 0;
+    }
+    return permanent_snapshot(fd, NULL, &expected, NULL, policy);
 #else
-    (void)fd; (void)dev; (void)ino; (void)generation;
+    (void)fd; (void)dev; (void)ino; (void)generation; (void)policy;
     return 0;
 #endif
+}
+
+int32_t devtrim_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, STANDARD_TREE);
+}
+
+int32_t devtrim_output_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, OUTPUT_TREE);
+}
+
+int32_t devtrim_uv_permanent_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, UV_PERMANENT_TREE);
+}
+
+int32_t devtrim_uv_trash_preflight(int32_t fd, uint64_t dev, uint64_t ino, uint32_t generation) {
+    return permanent_preflight(fd, dev, ino, generation, UV_TRASH_TREE);
 }
 
 int32_t devtrim_shred(int32_t fd, const char *home, const char *path, uint64_t dev,
@@ -739,7 +1352,7 @@ int32_t devtrim_shred(int32_t fd, const char *home, const char *path, uint64_t d
     if (!devtrim_account_home(home)) return MOVE_REFUSED;
     int64_t secs, nanos;
     return move_in_home(fd, home, path, dev, ino, generation, (enum TrashAuthority)authority, checkout,
-                        &secs, &nanos, PERMANENT, NULL);
+                        0, &secs, &nanos, PERMANENT, NULL);
 #else
     (void)fd; (void)home; (void)path; (void)dev; (void)ino; (void)generation;
     (void)authority; (void)checkout;

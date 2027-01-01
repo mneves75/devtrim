@@ -101,6 +101,12 @@ def exercise(cli, home):
     link.symlink_to(cache / "data")
     assert "plan_digest" not in invoke(code=1)
     link.unlink()
+    retained = cache / "nested/sOuRcEpAcKaGeS"
+    retained.mkdir(parents=True)
+    (retained / "checkout").write_bytes(data)
+    assert "plan_digest" not in invoke(code=1)
+    assert not journal.parent.exists()
+    (cache / "nested").rename(home / "retained")
     current = invoke()["plan_digest"]
     assert first != current
     flags = ("--apply", "--expect-digest=" + current)

@@ -18,10 +18,29 @@ priv fn roff_flag(long: str, separator: str) -> str {
     names
 }
 
+// In a filled paragraph, roff renders these source breaks as spaces.
+priv fn roff_paragraph(value: str) -> str {
+    let text = ""
+    let width: u64 = 0
+    for word in roff_text(value).split(" ") {
+        if width > 0 && width + word.len() >= 79 {
+            text.push("\n")
+            width = 0
+        } else if width > 0 {
+            text.push(" ")
+            width += 1
+        }
+        if width == 0 && word.starts_with(".") { text.push("\\&") }
+        text.push(word)
+        width += word.len()
+    }
+    text
+}
+
 priv fn manual_page() -> str {
-    let text = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n.TH devtrim 1  \"devtrim $VERSION\" \n"
+    let text = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n.TH DEVTRIM 1 \"December 31, 2026\" \"devtrim $VERSION\"\n"
     let about = roff_text(CLI_ABOUT)
-    text.push(".SH NAME\ndevtrim \\- $about\n.SH SYNOPSIS\n\\fBdevtrim\\fR")
+    text.push(".SH NAME\ndevtrim \\-\n$about\n.SH SYNOPSIS\n\\fBdevtrim\\fR")
     let options = completion_options("")
     for flag in options {
         let names = roff_flag(flag, "|")
@@ -33,13 +52,13 @@ priv fn manual_page() -> str {
         text.push(".TP\n$names")
         let label = completion_value(flag)
         if !label.is_empty() { text.push(" \\fI<$label>\\fR") }
-        let description = roff_text(completion_help("", flag))
+        let description = roff_paragraph(completion_help("", flag))
         text.push("\n$description\n")
     }
     text.push(".SH SUBCOMMANDS\n")
     for cmd in completion_children().split(" ") {
         let title = roff_text("devtrim-${cmd}(1)")
-        let description = roff_text(command_description(cmd))
+        let description = roff_paragraph(command_description(cmd))
         text.push(".TP\n$title\n$description\n")
     }
     text.push(".SH EXTRA\n")

@@ -108,15 +108,26 @@ priv fn cache_catalog() -> Vec<(str, str)> {
         ("Library/Caches/typescript", "TypeScript server cache"),
         ("Library/Caches/mise", "mise download cache"),
         ("Library/Caches/Yarn", "Yarn Classic cache"),
-        ("Library/Caches/pnpm", "pnpm metadata cache"),
-        (".gradle/caches", "Gradle caches"),
-        (".gradle/wrapper/dists", "Gradle wrapper distributions")
+        ("Library/Caches/pnpm", "pnpm metadata cache")
     ]
 }
 
-pub fn cache_report(home: str) -> Report needs { std.os.Libc } {
+priv fn cache_report(home: str, settings: Settings) -> Report needs { std.os.Libc, Volume, std.sys.Process } {
     let report = Report { operation: "caches", findings: [], errors: [] }
-    for (relative, label) in cache_catalog() {
+    append_cache_paths(mut report, home, cache_catalog())
+    let npm = settings.environment.npm_cache_root ?? ".npm"
+    append_package_cache(mut report, home, settings, "npm", "$npm/_cacache", "npm package cache")
+    append_package_cache(mut report, home, settings, "brew", "Library/Caches/Homebrew", "homebrew downloads cache")
+    append_cache_paths(mut report, home, [
+        (".gradle/caches", "Gradle caches"),
+        (".gradle/wrapper/dists", "Gradle wrapper distributions")
+    ])
+    append_package_cache(mut report, home, settings, "go", "go/pkg/mod", "Go module cache")
+    report
+}
+
+priv fn append_cache_paths(mut report: Report, home: str, paths: Vec<(str, str)>) needs { std.os.Libc } {
+    for (relative, label) in paths {
         let path = std.path.join(home, relative)
         let dir = inspect_home_dir(home, relative) catch {
             e => {
@@ -145,5 +156,4 @@ pub fn cache_report(home: str) -> Report needs { std.os.Libc } {
             measure_cache(mut report, dir, path, device, label)
         }
     }
-    report
 }

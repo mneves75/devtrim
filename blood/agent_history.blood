@@ -4,6 +4,61 @@ namespace devtrim
 // entire year or an individual transcript under that day.
 priv struct AgentHistoryRoot { relative: str, label: str, depth: u64 }
 
+// Only a direct .codex or .codex-<profile> can reach the native writer.
+// A non-default profile must also appear in the freshly loaded configuration.
+priv fn codex_store_name(name: str) -> bool {
+    if name == ".codex" { return true }
+    if !name.starts_with(".codex-") || name.len() <= 7 || name.len() > 255 { return false }
+    for i in 7..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'z') &&
+            !(c >= 'A' && c <= 'Z') && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+priv fn history_scope(relative: str) -> Option<TargetScope> {
+    let parts = relative.split("/")
+    if parts.len() != 3 && parts.len() != 5 { return .None }
+    let codex = codex_store_name(parts[0])
+    if parts.len() == 5 {
+        if codex && parts[1] == "sessions" && parts[2].len() == 4 && parts[3].len() == 2 &&
+            parts[4].len() == 2 && cache_digits(parts[2]) && cache_digits(parts[3]) && cache_digits(parts[4]) {
+            return .Some(.SessionDay)
+        }
+        return .None
+    }
+    let leaf = parts[2]
+    if leaf.starts_with(".") || leaf.len() > 255 { return .None }
+    for i in 0..leaf.len() { if leaf.byte(i) < 32 || leaf.byte(i) >= 127 { return .None } }
+    let shell = (parts[0] == ".claude" && parts[1] == "shell-snapshots") ||
+        (codex && parts[1] == "shell_snapshots")
+    if (shell && leaf.ends_with(".sh")) ||
+        (codex && parts[1] == "archived_sessions" && leaf.ends_with(".jsonl")) {
+        return .Some(.HistoryFile)
+    }
+    .None
+}
+
+priv fn history_witness(home: str, path: str, row: Finding, expected: PlanIdentity, settings: Settings)
+    -> bool needs { std.os.Libc, std.sys.Clock, Volume } {
+    let .Some(current) = review_agent_history(home, path, row, settings) else { return false }
+    let .Filesystem(identity) = current.source else { return false }
+    current.finding.category = .None
+    // Crossing a day boundary changes the note. The fresh age gate above
+    // still has to succeed for every regular file.
+    current.finding.note = row.note.clone()
+    identity == expected && std.json.encode(current.finding) == std.json.encode(row)
+}
+
+priv fn history_shape_matches(relative: str, st: std.sys.CStat) -> bool {
+    match history_scope(relative) {
+        .Some(.HistoryFile) => std.sys.stat_meta(st).kind is .File
+        .Some(.SessionDay) => std.sys.stat_meta(st).kind is .Dir
+        _ => false
+    }
+}
+
 priv fn agent_history_roots(home: str, settings: Settings) -> Vec<AgentHistoryRoot> {
     let roots: Vec<AgentHistoryRoot> = [AgentHistoryRoot {
         relative: ".claude/shell-snapshots", label: "Claude Code shell snapshots", depth: 1
@@ -124,7 +179,12 @@ priv fn collect_agent_history(mut walk: Walk, root: AgentHistoryRoot, dir: std.o
             DirectoryError { message } => { walk_error(mut walk, message); continue }
         }
         if measured is .Some(stats) && stats.bytes > 0 {
-            walk.findings.push(agent_history_finding(root, child, relative, stats))
+            let row = agent_history_finding(root, child, relative, stats)
+            if !history_shape_matches("${root.relative}/$relative", st) {
+                row.action = Info { kind: "none" }
+                row.note = "EXCLUDED: unrecognized history layout. ${row.note}"
+            }
+            walk.findings.push(move row)
         }
     }
 }
@@ -168,7 +228,7 @@ priv fn pin_agent_history(home: str, path: str, root: AgentHistoryRoot, relative
     let base = tagged_directory(dir, parent)?
     let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
     let kind = std.sys.stat_meta(st).kind
-    if std.sys.stat_dev(st) != base.dev || !history_owned(st) ||
+    if !history_shape_matches(local, st) || std.sys.stat_dev(st) != base.dev || !history_owned(st) ||
         (!(kind is .Dir) && (!(kind is .File) || std.sys.stat_nlink(st) != 1)) { return .None }
     let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
     let fd = dir.open_at_bytes(name, flags, 0)?

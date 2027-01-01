@@ -15,6 +15,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+int devtrim_ask_again(pid_t pid, int attempt);
+
 static int codex_process(pid_t pid, const char *root, dev_t device) {
     struct proc_bsdinfo before = {0}, after = {0};
     errno = 0;
@@ -61,6 +63,15 @@ static int codex_process(pid_t pid, const char *root, dev_t device) {
         memcmp(before.pbi_name, after.pbi_name, sizeof before.pbi_name)) return -1;
     return 0;
 }
+
+// A positive match is final.
+static int settled_mapping(pid_t pid, const char *root, dev_t device) {
+    for (int attempt = 0;; attempt++) {
+        int result = codex_process(pid, root, device);
+        if (result >= 0) return result;
+        if ((result = devtrim_ask_again(pid, attempt)) <= 0) return result;
+    }
+}
 #endif
 
 int32_t devtrim_codex_mapped(int32_t fd) {
@@ -78,7 +89,7 @@ int32_t devtrim_codex_mapped(int32_t fd) {
         for (int i = 0; i < count / (int)sizeof(pid_t); i++) {
             if (pids[i] <= 0) { result = -1; break; }
             if (pids[i] == getpid()) self = 1;
-            result = codex_process(pids[i], root, st.st_dev);
+            result = settled_mapping(pids[i], root, st.st_dev);
             if (result) break;
         }
     }

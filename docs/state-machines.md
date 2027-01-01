@@ -1,6 +1,6 @@
 # State machines
 
-This page maps twenty devtrim protocols. For each it
+This page maps 24 devtrim protocols. For each it
 lists the states, the transitions, the guard on each transition and where the
 transition happens in the code. It also says whether the machine is
 **explicit** (an `enum` whose variants are the states) or **implicit** (the
@@ -34,6 +34,10 @@ tracked invariants, evidence, and limits.
 | 18. Desktop worker delivery | explicit (`WorkerState` and `ConfirmPhase`) | `formal/DesktopWorker.tla` |
 | 19. Blood aggregate TUI scan | explicit messages, view and busy flag | `formal/BloodTuiScan.tla` |
 | 20. Blood guarded Trash request | review, journal, move, paired reply and restart | `formal/BloodGuardedMove.tla` |
+| 21. Blood uv cache lock | journal admission, lock, validation and receipt | `formal/BloodUvLock.tla` |
+| 22. Blood command execution | consent, batch validation, journal, dispatch and restart | `formal/BloodCommand.tla` |
+| 23. Blood history and releases | retention checks, installer exclusion and receipt | `formal/BloodRetention.tla` |
+| 24. Blood Buildx | selected local alias, worker identity and isolated dispatch | `formal/BloodBuildx.tla` |
 
 ---
 
@@ -583,7 +587,7 @@ Responses carrying a previous scan number are ignored.
 
 ## 19. Blood aggregate TUI scan
 
-The read-only scan in `blood/tui.blood` allows one request at a time.
+The aggregate scan in `blood/tui.blood` allows one request at a time.
 The worker sends a `Progress` message per category, including the two
 categories sharing one project walk. A single `Complete` carries findings
 and errors. The channel has space for both the ten tallies and this reply.
@@ -606,27 +610,124 @@ It does not establish filesystem accuracy, OS signal handling or eventual
 completion of a blocking call. The PTY checks cover the real renderer,
 resize recovery and repeat scans in English and Portuguese.
 
+Category results have a separate display mode. With eligible items marked,
+`s` changes the displayed risk to permanent and a second `s` restores
+Trash. Agent data cannot enter permanent mode. While it is active,
+`tui_begin_review` clears the review and refuses to build a plan. The
+paired terminal fixture in `scripts/tests/blood-features.py` exercises
+both directions. The aggregate scan model does not cover this toggle.
+
 ## 20. Blood guarded Trash request
 
-One target goes through the paired Desktop CLI in `blood-desktop/approval.blood`,
-`blood/apply.blood` and the journal writer. A complete plan, matching digest,
+One directory goes through the paired Desktop CLI in `blood-desktop/approval.blood`,
+`blood/desktop.blood`, `blood/apply.blood` and the journal writer. A complete plan, matching digest,
 eligibility and confirmation are one admission decision. The model allows
 one later manual request after a restart with the same retained journal.
 
 | Event | Durable journal | Desktop outcome |
 | --- | --- | --- |
+| Sibling identity or version check fails | Unchanged | Not started, zero apply calls |
 | CLI rejects a request before starting and returns an exact unapplied report | Unchanged | Refused, allow another review |
 | Attempt saved, then recheck fails or the native boundary refuses | Error if the result is durable | Unknown to Desktop, no replay |
 | Move returns a verified receipt and the result is saved | Success | Success only after a verified reply |
 | Reply is lost after the result is saved | Success | Unknown, check history |
 | Receipt is lost or the result cannot be saved | Pending | Unknown, the journal blocks a new attempt after restart |
 
-The base configuration of `BloodGuardedMove.tla` reaches 26 distinct states.
-Each of eight mutations fails its corresponding invariant. Seven reachability
-controls include the path from review to a lost receipt and a blocked later
-request. The model takes the native receipt and the result of each check as
+The base configuration of `BloodGuardedMove.tla` reaches 32 distinct states.
+Each of nine mutations fails its corresponding invariant. Nine reachability
+controls include a mismatched selection, a failed pairing and the path from
+review to a lost receipt and a blocked later request. Permanent removal and
+installer moves fall outside this model. The model takes the native receipt and the result of each check as
 inputs. It cannot establish filesystem identity, crash durability, concurrent
 writer behavior or the correctness of Foundation.
+
+## 21. Blood uv cache lock
+
+The model covers one Trash attempt against one cache and one possible
+competing lock holder. The journal and path checks in `blood/apply.blood`
+precede the native lock in `blood/trash_move.c`. A normal preview creates
+no lock file. The base configuration reached 34 distinct states.
+
+| Starting point | Observation | Next step |
+| --- | --- | --- |
+| Admission | Journal or target check refused | Stop before creating a file |
+| Open | The lock file is missing | Create it exclusively in the pinned directory |
+| Acquire | A shared holder is present | Record a refusal and stop the batch |
+| Inspect | The lock changed or the marker is unsafe | Refuse before dispatch |
+| Dispatch | Valid snapshot and exclusive lock | Move once and inspect the receipt while still locked |
+| Receipt | Missing, wrong destination or different lock identity | Leave the attempt pending and report an unknown outcome |
+| Receipt | Destination and lock both match | Release the lock and finish the result record |
+
+Five deliberate faults violate five separate invariants. Creating the
+lock on denied admission leaves a side effect. Ignoring contention enters
+inspection with a busy lock. Skipping inspection dispatches with invalid
+evidence. Unlocking after dispatch leaves receipt processing unprotected.
+Trusting a mismatched receipt reports false success. Three positive
+controls reach success with a new lock, refusal with a competing reader
+and an unknown outcome when the lock changes after dispatch.
+
+The model treats identity comparisons and the lock as inputs. It omits
+kernel scheduling, permanent removal and failure to persist the result.
+The native harness exercises the lock against a second file descriptor
+on a temporary APFS volume or directory.
+
+## 22. Blood command execution
+
+The model selects zero, one or two ordered items from a two-item plan.
+It distinguishes images, builder cache, an unavailable device and a
+filesystem move. Only the CLI may authorize a command. A stale digest,
+declined prompt, invalid later item or request from another surface
+must stop the batch before dispatch. After recording each attempt the
+CLI checks the exact approved target again. An error stops the batch.
+A missing reply leaves the attempt pending and blocks a later invocation.
+
+The base model reached 459 states. Eight deliberate faults were detected,
+including substituting a target, skipping the journal or fresh check,
+continuing after failure, trusting a lost reply and replaying the action.
+Six additional configurations establish that representative outcomes
+are reachable. The model bounds restart to one further request. It cannot
+exclude a change between the last check and an external command, or prove
+physical persistence of a journal write.
+
+## 23. Blood history and standalone releases
+
+One approved Trash target enters the model. A cooperating installer must
+yield a shared lock before a standalone release can enter the journal.
+History can proceed without that lock. Both targets need a durable attempt,
+a fresh check in Blood and an independent native check. The descriptor
+stays open through the receipt. A failed check before dispatch records
+a refusal. A missing receipt or changed eligibility after a move leaves the
+attempt pending for inspection.
+
+The base run reached 37 states. Five controls reached both kinds of success,
+a busy installer, a changed selection and a late writer. Seven deliberate
+faults violated an invariant each. The late-writer trace starts with an
+eligible session day. The attempt syncs, both checks pass and the directory
+moves. A transcript changes while its parent keeps the same inode. A
+mutant that accepts identity alone records success. The native fixture
+reproduced this on `155914b`. The corrected writer checks retention again
+at the destination and stops the next attempt.
+
+This models observations at specific checks. It cannot prevent an open
+writer from resuming, make the directory-lock fallback atomic, detect
+backdated writes or prove what happens after the last observation.
+
+## 24. Blood Buildx
+
+The model starts with a journaled CLI attempt on a fixed local socket.
+The reviewed builder has one worker and at most one alias. Each observation
+has the same byte estimate. The first listing must still select the reviewed
+name. A second listing after the storage query must confirm the exact name
+and worker ID. Prune requires a fresh configuration with that builder alone.
+
+The base configuration reached 78 states. Six controls reached a stable
+dispatch, an alias winner and four refusal paths. Six mutants violated the
+intended invariants. In one trace the worker changes while the storage
+query runs. A version that trusts the earlier listing sends the command
+to the replacement. The recorder reproduces that change without a daemon.
+The model ends at dispatch. It does not cover file parsing, plugin behavior
+or a worker changing after the last observation. The command model covers
+the pending journal and restart.
 
 ## Coverage boundaries
 
@@ -667,7 +768,7 @@ The script starts from the `.tla` files and rejects an empty suite, missing
 base configurations, orphan configurations, missing mutants or missing reach
 controls. Only a base configuration can expect success.
 
-**Local verification.** On 2026-12-30, all 122 configurations across 19 models
+**Local verification.** On 2026-12-30, all 175 configurations across 23 models
 gave the declared outcomes under pinned `everystate@0.4.13`. The checker is optional and runs separately from CI and release gates. Handwritten
 models can drift from the implementation.
 

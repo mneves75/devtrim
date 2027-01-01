@@ -292,6 +292,16 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
     let .Some(tool) = name.as_str() else { return rpc_error(id, -32602, "tools/call requires string `name`") }
     let args = params.get("arguments") ?? empty
     if !mcp_unique_fields(args) { return rpc_error(id, -32602, "arguments must be an object with unique keys") }
+    if tool == "apply" {
+        let expected: u64 = 2
+        if params.get("_meta") is .Some(meta) {
+            if !mcp_unique_fields(meta) { return rpc_error(id, -32602, "invalid apply metadata") }
+            expected += 1
+        }
+        if params.get("arguments") is .None || params.len() != expected {
+            return rpc_error(id, -32602, "invalid apply parameters")
+        }
+    }
     // A long-running server must see newly protected paths without a restart.
     let config = match configured_settings(home) {
         .Ok(value) => value
@@ -302,15 +312,25 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
     if previews.contains(tool) {
         config.cache_layout_verified = config.environment.default_cache_paths && cache_locations_clear(home, config.environment.cache_search_path)
     }
+    let planning = tool == "plan" || tool == "free_plan" || tool == "apply"
     let roots = if flags.is_empty() { config.roots.clone() } else { flags.clone() }
     for i in 0..roots.len() {
+        // Keep the missing-root sentinel until project selection. Dropping
+        // it here would turn an explicitly empty scope into default roots.
+        if !flags.is_empty() && roots[i].is_empty() { continue }
         roots[i] = match resolve_root(roots[i], home) {
             .Ok(path) => path
             .Err(message) => return mcp_failure(id, "configuration error: $message")
         }
     }
-    if tool == "plan" || tool == "free_plan" || tool == "apply" {
+    if planning {
         return mcp_preview(id, home, roots, move config, structured_only, allow_apply, !flags.is_empty(), tool, args, empty)
+    }
+    let with_docker: Vec<str> = ["overview", "growth", "suggest", "explain_path"]
+    let selected = args.get("category") ?? empty
+    if with_docker.contains(tool) || ((tool == "scan" || tool == "list_findings") &&
+        (args.get("category") is .None || (selected.as_str() ?? "") == "docker")) {
+        prepare_docker(home, mut config)
     }
     if config.environment.probe_simulators {
         let category = args.get("category") ?? empty
@@ -318,7 +338,7 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
             (args.get("category") is .None || (category.as_str() ?? "") == "simulators")
         let with_devices: Vec<str> = ["overview", "growth", "suggest", "explain_path"]
         if inventory || with_devices.contains(tool) {
-            config.simulators = .Some(simulator_inventory(home, config.protect).report)
+            config.simulators = .Some(simulator_inventory(home, config.protect))
         }
     }
     if tool == "scan" || tool == "list_findings" {
@@ -350,13 +370,6 @@ priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, all
         if path.contains("\u{0}") { return mcp_failure(id, "explain_path does not accept NUL in `path`") }
         let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
         let doc = explain_report(home, projects, expand_home(path, home), config)
-        if doc.errors.is_empty() {
-            for i in 0..doc.findings.len() {
-                if review_item(home, projects, doc.findings[i], config) is .Some(item) {
-                    doc.findings[i] = item.finding.clone()
-                }
-            }
-        }
         return mcp_output(id, mcp_explanation(home, move doc), structured_only, false)
     }
     if tool == "disk" {
@@ -456,7 +469,13 @@ priv fn mcp_reply(text: str, home: str, roots: Vec<str>, structured_only: bool, 
             let .Some(tools) = mcp_ordered(mcp_tools()) else { return rpc_error(id, -32603, "internal error") }
             rpc_result(id, tools)
         }
-        "tools/call" => mcp_call(id, home, roots, structured_only, allow_apply, params, empty.root())
+        "tools/call" => {
+            let name = params.get("name") ?? empty.root()
+            if (name.as_str() ?? "") == "apply" && request.len() != 4 {
+                return rpc_error(id, -32600, "invalid tools/call envelope")
+            }
+            mcp_call(id, home, roots, structured_only, allow_apply, params, empty.root())
+        }
         _ => rpc_error(id, -32601, "unknown method `$method`")
     }
 }

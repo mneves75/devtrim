@@ -5,15 +5,24 @@ pub extern service TrashWriter {
     fn permanent(fd: i32, home: std.ffi.CStr, path: std.ffi.CStr, dev: u64, ino: u64, generation: u32,
         authority: i32, parent_fd: i32) -> i32 = "devtrim_shred"
     fn dispatch(fd: i32, home: std.ffi.CStr, path: std.ffi.CStr, dev: u64, ino: u64, generation: u32,
-        authority: i32, parent_fd: i32, mut seconds: i64, mut nanos: i64) -> i32 = "devtrim_trash_move"
+        authority: i32, witness_fd: i32, history_days: u64, mut seconds: i64, mut nanos: i64) -> i32 = "devtrim_trash_move"
 }
 
 @derive(std.Json)
 priv struct CacheResult {
     finding: u64
-    path: str
+    @std.Json(omit_empty) path: Option<str>
     status: str = "not_attempted"
     @std.Json(omit_empty) error: Option<str> = .None
+}
+
+// A known child or filesystem result is only reportable after its
+// journal record has been persisted. A failed append stops the batch.
+priv fn finish_attempt(ticket: JournalTicket, mut item: CacheResult, changed: Option<EntryChanged>)
+    needs { JournalWriter, std.sys.Clock } fails { HistoryError } {
+    item.status = "unknown"
+    let _ = journal_finish(ticket, item.error, changed)?
+    item.status = if item.error.is_none() { "ok" } else { "error" }
 }
 
 @derive(Copy, std.Json)
@@ -63,9 +72,17 @@ priv fn still_eligible(home: str, roots: Vec<str>, row: Finding, expected: PlanI
     needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let .Some(path) = row.path else { return false }
     if !outside_cache(home, state, expected) { return false }
-    if checked.scope == .Installer {
-        let .Some(current) = checked_installer(home, row, expected, fd) else { return false }
+    if checked.scope == .Installer || checked.scope == .HistoryFile {
+        let .Some(current) = checked_retained_file(home, row, expected, checked.scope, fd) else { return false }
         return current == checked
+    }
+    if checked.scope == .BrewEntry {
+        let st = fd.fstat() catch { std.os.Errno { .. } => return false }
+        if std.sys.stat_meta(st).kind is .File {
+            let .Some(current) = checked_brew_file(home, row, expected, fd) else { return false }
+            return current == checked
+        }
+        if !(std.sys.stat_meta(st).kind is .Dir) { return false }
     }
     let fresh = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
     defer std.os.DirFd.close_quiet(move fresh)
@@ -77,9 +94,21 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
                       expected: PlanIdentity, stop: std.sync.Atomic<bool>, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
-    let path = item.path.clone()
-    if target_scope(home, row) == .Some(.Installer) {
-        move_installer(home, state, operation, row, expected, stop, mut item)?
+    let .Some(path) = item.path else { fail HistoryError { message: "missing filesystem path" } }
+    let scope = target_scope(home, row)
+    if scope is .Some(kind) && (kind == .Installer || kind == .HistoryFile) {
+        move_retained_file(home, state, operation, row, expected, kind, stop, mut item)?
+        return
+    }
+    if scope == .Some(.BrewEntry) && brew_entry_file(home, path) {
+        let fd = pin_brew_file(home, path) catch {
+            std.os.Errno { .. } => fail HistoryError { message: "cannot pin the reviewed Homebrew file: $path" }
+        }
+        defer std.os.close_quiet(move fd)
+        let .Some(checked) = checked_brew_file(home, row, expected, fd.borrow()) else {
+            fail HistoryError { message: "Homebrew cache file changed or protected; re-preview before applying: $path" }
+        }
+        send_reviewed(home, state, operation, roots, row, expected, fd.borrow(), checked, -1, stop, mut item)?
         return
     }
     let dir = inspect_home_dir(home, path[home.len() + 1..]) catch {
@@ -89,7 +118,13 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
     let .Some(checked) = checked_target(home, roots, row, expected, dir) else {
         fail HistoryError { message: "target changed, protected or busy; re-preview before applying: $path" }
     }
-    if row.project is .Some(root) {
+    if checked.scope == .CodexRelease {
+        let lock = codex_dispatch_lock(home, path, expected.dev) catch {
+            std.os.Errno { .. } => fail HistoryError { message: "cannot secure the Codex installer lock: $path" }
+        }
+        defer close_snapshot_lock(move lock)
+        send_reviewed(home, state, operation, roots, row, expected, dir.borrow(), checked, lock.borrow().raw_fd(), stop, mut item)?
+    } else if row.project is .Some(root) {
         let parent = standalone_checkout(home, root) catch {
             std.os.Errno { .. } => fail HistoryError { message: "cannot pin the reviewed project: $root" }
         }
@@ -106,10 +141,10 @@ priv fn move_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
 
 priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, row: Finding,
                       expected: PlanIdentity, fd: std.os.BorrowedFd, checked: CheckedTarget,
-                      parent_fd: i32, stop: std.sync.Atomic<bool>, mut item: CacheResult)
+                      witness_fd: i32, stop: std.sync.Atomic<bool>, mut item: CacheResult)
     needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
     fails { HistoryError } {
-    let path = item.path.clone()
+    let .Some(path) = item.path else { fail HistoryError { message: "missing filesystem path" } }
     let permanent = row.action.kind == "shred"
     // After the attempt starts, finish recording this item's outcome
     // even if the user requests a stop while the OS is moving it.
@@ -120,9 +155,8 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
     // Reading the retained generations and syncing can take time. Recheck
     // the tree, protection settings and activity under the journal lock.
     if !still_eligible(home, roots, row, expected, checked, ticket.dir, fd) {
-        item.status = "error"
         item.error = .Some("target changed, protected or busy after journaling: $path")
-        let _ = journal_finish(ticket, item.error, .None)?
+        finish_attempt(ticket, mut item, .None)?
         return
     }
     let seconds: i64 = 0
@@ -136,21 +170,21 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
         }
         if permanent {
             TrashWriter.permanent(fd.raw_fd(), base, target, expected.dev, expected.ino,
-                                  expected.generation, target_scope_code(checked.scope), parent_fd)
+                                  expected.generation, target_scope_code(checked.scope), witness_fd)
         } else {
             TrashWriter.dispatch(fd.raw_fd(), base, target, expected.dev, expected.ino,
-                                 expected.generation, target_scope_code(checked.scope), parent_fd, mut seconds, mut nanos)
+                                 expected.generation, target_scope_code(checked.scope), witness_fd, checked.history_days,
+                                 mut seconds, mut nanos)
         }
     }
     if outcome == 0 {
-        item.status = "ok"
         let changed: Option<EntryChanged> = if permanent { .None } else { .Some(EntryChanged { secs: seconds, nanos }) }
-        let _ = journal_finish(ticket, .None, changed)?
-    } else if outcome == 1 || outcome == 2 {
-        item.status = "error"
-        item.error = if permanent { .Some("refused unsafe permanent removal: $path") }
+        finish_attempt(ticket, mut item, changed)?
+    } else if outcome == 1 || outcome == 2 || (outcome == 5 && checked.scope == .UvCache) {
+        item.error = if outcome == 5 { .Some("uv is using its cache. Retry after it exits: $path") }
+            else if permanent { .Some("refused unsafe permanent removal: $path") }
             else { .Some("refused unsafe or unsupported Trash destination: $path") }
-        let _ = journal_finish(ticket, item.error, .None)?
+        finish_attempt(ticket, mut item, .None)?
     } else {
         // No result is more truthful than an invented failure. The pending
         // attempt blocks every subsequent apply until reviewed.
@@ -158,11 +192,23 @@ priv fn send_reviewed(home: str, state: str, operation: str, roots: Vec<str>, ro
         if permanent {
             fail HistoryError { message: "outcome unknown for $path; check history and .devtrim-quarantine-* in the original parent directory. Do not retry." }
         }
-        fail HistoryError { message: "Trash outcome unknown for $path; check history and Trash before retrying" }
+        fail HistoryError { message: "Trash outcome unknown for $path. Check history and Trash. Do not retry." }
     }
 }
 
-priv struct ReviewedTarget { finding: Finding, identity: PlanIdentity }
+priv struct ReviewedTarget { finding: Finding, source: ReviewSource }
+
+priv fn dispatch_reviewed(home: str, state: str, operation: str, roots: Vec<str>, row: Finding,
+                          source: ReviewSource, stop: std.sync.Atomic<bool>, mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    match source {
+        .Filesystem(id) => move_reviewed(home, state, operation, roots, row, id, stop, mut item)?
+        .Simulator(device) => dispatch_simulator(home, state, device, mut item)?
+        .Docker(approval) => dispatch_docker(home, state, approval, mut item)?
+        .Disclosure => fail HistoryError { message: "informational finding cannot be applied" }
+    }
+}
 
 priv fn run_targets(home: str, state: str, operation: str, roots: Vec<str>, move targets: Vec<ReviewedTarget>,
                     stop: std.sync.Atomic<bool>, done: std.sync.Atomic<u64>) -> CacheOutcome
@@ -173,9 +219,9 @@ priv fn run_targets(home: str, state: str, operation: str, roots: Vec<str>, move
     let count = targets.len()
     for target in move targets {
         let row = move target.finding
-        let item = CacheResult { finding: out.findings.len(), path: (row.path ?? "").clone() }
+        let item = CacheResult { finding: out.findings.len(), path: row.path.clone() }
         if !stopped && !stop.load(.Acquire) {
-            move_reviewed(home, state, operation, roots, row, target.identity, stop, mut item) catch {
+            dispatch_reviewed(home, state, operation, roots, row, target.source, stop, mut item) catch {
                 HistoryError { message } => {
                     stopped = true
                     out.errors.push(message.clone())
@@ -183,6 +229,12 @@ priv fn run_targets(home: str, state: str, operation: str, roots: Vec<str>, move
             }
             if item.status == "ok" {
                 out.summary.items_touched += 1
+                if target.source is .Simulator(device) {
+                    out.summary.notes.push("deleted unavailable simulator device ${device.udid}")
+                } else if target.source is .Docker(approval) {
+                    let action = docker_action(approval)
+                    out.summary.notes.push("`docker ${std.text.join(action.args, " ")}` completed")
+                }
                 if row.action.kind == "trash" { out.summary.bytes_trashed_estimate += row.size_bytes }
                 out.summary.bytes_freed_estimate += row.size_bytes
             }
@@ -217,40 +269,89 @@ priv fn execution_supported(home: str, plan: ReviewedPlan) -> bool
 }
 
 @derive(Copy, Eq)
-priv enum Disposition { Trash, Permanent }
+priv enum Disposition { Trash, CliTrash, Permanent }
 
 // Preflight the entire selection before writing the first attempt. It is
 // still necessary to pin each target again while holding the journal lock.
 priv fn eligible_batch(home: str, plan: ReviewedPlan, mode: Disposition) -> bool
     needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    if !plan.errors.is_empty() || (mode == .Trash && plan.plan_danger > 8) ||
-        (mode == .Permanent && plan.plan_danger != 9) || plan.findings.is_empty() ||
-        plan.identities.len() != plan.findings.len() { return false }
+    if plan.roots.contains("") || !plan.errors.is_empty() || (mode != .Permanent && plan.plan_danger > 8) ||
+        (mode == .Permanent && plan.plan_danger > 9) || plan.findings.is_empty() ||
+        plan.sources.len() != plan.findings.len() { return false }
     let state = journal_root(home) catch { HistoryError { .. } => return false }
     if !std.path.is_normalized(state) || !state.starts_with("$home/") { return false }
+    // Different spellings may still name the same object on APFS.
+    let paths: Set<str> = Set.new()
+    let seen: Set<LinkId> = Set.new()
+    let docker: Option<DockerObservation> = .None
     let bytes: u64 = 0
     for i in 0..plan.findings.len() {
         let row = plan.findings[i]
+        if reviewed_note(row) {
+            if !(plan.sources[i] is .Disclosure) { return false }
+            continue
+        }
+        if row.size_bytes > std.u64.MAX - bytes { return false }
+        bytes += row.size_bytes
+        if plan.sources[i] is .Docker(approval) {
+            let canonical = docker_finding(approval)
+            canonical.category = .None
+            if mode == .Trash || (plan.operation != "docker" && plan.operation != "clean" && plan.operation != "free") ||
+                std.json.encode(row) != std.json.encode(canonical) || !paths.insert(canonical.label.clone()) { return false }
+            if docker.is_none() { docker = docker_refresh(home, .None) }
+            if !docker_matches(docker, approval) { return false }
+            continue
+        }
+        if plan.sources[i] is .Simulator(device) {
+            if mode == .Trash || (plan.operation != "simulators" && plan.operation != "clean" && plan.operation != "free") ||
+                !simulator_matches(row, device) || !paths.insert(device.udid.clone()) ||
+                !seen.insert(LinkId { dev: device.dev, ino: device.ino }) ||
+                !simulator_permitted(home, state, device) { return false }
+            continue
+        }
         let .Some(path) = row.path else { return false }
-        let .Some(identity) = plan.identities[i] else { return false }
-        if (mode == .Trash && row.action.kind != "trash") || (mode == .Permanent && row.action.kind != "shred") ||
-            target_scope(home, row).is_none() || state == path || state.starts_with("$path/") ||
-            path.starts_with("$state/") || !outside_cache(home, state, identity) ||
-            row.size_bytes > std.u64.MAX - bytes { return false }
-        if target_scope(home, row) == .Some(.Installer) {
-            if mode != .Trash || !installer_witness(home, row, identity) { return false }
+        let .Filesystem(identity) = plan.sources[i] else { return false }
+        if !paths.insert(path.clone()) || !seen.insert(LinkId { dev: identity.dev, ino: identity.ino }) {
+            return false
+        }
+        let .Some(scope) = target_scope(home, row) else { return false }
+        if (mode != .Permanent && row.action.kind != "trash") ||
+            (mode == .Permanent && (row.action.kind != "shred" || plan.plan_danger != 9)) ||
+            state == path || state.starts_with("$path/") ||
+            path.starts_with("$state/") || !outside_cache(home, state, identity) { return false }
+        if scope == .Installer || scope == .HistoryFile {
+            if mode == .Permanent {
+                if scope != .Installer { return false }
+                let file = pin_retained_file(home, path) catch { HistoryError { .. } => return false }
+                defer std.os.close_quiet(move file)
+                if Volume.permanent_preflight(file.borrow().raw_fd(), identity.dev, identity.ino, identity.generation) != 1 ||
+                    checked_retained_file(home, row, identity, scope, file.borrow()).is_none() { return false }
+            } else if retained_file_witness(home, row, identity, scope).is_none() { return false }
+        } else if scope == .BrewEntry && brew_entry_file(home, path) {
+            let fd = pin_brew_file(home, path) catch { std.os.Errno { .. } => return false }
+            defer std.os.close_quiet(move fd)
+            if checked_brew_file(home, row, identity, fd.borrow()).is_none() { return false }
         } else if std.os.macos() {
             let dir = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return false }
             defer std.os.DirFd.close_quiet(move dir)
-            if mode == .Permanent &&
-                Volume.permanent_preflight(dir.borrow().raw_fd(), identity.dev, identity.ino, identity.generation) != 1 {
-                return false
+            if scope == .UvCache {
+                let fd = dir.borrow().raw_fd()
+                let safe = if mode == .Permanent {
+                    Volume.uv_permanent_preflight(fd, identity.dev, identity.ino, identity.generation)
+                } else { Volume.uv_trash_preflight(fd, identity.dev, identity.ino, identity.generation) }
+                if safe != 1 { return false }
+            } else if mode == .Permanent {
+                let fd = dir.borrow().raw_fd()
+                let safe = if scope == .NodeModules || scope == .ProjectArtifact ||
+                              scope == .TaggedCache || scope == .Toolchain {
+                    Volume.output_permanent_preflight(fd, identity.dev, identity.ino, identity.generation)
+                } else { Volume.permanent_preflight(fd, identity.dev, identity.ino, identity.generation) }
+                if safe != 1 { return false }
             }
             if checked_target(home, plan.roots, row, identity, dir).is_none() { return false }
         }
-        bytes += row.size_bytes
     }
-    bytes == plan.actionable_bytes
+    bytes > 0 && bytes == plan.actionable_bytes
 }
 
 priv fn execute_reviewed(home: str, plan: ReviewedPlan) -> Result<CacheOutcome, str>
@@ -279,8 +380,8 @@ priv fn execute_batch_until(home: str, plan: ReviewedPlan, mode: Disposition, st
     let state = journal_root(home) catch { HistoryError { message } => return .Err(move message) }
     let targets: Vec<ReviewedTarget> = []
     for i in 0..plan.findings.len() {
-        let .Some(identity) = plan.identities[i] else { return .Err("missing filesystem identity") }
-        targets.push(ReviewedTarget { finding: plan.findings[i].clone(), identity })
+        if reviewed_note(plan.findings[i]) { continue }
+        targets.push(ReviewedTarget { finding: plan.findings[i].clone(), source: plan.sources[i].clone() })
     }
     .Ok(run_targets(home, state, plan.operation, plan.roots, move targets, stop, done))
 }
@@ -325,16 +426,38 @@ priv fn apply_reviewed(home: str, opts: Options) -> u8
     if opts.digest is .Some(digest) && digest != plan.plan_digest {
         return refuse_plan(plan, "$operation plan drifted since preview (expected digest $digest); re-preview before applying", opts.json)?
     }
-    if plan.findings.is_empty() { return refuse_plan(plan, "nothing actionable to apply", opts.json)? }
-    if !growth_sources_absent(home, [".gradle/caches", ".gradle/wrapper/dists"]) {
+    if plan.findings.is_empty() || plan.actionable_bytes == 0 {
+        return refuse_plan(plan, "nothing actionable to apply", opts.json)?
+    }
+    if !known_gradle_layout(home) {
         for row in plan.findings {
-            if target_scope(home, row) == .Some(.FixedCache) {
-                return refuse_plan(plan, "Gradle is preview-only. Cannot verify cache layout.", opts.json)?
+            if cache_scope(target_scope(home, row)) {
+                return refuse_plan(plan, "Cannot verify Gradle cache layout.", opts.json)?
             }
         }
     }
+    let commands = false
+    for i in 0..plan.findings.len() {
+        let row = plan.findings[i]
+        if reviewed_note(row) { continue }
+        if plan.sources[i] is .Simulator(device) {
+            commands = true
+            if !opts.json {
+                std.sys.Stdio.eprintln("${gb(row.size_bytes)}  Permanently delete unavailable simulator ${terminal_safe(device.udid)}")
+            }
+        } else if plan.sources[i] is .Docker(approval) {
+            commands = true
+            if !opts.json {
+                let action = docker_action(approval)
+                std.sys.Stdio.eprintln("${gb(row.size_bytes)}  docker ${terminal_safe(std.text.join(action.args, " "))}")
+                std.sys.Stdio.eprintln("  ${terminal_safe(row.note)}")
+            }
+        } else if !opts.json {
+            std.sys.Stdio.eprintln("${gb(row.size_bytes)}  ${terminal_safe(row.path ?? "")}")
+            if row.rebuild_cost == .Some("irreplaceable") { std.sys.Stdio.eprintln("  ${terminal_safe(row.note)}") }
+        }
+    }
     if !opts.json {
-        for row in plan.findings { std.sys.Stdio.eprintln("${gb(row.size_bytes)}  ${terminal_safe(row.path ?? "")}") }
         std.sys.Stdio.eprintln("DATA-LOSS WARNING: Applying this plan can delete data. devtrim is provided AS IS, without warranties; you assume the risk for the exact targets shown. Keep backups and grant macOS permissions manually only when you understand the request.")
     }
     if opts.shred {
@@ -347,7 +470,9 @@ priv fn apply_reviewed(home: str, opts: Options) -> u8
         if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) {
             return refuse_plan(plan, "non-interactive run: re-run with -y to confirm danger-${plan.plan_danger} operations", opts.json)?
         }
-        std.sys.Stdio.eprintln("Move ${gb(plan.actionable_bytes)} to Trash? [y/N]")
+        if commands {
+            std.sys.Stdio.eprintln("Apply this plan, including the irreversible commands shown above? [y/N]")
+        } else { std.sys.Stdio.eprintln("Move ${gb(plan.actionable_bytes)} to Trash? [y/N]") }
         let answer = std.bytes.Bytes.new()
         let n = std.sys.Stdio.read_in_max(mut answer, 8)?
         let value = answer.to_str_range(0, n) catch {
@@ -355,14 +480,17 @@ priv fn apply_reviewed(home: str, opts: Options) -> u8
         }
         if value != "y\n" && value != "Y\n" { return refuse_plan(plan, "cancelled", opts.json)? }
     }
-    let mode: Disposition = if opts.shred { .Permanent } else { .Trash }
+    let mode: Disposition = if opts.shred { .Permanent } else { .CliTrash }
     let out = match execute_batch(home, plan, mode) {
         .Ok(value) => value
         .Err(message) => return refuse_plan(plan, message, opts.json)?
     }
     if opts.json { let _ = output("${std.json.encode(out)}\n")? }
     else {
-        if opts.shred {
+        if commands {
+            for note in out.summary.notes { std.sys.Stdio.eprintln(terminal_safe(note)) }
+            std.sys.Stdio.eprintln("Applied ${out.summary.items_touched} item(s), including ${gb(out.summary.bytes_trashed_estimate)} moved to Trash.")
+        } else if opts.shred {
             std.sys.Stdio.eprintln("Permanently removed ${out.summary.items_touched} item(s) (~${gb(out.summary.bytes_freed_estimate)}).")
         } else {
             std.sys.Stdio.eprintln("Moved ${out.summary.items_touched} item(s) to Trash (${gb(out.summary.bytes_trashed_estimate)}).")

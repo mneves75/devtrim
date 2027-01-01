@@ -82,12 +82,15 @@ priv fn agent_report(home: str, settings: Settings) -> Report needs { std.os.Lib
             continue
         }
         if bytes == 0 { continue }
+        let supported = extra_directory_scope(home, path) == .Some(.AgentCache)
         report.findings.push(Finding {
             category: .Some("agents")
             label: label.clone()
             path: .Some(path)
             size_bytes: bytes
-            note: "Allocated space estimate. May include active installations or cache files in use."
+            action: if supported { Info {} } else { Info { kind: "none" } }
+            note: if supported { "Allocated space estimate. May include active installations or cache files in use." }
+                  else { "EXCLUDED: profile outside the supported cache locations" }
         })
     }
     for profile in profiles {
@@ -106,6 +109,12 @@ priv fn agent_report(home: str, settings: Settings) -> Report needs { std.os.Lib
                     danger: 5
                 })
                 continue
+            }
+        }
+        if !codex_store_name(profile) {
+            for i in 0..rows.len() {
+                rows[i].action = Info { kind: "none" }
+                rows[i].note = "EXCLUDED: profile outside the supported release locations"
             }
         }
         report.findings.append_move(move rows)

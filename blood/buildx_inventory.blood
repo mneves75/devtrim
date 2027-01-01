@@ -1,0 +1,185 @@
+namespace devtrim
+
+priv fn docker_builder_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 || !name.is_ascii() { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || std.text.is_ascii_digit(b) { continue }
+        if i == 0 || (b != '_' && b != '-' && b != '.') { return false }
+    }
+    true
+}
+
+@derive(Eq)
+priv struct DockerWorker {
+    name: str
+    endpoint: str
+    status: str
+    ids: Vec<str> = []
+}
+
+priv struct DockerBuilder {
+    name: str
+    driver: str
+    current: bool = false
+    nodes: Vec<DockerWorker> = []
+}
+
+priv fn docker_text(node: std.json.DocNode, field: str) -> Option<str> {
+    let .Some(value) = node.get(field) else { return .Some("") }
+    let text = value.as_str()?
+    if text.len() > 4096 { return .None }
+    .Some(text.trim().clone())
+}
+
+priv fn docker_worker(node: std.json.DocNode) -> Option<DockerWorker> {
+    if !node.is_object() { return .None }
+    let worker = DockerWorker {
+        name: docker_text(node, "Name")?
+        endpoint: docker_text(node, "Endpoint")?
+        status: docker_text(node, "Status")?
+    }
+    let .Some(ids) = node.get("IDs") else { return .Some(move worker) }
+    if ids.is_null() { return .Some(move worker) }
+    if !ids.is_array() { return .None }
+    let items = ids.elems()
+    loop {
+        let .Some(item) = items.next(ids) else { break }
+        let value = item.as_str()?
+        let id = value.trim()
+        if id.is_empty() { continue }
+        if worker.ids.len() >= 256 || id.len() > 1024 { return .None }
+        worker.ids.push(id.clone())
+    }
+    worker.ids.sort()
+    worker.ids.dedup()
+    .Some(move worker)
+}
+
+priv fn docker_builder_row(line: str) -> Option<DockerBuilder> {
+    let doc = std.json.Doc.parse_with(line, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() || !buildx_unique(root, 0) { return .None }
+    let field = root.get("Name")?
+    let row = DockerBuilder { name: field.as_str()?, driver: docker_text(root, "Driver")? }
+    if root.get("Current") is .Some(value) { row.current = value.as_bool()? }
+    let .Some(nodes) = root.get("Nodes") else { return .Some(move row) }
+    if nodes.is_null() { return .Some(move row) }
+    if !nodes.is_array() { return .None }
+    let items = nodes.elems()
+    loop {
+        let .Some(node) = items.next(nodes) else { break }
+        if row.nodes.len() >= 64 { return .None }
+        row.nodes.push(docker_worker(node)?)
+    }
+    row.nodes.sort_by { a, b => a.name.cmp(b.name) }
+    .Some(move row)
+}
+
+// One observation per set of backing workers. Encode each tuple structurally
+// so a worker ID containing a comma cannot impersonate two separate IDs.
+priv fn docker_worker_key(nodes: Vec<DockerWorker>) -> str {
+    let keys: Vec<str> = []
+    for node in nodes {
+        keys.push("[${std.json.encode(node.endpoint)},${std.json.encode(node.ids)}]")
+    }
+    keys.sort()
+    keys.dedup()
+    std.json.encode(keys)
+}
+
+// Intersect live observations with the complete local instance that was
+// handed to the client. A partially reachable builder is never actionable.
+priv fn buildx_plans(output: str, host: str, installed: Vec<LocalBuilder>, preferred: Option<str>) -> Result<Vec<PlanBuildx>, str> {
+    let invalid = "docker buildx ls did not confirm the installed local builders"
+    let rows: Map<str, DockerBuilder> = Map.new()
+    for line in output.lines() {
+        if line.trim().is_empty() { continue }
+        let .Some(row) = docker_builder_row(line) else { return .Err("docker buildx ls returned invalid JSON") }
+        if row.driver != "docker-container" { continue }
+        // The Go template formatter may repeat the builder for every
+        // node. Only identical normalized workers can share a name.
+        if rows.get_view(row.name) is .Some(previous) {
+            if previous.nodes != row.nodes { return .Err(invalid) }
+            row.current = row.current || previous.current
+        } else if rows.len() >= installed.len() { return .Err(invalid) }
+        rows.insert(row.name.clone(), move row)
+    }
+    let selected: Vec<PlanBuildx> = []
+    let winners: Map<str, (u64, bool)> = Map.new()
+    for builder in installed {
+        let .Some(row) = rows.get_view(builder.name) else { return .Err(invalid) }
+        let active = if preferred is .Some(name) { name == builder.name } else { row.current }
+        if row.nodes.len() != builder.nodes.len() { return .Err(invalid) }
+        let nodes: Vec<PlanNode> = []
+        for i in 0..row.nodes.len() {
+            let worker = row.nodes[i]
+            if worker.name != builder.nodes[i] || worker.endpoint != host { return .Err(invalid) }
+            if worker.status == "stopped" || worker.status == "inactive" || worker.status.is_empty() { continue }
+            if worker.status != "running" { return .Err("local Buildx worker status is uncertain") }
+            if worker.ids.is_empty() { continue }
+            nodes.push(PlanNode { name: worker.name.clone(), endpoint: host.clone(), ids: worker.ids.clone() })
+        }
+        if nodes.len() != builder.nodes.len() { continue }
+        let plan = PlanBuildx { host: host.clone(), builder: builder.name.clone(), nodes: move nodes }
+        let key = docker_worker_key(row.nodes)
+        if winners.get_cloned(key) is .Some((i, current)) {
+            if active && !current {
+                selected[i] = move plan
+                winners.insert(key, (i, true))
+            }
+        } else {
+            winners.insert(key, (selected.len(), active))
+            selected.push(move plan)
+        }
+    }
+    selected.sort_by { a, b => a.builder.cmp(b.builder) }
+    .Ok(move selected)
+}
+
+// The caller must independently verify the running local builder and its
+// workers. Only summary lines contribute to the estimate, never cache IDs.
+priv fn docker_inventory_du(output: str, plan: PlanBuildx) -> Result<Option<DockerEstimate>, str> {
+    let host = plan.host
+    let builder = plan.builder
+    if output.len() > 4194304 { return .Err("docker buildx du output exceeds the inventory limit") }
+    let total: Option<u64> = .None
+    let total_text = ""
+    let reclaimable: Option<u64> = .None
+    for line in output.lines() {
+        let row = line.trim()
+        if row.starts_with("Total:") {
+            let value = row[6..].trim()
+            if total.is_some() { return .Err("duplicate Docker buildx total for `$builder`") }
+            total = docker_inventory_size(value)
+            if total.is_none() { return .Err("invalid Docker buildx total size for `$builder`") }
+            total_text = value.clone()
+        } else if row.starts_with("Reclaimable:") {
+            if reclaimable.is_some() { return .Err("duplicate Docker buildx reclaimable size for `$builder`") }
+            reclaimable = docker_inventory_size(row[12..].trim())
+            if reclaimable.is_none() { return .Err("invalid Docker buildx reclaimable size for `$builder`") }
+        }
+    }
+    let missing = "docker buildx du for builder `$builder` returned no Total/Reclaimable summary"
+    let .Some(size) = total else { return .Err(missing) }
+    let .Some(free) = reclaimable else { return .Err(missing) }
+    if size == 0 && free == 0 { return .Ok(.None) }
+    let bytes = if free > 0 { free } else { size }
+    let source = "in local buildx builder `$builder` on endpoint $host"
+    let detail = if free == size {
+        "$total_text total $source; `buildx prune -a` removes every unused cache record"
+    } else if free > 0 {
+        "at least this much ($total_text total) $source; in-use records stay while `buildx prune -a` removes every unused cache record"
+    } else {
+        "up to $total_text $source; `buildx prune -a` removes unused cache records while keeping in-use records"
+    }
+    .Ok(.Some(DockerEstimate {
+        kind: .Buildx(plan.clone())
+        label: "Docker buildx cache ($builder)"
+        size_bytes: bytes
+        note: "$detail; volumes are never touched"
+        danger: review_danger(6, bytes)
+    }))
+}
