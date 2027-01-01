@@ -1,0 +1,247 @@
+namespace devtrim
+
+@derive(std.Json)
+priv struct DashboardVolume {
+    capacity_bytes: Option<u64> = .None
+    available_bytes: Option<u64> = .None
+    error: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Recommendation {
+    label: str
+    path: str
+    bytes: u64
+    kind: str
+    note: str
+}
+
+@derive(std.Json)
+priv struct DashboardCategory {
+    category: str
+    preview_command: Option<str>
+    preview_unavailable: Option<str> = .None
+    findings: Vec<Recommendation> = []
+}
+
+@derive(std.Json)
+priv struct Recommendations {
+    categories: Vec<DashboardCategory> = []
+    errors: Vec<str>
+    diagnostics: Vec<str> = []
+    roots_note: str
+}
+
+priv struct Dashboard {
+    root: str
+    output_file: str
+    generated_unix_seconds: u64
+    nodes: Vec<MapNode>
+    coverage: MapCoverage
+    volume: DashboardVolume
+    recommendations: Recommendations
+    errors: Vec<str>
+}
+
+// Category owners supply previews. Neither a tree node nor its display
+// order provides authority to run anything from the HTML report.
+priv fn dashboard_recommendations(home: str, root: str, opts: Options) -> Recommendations
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let config = worker_settings(home, "all", opts.settings)
+    let scan = collect_scan(home, opts.roots, "all", "scan", config)
+    qualify_preview_rows(mut scan, home, opts.roots, config)
+    let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+    let flags = if opts.origin == "flag" { explicit_root_flags(opts.roots) } else { "" }
+    let result = Recommendations {
+        errors: move scan.errors
+        roots_note: roots_note(home, roots, opts.origin)
+    }
+    if config.simulators is .Some(devices) { result.diagnostics = devices.diagnostics.clone() }
+    for name in inventory_categories() {
+        let command = scan_command(name, flags)
+        let section = DashboardCategory { category: name.clone(), preview_command: .Some(command) }
+        for row in scan.findings {
+            if (row.category ?? "") != name || row.action.kind == "command" { continue }
+            let .Some(path) = row.path else { continue }
+            if !suggest_under(path, root) { continue }
+            let ordinary = row.action.kind == "trash" && name != "agents" && name != "installers"
+            section.findings.push(Recommendation {
+                label: row.label.clone(), path: path.clone(), bytes: row.size_bytes
+                kind: if ordinary { "preview" } else { "review" }
+                note: row.note.clone()
+            })
+        }
+        if !section.findings.is_empty() { result.categories.push(move section) }
+    }
+    result
+}
+
+priv fn dashboard_json(doc: Dashboard, compact: bool) -> str {
+    let text = std.text.with_capacity(1024 + doc.nodes.len() * 48)
+    text.push("{\"schema_version\":1,\"operation\":\"dashboard\",\"root\":${std.json.encode(doc.root)},")
+    text.push("\"output_file\":${std.json.encode(doc.output_file)},\"generated_unix_seconds\":${doc.generated_unix_seconds},\"inventory\":")
+    map_json(mut text, doc.nodes, 0, compact)
+    text.push(",\"coverage\":${std.json.encode(doc.coverage)},\"volume\":${std.json.encode(doc.volume)},")
+    text.push("\"recommendations\":${std.json.encode(doc.recommendations)},\"errors\":${std.json.encode(doc.errors)}}")
+    text
+}
+
+priv fn dashboard_text(text: str) -> str {
+    terminal_safe(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn dashboard_script_data(doc: Dashboard) -> str {
+    let raw = dashboard_json(doc, true)
+    raw.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029")
+}
+
+priv fn dashboard_banner(doc: Dashboard) -> str {
+    if doc.errors.is_empty() { return "" }
+    let text = if doc.coverage.partial { "Map is a partial lower bound." } else { "Map measurement is complete." }
+    if doc.volume.error.is_some() { text.push(" Volume data unavailable.") }
+    let failures: Set<str> = Set.new()
+    for message in doc.recommendations.errors { let _ = failures.insert(message.split(":")[0].clone()) }
+    if failures.len() == 1 { text.push(" 1 cleanup category unavailable.") }
+    else if failures.len() > 1 { text.push(" ${failures.len()} cleanup categories unavailable.") }
+    text
+}
+
+priv fn dashboard_path(path: str, home: str) -> Option<str> needs { std.sys.Fs } {
+    let expanded = expand_home(path, home)
+    if expanded.is_empty() || expanded.split("/").contains("..") { return .None }
+    if std.path.is_abs(expanded) { return .Some(std.path.normalize(expanded)) }
+    let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return .None }
+    .Some(std.path.normalize(std.path.join(cwd, expanded)))
+}
+
+// Create a private report in the same pinned directory that was checked
+// before inspection. Never overwrite, follow a link, or unlink by name on error.
+priv fn save_dashboard(dir: std.os.DirFd, leaf: str, html: str) -> SnapshotIdentity
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(leaf, flags, 0o600u32)?
+    let written = write_dashboard(fd, html) catch {
+        e => {
+            std.os.close_quiet(move fd)
+            fail e
+        }
+    }
+    std.os.close(move fd)?
+    written
+}
+
+priv fn write_dashboard(fd: std.os.Fd, html: str) -> SnapshotIdentity needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let st = fd.fstat()?
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
+    if Volume.check_ownership(fd.borrow().raw_fd()) != 0 ||
+        !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_uid(st) != uid ||
+        (std.sys.stat_mode(st) & 0o077u16) != 0 || std.sys.stat_nlink(st) != 1 {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    std.os.write_all(fd, html)?
+    // This regenerable report is never recovery state. A macOS full-device
+    // flush can stall behind unrelated writes on an external volume.
+    if std.os.linux() { std.os.sync(fd)? }
+    let written = fd.fstat()?
+    if std.sys.stat_size(written) != html.len().to_i64() || std.sys.stat_nlink(written) != 1 {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+    snapshot_identity(written)
+}
+
+priv fn open_dashboard(home: str, file: str, written: SnapshotIdentity) -> Option<str>
+    needs { std.os.Libc, std.sys.Process } {
+    // Launch Services takes a path. Check the named file against the closed
+    // descriptor before passing the absolute path as one argument.
+    let current = std.os.lstat(file) catch { e => return .Some("cannot verify report (errno ${e.code})") }
+    if !std.path.is_abs(file) || !(std.sys.stat_meta(current).kind is .File) || snapshot_identity(current) != written {
+        return .Some("report changed after saving")
+    }
+    let command = std.sys.Command {
+        program: "/usr/bin/open"
+        args: [file.clone()]
+        cwd: "/"
+        env: .Some(["HOME=$home", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 120_000_000_000
+    }
+    let result = std.sys.run_bytes(command, 65536) catch { e => return .Some("cannot run /usr/bin/open: $e") }
+    if result.timed_out { return .Some("/usr/bin/open timed out after 120s") }
+    if !(result.status is .Code(0)) {
+        let detail = std.text.from_utf8_lossy(result.stderr.view_of()).trim()
+        if !detail.is_empty() { return .Some(detail.clone()) }
+        return .Some("/usr/bin/open failed")
+    }
+    .None
+}
+
+priv fn dashboard(home: str, opts: Options) -> u8
+    needs { std.os.Libc, Volume, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let path = opts.operand ?? home
+    let json = opts.json
+    let no_open = opts.no_open
+    let now = std.sys.Clock.wall().ns
+    if now <= 0 { return error_report("dashboard", "invalid system time", 1, json)? }
+    let target = opts.output_file ?? "$home/devtrim-dashboard-$now.html"
+    if !target.ends_with(".html") { return error_report("dashboard", "expected a new .html file", 2, json)? }
+    let .Some(file) = dashboard_path(target, home) else {
+        return error_report("dashboard", "cannot resolve output path", 1, json)?
+    }
+    let .Some(root) = dashboard_path(path, home) else {
+        return error_report("dashboard", "cannot resolve inventory root", 1, json)?
+    }
+    // The writer must still open exclusively after scanning.
+    let parent = std.path.parent(file) catch {
+        std.NotFound {} => return error_report("dashboard", "missing output parent", 1, json)?
+    }
+    let dir = open_inventory_root(parent, false) catch {
+        e => return error_report("dashboard", "cannot open output parent (errno ${e.code})", 1, json)?
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    if Volume.check_ownership(dir.raw_fd()) != 0 {
+        return error_report("dashboard", "cannot verify file ownership on the output volume. Save the report on a volume that enforces ownership.", 1, json)?
+    }
+    let leaf = std.path.file_name(file) ?? ""
+    let existing = project_marker(dir, leaf) catch {
+        DirectoryError { message } => return error_report("dashboard", message, 1, json)?
+    }
+    if existing is .Some { return error_report("dashboard", "output already exists: $file", 1, json)? }
+    let (nodes, coverage) = match dashboard_map(root) {
+        .Ok(result) => move result
+        .Err(message) => return error_report("dashboard", message, 1, json)?
+    }
+    let errors: Vec<str> = []
+    if coverage.partial { errors.push("inventory is a partial lower bound (${coverage.issue_count} issues)") }
+    let volume = match free_space(root) {
+        .Ok(info) => DashboardVolume { available_bytes: .Some(info.available), capacity_bytes: .Some(info.total) }
+        .Err(reason) => {
+            errors.push(reason.clone())
+            DashboardVolume { error: .Some(reason.clone()) }
+        }
+    }
+    let recommendations = dashboard_recommendations(home, root, opts)
+    for message in recommendations.errors { errors.push(message.clone()) }
+    let doc = Dashboard {
+        root: root.clone(), output_file: file.clone()
+        generated_unix_seconds: now.to_u64() / 1000000000
+        nodes: move nodes, coverage: move coverage, volume: move volume
+        recommendations: move recommendations, errors: move errors
+    }
+    let written = save_dashboard(dir, leaf, dashboard_html(doc)) catch {
+        e => return error_report("dashboard", "cannot save a private report at $file (errno ${e.code})", 1, json)?
+    }
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${dashboard_json(doc, false)}\n")?
+    } else {
+        if !no_open && std.os.macos() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) &&
+            std.sys.Stdio.is_tty(2) && std.sys.Env.var("CI").is_none() && std.sys.Env.var("DEVTRIM_TEST_TOOLS").is_none() {
+            if open_dashboard(home, file, written) is .Some(reason) {
+                doc.errors.push("cannot open dashboard; report preserved at $file: $reason")
+            }
+        }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("Dashboard: ${terminal_safe(file)}\nSnapshot only; rerun devtrim dashboard to refresh.\n")?
+        for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if doc.errors.is_empty() { 0 } else { 1 }
+}

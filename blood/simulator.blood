@@ -1,0 +1,417 @@
+namespace devtrim
+
+// The caller's PATH controls availability only. Never execute an xcrun
+// supplied by a project, or silently replace a custom Xcode selection.
+priv fn can_probe_simulators() -> bool needs { std.sys.Env } {
+    if !std.os.macos() || std.sys.Env.var("DEVELOPER_DIR").is_some() { return false }
+    let .Some(path) = status_path() else { return false }
+    path.split(":").contains("/usr/bin")
+}
+
+@derive(Eq)
+priv struct SimulatorApproval {
+    udid: str
+    bytes: u64
+    dev: u64
+    ino: u64
+    generation: u32
+    data: PlanIdentity
+}
+
+priv struct SimulatorInventory {
+    report: Report = Report { operation: "simulators", findings: [], errors: [] }
+    diagnostics: Vec<str> = []
+    approvals: Vec<SimulatorApproval> = []
+}
+
+priv struct SimulatorDevice {
+    udid: str
+    data: str
+    available: bool
+    size: Option<u64> = .None
+    name: str = "unnamed"
+    last: str = "last use not recorded"
+    invalid_disclosure: bool = false
+}
+
+priv fn simulator_device(node: std.json.DocNode) -> Option<SimulatorDevice> {
+    let .Some(identifier) = node.get("udid") else { return .None }
+    let .Some(udid) = identifier.as_str() else { return .None }
+    let .Some(location) = node.get("dataPath") else { return .None }
+    let .Some(data) = location.as_str() else { return .None }
+    let .Some(state) = node.get("isAvailable") else { return .None }
+    let .Some(available) = state.as_bool() else { return .None }
+    let device = SimulatorDevice { udid, data, available }
+    if node.get("dataPathSize") is .Some(value) {
+        device.size = value.as_u64()
+        device.invalid_disclosure = device.size.is_none() && !value.is_null()
+    }
+    for key in ["name", "lastUsedAt", "lastBootedAt"] {
+        let .Some(value) = node.get(key) else { continue }
+        if !value.is_null() && !value.is_str() { device.invalid_disclosure = true }
+    }
+    if node.get("name") is .Some(value) { device.name = value.as_str() ?? "unnamed" }
+    for (key, label) in [("lastUsedAt", "last used"), ("lastBootedAt", "last booted")] {
+        let .Some(value) = node.get(key) else { continue }
+        let .Some(stamp) = value.as_str() else { continue }
+        if stamp.len() >= 10 && std.text.is_char_boundary(stamp, 10) {
+            device.last = "$label ${stamp[0..10]}"
+            break
+        }
+    }
+    .Some(move device)
+}
+
+priv fn simulator_list(text: str) -> Result<Vec<SimulatorDevice>, str> {
+    let invalid = "simctl returned invalid device JSON"
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return .Err(invalid) }
+    let .Some(devices) = doc.root().get("devices") else { return .Err(invalid) }
+    if !devices.is_object() { return .Err(invalid) }
+    let found: Vec<SimulatorDevice> = []
+    let fields = devices.fields()
+    loop {
+        let .Some(field) = fields.next(devices) else { break }
+        let group = field.value
+        if !group.is_array() { return .Err(invalid) }
+        let items = group.elems()
+        loop {
+            let .Some(node) = items.next(group) else { break }
+            let .Some(device) = simulator_device(node) else { return .Err(invalid) }
+            if !matches_source(.Simulator, device.udid) { return .Err("invalid simulator device identifier `${device.udid}`") }
+            found.push(move device)
+        }
+    }
+    found.sort_by { a, b => a.udid.cmp(b.udid) }
+    let seen: Set<str> = Set.new()
+    for device in found {
+        if !seen.insert(std.text.ascii_lower_str(device.udid)) {
+            return .Err("simctl returned duplicate device identifier `${device.udid}`")
+        }
+    }
+    .Ok(move found)
+}
+
+// The CoreSimulator service may return devices from the login account even
+// under a different HOME. A root alias is acceptable for disclosures only.
+priv fn simulator_local(root: str, device: SimulatorDevice) -> bool
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let path = device.data
+    let suffix = "/${device.udid}/data"
+    if !std.path.is_abs(path) || !path.ends_with(suffix) || path.split("/").contains("..") ||
+        path.contains("\x00") { fail std.os.Errno { code: std.os.EINVAL } }
+    let source = path[0..path.len() - suffix.len()].clone()
+    if !device.available && source != root { return false }
+    let local = std.os.DirFd.open_dir(root) catch {
+        e => {
+            if e.code == std.os.ENOENT { return source == root }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move local)
+    if source != root {
+        let other = std.os.DirFd.open_dir(source) catch {
+            e => {
+                if e.code == std.os.ENOENT { return false }
+                fail std.os.Errno { code: e.code }
+            }
+        }
+        defer std.os.DirFd.close_quiet(move other)
+        let a = local.borrow().fstat()?
+        let b = other.borrow().fstat()?
+        if std.sys.stat_dev(a) != std.sys.stat_dev(b) || std.sys.stat_ino(a) != std.sys.stat_ino(b) { return false }
+    }
+    let entry = local.fstatat(device.udid, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return true }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    if std.sys.stat_meta(entry).kind is .Symlink { return false }
+    let folder = local.open_dir_at_nofollow(device.udid)?
+    defer std.os.DirFd.close_quiet(move folder)
+    let data = folder.fstatat("data", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return true }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    !(std.sys.stat_meta(data).kind is .Symlink)
+}
+
+priv fn simulator_disclosure(mut result: SimulatorInventory, root: str, mut devices: Vec<SimulatorDevice>) {
+    let total: u64 = 0
+    let omitted = "working simulators are not sized in this preview: "
+    for device in devices {
+        let .Some(size) = device.size else {
+            result.diagnostics.push("${omitted}simctl reported no dataPathSize for ${device.udid}")
+            return
+        }
+        if std.u64.MAX - total < size {
+            result.diagnostics.push("${omitted}the reported sizes overflow a byte total")
+            return
+        }
+        total += size
+    }
+    if total == 0 { return }
+    devices.sort_by { a, b =>
+        if a.size == b.size { a.udid.cmp(b.udid) } else { (b.size ?? 0).cmp(a.size ?? 0) }
+    }
+    let names: Vec<str> = []
+    for i in 0..std.num.min(3, devices.len()) {
+        let item = devices[i]
+        names.push("${item.name} (${item.udid}) ${gb(item.size ?? 0)}, ${item.last}")
+    }
+    let count = if devices.len() == 1 { "1 available device" } else { "${devices.len()} available devices" }
+    let largest = std.text.join(names, "; ")
+    result.report.findings.push(Finding {
+        category: .Some("simulators")
+        label: "Simulator device data ($count)"
+        path: .Some(root.clone())
+        size_bytes: total
+        note: "EXCLUDED: apps and data inside simulators that still work, listed for visibility only; devtrim deletes only devices whose runtime is gone. Largest: $largest. `xcrun simctl delete <UDID>` removes a device you no longer need, with everything in it"
+        danger: 0
+        action: Info { kind: "none" }
+    })
+}
+
+// Compare ctime during measurement. Carry both directory identities across
+// probes in the process only, outside the public command and its digest.
+@derive(Copy, Eq)
+priv struct SimulatorPin { snapshot: SnapshotIdentity, identity: PlanIdentity }
+
+priv fn simulator_pin(dir: std.os.DirFd) -> SimulatorPin
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let st = dir.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    let .Ok(identity) = plan_identity(dir) else { fail std.os.Errno { code: std.os.EINVAL } }
+    SimulatorPin { snapshot: snapshot_identity(st), identity }
+}
+
+priv fn simulator_data(dir: std.os.DirFd, device: SimulatorPin) -> SimulatorPin
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let data = dir.open_dir_at_nofollow("data")?
+    defer std.os.DirFd.close_quiet(move data)
+    let pin = simulator_pin(data)?
+    if pin.identity.dev != device.identity.dev { fail std.os.Errno { code: std.os.EXDEV } }
+    pin
+}
+
+priv fn simulator_measure(mut result: SimulatorInventory, home: str, udid: str) needs { std.os.Libc, Volume } {
+    let relative = "Library/Developer/CoreSimulator/Devices/$udid"
+    let path = std.path.join(home, relative)
+    let dir = inspect_home_dir(home, relative) catch {
+        e => { result.report.errors.push("cannot measure simulator device $path (errno ${e.code})"); return }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let id = simulator_pin(dir) catch {
+        e => { result.report.errors.push("cannot inspect $path (errno ${e.code})"); return }
+    }
+    let data = simulator_data(dir, id) catch {
+        e => { result.report.errors.push("cannot inspect $path/data (errno ${e.code})"); return }
+    }
+    let walk = Walk { mode: .Totals }
+    let size = inventory_total(mut walk, dir, path, id.identity.dev)
+    if walk.issue_count != 0 {
+        for err in move walk.report.errors { result.report.errors.push(move err) }
+        return
+    }
+    let again = inspect_home_dir(home, relative) catch {
+        e => { result.report.errors.push("cannot reopen $path (errno ${e.code})"); return }
+    }
+    defer std.os.DirFd.close_quiet(move again)
+    let current = simulator_data(again, id) catch {
+        e => { result.report.errors.push("cannot recheck $path/data (errno ${e.code})"); return }
+    }
+    let after = simulator_pin(again) catch {
+        e => { result.report.errors.push("cannot recheck $path (errno ${e.code})"); return }
+    }
+    if after != id || current != data {
+        result.report.errors.push("simulator device changed while measuring $path")
+        return
+    }
+    let approval = SimulatorApproval {
+        udid: udid.clone(), bytes: size, dev: id.identity.dev, ino: id.identity.ino
+        generation: id.identity.generation, data: data.identity
+    }
+    result.report.findings.push(simulator_finding(approval))
+    result.approvals.push(move approval)
+}
+
+priv fn simulator_finding(approval: SimulatorApproval) -> Finding {
+    let udid = approval.udid
+    let size = approval.bytes
+    let unit: u64 = 1073741824
+    let danger: u8 = if size > 50 * unit { 8 } else if size > 10 * unit { 7 } else if size > unit { 5 } else { 4 }
+    Finding {
+        category: .Some("simulators")
+        label: "unavailable Apple simulator device $udid"
+        path: .None
+        size_bytes: size
+        note: "references a missing runtime; its device data uses ~${gb(size)}"
+        danger
+        action: Info { kind: "command", program: .Some("xcrun"), args: .Some(["simctl", "delete", udid.clone()]) }
+    }
+}
+
+// Measured devices precede any disclosure rows. Only a paired approval
+// can supply the device identity. Command arguments are display data.
+priv fn review_simulator(row: Finding, settings: Settings) -> Option<ReviewItem> {
+    let .Some(devices) = settings.simulators else { return .None }
+    if !settings.environment.probe_simulators || !devices.report.errors.is_empty() ||
+        devices.report.findings.len() < devices.approvals.len() { return .None }
+    for i in 0..devices.approvals.len() {
+        if row.label != devices.report.findings[i].label { continue }
+        let approval = devices.approvals[i]
+        let canonical = simulator_finding(approval)
+        let encoded = std.json.encode(canonical)
+        if std.json.encode(devices.report.findings[i]) != encoded || std.json.encode(row) != encoded {
+            return .None
+        }
+        return .Some(ReviewItem { finding: move canonical, source: .Simulator(approval.clone()) })
+    }
+    .None
+}
+
+priv fn collect_simulators(mut result: SimulatorInventory, home: str, protected: Vec<Protection>, text: str)
+    needs { std.os.Libc, Volume } {
+    let root = std.path.join(home, "Library/Developer/CoreSimulator/Devices")
+    let devices = match simulator_list(text) {
+        .Err(reason) => { result.report.errors.push(reason.clone()); return }
+        .Ok(list) => list
+    }
+    let available: Vec<SimulatorDevice> = []
+    let elsewhere = ""
+    let omitted = ""
+    for device in move devices {
+        if device.invalid_disclosure {
+            omitted = "simctl size fields did not parse: invalid device metadata"
+        }
+        let local = simulator_local(root, device) catch {
+            e => {
+                let reason = if e.code == std.os.EINVAL {
+                    "simctl names it as the data folder of device ${device.udid}"
+                } else { "cannot inspect ${device.data} (errno ${e.code})" }
+                result.report.errors.push("${device.data} ($reason)")
+                if device.available && omitted.is_empty() { omitted = move reason }
+                continue
+            }
+        }
+        if !local {
+            if elsewhere.is_empty() { elsewhere = device.data.clone() }
+        } else if device.available {
+            available.push(move device)
+        } else {
+            let path = std.path.join(root, device.udid)
+            if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
+                protected_system_root(std.text.ascii_lower_str(path)).is_some() || protected_path(path, protected).is_some() {
+                result.diagnostics.push("skipping protected simulator device: $path")
+                continue
+            }
+            simulator_measure(mut result, home, device.udid)
+        }
+    }
+    let errors = result.report.errors
+    if !errors.is_empty() {
+        let note = "${errors.len()} folder(s) could not be read while looking for simulator devices, so nothing in them is offered: "
+        for i in 0..std.num.min(errors.len(), 3) {
+            if i > 0 { note.push(", ") }
+            note.push(errors[i])
+        }
+        if errors.len() > 3 { note.push(" and ${errors.len() - 3} more") }
+        result.report.findings.push(Finding {
+            category: .Some("simulators")
+            label: "simulator devices: unreadable folders"
+            path: .None
+            size_bytes: 0
+            danger: 5
+            note
+        })
+    }
+    if !elsewhere.is_empty() {
+        result.diagnostics.push("leaving out simulator devices that are not in this home, such as $elsewhere")
+    }
+    if omitted.is_empty() {
+        simulator_disclosure(mut result, root, mut available)
+    } else {
+        result.diagnostics.push("working simulators are not sized in this preview: $omitted")
+    }
+}
+
+priv fn simulator_inventory(home: str, protected: Vec<Protection>) -> SimulatorInventory
+    needs { std.os.Libc, std.sys.Process, Volume } {
+    let result = SimulatorInventory {}
+    if std.os.linux() { return result }
+    for version in [true, false] {
+        let args: Vec<str> = if version { ["--version"] } else { ["simctl", "list", "devices", "--json"] }
+        let label = std.text.join(args, " ")
+        let command = std.sys.Command {
+            program: "/usr/bin/xcrun"
+            args
+            cwd: "/"
+            env: .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "HOME=$home"])
+            stdout: .Capture
+            stderr: .Capture
+            timeout_ns: if version { 3000000000 } else { 9000000000 }
+        }
+        let output = std.sys.run_bytes(command, if version { 65536 } else { 16777216 }) catch {
+            e => {
+                if version && e.kind is .NotFound { return result }
+                result.report.errors.push("cannot run `xcrun $label`: $e")
+                return result
+            }
+        }
+        if output.timed_out || output.truncated {
+            result.report.errors.push("incomplete `xcrun $label` output (timeout or output limit)")
+            return result
+        }
+        if !(output.status is .Code(0)) {
+            let reason = std.text.from_utf8_lossy(output.stderr.view_of()).trim()
+            if version && output.status is .Code(1) && (reason.starts_with("xcrun: error: invalid active developer path") ||
+                    reason.starts_with("xcrun: error: missing DEVELOPER_DIR path")) {
+                result.diagnostics.push("no simulators to manage: no developer tools are installed or selected (`xcrun` has no developer directory)")
+            } else if !version && output.status is .Code(72) && reason.starts_with("xcrun: error: unable to find utility \"simctl\", not a developer tool or in PATH") {
+                result.diagnostics.push("no simulators to manage: the selected developer tools have no `simctl`, which only Xcode provides")
+            } else {
+                let status = match output.status {
+                    .Code(code) => "exit status: $code"
+                    .Signal(number) => "signal: $number"
+                    .Unknown => "unknown"
+                }
+                let message = "`xcrun $label` failed with $status"
+                if !reason.is_empty() { message.push(": $reason") }
+                result.report.errors.push(move message)
+            }
+            return result
+        }
+        let text = std.bytes.to_str(output.stdout.view_of()) catch {
+            std.Malformed { .. } => { result.report.errors.push("`xcrun $label` returned non-UTF-8 output"); return result }
+        }
+        if version {
+            if text.trim().is_empty() { result.report.errors.push("`xcrun --version` returned empty output"); return result }
+        } else {
+            collect_simulators(mut result, home, protected, text)
+        }
+    }
+    result
+}
+
+priv fn simulator_cli(home: str, protected: Vec<Protection>) -> SimulatorInventory
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio, Volume } {
+    let result = simulator_inventory(home, protected)
+    for message in result.diagnostics { std.sys.Stdio.eprintln("info ${terminal_safe(message)}") }
+    result
+}
+
+priv fn simulator_current(home: str, approval: SimulatorApproval) -> bool
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Process } {
+    if !can_probe_simulators() || !matches_source(.Simulator, approval.udid) ||
+        home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
+        protected_system_root(std.text.ascii_lower_str(home)).is_some() { return false }
+    let .Ok(settings) = configured_settings(home) else { return false }
+    let path = "$home/Library/Developer/CoreSimulator/Devices/${approval.udid}"
+    if protected_path(path, settings.protect).is_some() { return false }
+    let current = simulator_inventory(home, settings.protect)
+    current.report.errors.is_empty() && current.approvals.contains(approval)
+}

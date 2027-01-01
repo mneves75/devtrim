@@ -1,0 +1,161 @@
+namespace devtrim
+
+@derive(std.Json)
+pub struct ExplainProtection {
+    builtin: bool
+    config: Option<str> = .None
+    project_keep: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Explanation {
+    operation: str = "explain"
+    path: str
+    protected: ExplainProtection
+    findings: Vec<Finding> = []
+    errors: Vec<str> = []
+}
+
+priv fn explain_under(path: str, root: str) -> bool {
+    root == "/" || path == root || path.starts_with("$root/")
+}
+
+// Match project discovery's conservative ancestor rule without following
+// links or opening a file as a directory. A marker never ends validation.
+priv fn explain_markers(path: str) -> Option<str> needs { std.os.Libc } fails { DirectoryError } {
+    let dir = open_inventory_root("/", false) catch {
+        e => fail DirectoryError { message: "cannot open filesystem root (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let prefix = "/"
+    let marker: Option<str> = .None
+    for part in path.split("/") {
+        if part == "" { continue }
+        if project_marker(dir, "DISK_SPACE_KEEP")? is .Some {
+            marker = .Some(std.path.join(prefix, "DISK_SPACE_KEEP"))
+        }
+        prefix = std.path.join(prefix, part)
+        // A future protected path has no descendants to inspect. Keep the
+        // closest existing ancestor's marker, as for a non-directory leaf.
+        let .Some(kind) = project_marker(dir, part)? else { return marker }
+        if kind is .File && prefix == path { return marker }
+        if !(kind is .Dir) {
+            fail DirectoryError { message: "refusing a symlink, special file or non-directory ancestor at $prefix" }
+        }
+        let child = dir.open_dir_at_nofollow(part) catch {
+            e => fail DirectoryError { message: "cannot open $prefix (errno ${e.code})" }
+        }
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+    }
+    if project_marker(dir, "DISK_SPACE_KEEP")? is .Some {
+        marker = .Some(std.path.join(prefix, "DISK_SPACE_KEEP"))
+    }
+    marker
+}
+
+priv fn explain_relation(target: str, path: str) -> Option<str> {
+    if target == path { return .Some("this path") }
+    if explain_under(path, target) { return .Some("holds this path") }
+    if explain_under(target, path) { return .Some("inside this path") }
+    .None
+}
+
+priv fn explain_matches(row: Finding, subject: str) -> bool {
+    let .Some(target) = row.path else { return false }
+    explain_relation(target, subject).is_some()
+}
+
+priv fn explain_text(doc: Explanation, roots: Vec<str>, home: str, origin: str) -> str {
+    let shown = terminal_safe(doc.path)
+    let text = "explain $shown\n"
+    if builtin_protection(doc.path, home) is .Some(reason) {
+        text.push("  built-in protection: refuses it (${terminal_safe(reason)})\n")
+    } else {
+        text.push("  built-in protection: does not refuse it\n")
+    }
+    if doc.protected.config is .Some(entry) {
+        text.push("  configured protect: refuses it (entry ${terminal_safe(entry)})\n")
+    } else {
+        text.push("  configured protect: no entry refuses it\n")
+    }
+    if doc.protected.project_keep is .Some(marker) {
+        text.push("  project cleanup: kept by ${terminal_safe(marker)}\n")
+    }
+    for row in doc.findings {
+        let .Some(target) = row.path else { continue }
+        let .Some(relation) = explain_relation(target, doc.path) else { continue }
+        let category = row.category ?? "Not measured"
+        text.push("  offered by ${terminal_safe(category)}: ${terminal_safe(target)} ($relation)\n")
+        let size = gb(row.size_bytes)
+        if row.frees_at_least_bytes is .Some(floor) {
+            size.push(" (frees at least ${gb(floor)}: APFS clones share the rest)")
+        }
+        text.push("    $size · ${human_action(row)} · danger:${row.danger} · ${terminal_safe(row.note)}\n")
+    }
+    if doc.findings.is_empty() && doc.errors.is_empty() {
+        text.push("  no category offers $shown\n")
+        for root in roots {
+            if explain_relation(root, doc.path) is .Some { return text }
+        }
+        text.push("  $shown is outside every scan root; ${terminal_safe(roots_note(home, roots, origin))}\n")
+    }
+    text
+}
+
+pub fn explain_report(home: str, roots: Vec<str>, path: str, settings: Settings) -> Explanation
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, Volume } {
+    let doc = Explanation {
+        path: path.clone()
+        protected: ExplainProtection { builtin: true }
+    }
+    if path.is_empty() || path.split("/").contains("..") {
+        doc.errors.push("Expected a nonempty path without parent components.")
+        return doc
+    }
+    let absolute = if std.path.is_abs(path) { path.clone() } else {
+        let cwd = std.sys.Fs.resolve(".") catch {
+            std.sys.IoError { .. } => {
+                doc.errors.push("Cannot resolve current directory.")
+                return doc
+            }
+        }
+        std.path.join(cwd, path)
+    }
+    let subject = std.path.normalize(absolute)
+    doc.path = subject.clone()
+    doc.protected.builtin = builtin_protection(subject, home).is_some()
+    doc.protected.config = protected_path(subject, settings.protect)
+    doc.protected.project_keep = explain_markers(subject) catch {
+        DirectoryError { message } => {
+            doc.errors.push("cannot tell whether DISK_SPACE_KEEP pauses $subject: $message")
+            .None
+        }
+    }
+    if doc.errors.is_empty() {
+        let report = collect_scan(home, roots, "all", "scan", settings)
+        report.findings.retain { row => explain_matches(row, subject) }
+        qualify_inventory(mut report, home, roots, settings)
+        doc.findings = move report.findings
+        doc.errors = report.errors
+    }
+    doc
+}
+
+pub fn explain(home: str, roots: Vec<str>, path: str, origin: str, json: bool, settings: Settings) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, Volume } fails { std.sys.IoError } {
+    if path.is_empty() || path.split("/").contains("..") {
+        return error_report("explain", "Expected a nonempty path without parent components.", 2, json)?
+    }
+    let doc = explain_report(home, roots, path, settings)
+    if json {
+        // Rust includes categories in text and MCP offers, but serializes
+        // just the findings in the CLI document.
+        for i in 0..doc.findings.len() { doc.findings[i].category = .None }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
+    } else {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(explain_text(doc, roots, home, origin))?
+        for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if doc.errors.is_empty() { 0 } else { 1 }
+}

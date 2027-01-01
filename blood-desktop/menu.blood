@@ -1,0 +1,105 @@
+namespace devtrim_desktop
+
+// AppKit is confined to the main thread. The worker receives typed, read-only
+// requests from this menu through the same reducer as in-window navigation.
+pub extern service DesktopMenu {
+    fn system_dark() -> i32 = "devtrim_desktop_system_dark"
+    fn open() -> i32 = "devtrim_menu_open"
+    fn read() -> i32 = "devtrim_menu_read"
+    fn close() -> i32 = "devtrim_menu_close"
+    fn update(pt: i32, gated: i32, title: std.ffi.CStr, summary: std.ffi.CStr) -> i32 = "devtrim_menu_update"
+}
+
+@derive(Copy)
+priv enum MenuAction { Activate, Rescan, Free20, Explorer, Growth }
+
+priv fn menu_gated(s: State) -> bool {
+    s.phase is .Applying || s.phase is .Confirming || s.phase is .Busy || s.phase is .Finished || s.phase is .Unavailable
+}
+
+priv fn menu_message(code: i32) -> Option<Msg> needs { DesktopMenu } {
+    match code {
+        1 => .Some(.Menu(.Activate))
+        2 => .Some(.Menu(.Rescan))
+        3 => .Some(.Menu(.Free20))
+        4 => .Some(.Menu(.Explorer))
+        5 => .Some(.Menu(.Growth))
+        6 => .Some(.Quit)
+        7 => .Some(.SystemDark(DesktopMenu.system_dark() != 0))
+        _ => .None
+    }
+}
+
+priv fn menu_status(s: State) -> (str, str) {
+    let pt = s.pt
+    if s.phase is .Unavailable { return ("devtrim", if pt { "Processo interrompido" } else { "Worker stopped" }) }
+    if s.phase is .Applying { return ("devtrim", if pt { "Aplicando o plano aprovado…" } else { "Applying approved plan…" }) }
+    if s.phase is .Busy || s.overview is .Reading { return ("devtrim", if pt { "Analisando…" } else { "Scanning…" }) }
+    if s.overview is .Incomplete {
+        return ("devtrim", if pt { "Análise incompleta" } else { "Scan incomplete" })
+    }
+    if s.overview is .Measured { space, reclaimable, .. } {
+        let free = devtrim.gb(space.available)
+        let title = if pt { "$free livres" } else { "$free free" }
+        let bytes = devtrim.gb(reclaimable)
+        let summary = if pt { "$title · até $bytes recuperáveis" } else { "$title · up to $bytes reclaimable" }
+        return (title, summary)
+    }
+    ("devtrim", if pt { "Uso do disco" } else { "Disk usage" })
+}
+
+priv fn refresh_menu(s: State) needs { DesktopMenu } {
+    let (title, summary) = menu_status(s)
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(title) catch { std.Malformed { .. } => return }
+        let detail = std.ffi.CStr.from_str(summary) catch { std.Malformed { .. } => return }
+        let gate: i32 = if s.phase is .Applying { 2 } else if menu_gated(s) { 1 } else { 0 }
+        let _ = DesktopMenu.update(if s.pt { 1 } else { 0 }, gate, name, detail)
+    }
+}
+
+priv fn window_shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, fd: i32) {
+    let spec = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size.new(800.0, 600.0), close: .Ask }
+        theme: if is_dark(s) { .Dark } else { .Light }
+        capacity: 1024
+    }
+    sh.window_with(ui.app.MAIN, "devtrim", spec)
+    sh.on_quit(.Quit)
+    if s.overview is .Reading { sh.every("overview", std.time.millis(80), .Poll) }
+    if fd >= 0 { sh.fd(fd, .MenuReady) }
+}
+
+priv fn run_window(mut state: State, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) -> u8
+    needs { DesktopMenu, ui.WindowHost } {
+    let fd = DesktopMenu.open()
+    defer { let _ = DesktopMenu.close() }
+    state.system_dark = DesktopMenu.system_dark() != 0
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer runner.close()
+    runner.set_quit_policy(.Ask)
+    let dirty = true
+    loop {
+        if dirty && fd >= 0 { refresh_menu(state) }
+        let previous = (state.phase, state.revision, state.pt, state.overview is .Reading)
+        if !runner.next(mut state,
+            { app, mut sh => window_shell(app, mut sh, fd) },
+            { _, app, mut v => draw(app, mut v) },
+            { mut app, move msg, mut cmds => update(mut app, move msg, mut cmds, requests, replies) }) {
+            return 0
+        }
+        if !runner.is_open(ui.app.MAIN) { return 2 }
+        // The fd wakes an idle runner. Drain without a timer, and leave
+        // dispatch and focus changes inside the runner's normal update cycle.
+        if fd >= 0 {
+            loop {
+                let event = DesktopMenu.read()
+                if event <= 0 { break }
+                let .Some(msg) = menu_message(event) else { continue }
+                let _ = runner.send(mut state, ui.app.MAIN, move msg,
+                    { mut app, move message, mut cmds => update(mut app, move message, mut cmds, requests, replies) })
+            }
+        }
+        dirty = previous != (state.phase, state.revision, state.pt, state.overview is .Reading)
+    }
+}

@@ -1,0 +1,181 @@
+namespace devtrim
+
+// This is an independent veto, never authority to delete. The caller binds
+// the exact cache rule to HOME and rechecks the reviewed identity at the sink.
+priv fn safe_cache_tree(dir: std.os.DirFd, path: str, settings: Settings) -> bool
+    needs { std.os.Libc, Volume } {
+    settings.cache_layout_verified && safe_output_tree(dir, path, settings, .Strict)
+}
+
+@derive(Copy, Eq)
+priv enum LinkPolicy { Strict, PackageStore, BrewTrash, MoveProject, PermanentOutput, MoveAgentCache, UvRoot, UvTrash, UvBucket, UvWheels, CodexRelease }
+
+priv fn cache_policy(uv: bool, permanent: bool, store: Option<TargetScope>) -> LinkPolicy {
+    if !permanent && (store == .Some(.BrewEntry) || store == .Some(.BrewCache)) { return .BrewTrash }
+    if store.is_some() { return .PackageStore }
+    if !uv { .Strict } else if permanent { .UvRoot } else { .UvTrash }
+}
+
+// The wheel index uses a relative pointer into the archive store. Read
+// the link itself. Neither discovery nor dispatch opens its destination.
+priv fn uv_wheel_pointer(target: str, depth: u64) -> bool {
+    let parts = target.split("/")
+    if parts.len() != depth + 2 { return false }
+    for i in 0..depth { if parts[i] != ".." { return false } }
+    let bucket = parts[depth]
+    let leaf = parts[depth + 1]
+    if !bucket.starts_with("archive-v") || !cache_digits(bucket[9..]) ||
+        leaf.is_empty() || leaf.starts_with(".") || leaf.len() > 255 { return false }
+    for i in 0..leaf.len() {
+        let b = leaf.byte(i)
+        if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'z') &&
+            (b < 'A' || b > 'Z') && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn safe_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links: LinkPolicy) -> bool
+    needs { std.os.Libc, Volume } {
+    let ignore: Option<u64> = .None
+    inspect_output_tree(dir, path, settings, links, mut ignore)
+}
+
+// Count regular files using the metadata that passed the identity checks.
+priv fn strict_cache_bytes(dir: std.os.DirFd, path: str, settings: Settings, policy: LinkPolicy) -> Option<u64>
+    needs { std.os.Libc, Volume } {
+    let total: Option<u64> = .Some(0)
+    if !settings.cache_layout_verified || !inspect_output_tree(dir, path, settings, policy, mut total) {
+        return .None
+    }
+    total
+}
+
+priv fn inspect_output_tree(dir: std.os.DirFd, path: str, settings: Settings, links: LinkPolicy,
+                            mut total: Option<u64>) -> bool needs { std.os.Libc, Volume } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) ||
+        protected_path(path, settings.protect).is_some() { return false }
+    if project_fold(std.path.file_name(path) ?? "") == "sourcepackages" { return false }
+    let parent = std.path.parent(path) catch { std.NotFound {} => return false }
+    let name = std.path.file_name(path) catch { std.NotFound {} => return false }
+    let base = open_inventory_root(parent, false) catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let st = base.borrow().fstat() catch { std.os.Errno { .. } => return false }
+    let root = tagged_directory(dir, path) catch { std.os.Errno { .. } => return false }
+    if root.dev != std.sys.stat_dev(st) { return false }
+
+    // A measurement may already have exhausted dir's cursor. Open a fresh
+    // descriptor and require the same device, inode and change timestamp.
+    let fresh = base.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move fresh)
+    let buffer = std.bytes.Bytes.new()
+    let safe = cache_directory_safe(fresh, path, root, links, 0, mut buffer, mut total) catch {
+        std.os.Errno { .. } => return false
+    }
+    if !safe { return false }
+    let current = base.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
+    snapshot_identity(current) == root
+}
+
+priv fn cache_directory_safe(dir: std.os.DirFd, path: str, expected: SnapshotIdentity,
+                             links: LinkPolicy, depth: u64, mut buffer: std.bytes.Bytes, mut total: Option<u64>) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if tagged_directory(dir, path)? != expected { return false }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut buffer, mut errors)
+    if !errors.is_empty() { return false }
+    let head = false
+    let objects = false
+    let refs = false
+    for name in names {
+        let folded = project_fold(name)
+        if (links == .PackageStore || links == .BrewTrash) && folded == "_npx" { return false }
+        if folded == ".git" && (links != .UvBucket || name != ".git") { return false }
+        if folded == "disk_space_keep" || folded == "sourcepackages" ||
+            folded.ends_with("-keypair.json") ||
+            folded.ends_with(".tfstate") || folded.ends_with(".tfstate.backup") { return false }
+        if folded == "head" { head = true }
+        if folded == "objects" { objects = true }
+        if folded == "refs" { refs = true }
+    }
+    if head && objects && refs { return false }
+    // uv puts an empty file at sdists-v<N>/.git to stop Git discovery.
+    // Constrain that exception to one level under the exact tagged root.
+    // The native writer must prove it again under uv's exclusive lock.
+    let uv_root = links == .UvRoot || links == .UvTrash
+    let tagged_uv = uv_root && names.contains("CACHEDIR.TAG") && project_cache_tag(dir, expected.dev)?
+
+    // protected_path checks overlap in both directions, including a
+    // configured descendant of the root. No symlink may redirect this walk.
+    for name in move names {
+        let child = std.path.join(path, name)
+        let before = project_stat(dir, name, child, expected.dev) catch { DirectoryError { .. } => return false }
+        let identity = snapshot_identity(before)
+        if name == ".git" && (!(std.sys.stat_meta(before).kind is .File) || std.sys.stat_size(before) != 0) {
+            return false
+        }
+        let uv_lock = (links == .UvTrash && name == ".lock") ||
+            (links == .UvWheels && name.len() > 5 && name.ends_with(".lock"))
+        if uv_lock && (!(std.sys.stat_meta(before).kind is .File) || std.sys.stat_size(before) != 0 ||
+            (std.sys.stat_mode(before) & 0o7111u16) != 0) { return false }
+        match std.sys.stat_meta(before).kind {
+            .Dir => {
+                let sub = inventory_child(dir, name, child, before, depth + 1) catch {
+                    DirectoryError { .. } => return false
+                }
+                defer std.os.DirFd.close_quiet(move sub)
+                let nested: LinkPolicy = if tagged_uv && name.starts_with("sdists-v") && cache_digits(name[8..]) {
+                    .UvBucket
+                } else if tagged_uv && links == .UvTrash && name.starts_with("wheels-v") && cache_digits(name[8..]) {
+                    .UvWheels
+                } else if uv_root || links == .UvBucket { .Strict } else { links }
+                if !cache_directory_safe(sub, child, identity, nested, depth + 1, mut buffer, mut total)? { return false }
+                if snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
+            }
+            // A same-volume rename moves the link itself. Never traverse a
+            // project link or use its referent to corroborate the project.
+            .Symlink if links == .UvWheels => {
+                if name.ends_with(".lock") || std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    std.sys.stat_nlink(before) != 1 ||
+                    !uv_wheel_pointer(link_target(dir, name, before)?, depth) { return false }
+            }
+            .Symlink if links == .CodexRelease => {
+                if depth != 0 || name != "codex" || std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    std.sys.stat_nlink(before) != 1 || link_target(dir, name, before)? != "bin/codex" { return false }
+            }
+            .Symlink if links == .BrewTrash => {
+                if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    std.sys.stat_nlink(before) != 1 { return false }
+                let target = link_target(dir, name, before)?
+                let leaf = std.path.file_name(target) catch { std.NotFound {} => return false }
+                if (target != leaf && target != "downloads/$leaf") || leaf.starts_with(".") ||
+                    !package_entry_name(leaf) { return false }
+            }
+            .Symlink if links == .MoveProject || links == .PermanentOutput => {
+                if links == .PermanentOutput &&
+                    (std.sys.stat_nlink(before) != 1 || (std.sys.stat_mode(before) & 0o022u16) != 0) { return false }
+                if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
+            }
+            .File if (links == .MoveProject || links == .MoveAgentCache) && std.sys.stat_nlink(before) > 1 => {
+                if std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                    (std.sys.stat_mode(before) & 0o022u16) != 0 ||
+                    snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
+            }
+            .File => {
+                if uv_lock && (tagged_uv || links == .UvWheels) &&
+                   (std.sys.stat_mode(before) & 0o7777u16) == 0o666u16 {
+                    if std.sys.stat_nlink(before) != 1 ||
+                        std.os.current_euid() != .Some(std.sys.stat_uid(before)) ||
+                        snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != identity { return false }
+                } else if tagged_file(dir, name, expected.dev)? != identity { return false }
+                if total is .Some(previous) {
+                    let .Some(bytes) = disk_allocation(before) else { return false }
+                    if bytes > std.u64.MAX - previous { return false }
+                    total = .Some(previous + bytes)
+                }
+            }
+            _ => return false
+        }
+    }
+    snapshot_identity(dir.borrow().fstat()?) == expected
+}

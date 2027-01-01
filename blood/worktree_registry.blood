@@ -1,0 +1,153 @@
+namespace devtrim
+
+// Both sides must be discovered under the requested roots. Neither pointer
+// supplies a path to open, even when it looks like an ordinary absolute path.
+priv struct WorktreeIndex {
+    seen: Set<LinkId> = Set.new()
+    candidates: Vec<WorktreeCandidate> = []
+    entries: Vec<WorktreeRegistration> = []
+    registrations: Map<str, u64> = Map.new()
+    reported: Set<str> = Set.new()
+    matched: Set<u64> = Set.new()
+}
+
+priv struct WorktreeRegistration { main: str, name: str, identity: SnapshotIdentity }
+priv struct WorktreeCandidate { path: str, identity: SnapshotIdentity }
+
+priv fn worktree_directory(parent: std.os.DirFd, name: str, dev: u64) -> std.os.DirFd
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(st).kind is .Dir) || std.sys.stat_dev(st) != dev {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let child = parent.open_dir_at_nofollow(name)?
+    errdefer std.os.DirFd.close_quiet(move child)
+    if tagged_directory(child, name)? != snapshot_identity(st) { fail std.os.Errno { code: std.os.EINVAL } }
+    child
+}
+
+priv fn index_worktrees(mut index: WorktreeIndex, mut walk: Walk, dir: std.os.DirFd, path: str, dev: u64)
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let git = dir.open_dir_at_nofollow(".git")?
+    defer std.os.DirFd.close_quiet(move git)
+    let _ = git.fstatat("worktrees", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    let _ = tagged_directory(dir, path)?
+    let common = tagged_directory(git, ".git")?
+    if common.dev != dev { fail std.os.Errno { code: std.os.EINVAL } }
+    let registry = worktree_directory(git, "worktrees", dev)?
+    defer std.os.DirFd.close_quiet(move registry)
+    let base = "$path/.git/worktrees"
+    let errors: Vec<str> = []
+    let names = inventory_names(registry, base, mut walk.buffer, mut errors)
+    if !errors.is_empty() {
+        for message in move errors { walk_error(mut walk, move message) }
+        return
+    }
+    for name in move names {
+        let st = registry.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !(std.sys.stat_meta(st).kind is .Dir) || std.sys.stat_dev(st) != dev {
+            walk_error(mut walk, "invalid worktree registration under $base")
+            continue
+        }
+        index.registrations.insert("$base/$name", index.entries.len())
+        index.entries.push(WorktreeRegistration { main: path.clone(), name: move name, identity: snapshot_identity(st) })
+    }
+}
+
+priv fn worktree_line(dir: std.os.DirFd, name: str, dev: u64) -> str
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let expected = tagged_file(dir, name, dev)?
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if snapshot_identity(st) != expected || config_permission_error(fd.borrow(), st, "Git metadata", name, false)? is .Some {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let data = read_stable_file(fd, st, if name == "HEAD" { 1024 } else { 8192 })?
+    let text = std.bytes.to_str(data.view_of()) catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let line = std.text.strip_suffix(text, "\n") ?? text.clone()
+    if line.contains("\n") || line.contains("\r") || line.contains("\x00") || tagged_file(dir, name, dev)? != expected {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    line
+}
+
+priv fn worktree_head(line: str) -> str fails { std.os.Errno } {
+    if line.len() == 40 || line.len() == 64 {
+        let detached = for i in 0..line.len() {
+            if !std.text.is_ascii_hexdigit(line.byte(i)) { break false }
+        } else { true }
+        if detached { return "detached HEAD" }
+    }
+    let branch = std.text.strip_prefix(line, "ref: refs/heads/") ?? ""
+    if branch.is_empty() || branch.contains("..") || branch.contains("@{") || branch.starts_with("-") {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    for part in branch.split("/") {
+        if part.is_empty() || part.starts_with(".") || part.ends_with(".") || part.ends_with(".lock") {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    for i in 0..branch.len() {
+        let b = branch.byte(i)
+        if b <= 32 || b >= 127 || b == '~' || b == '^' || b == ':' || b == '?' || b == '*' || b == '[' || b == '\\' {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    "branch $branch"
+}
+
+priv struct RegisteredCheckout { path: str, note: str }
+
+priv fn registered_checkout(entry: WorktreeRegistration) -> RegisteredCheckout
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let expected = entry.identity
+    let main = open_inventory_root(entry.main, true)?
+    defer std.os.DirFd.close_quiet(move main)
+    let _ = tagged_directory(main, entry.main)?
+    let git = worktree_directory(main, ".git", expected.dev)?
+    defer std.os.DirFd.close_quiet(move git)
+    // A redirected common directory would invalidate the ../.. check.
+    let redirect = project_marker(git, "commondir") catch {
+        DirectoryError { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    if redirect is .Some { fail std.os.Errno { code: std.os.EINVAL } }
+    let _ = worktree_head(worktree_line(git, "HEAD", expected.dev)?)?
+    for name in ["objects", "refs"] {
+        let child = worktree_directory(git, name, expected.dev)?
+        std.os.DirFd.close_quiet(move child)
+    }
+    let registry = worktree_directory(git, "worktrees", expected.dev)?
+    defer std.os.DirFd.close_quiet(move registry)
+    let dir = worktree_directory(registry, entry.name, expected.dev)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if tagged_directory(dir, entry.name)? != expected || worktree_line(dir, "commondir", expected.dev)? != "../.." {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let marker = worktree_line(dir, "gitdir", expected.dev)?
+    let path = std.text.strip_suffix(marker, "/.git") ?? ""
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) || path == "/" || path == entry.main {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let note = worktree_head(worktree_line(dir, "HEAD", expected.dev)?)?
+    let locked = project_marker(dir, "locked") catch {
+        DirectoryError { .. } => fail std.os.Errno { code: std.os.EINVAL }
+    }
+    if locked.is_some() {
+        let _ = tagged_file(dir, "locked", expected.dev)?
+        note.push("; locked")
+    }
+    if tagged_directory(dir, entry.name)? != expected ||
+        worktree_line(dir, "gitdir", expected.dev)? != marker {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    RegisteredCheckout { path: move path, note: move note }
+}

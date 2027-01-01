@@ -1,0 +1,161 @@
+namespace devtrim
+
+// Section ranges refer to the original category order. Neither the table nor
+// the highlights may reorder the findings used by JSON and plan digests.
+priv struct ScanSection {
+    name: str
+    start: u64
+    end: u64
+    errors: u64 = 0
+    offered: u64 = 0
+    minimum: u64 = 0
+    actionable: bool = false
+    trash_only: bool = true
+    shred: bool = false
+}
+
+priv fn scan_issue(row: Finding) -> bool {
+    row.path.is_none() && row.action.kind == "info" && row.label.ends_with(": unreadable folders")
+}
+
+priv fn scan_sections(rows: Vec<Finding>) -> Vec<ScanSection> {
+    let sections: Vec<ScanSection> = []
+    let start: u64 = 0
+    while start < rows.len() {
+        let group = rows[start].category
+        let part = ScanSection { name: (group ?? "Not measured").clone(), start, end: start }
+        while part.end < rows.len() && rows[part.end].category == group {
+            let row = rows[part.end]
+            part.end += 1
+            if scan_issue(row) { part.errors += 1; continue }
+            if group.is_none() { continue }
+            let kind = row.action.kind
+            if kind != "trash" && kind != "shred" && kind != "command" { continue }
+            part.actionable = true
+            if kind != "trash" { part.trash_only = false }
+            if kind == "shred" { part.shred = true }
+            let lower = std.num.min(row.frees_at_least_bytes ?? row.size_bytes, row.size_bytes)
+            part.minimum = std.u64.saturating_add(part.minimum, lower)
+            part.offered = std.u64.saturating_add(part.offered, row.size_bytes)
+        }
+        start = part.end
+        sections.push(move part)
+    }
+    sections.sort_by { a, b =>
+        if a.offered == b.offered { a.start.cmp(b.start) } else { b.offered.cmp(a.offered) }
+    }
+    sections
+}
+
+priv fn scan_range(part: ScanSection) -> str {
+    let size = part.offered
+    let upper = gb(size)
+    if part.minimum >= size { return upper }
+    let lower = scaled_size(part.minimum, size)
+    if upper == lower { return upper }
+    let value = lower.split(" ")[0]
+    "$value–$upper"
+}
+
+priv fn scan_command(name: str, roots: str) -> str {
+    let scoped = name == "node-modules" || name == "artifacts" || name == "leftovers"
+    if scoped { "devtrim clean $name$roots" } else { "devtrim clean $name" }
+}
+
+// Keep only five indices. Count each omitted row at the time it is
+// displaced, so even saturated totals cannot understate the remainder.
+priv fn scan_highlights(mut text: str, rows: Vec<Finding>, part: ScanSection, roots: str) {
+    let top: Vec<u64> = []
+    let rest: u64 = 0
+    for i in part.start..part.end {
+        let at = top.len()
+        while at > 0 && rows[top[at - 1]].size_bytes < rows[i].size_bytes { at -= 1 }
+        if at == 5 {
+            rest = std.u64.saturating_add(rest, rows[i].size_bytes)
+            continue
+        }
+        if top.len() < 5 { top.push(i) }
+        else { rest = std.u64.saturating_add(rest, rows[top[4]].size_bytes) }
+        let pos = top.len() - 1
+        while pos > at {
+            let previous = top[pos - 1]
+            top[pos] = previous
+            pos -= 1
+        }
+        top[at] = i
+    }
+    let shown: Vec<Finding> = []
+    for i in top {
+        let project = rows[i].project
+        let known = for row in shown {
+            if row.project == project { break true }
+        } else { false }
+        if known { continue }
+        for j in top {
+            if rows[j].project == project { shown.push(rows[j].clone()) }
+        }
+    }
+    show_rows(mut text, shown, 0, shown.len())
+    let count = part.end - part.start - shown.len()
+    let clean = scan_command(part.name, roots)
+    text.push("           … $count more (${gb(rest)}); `$clean` lists them, `devtrim scan --all$roots` lists everything\n")
+}
+
+priv fn print_scan(report: Report, opts: Options) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if report.findings.is_empty() { return print_report(report, false)? }
+    let flags = if opts.origin == "flag" { explicit_root_flags(opts.roots) } else { "" }
+    let sections = scan_sections(report.findings)
+    let text = "Categories\n"
+    let offered: u64 = 0
+    let errors: u64 = 0
+    let actionable = false
+    let suggest = report.errors.is_empty()
+    for part in sections {
+        if suggest && part.trash_only && part.offered > 0 {
+            text.push("  Review first: ${scan_command(part.name, flags)} (${scan_range(part)}, Trash only). This preview changes nothing.\n")
+            break
+        }
+    }
+    for part in sections {
+        let name = part.name
+        text.push("  ")
+        text.push_pad_end(name, 13, std.text.Char(32))
+        text.push(" ")
+        text.push_pad_start(gb(part.offered), 9, std.text.Char(32))
+        text.push("  ")
+        errors += part.errors
+        text.push_pad_start("${part.end - part.start - part.errors}", 5, std.text.Char(32))
+        text.push(" finding(s)")
+        if part.errors > 0 { text.push(", ${part.errors} error(s)") }
+        text.push("   ")
+        if part.actionable {
+            actionable = true
+            offered = std.u64.saturating_add(offered, part.offered)
+            text.push("${scan_command(name, flags)} --apply")
+            if part.shred { text.push(" --shred") }
+        } else { text.push("report only") }
+        text.push("\n")
+    }
+    for part in sections {
+        text.push("\n${part.name}\n")
+        if opts.all || part.end - part.start <= 8 {
+            show_rows(mut text, report.findings, part.start, part.end)
+        } else {
+            scan_highlights(mut text, report.findings, part, flags)
+        }
+    }
+    let count = report.findings.len() - errors
+    let extra = if errors > 0 { " and $errors error(s)" } else { "" }
+    if actionable || count == 0 {
+        text.push("\n${gb(offered)} actionable across $count finding(s)$extra\n")
+    } else {
+        let total: u64 = 0
+        for row in report.findings { total = std.u64.saturating_add(total, row.size_bytes) }
+        text.push("\n${gb(total)} reported across $count finding(s)$extra; report only, nothing here is removed\n")
+    }
+    text.push("Pick items one by one in the interactive view: devtrim$flags. Project build output together: devtrim purge$flags.\n")
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+    for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
+    if report.errors.is_empty() { 0 } else { 1 }
+}

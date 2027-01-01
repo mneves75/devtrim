@@ -1,0 +1,147 @@
+namespace devtrim
+
+@derive(std.Json)
+pub struct CategoryDelta {
+    category: str
+    current_bytes: u64
+    delta_bytes: Option<i64> = .None
+    anomaly: bool = false
+}
+
+// A missing source proves that it contributes no bytes. An unreadable path,
+// mount crossing, link, or an existing source needing eligibility checks does not.
+priv fn growth_sources_absent(home: str, sources: Vec<str>) -> bool needs { std.os.Libc } {
+    for source in sources {
+        let dir = inspect_home_dir(home, source) catch {
+            e => {
+                if e.code == std.os.ENOENT { continue }
+                return false
+            }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        return false
+    }
+    true
+}
+
+// Rust consults these programs before looking at some owner-managed stores.
+// Check only for absence. Never start a helper found on an untrusted PATH.
+priv fn growth_helpers_absent(names: Vec<str>, path: Option<str>) -> bool needs { std.os.Libc } {
+    let .Some(value) = path else { return false }
+    for root in value.split(":") {
+        if !std.path.is_abs(root) { return false }
+        for name in names {
+            let _ = std.os.lstat(std.path.join(root, name)) catch {
+                e => {
+                    if e.code == std.os.ENOENT { continue }
+                    return false
+                }
+            }
+            return false
+        }
+    }
+    true
+}
+
+priv fn growth_empty(home: str, name: str, path: Option<str>) -> bool needs { std.os.Libc } {
+    match name {
+        "simulators" => growth_sources_absent(home, ["Library/Developer/CoreSimulator/Devices"])
+        "docker" => growth_helpers_absent(["docker"], path)
+        _ => false
+    }
+}
+
+// Unsupported sources withhold their category. The review that produces
+// a cleanup preview also decides what can contribute to a forecast.
+priv fn growth_total(name: str, rows: Vec<Finding>, home: str, roots: Vec<str>, settings: Settings)
+    -> Option<u64> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    if name == "leftovers" { return .Some(0) }
+    if name == "caches" && !settings.cache_layout_verified { return .None }
+    if name != "installers" && name != "caches" && name != "xcode" &&
+        name != "artifacts" && name != "node-modules" && name != "toolchains" && name != "agents" &&
+        !(name == "simulators" && settings.simulators.is_some()) &&
+        !(name == "docker" && settings.docker.is_some()) {
+        for row in rows {
+            if row.category is .Some(category) && category == name && row.action.kind != "none" { return .None }
+        }
+        return if growth_empty(home, name, settings.environment.cache_search_path) { .Some(0) } else { .None }
+    }
+    let total: u64 = 0
+    for row in rows {
+        if (row.category ?? "") != name || disclosure(row) { continue }
+        let .Some(item) = review_item(home, roots, row, settings) else { return .None }
+        let bytes = item.finding.size_bytes
+        if bytes > std.u64.MAX - total { return .None }
+        total += bytes
+    }
+    .Some(total)
+}
+
+priv fn growth_measure(mut report: GrowthReport, home: str, roots: Vec<str>, settings: Settings,
+                       mut coverage: Option<ScanCoverage>)
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let scan = collect_scan(home, roots, "all", "growth", settings)
+    if !scan.errors.is_empty() {
+        coverage = .None
+        for message in move scan.errors { report.errors.push(move message) }
+        return
+    }
+    let names = inventory_categories()
+    for row in scan.findings {
+        if !names.contains(row.category ?? "") {
+            coverage = .None
+            report.errors.push("Category forecast unavailable for unclassified inventory")
+            return
+        }
+    }
+    let unmeasured: Vec<str> = []
+    names.sort()
+    for name in names {
+        if growth_total(name, scan.findings, home, roots, settings) is .Some(total) {
+            report.current.categories.insert(name.clone(), total)
+            report.categories.push(CategoryDelta { category: name.clone(), current_bytes: total })
+        } else {
+            unmeasured.push(name.clone())
+        }
+    }
+    report.categories.sort_by { a, b =>
+        if a.current_bytes != b.current_bytes { b.current_bytes.cmp(a.current_bytes) } else { a.category.cmp(b.category) }
+    }
+    if !unmeasured.is_empty() {
+        coverage = .None
+        let list = std.text.join(unmeasured, ", ")
+        report.errors.push("Category forecast unavailable for: $list")
+    } else if coverage.is_some() {
+        coverage = .Some(scan_coverage(scan.findings))
+    }
+}
+
+priv fn growth_compare(mut rows: Vec<CategoryDelta>, previous: Map<str, u64>) {
+    for i in 0..rows.len() {
+        let .Some(old) = previous.get_cloned(rows[i].category) else { continue }
+        let delta = growth_delta(rows[i].current_bytes, old)
+        rows[i].delta_bytes = .Some(delta)
+        let quarter = old / 4 + (if old % 4 == 0 { 0u64 } else { 1u64 })
+        rows[i].anomaly = delta >= 500 * 1024 * 1024 && delta.to_u64() >= quarter
+    }
+    rows.sort_by { a, b =>
+        let left = a.delta_bytes ?? std.i64.MIN
+        let right = b.delta_bytes ?? std.i64.MIN
+        if left != right { right.cmp(left) }
+        else if a.current_bytes != b.current_bytes { b.current_bytes.cmp(a.current_bytes) }
+        else { a.category.cmp(b.category) }
+    }
+}
+
+priv fn growth_row(row: CategoryDelta) -> str {
+    let pad = std.text.repeat(" ", std.u64.saturating_sub(14, row.category.len()))
+    let size = gb(row.current_bytes)
+    let space = std.text.repeat(" ", std.u64.saturating_sub(10, size.len()))
+    let text = "  ${row.category}$pad $space$size"
+    if row.delta_bytes is .Some(delta) {
+        let sign = if delta > 0 { "+" } else if delta < 0 { "-" } else { "" }
+        text.push(" ($sign${gb(std.i64.unsigned_abs(delta))})")
+    }
+    if row.anomaly { text.push(" [spike]") }
+    text
+}

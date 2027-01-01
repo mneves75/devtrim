@@ -1,0 +1,322 @@
+namespace devtrim
+
+// MCP exposes the effective cost even when the CLI omits an unset override.
+// Keep the precedence in sync with Finding::effective_rebuild_cost in src/report.rs.
+pub fn rebuild_cost(row: Finding) -> str {
+    if row.rebuild_cost is .Some(cost) { return cost.clone() }
+    let note = std.text.ascii_lower_str(row.note)
+    if row.danger >= 7 || note.contains("not regenerable") || note.contains("does not come back") ||
+        note.contains("cannot be re-downloaded") || note.contains("crash logs") {
+        return "irreplaceable"
+    }
+    if note.contains("previous release") || note.contains("unavailable") || note.contains("installer") {
+        return "none"
+    }
+    if note.contains("rebuilt on next build") || note.contains("corroboration:") ||
+        note.contains("npm install") || note.contains("cargo build") {
+        return "rebuild"
+    }
+    "redownload"
+}
+
+@derive(std.Json)
+priv struct McpFinding {
+    action: Info
+    category: str
+    danger: u8
+    label: str
+    @std.Json(omit_empty) note: Option<str> = .None
+    path: Option<str>
+    rebuild_cost: str
+    rebuild_hint: Option<str>
+    size_bytes: u64
+}
+
+priv fn mcp_finding(move row: Finding, cost: str, with_note: bool) -> McpFinding {
+    McpFinding {
+        action: row.action
+        category: row.category ?? ""
+        danger: row.danger
+        label: row.label
+        note: if with_note { .Some(row.note) } else { .None }
+        path: row.path
+        rebuild_cost: cost.clone()
+        rebuild_hint: row.rebuild_hint
+        size_bytes: row.size_bytes
+    }
+}
+
+@derive(std.Json)
+priv struct McpCategory {
+    actionable_bytes: u64 = 0
+    actionable_count: u64 = 0
+    category: str
+    total_findings: u64 = 0
+}
+
+priv fn mcp_overview(home: str, roots: Vec<str>, settings: Settings) -> str needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let scan = scan_with_settings(home, roots, "all", "scan", settings)
+    qualify_inventory(mut scan, home, roots, settings)
+    let disk = match free_space(home) {
+        .Ok(space) => "{\"available_bytes\":${space.available},\"total_bytes\":${space.total}}"
+        .Err(why) => {
+            scan.errors.push("volume space unavailable: $why")
+            "null"
+        }
+    }
+    let categories: Vec<McpCategory> = []
+    for name in inventory_categories() {
+        categories.push(McpCategory { category: name.clone() })
+    }
+    let total: u64 = 0
+    let costs: Map<str, u64> = Map.new()
+    let top: Vec<McpFinding> = []
+    // scan_with_settings orders the entire inventory by descending size.
+    for row in move scan.findings {
+        let .Some(group) = row.category else { continue }
+        let actionable = row.action.kind == "trash" || row.action.kind == "shred" || row.action.kind == "command"
+        for i in 0..categories.len() {
+            if categories[i].category != group { continue }
+            categories[i].total_findings += 1
+            if actionable {
+                categories[i].actionable_count += 1
+                categories[i].actionable_bytes = std.u64.saturating_add(categories[i].actionable_bytes, row.size_bytes)
+            }
+            break
+        }
+        if !actionable { continue }
+        total = std.u64.saturating_add(total, row.size_bytes)
+        let cost = rebuild_cost(row)
+        let prior = costs.get_cloned(cost) ?? 0
+        costs.insert(cost.clone(), std.u64.saturating_add(prior, row.size_bytes))
+        if top.len() < 20 { top.push(mcp_finding(move row, cost, false)) }
+    }
+    "{\"actionable_bytes\":$total,\"by_rebuild_cost\":${std.json.encode(costs)},\"categories\":${std.json.encode(categories)},\"disk\":$disk,\"errors\":${std.json.encode(scan.errors)},\"operation\":\"overview\",\"top_findings\":${std.json.encode(top)}}"
+}
+
+@derive(std.Json)
+priv struct McpOffer {
+    category: str
+    finding: Finding
+    relation: str
+}
+
+priv fn mcp_explanation(home: str, move doc: Explanation) -> str {
+    let offers: Vec<McpOffer> = []
+    for row in move doc.findings {
+        let .Some(target) = row.path else { continue }
+        let .Some(category) = row.category else { continue }
+        let .Some(label) = explain_relation(target, doc.path) else { continue }
+        let relation = match label {
+            "this path" => "exact"
+            "holds this path" => "holds"
+            "inside this path" => "inside"
+            _ => continue
+        }
+        let group = category.clone()
+        row.category = .None
+        offers.push(McpOffer { category: move group, finding: move row, relation })
+    }
+    let reason = builtin_protection(doc.path, home)
+    let protection = "{\"builtin\":${doc.protected.builtin},\"builtin_reason\":${std.json.encode(reason)},\"config\":${std.json.encode(doc.protected.config)},\"project_keep\":${std.json.encode(doc.protected.project_keep)}}"
+    "{\"errors\":${std.json.encode(doc.errors)},\"offers\":${std.json.encode(offers)},\"operation\":\"explain\",\"path\":${std.json.encode(doc.path)},\"protected\":$protection}"
+}
+
+// A scan can contain informational rows and errors, even when no executable
+// preview exists. Bind its digest to the same identities used for the rows.
+priv fn mcp_scan(home: str, roots: Vec<str>, category: str, settings: Settings) -> str
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let operation = if category == "all" { "scan" } else { category.clone() }
+    let scan = collect_scan(home, roots, category, operation, settings)
+    let projects = selected_projects(home, roots)
+    let entries: Vec<PlanEntry> = []
+    let total: u64 = 0
+    let danger: u8 = 1
+    for i in 0..scan.findings.len() {
+        if !scan.errors.is_empty() { break }
+        let .Some(item) = review_item(home, projects, scan.findings[i], settings) else { continue }
+        entries.push(review_entry(item))
+        let row = move item.finding
+        total = std.u64.saturating_add(total, row.size_bytes)
+        danger = std.num.max(danger, row.danger)
+        scan.findings[i] = move row
+    }
+    for i in 0..scan.findings.len() { scan.findings[i].category = .None }
+    let result = ReviewedPlan {
+        operation: operation.clone()
+        actionable_bytes: total
+        plan_danger: review_danger(danger, total)
+        plan_digest: plan_digest(operation, entries)
+        findings: move scan.findings
+        errors: move scan.errors
+    }
+    mcp_plan_payload(result, "", "")
+}
+
+priv struct McpApply {
+    enabled: bool
+    explicit_roots: bool
+    size: str = ""
+    dry_run: bool = true
+    approved: bool = false
+    digest: Option<str> = .None
+}
+
+priv fn mcp_plan_payload(plan: ReviewedPlan, sizes: str, flags: str) -> str {
+    let amounts = if sizes == "" { "\"actionable_bytes\":${plan.actionable_bytes}" } else { sizes.clone() }
+    let fields = "\"operation\":${std.json.encode(plan.operation)},$amounts,\"plan_digest\":${std.json.encode(plan.plan_digest)},\"plan_danger\":${plan.plan_danger}"
+    "{$fields,\"findings\":${std.json.encode(plan.findings)},\"errors\":${std.json.encode(plan.errors)}$flags}"
+}
+
+// A suggested CLI command must preserve the host's explicit scope.
+priv fn mcp_hint(plan: ReviewedPlan, request: McpApply) -> str {
+    let operation = plan.operation
+    let command = match operation {
+        "free" => "devtrim free ${request.size}"
+        "clean" | "purge" => "devtrim $operation"
+        _ => "devtrim clean $operation"
+    }
+    let scoped: Vec<str> = ["free", "clean", "purge", "node-modules", "artifacts"]
+    let flags = if request.explicit_roots && scoped.contains(operation) { explicit_root_flags(plan.roots) } else { "" }
+    "$command${flags} --apply --expect-digest ${plan.plan_digest}"
+}
+
+priv fn mcp_finish(id: str, home: str, plan: ReviewedPlan, tool: str, operation: str, sizes: str, request: McpApply, structured_only: bool) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process, JournalWriter, Journal, TrashWriter } {
+    if plan.operation != operation { return mcp_failure(id, "MCP apply refused: operation mismatch") }
+    let trash_only = true
+    let actionable = false
+    for row in plan.findings {
+        if row.action.kind == "trash" { actionable = true }
+        else if row.action.kind != "info" && row.action.kind != "none" { trash_only = false }
+    }
+    if tool != "apply" || request.dry_run {
+        // Rust's would_apply reports server policy for this exact preview.
+        // The journal and target checks belong to the approved request.
+        let eligible = request.enabled && plan.errors.is_empty() && trash_only && plan.plan_danger <= 8
+        let flags = ",\"eligible_for_mcp_apply\":$eligible"
+        if tool == "apply" {
+            flags = "$flags,\"applied\":false,\"dry_run\":true,\"allow_apply_enabled\":${request.enabled}"
+        }
+        return mcp_output(id, mcp_plan_payload(plan, sizes, flags), structured_only, false)
+    }
+    let hint = mcp_hint(plan, request)
+    if !request.enabled {
+        return mcp_failure(id, "MCP server is running read-only (start with `devtrim mcp --allow-apply` to authorize host-mediated apply, or ask the user to run `$hint`)")
+    }
+    if !trash_only || plan.plan_danger > 8 {
+        let why = if trash_only { "" } else { " and holds an action that cannot be undone (permanent deletion or a typed command)" }
+        return mcp_failure(id, "MCP apply refused: it only moves items to the Trash, in plans of danger 8/10 or less. This plan is danger ${plan.plan_danger}/10$why. Ask the user to review it and run `$hint`")
+    }
+    if !request.approved {
+        return mcp_failure(id, "MCP apply refused: set `approved_by_user: true` only after showing the previewed plan to the user and obtaining explicit confirmation")
+    }
+    let .Some(expected) = request.digest else {
+        return mcp_failure(id, "MCP apply refused: missing `plan_digest`; preview with `plan` or `free_plan` first and show the user that plan")
+    }
+    if expected != plan.plan_digest {
+        return mcp_failure(id, "MCP apply refused: plan drifted since preview (supplied $expected); preview again and have the user confirm the new plan")
+    }
+    if !plan.errors.is_empty() {
+        let errors = std.text.join(plan.errors, "; ")
+        return mcp_failure(id, "MCP apply refused: fresh scan reported errors ($errors)")
+    }
+    let common = "\"operation\":${std.json.encode(operation)},\"dry_run\":false,\"plan_digest\":${std.json.encode(plan.plan_digest)}"
+    if !actionable {
+        return mcp_output(id, "{$common,\"applied\":false,\"note\":\"nothing actionable to apply\"}", structured_only, false)
+    }
+    if !execution_supported(home, plan) {
+        return mcp_failure(id, "MCP apply refused: plan contains unsupported targets")
+    }
+    // Dispatch the same typed findings and identities used for the digest.
+    let outcome = match execute_reviewed(home, plan) {
+        .Ok(value) => value
+        .Err(message) => return mcp_failure(id, message)
+    }
+    let applied = outcome.summary.items_touched > 0
+    let payload = "{$common,\"applied\":$applied,\"summary\":${std.json.encode(outcome.summary)},\"results\":${std.json.encode(outcome.results)},\"errors\":${std.json.encode(outcome.errors)}}"
+    mcp_output(id, payload, structured_only, !outcome.errors.is_empty())
+}
+
+priv fn mcp_preview(id: str, home: str, roots: Vec<str>, move settings: Settings, structured_only: bool, allow_apply: bool, explicit_roots: bool, tool: str, args: std.json.DocNode, empty: std.json.DocNode) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process, JournalWriter, Journal, TrashWriter } {
+    let request = McpApply { enabled: allow_apply, explicit_roots: explicit_roots }
+    let supplied: u64 = 0
+    let operation = "free"
+    if tool != "free_plan" {
+        let node = args.get("operation") ?? empty
+        let .Some(name) = node.as_str() else { return mcp_failure(id, "$tool requires string `operation`") }
+        operation = name
+        supplied += 1
+    }
+    if tool == "apply" {
+        if args.get("dry_run") is .Some(value) {
+            let .Some(dry) = value.as_bool() else { return rpc_error(id, -32602, "expected boolean dry_run") }
+            request.dry_run = dry
+            supplied += 1
+        }
+        if args.get("approved_by_user") is .Some(value) {
+            let .Some(approved) = value.as_bool() else { return rpc_error(id, -32602, "expected boolean approved_by_user") }
+            request.approved = approved
+            supplied += 1
+        }
+        if args.get("plan_digest") is .Some(value) {
+            let .Some(digest) = value.as_str() else { return rpc_error(id, -32602, "expected string plan_digest") }
+            if digest.len() != 64 { return rpc_error(id, -32602, "expected a 64-character hexadecimal plan_digest") }
+            for i in 0..digest.len() {
+                if !std.text.is_ascii_hexdigit(digest.byte(i)) {
+                    return rpc_error(id, -32602, "expected a 64-character hexadecimal plan_digest")
+                }
+            }
+            request.digest = .Some(digest.clone())
+            supplied += 1
+        }
+    }
+    if tool != "plan" && operation == "free" && args.get("size") is .Some(value) {
+        if !value.is_str() { return rpc_error(id, -32602, "expected string size") }
+        supplied += 1
+    }
+    if args.len() != supplied { return rpc_error(id, -32602, "unexpected $tool arguments") }
+    if operation == "clean" || operation == "docker" || (operation == "free" && tool != "plan") {
+        prepare_docker(home, mut settings)
+    }
+    let with_devices: Vec<str> = ["free", "clean", "simulators"]
+    if settings.environment.probe_simulators && with_devices.contains(operation) && !(tool == "plan" && operation == "free") {
+        settings.simulators = .Some(simulator_inventory(home, settings.protect))
+    }
+    if operation == "free" {
+        if tool == "plan" { return mcp_failure(id, "use `free_plan` to preview a goal-based free plan") }
+        let node = args.get("size") ?? empty
+        let .Some(size) = node.as_str() else {
+            if tool == "free_plan" { return mcp_failure(id, "free_plan requires string `size`") }
+            return mcp_failure(id, "operation `free` requires `size` (e.g. `20GiB`)")
+        }
+        let plan = match reviewed_free(home, roots, size, settings) {
+            .Ok(value) => value
+            .Err(message) => return mcp_failure(id, message)
+        }
+        request.size = size.clone()
+        let sizes = if tool == "free_plan" {
+            "\"target_bytes\":${plan.target_bytes},\"selected_bytes\":${plan.selected_bytes},\"shortfall_bytes\":${plan.shortfall_bytes}"
+        } else { "" }
+        let reviewed = ReviewedPlan {
+            operation: "free"
+            roots: plan.roots.clone()
+            sources: move plan.sources
+            actionable_bytes: plan.selected_bytes
+            plan_danger: plan.plan_danger
+            plan_digest: move plan.plan_digest
+            findings: move plan.findings
+            errors: move plan.errors
+        }
+        return mcp_finish(id, home, reviewed, tool, operation, sizes, request, structured_only)
+    }
+    if operation == "leftovers" { return mcp_failure(id, "`leftovers` is report-only and cannot be planned for apply") }
+    if operation != "clean" && operation != "purge" && !inventory_categories().contains(operation) {
+        return mcp_failure(id, "unsupported operation `$operation`")
+    }
+    match reviewed_plan(home, roots, operation, settings) {
+        .Ok(plan) => mcp_finish(id, home, plan, tool, operation, "", request, structured_only)
+        .Err(message) => mcp_failure(id, message)
+    }
+}

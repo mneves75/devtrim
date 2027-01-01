@@ -1,0 +1,171 @@
+namespace devtrim
+
+// Queries keep all storage local to the caller. Both entry points set
+// the process materialization policy before starting any worker.
+pub shareable extern service Volume {
+    fn permanent_preflight(fd: i32, dev: u64, ino: u64, generation: u32) -> i32 = "devtrim_permanent_preflight"
+    fn output_permanent_preflight(fd: i32, dev: u64, ino: u64, generation: u32) -> i32 = "devtrim_output_permanent_preflight"
+    fn uv_permanent_preflight(fd: i32, dev: u64, ino: u64, generation: u32) -> i32 = "devtrim_uv_permanent_preflight"
+    fn uv_trash_preflight(fd: i32, dev: u64, ino: u64, generation: u32) -> i32 = "devtrim_uv_trash_preflight"
+    fn account_home(home: std.ffi.CStr) -> i32 = "devtrim_account_home"
+    fn docker_socket(fd: i32, dev: u64, ino: u64, sec: i64, nsec: i64) -> i32 = "devtrim_docker_socket"
+    fn buildx_open(mut path: [u8]) -> i32 = "devtrim_buildx_open"
+    fn buildx_write(fd: i32, name: std.ffi.CStr, json: std.ffi.CStr) -> i32 = "devtrim_buildx_write"
+    fn buildx_close(fd: i32, path: std.ffi.CStr) -> i32 = "devtrim_buildx_close"
+    fn build_busy(fd: i32, root: std.ffi.CStr) -> i32 = "devtrim_build_busy"
+    fn xcode_busy() -> i32 = "devtrim_xcode_busy"
+    fn gradle_busy() -> i32 = "devtrim_gradle_busy"
+    fn codex_mapped(fd: i32) -> i32 = "devtrim_codex_mapped"
+    fn plan_generation(fd: i32) -> i64 = "devtrim_plan_generation"
+    fn metadata_only() -> i32 = "devtrim_metadata_only"
+    fn check_ownership(fd: i32) -> i32 = "devtrim_check_ownership"
+    fn homebrew_parent(fd: i32) -> i32 = "devtrim_homebrew_parent"
+    fn config_acl(fd: i32) -> i32 = "devtrim_config_acl"
+    fn space(path: std.ffi.CStr, mut size: u64, mut blocks: u64, mut available: u64) -> i32 = "devtrim_space"
+}
+
+@derive(Copy)
+pub struct FreeSpace {
+    available: u64
+    total: u64
+}
+
+pub fn free_space(home: str) -> Result<FreeSpace, str> needs { Volume } {
+    let size: u64 = 0
+    let blocks: u64 = 0
+    let available: u64 = 0
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => return .Err("invalid path") }
+        if Volume.space(path, mut size, mut blocks, mut available) != 0 {
+            return .Err("cannot read free space")
+        }
+    }
+    if size == 0 || blocks == 0 || available > blocks {
+        return .Err("invalid filesystem capacity metrics")
+    }
+    let total = std.u64.checked_mul(blocks, size) catch {
+        std.Overflow { .. } => return .Err("volume capacity overflow")
+    }
+    // available <= blocks, so this product also fits.
+    .Ok(FreeSpace { available: available * size, total })
+}
+
+priv fn size_multiplier(unit: str) -> Option<u64> {
+    match std.text.ascii_lower_str(unit) {
+        "" | "b" => .Some(1)
+        "k" | "kib" => .Some(1024)
+        "m" | "mib" => .Some(1048576)
+        "g" | "gib" => .Some(1073741824)
+        "t" | "tib" => .Some(1099511627776)
+        "kb" => .Some(1000)
+        "mb" => .Some(1000000)
+        "gb" => .Some(1000000000)
+        "tb" => .Some(1000000000000)
+        _ => .None
+    }
+}
+
+priv fn size_digits(text: str, start: u64) -> u64 {
+    let end = start
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) {
+        end += 1
+    }
+    end
+}
+
+// Keep the first 18 places, as in the Rust CLI. Working right to left
+// keeps every carry below the multiplier and discards sub-byte fractions.
+priv fn fraction_bytes(digits: str, multiplier: u64) -> u64 {
+    let i = std.num.min(digits.len(), 18)
+    let carry: u64 = 0
+    while i > 0 {
+        i -= 1
+        let digit = digits.byte(i).to_u64() - '0'
+        carry = (digit * multiplier + carry) / 10
+    }
+    carry
+}
+
+priv fn parse_size_result(text: str) -> Result<u64, str> {
+    if text.len() > 128 || std.text.char_count(text) > 32 {
+        return .Err("a size is at most 32 characters")
+    }
+    if text.is_empty() { return .Err("a size cannot be blank") }
+    if text.starts_with("-") { return .Err("a size cannot be negative") }
+    let end = size_digits(text, 0)
+    let start = end
+    let suffix = end
+    if end < text.len() && text.byte(end) == '.' {
+        start += 1
+        suffix = size_digits(text, start)
+    }
+    if end == 0 || (start != end && suffix == start) || (suffix < text.len() && text.byte(suffix) == '.') {
+        return .Err("'$text' is not a size: expected a number such as 20, 1.5 or 500, then an optional unit")
+    }
+    let .Some(multiplier) = size_multiplier(text[suffix..text.len()]) else {
+        return .Err("unknown size unit in '$text': use B, K, M, G, T, KiB…TiB or KB…TB")
+    }
+    let whole = std.num.parse_u64(text[0..end]) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .Err("'$text' is larger than ${std.u64.MAX} bytes")
+    }
+    let extra = fraction_bytes(text[start..suffix], multiplier)
+    if whole > (std.u64.MAX - extra) / multiplier {
+        return .Err("'$text' is larger than ${std.u64.MAX} bytes")
+    }
+    .Ok(whole * multiplier + extra)
+}
+
+pub fn parse_size(text: str) -> Option<u64> {
+    parse_size_result(text).ok()
+}
+
+@derive(std.Json)
+priv struct DiskDocument {
+    priv operation: str
+    priv available_bytes: u64
+    priv total_bytes: u64
+    priv warn_below_bytes: Option<u64>
+    priv below: bool
+    priv errors: Vec<str>
+}
+
+pub fn disk(home: str, warn: Option<str>, json: bool) -> u8 needs { std.sys.Stdio, Volume } fails { std.sys.IoError } {
+    let limit: Option<u64> = .None
+    if warn is .Some(size) {
+        limit = match parse_size_result(size) {
+            .Ok(bytes) => .Some(bytes)
+            .Err(reason) => {
+                let detail = "invalid value '$size' for '--warn-below <SIZE>': $reason"
+                let safe = if json { detail.clone() } else { terminal_safe(detail) }
+                let message = "error: $safe\n\nFor more information, try '--help'."
+                if json { return error_report("disk", "$message\n", 2, true)? }
+                std.sys.Stdio.eprintln(message)
+                return 2
+            }
+        }
+    }
+    let space = match free_space(home) {
+        .Ok(value) => value
+        .Err(reason) => return error_report("disk", "cannot read the home volume: $reason: $home", 1, json)?
+    }
+    let below = space.available < (limit ?? 0)
+    if json {
+        let document = DiskDocument {
+            operation: "disk"
+            available_bytes: space.available
+            total_bytes: space.total
+            warn_below_bytes: limit
+            below
+            errors: []
+        }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(document)}\n")?
+    } else if warn is .Some(size) {
+        if below {
+            let _ = std.sys.Stdio.write_out_or_broken_pipe("warning: only ${gb(space.available)} free on the home volume (below $size)\n")?
+        }
+    } else {
+        let percent = std.f64.round_ties_even(space.available.to_f64() * 100.0 / space.total.to_f64()).to_u64()
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("home volume: ${gb(space.available)} free of ${gb(space.total)} ($percent% free)\n")?
+    }
+    0
+}

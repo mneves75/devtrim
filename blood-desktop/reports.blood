@@ -1,0 +1,142 @@
+namespace devtrim_desktop
+
+priv fn journal_entry(entry: devtrim.JournalRecord, mut v: ui.View<Msg>, index: u64, pt: bool,
+                      p: Palette) {
+    let subject = if entry.target is .Some(path) {
+        devtrim.terminal_safe(path)
+    } else if entry.argv is .Some(args) {
+        devtrim.terminal_safe(std.text.join(args, " "))
+    } else if pt { "Destino indisponível" } else { "Target unavailable" }
+    let state = match entry.status {
+        .Some("ok") => if pt { "Concluída" } else { "Completed" }
+        .Some("error") => if pt { "Falhou" } else { "Failed" }
+        .Some(status) => devtrim.terminal_safe(status)
+        .None => if pt { "Resultado desconhecido · Não repita a operação" }
+            else { "Outcome unknown · Do not retry" }
+    }
+    let op = devtrim.terminal_safe(entry.op)
+    let action = devtrim.terminal_safe(entry.action)
+    let style = if entry.status.is_none() || entry.error.is_some() { p.warning } else { p.primary }
+    v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
+        v.text_box("date", "${devtrim.journal_time(entry.ts)} UTC · ${devtrim.gb(entry.size_bytes)}", .Fill, .Hug, p.secondary)
+        v.text_box("operation", "$op · $action · $state", .Fill, .Hug, style)
+        v.text_box("subject", subject, .Fill, .Hug, p.secondary)
+        if entry.error is .Some(message) {
+            v.text_box("failure", devtrim.terminal_safe(message), .Fill, .Hug, p.warning)
+        }
+    }
+}
+
+priv fn delta_text(value: i64) -> str {
+    let sign = if value > 0 { "+" } else if value < 0 { "-" } else { "" }
+    "$sign${devtrim.gb(std.i64.unsigned_abs(value))}"
+}
+
+priv fn growth_view(details: devtrim.DesktopGrowth, mut v: ui.View<Msg>, pt: bool,
+                    p: Palette) {
+    let trend = details.trend
+    v.scroll("growth-report", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        let samples = trend.sample_count
+        let window = trend.since_days
+        v.text_box("period", if pt { "Período de $window dias · Amostras: $samples" }
+            else { "$window-day window · Samples: $samples" }, .Fill, .Hug, p.secondary)
+        v.describe_live_polite()
+        if trend.current.total_bytes > 0 {
+            let free = devtrim.gb(trend.current.free_bytes)
+            let total = devtrim.gb(trend.current.total_bytes)
+            v.text_box("space", if pt { "$free livres de $total" } else { "$free free of $total" }, .Fill, .Hug, p.primary)
+        }
+        for i in 0..trend.errors.len() {
+            v.text_box("error$i", devtrim.terminal_safe(trend.errors[i]), .Fill, .Hug, p.warning)
+        }
+        if trend.free_delta_bytes is .Some(delta) {
+            let now = trend.current.free_bytes
+            let difference = std.i64.unsigned_abs(delta)
+            let baseline = if delta < 0 { std.u64.saturating_add(now, difference) }
+                           else { std.u64.saturating_sub(now, difference) }
+            let scale = std.num.max(1, std.num.max(baseline, now)).to_f32()
+            let previous = devtrim.gb(baseline)
+            let current = devtrim.gb(now)
+            v.text_box("previous-free", if pt { "Antes · $previous livres" } else { "Baseline · $previous free" }, .Fill, .Hug, p.secondary)
+            ui.kit.progress_bar(mut v, "previous-bar", baseline.to_f32() / scale, 0.0, p.kit)
+            v.text_box("current-free", if pt { "Agora · $current livres" } else { "Now · $current free" }, .Fill, .Hug, p.primary)
+            ui.kit.progress_bar(mut v, "current-bar", now.to_f32() / scale, 0.0, p.kit)
+            let change = delta_text(delta)
+            v.text_box("delta", if pt { "Variação do espaço livre: $change" }
+                else { "Free space change: $change" }, .Fill, .Hug, p.primary)
+        } else if trend.errors.is_empty() {
+            v.text_box("baseline", if pt { "Não há medição anterior para comparar." }
+                else { "No earlier measurement to compare." }, .Fill, .Hug, p.secondary)
+        }
+        if trend.days_until_full is .Some(days) {
+            let estimate = std.text.fmt_f64_fixed_ties_even(days, 1)
+            v.text_box("estimate", if pt { "Neste ritmo, o disco ficará cheio em cerca de $estimate dias." }
+                else { "At this rate, the disk will fill in about $estimate days." }, .Fill, .Hug, p.warning)
+        } else if trend.daily_burn_bytes is .Some(rate) {
+            if rate <= 1 {
+                v.text_box("rate", if pt { "Espaço livre estável ou aumentando." }
+                    else { "Free space is stable or growing." }, .Fill, .Hug, p.secondary)
+            } else if trend.current.free_bytes == 0 {
+                v.text_box("rate", if pt { "Disco cheio." } else { "Disk full." }, .Fill, .Hug, p.warning)
+            }
+        } else if trend.baseline_ts.is_some() && trend.errors.is_empty() {
+            v.text_box("rate", if pt { "Aguarde uma hora entre as medições para calcular o ritmo." }
+                else { "No rate yet. Leave at least an hour between samples." }, .Fill, .Hug, p.secondary)
+        }
+        v.text_box("record-hint", if pt { "Para registrar uma medição, use devtrim growth --record no Terminal." }
+            else { "Run devtrim growth --record in Terminal to save a sample." }, .Fill, .Hug, p.secondary)
+        let count = details.snapshot_count
+        if !details.snapshot_errors.is_empty() {
+            v.text_box("snapshots", if pt { "Não foi possível ler os snapshots locais." }
+                else { "Could not read local snapshots." }, .Fill, .Hug, p.warning)
+            for i in 0..details.snapshot_errors.len() {
+                v.text_box("snapshot-error$i", devtrim.terminal_safe(details.snapshot_errors[i]), .Fill, .Hug, p.warning)
+            }
+        } else if count == 0 {
+            v.text_box("snapshots", if pt { "Nenhum snapshot local encontrado." }
+                else { "No local snapshots found." }, .Fill, .Hug, p.secondary)
+        } else {
+            v.text_box("snapshots", if pt { "Snapshots locais: $count. Eles podem manter espaço ocupado até expirarem." }
+                else { "Local snapshots: $count. They can hold disk space until they expire." }, .Fill, .Hug, p.primary)
+        }
+        let supported = devtrim.inventory_categories()
+        for i in 0..trend.categories.len() {
+            let item = trend.categories[i]
+            let label = category_label(item.category, pt)
+            let size = devtrim.gb(item.current_bytes)
+            let change = if item.delta_bytes is .Some(delta) { " (${delta_text(delta)})" } else { "" }
+            let alert = if item.anomaly {
+                if pt { " · Pico" } else { " · Spike" }
+            } else { "" }
+            ui.kit.divider_h(mut v, "divider$i", p.kit)
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("category", "$label · $size$change$alert", .Fill, .Hug, if item.anomaly { p.warning } else { p.primary })
+                if supported.contains(item.category) {
+                    ui.kit.button(mut v, "inspect", if pt { "Analisar agora" } else { "Scan now" },
+                        ui.kit.ButtonStyle { size: .Sm }, p.kit, .Category(item.category.clone()))
+                }
+            }
+        }
+        ui.kit.divider_h(mut v, "folders-divider", p.kit)
+        v.text_box("folders-title", if pt { "Pastas sem categoria · Somente leitura" }
+            else { "Uncategorized folders · Read only" }, .Fill, .Hug, p.primary)
+        v.describe_heading()
+        if details.unexplained is .Some(report) {
+            for i in 0..report.errors.len() {
+                v.text_box("folder-error$i", devtrim.terminal_safe(report.errors[i]), .Fill, .Hug, p.warning)
+            }
+            if report.errors.is_empty() && report.findings.is_empty() {
+                v.text_box("folders-empty", if pt { "Nenhuma pasta sem categoria encontrada." }
+                    else { "No uncategorized folders found." }, .Fill, .Hug, p.secondary)
+            }
+            for i in 0..report.findings.len() {
+                let row = report.findings[i]
+                let path = devtrim.terminal_safe(row.path ?? "")
+                v.text_box("folder$i", "${devtrim.gb(row.size_bytes)} · $path", .Fill, .Hug, p.secondary)
+            }
+        } else {
+            v.text_box("folders-unavailable", if pt { "Lista indisponível porque faltam dados de categorias." }
+                else { "Folder list unavailable because category data is incomplete." }, .Fill, .Hug, p.warning)
+        }
+    }
+}

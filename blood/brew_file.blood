@@ -1,0 +1,92 @@
+namespace devtrim
+
+priv fn brew_file_leaf(home: str, path: str) -> Option<str> {
+    let leaf = std.path.file_name(path) catch { std.NotFound {} => return .None }
+    if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(path) ||
+        path != "$home/Library/Caches/Homebrew/$leaf" || leaf.starts_with(".") { return .None }
+    .Some(leaf.clone())
+}
+
+// This no-follow lookup only routes direct children. A name or file type
+// cannot substitute for the split-cache proof and the pinned identity.
+priv fn brew_entry_file(home: str, path: str) -> bool needs { std.os.Libc } {
+    let .Some(leaf) = brew_file_leaf(home, path) else { return false }
+    let dir = inspect_home_dir(home, "Library/Caches/Homebrew") catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
+    std.sys.stat_meta(st).kind is .File
+}
+
+priv fn pin_brew_file(home: str, path: str) -> std.os.Fd
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let .Some(leaf) = brew_file_leaf(home, path) else { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = inspect_home_dir(home, "Library/Caches/Homebrew")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = tagged_directory(dir, "$home/Library/Caches/Homebrew")?
+    let original = tagged_file(dir, leaf, parent.dev)?
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(leaf, flags, 0)?
+    errdefer std.os.close_quiet(move fd)
+    if snapshot_identity(fd.fstat()?) != original { fail std.os.Errno { code: std.os.EINVAL } }
+    fd
+}
+
+// Rebuild the canonical finding while holding the file, then reopen the
+// parent from HOME and require its direct entry to still name that file.
+priv fn brew_file_item(home: str, path: str, bytes: u64, settings: Settings, fd: std.os.BorrowedFd)
+    -> Option<ReviewItem> needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let .Some(leaf) = brew_file_leaf(home, path) else { return .None }
+    if bytes == 0 || !settings.cache_layout_verified || builtin_protection(path, home).is_some() ||
+        protected_path(path, settings.protect).is_some() { return .None }
+    let st = fd.fstat()?
+    if !(std.sys.stat_meta(st).kind is .File) || std.sys.stat_nlink(st) != 1 ||
+        disk_allocation(st) != .Some(bytes) ||
+        config_permission_error(fd, st, "Homebrew cache file", path, false)?.is_some() { return .None }
+    let original = snapshot_identity(st)
+    let generation = Volume.plan_generation(fd.raw_fd())
+    if generation < 0 || generation > 4294967295i64 { return .None }
+    let .Some(finding) = reviewed_owner_cache(home, path, bytes, settings) else { return .None }
+    let again = inspect_home_dir(home, "Library/Caches/Homebrew")?
+    defer std.os.DirFd.close_quiet(move again)
+    let parent = tagged_directory(again, "$home/Library/Caches/Homebrew")?
+    if tagged_file(again, leaf, parent.dev)? != original || snapshot_identity(fd.fstat()?) != original {
+        return .None
+    }
+    let identity = PlanIdentity { dev: original.dev, ino: original.ino, generation: generation.to_u64().to_u32() }
+    .Some(ReviewItem { finding: move finding, source: .Filesystem(identity) })
+}
+
+priv fn review_brew_file(home: str, path: str, row: Finding, settings: Settings)
+    -> Option<ReviewItem> needs { std.os.Libc, Volume } {
+    if row.category != .Some("caches") || row.path != .Some(path.clone()) || row.project.is_some() { return .None }
+    let fd = pin_brew_file(home, path) catch { std.os.Errno { .. } => return .None }
+    defer std.os.close_quiet(move fd)
+    brew_file_item(home, path, row.size_bytes, settings, fd.borrow()) catch { std.os.Errno { .. } => .None }
+}
+
+priv fn checked_brew_file(home: str, row: Finding, expected: PlanIdentity, fd: std.os.BorrowedFd)
+    -> Option<CheckedTarget> needs { std.os.Libc, Volume, std.sys.Env } {
+    let .Some(path) = row.path else { return .None }
+    if row.project.is_some() || target_scope(home, row) != .Some(.BrewEntry) { return .None }
+    let .Ok(settings) = configured_settings(home) else { return .None }
+    write_cache_settings(home, mut settings)
+    settings.preview_shred = row.action.kind == "shred"
+    let st = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    let .Some(birth) = std.sys.stat_birth(st) else { return .None }
+    let item = brew_file_item(home, path, row.size_bytes, settings, fd) catch { std.os.Errno { .. } => return .None }
+    let .Some(reviewed) = item else { return .None }
+    let .Filesystem(identity) = reviewed.source else { return .None }
+    if identity != expected { return .None }
+    preview_action(mut reviewed.finding, settings.preview_shred)
+    reviewed.finding.category = .None
+    if std.json.encode(reviewed.finding) != std.json.encode(row) { return .None }
+    if settings.preview_shred &&
+        Volume.permanent_preflight(fd.raw_fd(), expected.dev, expected.ino, expected.generation) != 1 { return .None }
+    let after = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    if snapshot_identity(after) != snapshot_identity(st) { return .None }
+    .Some(CheckedTarget {
+        identity: TrashIdentity { dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec }
+        scope: .BrewEntry
+        project: .None
+    })
+}

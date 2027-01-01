@@ -214,17 +214,77 @@ but stops responding.
 | MF2 | `apply` never runs without a fresh matching `plan_digest`. | `mcp::tool_apply` | model-checked (formal/McpFraming `NoApplyWithoutFreshDigest`; `_MutantSkipDigest` fails) | mutation-proven `mcp/digest-drift` |
 | MF3 | Abstracted oversize framed messages are rejected before `CallApply` can run. (Pre-allocation byte loop itself is outside the model.) | `read_bounded_line`; `read_message` | model-checked (formal/McpFraming `NoOversizeRead`, `NoApplyAfterOversize`; `_MutantNoByteCap` fails) | — |
 
+## Blood terminal scan
+
+The bounded model covers two scans, ten progress messages per scan and
+one final report. The PTY checks exercise the real menu and both locales.
+
+| ID | Invariant | Model and negative control |
+| --- | --- | --- |
+| BT1 | All progress messages and the final reply can queue before a read. | BloodTuiScan RoomForReply, ShortQueue |
+| BT2 | A new scan cannot start until the last reply has drained. | BloodTuiScan IdleDrained, ReleaseEarly |
+| BT3 | The displayed count belongs to the active scan. | BloodTuiScan MatchingCount, KeepCount |
+| BT4 | Only the final reply publishes a report. | BloodTuiScan ReportOnly, PublishTally |
+| BT5 | A partial report always warns, independently of the previous scan. | BloodTuiScan PartialVisible, HideFailure |
+| BT6 | Leaving the progress screen prevents a late result from publishing. | BloodTuiScan NoLatePublish, AcceptLate |
+
+## Blood guarded Trash move
+
+One target, one invocation and at most one later manual request against
+the unresolved journal. A real receipt is a model input.
+
+| ID | Invariant | Model and negative control |
+| --- | --- | --- |
+| BG1 | Only an approved request reaches the journal or dispatch. | BloodGuardedMove ApprovedOnly, BypassReview |
+| BG2 | The attempt is recorded before dispatch. | BloodGuardedMove AttemptFirst, SkipAttempt |
+| BG3 | Dispatch requires a fresh check after the attempt. | BloodGuardedMove FreshAfterAttempt, Stale |
+| BG4 | A missing receipt cannot produce a success record. | BloodGuardedMove ReceiptOnly, InventReceipt |
+| BG5 | Desktop success needs a valid reply and a successful journal result. | BloodGuardedMove ReplyRequired, IgnoreReply |
+| BG6 | A known refusal precedes any attempt. | BloodGuardedMove RefusalIsPreflight, FalseRefusal |
+| BG7 | A later request after restart cannot bypass a pending attempt. | BloodGuardedMove PendingBlocks, ForgetPending |
+| BG8 | The controller never resends an unknown request automatically. | BloodGuardedMove NoRetry, Retry |
+| BG9 | Success requires the ordered paths and total bytes in the reply to match the approved selection. | BloodGuardedMove SelectionRequired, IgnoreSelection |
+
+## Blood uv cache admission
+
+One directory, one possible competing user and one Trash attempt.
+
+| ID | Invariant | Model and negative control |
+| --- | --- | --- |
+| BU1 | A denied attempt cannot create a lock file. | BloodUvLock AdmissionFirst, EarlyCreate |
+| BU2 | An existing shared lock prevents dispatch. | BloodUvLock ContentionRefused, IgnoreBusy |
+| BU3 | A changed lock identity or invalid marker prevents dispatch. | BloodUvLock RecheckRequired, SkipCheck |
+| BU4 | Exclusive ownership continues through receipt inspection. | BloodUvLock HeldThroughReceipt, EarlyUnlock |
+| BU5 | A missing or mismatched receipt leaves the result unknown. | BloodUvLock VerifiedOutcome, TrustReply |
+
+## Blood Buildx approval
+
+The model holds the socket and byte estimate fixed while the worker
+and the preferred alias can change. The recorder exercises the real
+command selection, journal and isolated configuration with synthetic
+Docker responses. Neither check can guarantee that the daemon stays
+unchanged after the last observation.
+
+| ID | Invariant | Model and negative control |
+| --- | --- | --- |
+| BX1 | The post-journal listing must still select the reviewed builder and workers. | BloodBuildx ReviewBound, SizeOnly |
+| BX2 | A worker change during measurement prevents dispatch. | BloodBuildx WorkersConfirmed, TrustDU |
+| BX3 | Dispatch requires a verified store and successful configuration creation. | BloodBuildx PinnedInputs, Unpinned |
+| BX4 | Dispatch never reuses a query configuration. | BloodBuildx FreshOnly, Reuse |
+| BX5 | The dispatch configuration contains only the approved builder. | BloodBuildx SingleBuilder, All |
+| BX6 | The command cannot substitute a different alias for the approved name. | BloodBuildx ReviewedBuilder, Alias |
+
 ## Counts by primary status
 
 | Status | Count | IDs |
 |---|---|---|
-| model-checked | 45 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 DW1 DW2 DW3 DW4 G1 G2 TI1 TI2 TI3 DL1 DL2 DL3 PL1 PL2 SK1 MF1 MF2 MF3 |
+| model-checked | 71 | P1 P2 P3 T1 F1 F2 J1 J2 J3 Q1 Q2 O1 O2 B1 B2 B3 U1 U2 U3 A1 A2 A3 C1 C2 C3 E1 E2 DW1 DW2 DW3 DW4 G1 G2 TI1 TI2 TI3 DL1 DL2 DL3 PL1 PL2 SK1 MF1 MF2 MF3 BT1 BT2 BT3 BT4 BT5 BT6 BG1 BG2 BG3 BG4 BG5 BG6 BG7 BG8 BG9 BU1 BU2 BU3 BU4 BU5 BX1 BX2 BX3 BX4 BX5 BX6 |
 | mutation-proven | 24 | P5 P6 P7 T2 T4 T5 T6 F5 F8 F9 J6 J8 J9 J10 Q3 Q4 O3 O4 O5 O6 O7 O8 O9 O11 |
 | property-tested | 1 | F7 (`stop_model` backs J10, which is mutation-proven) |
 | unit-tested | 9 | T3 T7 T8 F4 F6 J4 J5 J7 Q5 |
 | review-only | 1 | Q7 |
 | COUNTEREXAMPLE | 6 | P4 F3 Q6 O10 B4 SK2 |
-| **total** | **86** | |
+| **total** | **112** | |
 
 Each COUNTEREXAMPLE is a known, documented limit: a same-user race, a
 timing bound, or the CLI's deliberate second-signal exit. None is a new

@@ -1,0 +1,275 @@
+namespace devtrim
+
+// src/ops/agents.rs::HISTORY. A session day is one finding, never the
+// entire year or an individual transcript under that day.
+priv struct AgentHistoryRoot { relative: str, label: str, depth: u64 }
+
+// Only a direct .codex or .codex-<profile> can reach the native writer.
+// A non-default profile must also appear in the freshly loaded configuration.
+priv fn codex_store_name(name: str) -> bool {
+    if name == ".codex" { return true }
+    if !name.starts_with(".codex-") || name.len() <= 7 || name.len() > 255 { return false }
+    for i in 7..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'z') &&
+            !(c >= 'A' && c <= 'Z') && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+priv fn history_scope(relative: str) -> Option<TargetScope> {
+    let parts = relative.split("/")
+    if parts.len() != 3 && parts.len() != 5 { return .None }
+    let codex = codex_store_name(parts[0])
+    if parts.len() == 5 {
+        if codex && parts[1] == "sessions" && parts[2].len() == 4 && parts[3].len() == 2 &&
+            parts[4].len() == 2 && cache_digits(parts[2]) && cache_digits(parts[3]) && cache_digits(parts[4]) {
+            return .Some(.SessionDay)
+        }
+        return .None
+    }
+    let leaf = parts[2]
+    if leaf.starts_with(".") || leaf.len() > 255 { return .None }
+    for i in 0..leaf.len() { if leaf.byte(i) < 32 || leaf.byte(i) >= 127 { return .None } }
+    let shell = (parts[0] == ".claude" && parts[1] == "shell-snapshots") ||
+        (codex && parts[1] == "shell_snapshots")
+    if (shell && leaf.ends_with(".sh")) ||
+        (codex && parts[1] == "archived_sessions" && leaf.ends_with(".jsonl")) {
+        return .Some(.HistoryFile)
+    }
+    .None
+}
+
+priv fn history_witness(home: str, path: str, row: Finding, expected: PlanIdentity, settings: Settings)
+    -> bool needs { std.os.Libc, std.sys.Clock, Volume } {
+    let .Some(current) = review_agent_history(home, path, row, settings) else { return false }
+    let .Filesystem(identity) = current.source else { return false }
+    current.finding.category = .None
+    // Crossing a day boundary changes the note. The fresh age gate above
+    // still has to succeed for every regular file.
+    current.finding.note = row.note.clone()
+    identity == expected && std.json.encode(current.finding) == std.json.encode(row)
+}
+
+priv fn history_shape_matches(relative: str, st: std.sys.CStat) -> bool {
+    match history_scope(relative) {
+        .Some(.HistoryFile) => std.sys.stat_meta(st).kind is .File
+        .Some(.SessionDay) => std.sys.stat_meta(st).kind is .Dir
+        _ => false
+    }
+}
+
+priv fn agent_history_roots(home: str, settings: Settings) -> Vec<AgentHistoryRoot> {
+    let roots: Vec<AgentHistoryRoot> = [AgentHistoryRoot {
+        relative: ".claude/shell-snapshots", label: "Claude Code shell snapshots", depth: 1
+    }]
+    let profiles: Vec<str> = [".codex"]
+    for path in settings.codex_homes {
+        if path.starts_with("$home/") && std.path.is_normalized(path) {
+            profiles.push(path[home.len() + 1..].clone())
+        }
+    }
+    let kinds: Vec<(str, str, u64)> = [
+        ("shell_snapshots", "Codex shell snapshots", 1),
+        ("sessions", "Codex session transcripts", 3),
+        ("archived_sessions", "Codex archived sessions", 1)
+    ]
+    for (name, label, depth) in kinds {
+        for profile in profiles {
+            let suffix = if profile == ".codex" { "" } else { " (~/$profile)" }
+            roots.push(AgentHistoryRoot { relative: "$profile/$name", label: "$label$suffix", depth })
+        }
+    }
+    roots
+}
+
+@derive(Copy)
+priv struct AgentHistoryStats { bytes: u64, days: u64 }
+
+priv fn history_owned(st: std.sys.CStat) -> bool needs { std.os.Libc } {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    std.sys.stat_uid(st) == uid && (std.sys.stat_mode(st) & 0o022u16) == 0
+}
+
+// Metadata only. A recent descendant, special entry, symlink or hard link
+// withholds the whole candidate. Never turn a partial sum into a finding.
+priv fn agent_history_stats(parent: std.os.DirFd, name: str, path: str, st: std.sys.CStat,
+                            depth: u64, days: u64, mut buffer: std.bytes.Bytes)
+    -> Option<AgentHistoryStats> needs { std.os.Libc, std.sys.Clock } fails { DirectoryError } {
+    if !history_owned(st) { return .None }
+    let dev = std.sys.stat_dev(st)
+    let kind = std.sys.stat_meta(st).kind
+    // Like Rust dir_stats, age a session by its newest file. Archiving
+    // a transcript can touch its parent without changing the transcript.
+    let result = AgentHistoryStats { bytes: 0, days: std.u64.MAX }
+    if kind is .File {
+        if std.sys.stat_nlink(st) != 1 { return .None }
+        let .Some(age) = retained_file_age(st, days) else { return .None }
+        result.days = age
+        let .Some(bytes) = disk_allocation(st) else {
+            fail DirectoryError { message: "invalid allocation for $path" }
+        }
+        result.bytes = bytes
+    } else if kind is .Dir {
+        let dir = inventory_child(parent, name, path, st, depth)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let errors: Vec<str> = []
+        let names = inventory_names(dir, path, mut buffer, mut errors)
+        if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
+        for leaf in move names {
+            let child = "$path/$leaf"
+            let item = project_stat(dir, leaf, child, dev)?
+            let .Some(part) = agent_history_stats(dir, leaf, child, item, depth + 1, days, mut buffer)? else {
+                return .None
+            }
+            if part.bytes > std.u64.MAX - result.bytes {
+                fail DirectoryError { message: "allocated size overflow under $path" }
+            }
+            result.bytes += part.bytes
+            result.days = std.num.min(result.days, part.days)
+        }
+    } else { return .None }
+    if snapshot_identity(project_stat(parent, name, path, dev)?) != snapshot_identity(st) {
+        fail DirectoryError { message: "agent history changed while inspecting $path" }
+    }
+    .Some(move result)
+}
+
+priv fn agent_history_finding(root: AgentHistoryRoot, path: str, relative: str, stats: AgentHistoryStats) -> Finding {
+    Finding {
+        category: .Some("agents")
+        label: "${root.label}: $relative"
+        path: .Some(path.clone())
+        size_bytes: stats.bytes
+        note: "untouched for ${stats.days} days; agent history is not regenerable and cannot be re-downloaded"
+        danger: review_danger(6, stats.bytes)
+        rebuild_cost: .Some("irreplaceable")
+        rebuild_hint: .Some("session history does not come back")
+    }
+}
+
+priv fn collect_agent_history(mut walk: Walk, root: AgentHistoryRoot, dir: std.os.DirFd, path: str,
+                              prefix: str, remaining: u64, days: u64)
+    needs { std.os.Libc, std.sys.Clock } fails { DirectoryError } {
+    let here = dir.borrow().fstat() catch {
+        e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+    }
+    if !history_owned(here) { return }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut walk.buffer, mut errors)
+    if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
+    for name in move names {
+        let child = "$path/$name"
+        let st = project_stat(dir, name, child, std.sys.stat_dev(here)) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        let relative = "$prefix$name"
+        if remaining > 1 {
+            if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+            let nested = inventory_child(dir, name, child, st, root.depth - remaining + 1) catch {
+                DirectoryError { message } => { walk_error(mut walk, message); continue }
+            }
+            defer std.os.DirFd.close_quiet(move nested)
+            collect_agent_history(mut walk, root, nested, child, "$relative/", remaining - 1, days) catch {
+                DirectoryError { message } => walk_error(mut walk, message)
+            }
+            continue
+        }
+        let measured = agent_history_stats(dir, name, child, st, 1, days, mut walk.buffer) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        if measured is .Some(stats) && stats.bytes > 0 {
+            let row = agent_history_finding(root, child, relative, stats)
+            if !history_shape_matches("${root.relative}/$relative", st) {
+                row.action = Info { kind: "none" }
+                row.note = "EXCLUDED: unrecognized history layout. ${row.note}"
+            }
+            walk.findings.push(move row)
+        }
+    }
+}
+
+priv fn agent_history(mut report: Report, home: str, settings: Settings) needs { std.os.Libc, std.sys.Clock } {
+    if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) {
+        report.errors.push("invalid home for agent history")
+        return
+    }
+    let walk = Walk { mode: .Totals }
+    for root in agent_history_roots(home, settings) {
+        let path = "$home/${root.relative}"
+        let dir = inspect_home_dir(home, root.relative) catch {
+            e => {
+                if e.code != std.os.ENOENT && e.code != std.os.ELOOP && e.code != std.os.ENOTDIR {
+                    walk_error(mut walk, "cannot open $path (errno ${e.code})")
+                }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        collect_agent_history(mut walk, root, dir, path, "", root.depth, settings.retain_days) catch {
+            DirectoryError { message } => walk_error(mut walk, message)
+        }
+    }
+    let findings = walk.findings
+    let errors = walk.report.errors
+    report.findings.append_move(move findings)
+    report.errors.append_move(move errors)
+}
+
+// Pin the exact target only to obtain generation and ACL metadata. Opening a
+// regular file here never leads to a content read, including shell snapshots.
+priv fn pin_agent_history(home: str, path: str, root: AgentHistoryRoot, relative: str, bytes: u64, days: u64)
+    -> Option<ReviewItem> needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
+    let local = "${root.relative}/$relative"
+    let parent = std.path.parent(local) catch { std.NotFound {} => return .None }
+    let name = std.path.file_name(local) ?? ""
+    let dir = inspect_home_dir(home, parent)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let base = tagged_directory(dir, parent)?
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let kind = std.sys.stat_meta(st).kind
+    if !history_shape_matches(local, st) || std.sys.stat_dev(st) != base.dev || !history_owned(st) ||
+        (!(kind is .Dir) && (!(kind is .File) || std.sys.stat_nlink(st) != 1)) { return .None }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let pinned = fd.fstat()?
+    let original = snapshot_identity(st)
+    if snapshot_identity(pinned) != original ||
+        config_permission_error(fd.borrow(), pinned, "agent history", path, false)?.is_some() { return .None }
+    let generation = Volume.plan_generation(fd.borrow().raw_fd())
+    if generation < 0 || generation > 4294967295i64 { return .None }
+    let buffer = std.bytes.Bytes.new()
+    let measured = agent_history_stats(dir, name, path, st, 1, days, mut buffer) catch {
+        DirectoryError { .. } => return .None
+    }
+    let .Some(stats) = measured else { return .None }
+    if stats.bytes == 0 || stats.bytes != bytes { return .None }
+    let again = inspect_home_dir(home, parent)?
+    defer std.os.DirFd.close_quiet(move again)
+    if tagged_directory(again, parent)? != base ||
+        snapshot_identity(again.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != original ||
+        snapshot_identity(fd.fstat()?) != original { return .None }
+    let identity = PlanIdentity { dev: base.dev, ino: original.ino, generation: generation.to_u64().to_u32() }
+    let finding = agent_history_finding(root, path, relative, stats)
+    finding.action = Info { kind: "trash" }
+    .Some(ReviewItem { finding: move finding, source: .Filesystem(identity) })
+}
+
+priv fn review_agent_history(home: str, path: str, row: Finding, settings: Settings)
+    -> Option<ReviewItem> needs { std.os.Libc, std.sys.Clock, Volume } {
+    if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
+        !std.path.is_normalized(path) || protected_path(path, settings.protect).is_some() ||
+        builtin_protection(path, home).is_some() { return .None }
+    for root in agent_history_roots(home, settings) {
+        let prefix = "$home/${root.relative}/"
+        if !path.starts_with(prefix) { continue }
+        let relative = path[prefix.len()..].clone()
+        let parts = relative.split("/")
+        if parts.len() != root.depth || parts.contains("") || parts.contains(".") || parts.contains("..") { return .None }
+        return pin_agent_history(home, path, root, relative, row.size_bytes, settings.retain_days) catch {
+            std.os.Errno { .. } => .None
+        }
+    }
+    .None
+}

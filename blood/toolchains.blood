@@ -1,0 +1,310 @@
+namespace devtrim
+
+pub fn swiftly_environment() -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_strict("SWIFTLY_HOME_DIR") catch { std.Malformed { .. } => .Some("") }
+}
+
+priv fn swiftly_number(part: str) -> Option<u64> {
+    if !cache_digits(part) { return .None }
+    let value = std.num.parse_u64(part) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow {} => return .None
+    }
+    .Some(value)
+}
+
+// Both spellings of a zero patch release are used by shipped Swiftly versions.
+priv fn swiftly_names(version: str) -> Option<Vec<str>> {
+    if version == "xcode" { return .Some([]) }
+    let release = std.text.strip_prefix(version, "Swift ") ?? version.clone()
+    let snapshot = release.split("-snapshot-")
+    if snapshot.len() == 2 {
+        let day = snapshot[1].clone()
+        if day.len() != 10 || !day.is_ascii() || day.byte(4) != '-' || day.byte(7) != '-' ||
+            !cache_digits(day[0..4]) || !cache_digits(day[5..7]) || !cache_digits(day[8..]) { return .None }
+        if version.starts_with("main-snapshot-") { return .Some(["swift-DEVELOPMENT-SNAPSHOT-$day-a"]) }
+        let branch = snapshot[0].split(".")
+        if branch.len() != 2 && branch.len() != 3 { return .None }
+        let .Some(major) = swiftly_number(branch[0]) else { return .None }
+        let .Some(minor) = swiftly_number(branch[1]) else { return .None }
+        let suffix = ""
+        if branch.len() == 3 {
+            let patch = std.text.ascii_lower_str(branch[2])
+            if patch.is_empty() { return .None }
+            for i in 0..patch.len() {
+                let b = patch.byte(i)
+                if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'z') { return .None }
+            }
+            suffix.push(".${branch[2]}")
+        }
+        return .Some(["swift-$major.$minor$suffix-DEVELOPMENT-SNAPSHOT-$day-a"])
+    }
+    let parts = release.split(".")
+    if parts.len() != 3 { return .None }
+    let .Some(major) = swiftly_number(parts[0]) else { return .None }
+    let .Some(minor) = swiftly_number(parts[1]) else { return .None }
+    let .Some(patch) = swiftly_number(parts[2]) else { return .None }
+    let names: Vec<str> = ["swift-$major.$minor.$patch-RELEASE"]
+    if patch == 0 { names.push("swift-$major.$minor-RELEASE") }
+    .Some(move names)
+}
+
+priv fn swiftly_config(home: str, custom: Option<str>) -> Option<str>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let root = custom ?? "$home/.swiftly"
+    if !std.path.is_abs(root) || !std.path.is_normalized(root) { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = open_inventory_root(root, false) catch {
+        e => {
+            if custom.is_none() && e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = "config.json"
+    let before = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if custom.is_none() && e.code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    if !(std.sys.stat_meta(before).kind is .File) { fail std.os.Errno { code: std.os.EINVAL } }
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if snapshot_identity(st) != snapshot_identity(before) { fail std.os.Errno { code: std.os.EINVAL } }
+    let bytes = read_stable_file(fd, st, 1048576)?
+    if snapshot_identity(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != snapshot_identity(st) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let text = std.bytes.to_str(bytes.view_of()) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+    .Some(move text)
+}
+
+priv struct ToolchainRefs {
+    linked: Set<LinkId> = Set.new()
+    owners: Map<LinkId, str> = Map.new()
+    reserved: Set<str> = Set.new()
+}
+
+// Resolve only direct children of the pinned directory. A chain cannot
+// leave the directory, cross devices, or silently end at a missing target.
+priv fn toolchain_target(dir: std.os.DirFd, path: str, name: str, device: u64) -> LinkId
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let leaf = name.clone()
+    let prefix = "$path/"
+    let depth: u64 = 0
+    loop {
+        let st = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_dev(st) != device { fail std.os.Errno { code: std.os.EXDEV } }
+        if std.sys.stat_meta(st).kind is .Dir && toolchain_name(leaf) {
+            return LinkId { dev: device, ino: std.sys.stat_ino(st) }
+        }
+        if depth >= 40 || !(std.sys.stat_meta(st).kind is .Symlink) { fail std.os.Errno { code: std.os.EINVAL } }
+        let target = link_target(dir, leaf, st)?
+        let local = std.text.strip_prefix(target, prefix) ?? target.clone()
+        leaf = std.text.strip_prefix(local, "./") ?? local.clone()
+        if leaf.is_empty() || leaf == "." || leaf == ".." || leaf.contains("/") { fail std.os.Errno { code: std.os.EINVAL } }
+        depth += 1
+    }
+}
+
+priv fn swiftly_owners(mut refs: ToolchainRefs, dir: std.os.DirFd, path: str, device: u64, text: str)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let invalid = std.os.EINVAL
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => fail std.os.Errno { code: invalid }
+    }
+    let root = doc.root()
+    if !root.is_object() { fail std.os.Errno { code: invalid } }
+    let keys: Set<str> = Set.new()
+    let fields = root.fields()
+    loop {
+        let .Some(field) = fields.next(root) else { break }
+        if !keys.insert(field.key_str()) { fail std.os.Errno { code: invalid } }
+    }
+    let .Some(installed) = root.get("installedToolchains") else { fail std.os.Errno { code: invalid } }
+    if !installed.is_array() { fail std.os.Errno { code: invalid } }
+    let versions: Vec<str> = []
+    let items = installed.elems()
+    loop {
+        let .Some(item) = items.next(installed) else { break }
+        let .Some(version) = item.as_str() else { fail std.os.Errno { code: invalid } }
+        versions.push(move version)
+    }
+    let current = ""
+    if root.get("inUse") is .Some(node) && !node.is_null() {
+        let .Some(version) = node.as_str() else { fail std.os.Errno { code: invalid } }
+        current = version.clone()
+        versions.push(move version)
+    }
+    for version in move versions {
+        let .Some(names) = swiftly_names(version) else { fail std.os.Errno { code: invalid } }
+        for base in move names {
+            let name = "$base.xctoolchain"
+            // Keep both Swiftly spellings even if the recorded installation
+            // is absent or has a different case on a case-sensitive volume.
+            let _ = refs.reserved.insert(project_fold(name))
+            let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+                e => {
+                    if e.code == std.os.ENOENT { continue }
+                    fail std.os.Errno { code: e.code }
+                }
+            }
+            if std.sys.stat_dev(st) != device { fail std.os.Errno { code: std.os.EXDEV } }
+            let id = toolchain_target(dir, path, name, device)?
+            let state = if current == version { " and in use" } else { "" }
+            refs.owners.insert(id, "EXCLUDED: installed by swiftly$state; `swiftly uninstall $version` removes it")
+        }
+    }
+}
+
+priv fn toolchain_name(name: str) -> bool {
+    name.len() > ".xctoolchain".len() && name.ends_with(".xctoolchain") && !name.contains("/")
+}
+
+priv fn toolchain_references(dir: std.os.DirFd, home: str, path: str, settings: Settings,
+                            names: Vec<str>, initial: SnapshotIdentity) -> ToolchainRefs
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let refs = ToolchainRefs {}
+    let latest = "swift-latest.xctoolchain"
+    let link = dir.fstatat(latest, std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(link).kind is .Symlink) { fail std.os.Errno { code: std.os.EINVAL } }
+    for name in names {
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_meta(st).kind is .Symlink {
+            let id = toolchain_target(dir, path, name, initial.dev)?
+            let _ = refs.linked.insert(id)
+        }
+    }
+    if !refs.linked.contains(toolchain_target(dir, path, latest, initial.dev)?) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    if swiftly_config(home, settings.environment.swiftly_home)? is .Some(text) {
+        swiftly_owners(mut refs, dir, path, initial.dev, text)?
+    }
+    if snapshot_identity(dir.borrow().fstat()?) != initial { fail std.os.Errno { code: std.os.EINVAL } }
+    refs
+}
+
+priv fn toolchain_inventory(mut walk: Walk, home: str, settings: Settings)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let relative = "Library/Developer/Toolchains"
+    let path = "$home/$relative"
+    let dir = inspect_home_dir(home, relative) catch {
+        e => {
+            if e.code == std.os.ENOENT { return }
+            fail DirectoryError { message: "cannot open $path (errno ${e.code})" }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = dir.borrow().fstat() catch {
+        e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+    }
+    let initial = snapshot_identity(parent)
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut walk.buffer, mut errors)
+    if !errors.is_empty() { fail DirectoryError { message: errors[0].clone() } }
+    if names.is_empty() { return }
+    let refs = toolchain_references(dir, home, path, settings, names, initial) catch {
+        e => fail DirectoryError { message: "cannot verify swift-latest.xctoolchain, Toolchains links or Swiftly configuration for $path (errno ${e.code})" }
+    }
+    for name in move names {
+        if !toolchain_name(name) { continue }
+        let target = "$path/$name"
+        let st = project_stat(dir, name, target, initial.dev)?
+        if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+        let id = LinkId { dev: initial.dev, ino: std.sys.stat_ino(st) }
+        let owner = refs.owners.get_cloned(id)
+        if owner.is_none() && refs.linked.contains(id) { continue }
+        let child = inventory_child(dir, name, target, st, 1)?
+        defer std.os.DirFd.close_quiet(move child)
+        let before = walk.issue_count
+        walk.links = Set.new()
+        let bytes = inventory_total(mut walk, child, target, initial.dev)
+        if before != walk.issue_count { continue }
+        let managed = owner.is_some()
+        walk.findings.push(Finding {
+            category: .Some("toolchains")
+            label: if managed { "Swift toolchain $name (swiftly)" } else { "Swift toolchain $name" }
+            path: .Some(target)
+            size_bytes: bytes
+            note: owner ?? "Estimated allocated bytes for this Swift toolchain."
+            danger: if managed { 0 } else { 1 }
+            action: Info { kind: if managed { "none" } else { "info" } }
+        })
+    }
+}
+
+priv fn review_toolchain(home: str, path: str, row: Finding, settings: Settings)
+    -> Option<Finding> needs { std.os.Libc } {
+    toolchain_candidate(home, path, row, settings, .None)
+}
+
+priv fn toolchain_candidate(home: str, path: str, row: Finding, settings: Settings, pinned: Option<SnapshotIdentity>)
+    -> Option<Finding> needs { std.os.Libc } {
+    let relative = "Library/Developer/Toolchains"
+    let root = "$home/$relative"
+    let name = std.path.file_name(path) ?? ""
+    if !toolchain_name(name) || path != "$root/$name" || row.label != "Swift toolchain $name" { return .None }
+    let dir = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    let initial = snapshot_identity(parent)
+    let buffer = std.bytes.Bytes.new()
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, root, mut buffer, mut errors)
+    if !errors.is_empty() || !names.contains(name) { return .None }
+    let refs = toolchain_references(dir, home, root, settings, names, initial) catch {
+        std.os.Errno { .. } => return .None
+    }
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return .None }
+    if !(std.sys.stat_meta(st).kind is .Dir) || std.sys.stat_dev(st) != initial.dev { return .None }
+    let id = LinkId { dev: initial.dev, ino: std.sys.stat_ino(st) }
+    if refs.linked.contains(id) || refs.owners.get_cloned(id).is_some() { return .None }
+    if pinned is .Some(expected) {
+        let folded = project_fold(name)
+        let latest = "swift-latest.xctoolchain"
+        if snapshot_identity(st) != expected || !names.contains(latest) || name.starts_with(".") ||
+            folded == latest || refs.reserved.contains(folded) { return .None }
+        for i in 0..name.len() {
+            if name.byte(i) < 32 || name.byte(i) >= 127 { return .None }
+        }
+        for other in names {
+            let key = project_fold(other)
+            if key == ".git" || key == "disk_space_keep" ||
+                (other != name && key == folded) || (other != latest && key == latest) { return .None }
+        }
+    }
+    .Some(Finding {
+        category: .Some("toolchains")
+        label: "Swift toolchain $name"
+        path: .Some(path.clone())
+        size_bytes: row.size_bytes
+        note: "not referenced by any verified Toolchains symlink or by swiftly; reinstallable from swift.org"
+        danger: review_danger(6, row.size_bytes)
+        action: Info { kind: "trash" }
+    })
+}
+
+// Recreate the finding from current links and Swiftly state after the
+// potentially slow tree and mapping checks. The caller checks size and
+// generation and repeats the check under the journal lock.
+priv fn writable_toolchain(home: str, path: str, row: Finding, dir: std.os.DirFd, settings: Settings)
+    -> bool needs { std.os.Libc, Volume } {
+    if target_scope(home, row) != .Some(.Toolchain) ||
+        builtin_protection(path, home).is_some() { return false }
+    let pinned = tagged_directory(dir, path) catch { std.os.Errno { .. } => return false }
+    if settings.environment.swiftly_home is .Some(custom) {
+        let target = PlanIdentity { dev: pinned.dev, ino: pinned.ino }
+        if !outside_cache(home, custom, target) { return false }
+    }
+    // Despite the ABI name, the probe examines all same-user mappings.
+    let policy: LinkPolicy = if row.action.kind == "shred" { .PermanentOutput } else { .MoveProject }
+    if !safe_output_tree(dir, path, settings, policy) ||
+        Volume.codex_mapped(dir.borrow().raw_fd()) != 0 { return false }
+    let .Some(current) = toolchain_candidate(home, path, row, settings, .Some(pinned)) else { return false }
+    preview_action(mut current, row.action.kind == "shred")
+    current.category = row.category.clone()
+    std.json.encode(current) == std.json.encode(row)
+}

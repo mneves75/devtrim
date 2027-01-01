@@ -1,0 +1,23 @@
+namespace devtrim
+
+priv fn review_build_folder(root: str, expected: SnapshotIdentity)
+    needs { std.os.Libc, Volume } fails { DirectoryError } {
+    let dir = open_inventory_root(root, false) catch {
+        e => fail DirectoryError { message: "cannot pin the build directory (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => fail DirectoryError { message: "cannot verify the build directory (errno ${e.code})" }
+    }
+    if snapshot_identity(st) != expected {
+        fail DirectoryError { message: "project changed before checking build activity" }
+    }
+    let code = provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(root) catch {
+            std.Malformed { .. } => fail DirectoryError { message: "invalid build directory path" }
+        }
+        Volume.build_busy(dir.borrow().raw_fd(), path)
+    }
+    if code == 1 { fail DirectoryError { message: "a build tool is using this repository" } }
+    if code != 0 { fail DirectoryError { message: "cannot verify build activity for this repository" } }
+}

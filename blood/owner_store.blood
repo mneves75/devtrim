@@ -1,0 +1,171 @@
+namespace devtrim
+
+// A routing hint only. Approval also needs a verified owner, current
+// layout, an independent size check and a matching filesystem identity.
+priv fn owner_cache_scope(home: str, path: str) -> Option<TargetScope> {
+    if path.starts_with("$home/") && npm_store_namespace(path[home.len() + 1..]).is_some() {
+        return .Some(.NpmStore)
+    }
+    if path == "$home/Library/Caches/Homebrew" { return .Some(.BrewCache) }
+    if !path.starts_with("$home/Library/Caches/Homebrew/") { return .None }
+    let .Some(leaf) = brew_file_leaf(home, path) else { return .None }
+    if !package_entry_name(leaf) { return .None }
+    .Some(.BrewEntry)
+}
+
+priv fn npm_store_namespace(relative: str) -> Option<str> {
+    let root = std.text.strip_suffix(relative, "/_cacache") catch { std.NotFound { .. } => return .None }
+    npm_namespace(root)
+}
+
+priv fn package_entry_name(leaf: str) -> bool {
+    if leaf.is_empty() || leaf.len() > 255 { return false }
+    for i in 0..leaf.len() {
+        if leaf.byte(i) < 32 || leaf.byte(i) >= 127 { return false }
+    }
+    let name = project_fold(leaf)
+    for denied in [".git", ".trash", "_npx", "sourcepackages", "archives", "disk_space_keep", "node_modules"] {
+        if name == denied { return false }
+    }
+    !name.ends_with("-keypair.json") && !name.ends_with(".tfstate") && !name.ends_with(".tfstate.backup")
+}
+
+priv fn package_parent_safe(home: str, relative: str) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = open_inventory_root(home, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let device = std.sys.stat_dev(dir.borrow().fstat()?)
+    // Check each parent, including HOME. The leaf is independently pinned.
+    let parts = relative.split("/")
+    for i in 0..parts.len() {
+        if tagged_directory(dir, home)?.dev != device { return false }
+        for name in [".git", "DISK_SPACE_KEEP"] {
+            let found = project_marker(dir, name) catch { DirectoryError { .. } => return false }
+            if found.is_some() { return false }
+        }
+        let bare = for name in ["HEAD", "objects", "refs"] {
+            let found = project_marker(dir, name) catch { DirectoryError { .. } => return false }
+            if found.is_none() { break false }
+        } else { true }
+        if bare { return false }
+        if i + 1 == parts.len() { return true }
+        let next = dir.open_dir_at_nofollow(parts[i])?
+        let previous = std.mem.replace(mut dir, move next)
+        std.os.DirFd.close_quiet(move previous)
+    }
+    false
+}
+
+priv struct BrewLayout {
+    clones: u64 = 0
+    entries: Vec<str> = []
+}
+
+// Order is the order returned by inventory_names. Exclude links without
+// opening their destinations. A gitfile or a redirected marker cannot
+// prove the separate checkout required to split the cache.
+priv fn brew_layout(home: str) -> BrewLayout needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = inspect_home_dir(home, "Library/Caches/Homebrew")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let path = "$home/Library/Caches/Homebrew"
+    let root = tagged_directory(dir, path)?
+    let buffer = std.bytes.Bytes.new()
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut buffer, mut errors)
+    if !errors.is_empty() { fail std.os.Errno { code: std.os.EINVAL } }
+    let layout = BrewLayout {}
+    for name in move names {
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_dev(st) != root.dev { fail std.os.Errno { code: std.os.EXDEV } }
+        match std.sys.stat_meta(st).kind {
+            .Symlink => continue
+            .Dir => {
+                let child = dir.open_dir_at_nofollow(name)?
+                defer std.os.DirFd.close_quiet(move child)
+                let id = tagged_directory(child, "$path/$name")?
+                if id != snapshot_identity(st) { fail std.os.Errno { code: std.os.EINVAL } }
+                let git = project_marker(child, ".git") catch {
+                    DirectoryError { .. } => fail std.os.Errno { code: std.os.EINVAL }
+                }
+                if git.is_some() {
+                    let proof = child.open_dir_at_nofollow(".git")?
+                    defer std.os.DirFd.close_quiet(move proof)
+                    if tagged_directory(proof, "$path/$name/.git")?.dev != root.dev {
+                        fail std.os.Errno { code: std.os.EXDEV }
+                    }
+                    layout.clones += 1
+                    continue
+                }
+            }
+            .File => ()
+            _ => fail std.os.Errno { code: std.os.EINVAL }
+        }
+        if !name.starts_with(".") && package_entry_name(name) { layout.entries.push(move name) }
+    }
+    if tagged_directory(dir, path)? != root { fail std.os.Errno { code: std.os.EINVAL } }
+    layout
+}
+
+priv fn brew_inventory(mut report: Report, home: str, dir: std.os.DirFd, path: str, device: u64)
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let layout = brew_layout(home)?
+    if layout.clones == 0 {
+        measure_cache(mut report, dir, path, device, "homebrew downloads cache")
+        return
+    }
+    for name in layout.entries {
+        let child = "$path/$name"
+        let label = "homebrew downloads cache: $name"
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_dev(st) != device { fail std.os.Errno { code: std.os.EXDEV } }
+        if std.sys.stat_meta(st).kind is .Dir {
+            let sub = dir.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move sub)
+            if snapshot_identity(sub.borrow().fstat()?) != snapshot_identity(st) {
+                fail std.os.Errno { code: std.os.EINVAL }
+            }
+            measure_cache(mut report, sub, child, device, label)
+        } else if std.sys.stat_meta(st).kind is .File {
+            let .Some(bytes) = disk_allocation(st) else { fail std.os.Errno { code: std.os.EINVAL } }
+            if bytes > 0 {
+                report.findings.push(Finding {
+                    category: .Some("caches"), label, path: .Some(child.clone()), size_bytes: bytes
+                    note: "Estimated allocated bytes under $child"
+                })
+            }
+        } else { fail std.os.Errno { code: std.os.EINVAL } }
+    }
+}
+
+priv fn reviewed_owner_cache(home: str, path: str, bytes: u64, settings: Settings) -> Option<Finding>
+    needs { std.os.Libc, Volume } {
+    if !settings.cache_layout_verified || bytes == 0 || !std.path.is_normalized(path) { return .None }
+    let .Some(scope) = owner_cache_scope(home, path) else { return .None }
+    let npm = scope == .NpmStore
+    let name = if npm { "npm" } else { "brew" }
+    let .Ok(.Some(owner)) = package_helper(settings.environment.cache_search_path, name) else { return .None }
+    if !pinned_package_owner(home, name, owner, settings) { return .None }
+    let safe = package_parent_safe(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return .None }
+    if !safe { return .None }
+    let label = "homebrew downloads cache"
+    let note = "regenerated automatically on next use; a large cache costs bandwidth or rebuild time"
+    if npm {
+        let .Some(pin) = settings.environment.npm_cache_root else { return .None }
+        if path != "$home/$pin/_cacache" { return .None }
+        label = "npm package cache"
+        note = "what `npm cache clean --force` removes: packages download again on next install; npx installs (`_npx`) stay, since a running npx tool loads them"
+    } else {
+        let layout = brew_layout(home) catch { std.os.Errno { .. } => return .None }
+        if scope == .BrewEntry {
+            let .Some(leaf) = brew_file_leaf(home, path) else { return .None }
+            if layout.clones == 0 || !layout.entries.contains(leaf) { return .None }
+            label = "homebrew downloads cache: $leaf"
+            note = "$note; the ${layout.clones} Git clone(s) Homebrew keeps for Git-sourced formulae, such as `<name>--git`, stay"
+        } else if layout.clones != 0 { return .None }
+    }
+    .Some(Finding {
+        category: .Some("caches"), label, path: .Some(path.clone()), size_bytes: bytes, note
+        danger: review_danger(if npm { 2 } else { 1 }, bytes)
+        action: Info { kind: "trash" }
+    })
+}

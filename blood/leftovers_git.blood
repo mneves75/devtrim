@@ -1,0 +1,140 @@
+namespace devtrim
+
+// Temporary packs have no age cutoff. The timestamp is context for manual
+// review, never evidence that the writer has stopped.
+priv fn leftover_packs(mut walk: Walk, dir: std.os.DirFd, path: str, device: u64)
+    needs { std.os.Libc } {
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut walk.buffer, mut errors)
+    for message in move errors { walk_error(mut walk, move message) }
+    for name in move names {
+        if !name.starts_with("tmp_") { continue }
+        let child = "$path/$name"
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                if e.code != std.os.ENOENT { walk_error(mut walk, "cannot inspect $child (errno ${e.code})") }
+                continue
+            }
+        }
+        if !(std.sys.stat_meta(st).kind is .File) { continue }
+        if std.sys.stat_dev(st) != device {
+            walk_error(mut walk, "skipped another device at $child")
+            continue
+        }
+        let modified = std.sys.stat_mtime(st)
+        let stamp = journal_time(if modified.sec < 0 { 0u64 } else { modified.sec.to_u64() })
+        let date = stamp.split(" ")
+        let size = allocated_file(mut walk, st, child)
+        walk.findings.push(Finding {
+            category: .Some("leftovers")
+            label: "Git temporary pack `$name`"
+            path: .Some(move child)
+            size_bytes: size
+            note: "last written ${date[0]} UTC; review manually: a running Git command may still be writing it. In a repository you trust, `git gc` deletes ones older than two weeks by default — devtrim never modifies .git"
+        })
+    }
+}
+
+// Only inspect a physically discovered local store. A gitfile or commondir
+// can never direct this scan to another location.
+priv fn leftover_objects(mut walk: Walk, mut stores: Set<LinkId>, repo: std.os.DirFd, path: str, device: u64)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let .Some(git) = leftover_child(mut walk, repo, ".git", "$path/.git", device, true) else { return }
+    defer std.os.DirFd.close_quiet(move git)
+    if project_marker(git, "commondir")? is .Some { return }
+    let base = "$path/.git/objects"
+    let .Some(objects) = leftover_child(mut walk, git, "objects", base, device, false) else { return }
+    defer std.os.DirFd.close_quiet(move objects)
+    let st = objects.borrow().fstat() catch {
+        e => fail DirectoryError { message: "cannot inspect $base (errno ${e.code})" }
+    }
+    if !stores.insert(LinkId { dev: device, ino: std.sys.stat_ino(st) }) { return }
+    let errors: Vec<str> = []
+    let names = inventory_names(objects, base, mut walk.buffer, mut errors)
+    for message in move errors { walk_error(mut walk, move message) }
+    for name in move names {
+        if !name.starts_with("tmp_objdir-") { continue }
+        let child = "$base/$name"
+        let .Some(dir) = leftover_child(mut walk, objects, name, child, device, false) else { continue }
+        defer std.os.DirFd.close_quiet(move dir)
+        leftover_row(mut walk, dir, child, device, "Git tmp_objdir `$name`",
+                     "review manually; interrupted Git operations can leave tmp_objdir-* — devtrim never modifies .git", false)
+    }
+    let .Some(pack) = leftover_child(mut walk, objects, "pack", "$base/pack", device, false) else { return }
+    defer std.os.DirFd.close_quiet(move pack)
+    leftover_packs(mut walk, pack, "$base/pack", device)
+}
+
+priv fn leftover_repositories(mut walk: Walk, mut search: LeftoverSearch, dir: std.os.DirFd, path: str,
+                             device: u64, depth: u64)
+    needs { std.os.Libc } fails { DirectoryError } {
+    if project_marker(dir, "DISK_SPACE_KEEP")? is .Some { return }
+    if project_marker(dir, ".git")? is .Some(kind) {
+        if kind is .Dir {
+            leftover_objects(mut walk, mut search.objects, dir, path, device)?
+            if project_marker(dir, ".scratch")? is .Some(.Dir) {
+                let st = dir.borrow().fstat() catch {
+                    e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+                }
+                let id = snapshot_identity(st)
+                if search.repositories.insert(LinkId { dev: id.dev, ino: id.ino }) {
+                    search.candidates.push(ScratchRepository { root: path.clone(), identity: id })
+                }
+            }
+        }
+        return
+    }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut walk.buffer, mut errors)
+    if !errors.is_empty() {
+        for message in move errors { walk_error(mut walk, move message) }
+        return
+    }
+    for name in names {
+        let folded = project_fold(name)
+        if folded == ".git" || folded == "disk_space_keep" { return }
+    }
+    for name in move names {
+        let folded = project_fold(name)
+        if folded == "node_modules" || folded == ".supergoal" || folded == ".scratch" ||
+            (depth == 0 && agent_scratch_name(name)) { continue }
+        let child = "$path/$name"
+        let st = project_stat(dir, name, child, device) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+        let next = readable_child(mut walk.unreadable, dir, name, child, st, depth + 1) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        let .Some(opened) = next else { continue }
+        defer std.os.DirFd.close_quiet(move opened)
+        leftover_repositories(mut walk, mut search, opened, child, device, depth + 1) catch {
+            DirectoryError { message } => walk_error(mut walk, message)
+        }
+    }
+}
+
+// An explicit nested scan root must not bypass a paused ancestor.
+priv fn leftover_git_root(mut walk: Walk, mut search: LeftoverSearch, root: str, expected: SnapshotIdentity)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let dir = open_inventory_root("/", false) catch {
+        e => fail DirectoryError { message: "cannot open filesystem root (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    for part in root.split("/") {
+        if part.is_empty() { continue }
+        if project_marker(dir, "DISK_SPACE_KEEP")? is .Some { return }
+        let child = dir.open_dir_at_nofollow(part) catch {
+            e => fail DirectoryError { message: "cannot open $root (errno ${e.code})" }
+        }
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+    }
+    let st = dir.borrow().fstat() catch {
+        e => fail DirectoryError { message: "cannot inspect $root (errno ${e.code})" }
+    }
+    if snapshot_identity(st) != expected {
+        fail DirectoryError { message: "project root changed while inspecting $root" }
+    }
+    leftover_repositories(mut walk, mut search, dir, root, expected.dev, 0)?
+}

@@ -1,0 +1,492 @@
+namespace devtrim
+
+priv const MCP_LIMIT: u64 = 4194304
+
+priv fn frame_error(message: str) -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: "MCP stdin: $message" }
+}
+
+priv fn take_frame(mut input: std.bytes.Bytes, count: u64) -> str fails { std.sys.IoError } {
+    let text = input.to_str_range(0, count) catch {
+        std.Malformed { .. } => fail frame_error("invalid UTF-8")
+    }
+    input.consume(count)
+    text
+}
+
+// Keep bytes read past a newline for the next message or Content-Length body.
+priv fn mcp_line(mut input: std.bytes.Bytes, limit: u64) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let start: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(input, start, input.len(), '\n')
+        if end < input.len() {
+            if end >= limit { fail frame_error("line too long") }
+            return .Some(take_frame(mut input, end + 1)?)
+        }
+        // A final line exactly at the limit is valid only if followed by EOF.
+        if end == limit {
+            if std.sys.Stdio.read_in_max(mut input, 1)? != 0 { fail frame_error("line too long") }
+            return .Some(take_frame(mut input, end)?)
+        }
+        start = end
+        if std.sys.Stdio.read_in_max(mut input, std.num.min(8192, limit - end))? == 0 {
+            if end == 0 { return .None }
+            return .Some(take_frame(mut input, end)?)
+        }
+    }
+}
+
+priv fn mcp_message(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(line) = mcp_line(mut input, MCP_LIMIT)? else { return .None }
+    let text = std.text.trim(line)
+    if !text.starts_with("Content-Length:") && !text.starts_with("content-length:") {
+        return .Some(text)
+    }
+    let length = std.num.parse_u64(std.text.trim(text[15..])) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail frame_error("invalid Content-Length")
+    }
+    if length > MCP_LIMIT { fail frame_error("body too long") }
+    let count: u64 = 0
+    loop {
+        let .Some(header) = mcp_line(mut input, 8192)? else { fail frame_error("truncated headers") }
+        let field = std.text.trim(header)
+        if field == "" { break }
+        count += 1
+        if count > 32 || std.text.ascii_lower_str(field).starts_with("content-length:") {
+            fail frame_error("excess or duplicate headers")
+        }
+    }
+    while input.len() < length {
+        let remaining = length - input.len()
+        if std.sys.Stdio.read_in_max(mut input, std.num.min(8192, remaining))? == 0 {
+            fail frame_error("truncated body")
+        }
+    }
+    .Some(take_frame(mut input, length)?)
+}
+
+priv fn rpc_error(id: str, code: i32, message: str) -> str {
+    "{\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}},\"id\":$id,\"jsonrpc\":\"2.0\"}"
+}
+
+priv fn rpc_result(id: str, result: str) -> str {
+    "{\"id\":$id,\"jsonrpc\":\"2.0\",\"result\":$result}"
+}
+
+// Keep numeric IDs exact even above a floating-point representation's range.
+// An invalid object or array ID must never be reflected as a response ID.
+priv fn mcp_id(node: std.json.DocNode) -> str {
+    if node.as_str() is .Some(value) { return std.json.encode(value) }
+    if !node.is_number() { return "null" }
+    let token = std.bytes.Bytes.new()
+    token.push_bytes(node.raw_bytes())
+    token.to_str() catch { std.Malformed { .. } => "null" }
+}
+
+priv fn rpc_parse_error(text: str, bad: std.json.Bad) -> str {
+    let bytes: [u8] = text
+    let pos = bad.location(bytes)
+    let column = pos.column
+    let reason = if bad.found is .End {
+        // serde_json points to the last input byte for truncated JSON.
+        column = column - 1 + (text.len() - std.num.min(bad.at, text.len()))
+        if bad.at < text.len() && text.byte(bad.at) == '"' {
+            "EOF while parsing a string"
+        } else if bad.expected == "str" || bad.expected == "`,` or `}`" {
+            "EOF while parsing an object"
+        } else if bad.expected == "`,` or `]`" || text.ends_with("[") {
+            "EOF while parsing a list"
+        } else {
+            "EOF while parsing a value"
+        }
+    } else if (bad.found is .Close || bad.found is .CloseList) && std.text.trim(text[0..bad.at]).ends_with(",") {
+        "trailing comma"
+    } else {
+        match bad.expected {
+            "str" => "key must be a string"
+            "`:`" => "expected `:`"
+            "`,` or `}`" => "expected `,` or `}`"
+            "`,` or `]`" => "expected `,` or `]`"
+            "the end of the input" => "trailing characters"
+            _ => "expected value"
+        }
+    }
+    rpc_error("null", -32700, "parse error: $reason at line ${pos.line} column $column")
+}
+
+priv fn mcp_tools() -> str {
+    let annotations = r#"{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}"#
+    let disk_schema = r#"{"type":"object","properties":{"warn_below":{"type":"string","description":"Optional threshold size, e.g. 20GiB"}},"additionalProperties":false}"#
+    let history_schema = r#"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#
+    let empty_schema = r#"{"type":"object","properties":{},"additionalProperties":false}"#
+    let space = "{\"name\":\"disk\",\"description\":\"Read home volume available and total bytes, with optional warn_below threshold (read-only).\",\"inputSchema\":$disk_schema,\"annotations\":$annotations}"
+    let overview = "{\"name\":\"overview\",\"description\":\"Home volume free space, per-category reclaimable totals, rebuild-cost breakdown, and top findings (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
+    let growth_schema = r#"{"type":"object","properties":{"since_days":{"type":"integer","minimum":1,"maximum":365}},"additionalProperties":false}"#
+    let growth_tool = "{\"name\":\"growth\",\"description\":\"Show disk growth deltas, category spikes, and days-until-full runway (read-only).\",\"inputSchema\":$growth_schema,\"annotations\":$annotations}"
+    let suggest_schema = r#"{"type":"object","properties":{"top":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}"#
+    let suggested = "{\"name\":\"suggest\",\"description\":\"Find large directories under scan roots not covered by any cleanup category (read-only).\",\"inputSchema\":$suggest_schema,\"annotations\":$annotations}"
+    let explain_schema = r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute or home-relative path to inspect"}},"required":["path"],"additionalProperties":false}"#
+    let explained = "{\"name\":\"explain_path\",\"description\":\"Explain why a path is or is not offered: built-in protection, configured protect rules, and matching category offers (read-only).\",\"inputSchema\":$explain_schema,\"annotations\":$annotations}"
+    let journal = "{\"name\":\"history\",\"description\":\"Read recent apply entries from devtrim's write-ahead journal (read-only).\",\"inputSchema\":$history_schema,\"annotations\":$annotations}"
+    let local_snapshots = "{\"name\":\"snapshots\",\"description\":\"List local APFS / Time Machine snapshots with owner attribution (read-only).\",\"inputSchema\":$empty_schema,\"annotations\":$annotations}"
+    let categories = std.text.join(inventory_categories(), ", ")
+    let category = "{\"type\":\"string\",\"description\":\"Optional category: $categories\"}"
+    let filters = r#""rebuild_cost":{"type":"string","enum":["none","redownload","rebuild","irreplaceable"]},"min_bytes":{"type":"integer","minimum":0},"max_danger":{"type":"integer","minimum":1,"maximum":10},"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200}"#
+    let scan = "{\"name\":\"scan\",\"description\":\"Run a fresh read-only scan across all categories or one named category.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":$category},\"additionalProperties\":false},\"annotations\":$annotations}"
+    let listed = "{\"name\":\"list_findings\",\"description\":\"Filter findings from a fresh scan by category, rebuild_cost, min_bytes, max_danger, or query substring (read-only).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},$filters},\"additionalProperties\":false},\"annotations\":$annotations}"
+    let operations = "clean | caches | node-modules | artifacts | simulators | xcode | docker | toolchains | installers | agents | purge"
+    let plan_schema = "{\"type\":\"object\",\"properties\":{\"operation\":{\"type\":\"string\",\"description\":\"$operations\"}},\"required\":[\"operation\"],\"additionalProperties\":false}"
+    let free_schema = r#"{"type":"object","properties":{"size":{"type":"string","description":"Target space to reclaim, e.g. 20GiB, 5GB, 500MB"}},"required":["size"],"additionalProperties":false}"#
+    let apply_fields = r#""size":{"type":"string","description":"Required when operation is `free`"},"plan_digest":{"type":"string","description":"Exact SHA-256 digest returned by `plan` or `free_plan`"},"dry_run":{"type":"boolean","default":true},"approved_by_user":{"type":"boolean","default":false}"#
+    let apply_schema = "{\"type\":\"object\",\"properties\":{\"operation\":{\"type\":\"string\",\"description\":\"$operations | free\"},$apply_fields},\"required\":[\"operation\"],\"additionalProperties\":false}"
+    let planned = "{\"name\":\"plan\",\"description\":\"Preview an exact cleanup plan for one category, `clean` (all actionable categories), or `purge`, returning `plan_digest` and danger score (read-only).\",\"inputSchema\":$plan_schema,\"annotations\":$annotations}"
+    let free = "{\"name\":\"free_plan\",\"description\":\"Preview a goal-based least-regret plan to reclaim SIZE (e.g. 20GiB), returning `plan_digest` (read-only).\",\"inputSchema\":$free_schema,\"annotations\":$annotations}"
+    let mutation = r#"{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false}"#
+    let apply = "{\"name\":\"apply\",\"description\":\"Preview a reviewed plan, or apply one that only moves items to the Trash. Defaults to dry_run=true. Executing live mutations requires launching `devtrim mcp --allow-apply` plus dry_run=false, approved_by_user=true, exact fresh plan_digest, and danger <= 8. A plan holding permanent deletion or a typed command (Docker prune, simulator delete) is always refused; the preview reports it as eligible_for_mcp_apply=false.\",\"inputSchema\":$apply_schema,\"annotations\":$mutation}"
+    "{\"tools\":[$overview,$scan,$listed,$explained,$planned,$free,$growth_tool,$local_snapshots,$suggested,$journal,$space,$apply]}"
+}
+
+priv fn mcp_failure(id: str, message: str) -> str {
+    rpc_result(id, "{\"content\":[{\"text\":${std.json.encode(message)},\"type\":\"text\"}],\"isError\":true}")
+}
+
+// Rust serializes MCP results through serde_json::Value, which sorts object
+// keys. Preserve array order and copy scalar tokens verbatim, including u64s.
+priv fn write_mcp_value(mut out: std.bytes.Bytes, node: std.json.DocNode) -> bool {
+    if node.is_object() {
+        let keys: Vec<str> = []
+        let fields = node.fields()
+        loop {
+            let .Some(field) = fields.next(node) else { break }
+            keys.push(field.key_str())
+        }
+        keys.sort()
+        out.push_byte('{')
+        for i in 0..keys.len() {
+            if i > 0 {
+                if keys[i] == keys[i - 1] { return false }
+                out.push_byte(',')
+            }
+            let .Some(value) = node.get(keys[i]) else { return false }
+            std.json.push_str(mut out, keys[i])
+            out.push_byte(':')
+            if !write_mcp_value(mut out, value) { return false }
+        }
+        out.push_byte('}')
+    } else if node.is_array() {
+        let items = node.elems()
+        out.push_byte('[')
+        for i in 0..node.len() {
+            let .Some(item) = items.next(node) else { return false }
+            if i > 0 { out.push_byte(',') }
+            if !write_mcp_value(mut out, item) { return false }
+        }
+        out.push_byte(']')
+    } else {
+        out.push_bytes(node.raw_bytes())
+    }
+    true
+}
+
+priv fn mcp_ordered(text: str) -> Option<str> {
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    if !write_mcp_value(mut out, doc.root()) { return .None }
+    let ordered = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move ordered)
+}
+
+priv fn mcp_output(id: str, raw: str, structured_only: bool, failed: bool) -> str {
+    let .Some(payload) = mcp_ordered(raw) else { return rpc_error(id, -32603, "internal error") }
+    let content = if structured_only && !failed { "[]" } else {
+        "[{\"text\":${std.json.encode(payload)},\"type\":\"text\"}]"
+    }
+    rpc_result(id, "{\"content\":$content,\"isError\":$failed,\"structuredContent\":$payload}")
+}
+
+priv fn mcp_inventory(id: str, home: str, roots: Vec<str>, settings: Settings, structured_only: bool, tool: str, args: std.json.DocNode) -> str
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let supplied: u64 = 0
+    let category = "all"
+    if args.get("category") is .Some(value) {
+        supplied += 1
+        category = value.as_str() ?? ""
+        if !inventory_categories().contains(category) { return mcp_failure(id, "unknown category `$category`") }
+    }
+    if tool == "scan" {
+        if args.len() != supplied { return rpc_error(id, -32602, "unexpected scan arguments") }
+        return mcp_output(id, mcp_scan(home, roots, category, settings), structured_only, false)
+    }
+    let limit: u64 = 100
+    let minimum: u64 = 0
+    let danger: u64 = 10
+    let query = ""
+    let cost = ""
+    if args.get("rebuild_cost") is .Some(value) {
+        supplied += 1
+        let .Some(text) = value.as_str() else { return rpc_error(id, -32602, "expected a rebuild cost") }
+        if text != "none" && text != "redownload" && text != "rebuild" && text != "irreplaceable" {
+            return rpc_error(id, -32602, "unknown rebuild cost")
+        }
+        cost = text
+    }
+    if args.get("limit") is .Some(value) {
+        supplied += 1
+        let .Some(n) = value.as_u64() else { return rpc_error(id, -32602, "expected integer limit") }
+        limit = std.num.clamp(n, 1, 200)
+    }
+    if args.get("min_bytes") is .Some(value) {
+        supplied += 1
+        let .Some(bytes) = value.as_u64() else { return rpc_error(id, -32602, "expected nonnegative min_bytes") }
+        minimum = bytes
+    }
+    if args.get("max_danger") is .Some(value) {
+        supplied += 1
+        danger = value.as_u64() ?? 0
+        if danger < 1 || danger > 10 { return rpc_error(id, -32602, "expected max_danger between 1 and 10") }
+    }
+    if args.get("query") is .Some(value) {
+        supplied += 1
+        let .Some(text) = value.as_str() else { return rpc_error(id, -32602, "expected a string query") }
+        query = std.text.ascii_lower_str(text)
+    }
+    if args.len() != supplied { return rpc_error(id, -32602, "unexpected list_findings arguments") }
+    // Scope discovery itself. An unreadable unrelated tree must not affect this response.
+    let scan = scan_with_settings(home, roots, category, tool, settings)
+    qualify_inventory(mut scan, home, roots, settings)
+    let matches: Vec<McpFinding> = []
+    let count: u64 = 0
+    for row in move scan.findings {
+        if row.size_bytes < minimum || row.danger.to_u64() > danger { continue }
+        if !query.is_empty() {
+            let path = row.path ?? ""
+            let searchable = std.text.ascii_lower_str("${row.label} $path ${row.note}")
+            if !searchable.contains(query) { continue }
+        }
+        if row.category is .None { continue }
+        let effective = rebuild_cost(row)
+        if !cost.is_empty() && cost != effective { continue }
+        count += 1
+        if matches.len() >= limit { continue }
+        matches.push(mcp_finding(move row, effective, true))
+    }
+    let payload = "{\"errors\":${std.json.encode(scan.errors)},\"findings\":${std.json.encode(matches)},\"operation\":\"list_findings\",\"total_matched\":$count}"
+    mcp_output(id, payload, structured_only, false)
+}
+
+// There must be only one interpretation of the method and its approval fields.
+priv fn mcp_unique_fields(node: std.json.DocNode) -> bool {
+    if !node.is_object() { return false }
+    let keys: Set<str> = Set.new()
+    let fields = node.fields()
+    loop {
+        let .Some(field) = fields.next(node) else { break }
+        if !keys.insert(field.key_str()) { return false }
+    }
+    true
+}
+
+priv fn mcp_call(id: str, home: str, flags: Vec<str>, structured_only: bool, allow_apply: bool, params: std.json.DocNode, empty: std.json.DocNode) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, Journal, JournalWriter, TrashWriter, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let name = params.get("name") ?? empty
+    let .Some(tool) = name.as_str() else { return rpc_error(id, -32602, "tools/call requires string `name`") }
+    let args = params.get("arguments") ?? empty
+    if !mcp_unique_fields(args) { return rpc_error(id, -32602, "arguments must be an object with unique keys") }
+    if tool == "apply" {
+        let expected: u64 = 2
+        if params.get("_meta") is .Some(meta) {
+            if !mcp_unique_fields(meta) { return rpc_error(id, -32602, "invalid apply metadata") }
+            expected += 1
+        }
+        if params.get("arguments") is .None || params.len() != expected {
+            return rpc_error(id, -32602, "invalid apply parameters")
+        }
+    }
+    // A long-running server must see newly protected paths without a restart.
+    let config = match configured_settings(home) {
+        .Ok(value) => value
+        .Err(message) => return mcp_failure(id, "configuration error: $message")
+    }
+    config.environment = scan_environment(home)
+    let previews: Vec<str> = ["plan", "free_plan", "apply", "overview", "scan", "list_findings", "explain_path"]
+    if previews.contains(tool) {
+        config.cache_layout_verified = config.environment.default_cache_paths && cache_locations_clear(home, config.environment.cache_search_path)
+    }
+    let planning = tool == "plan" || tool == "free_plan" || tool == "apply"
+    let roots = if flags.is_empty() { config.roots.clone() } else { flags.clone() }
+    for i in 0..roots.len() {
+        // Keep the missing-root sentinel until project selection. Dropping
+        // it here would turn an explicitly empty scope into default roots.
+        if !flags.is_empty() && roots[i].is_empty() { continue }
+        roots[i] = match resolve_root(roots[i], home) {
+            .Ok(path) => path
+            .Err(message) => return mcp_failure(id, "configuration error: $message")
+        }
+    }
+    if planning {
+        return mcp_preview(id, home, roots, move config, structured_only, allow_apply, !flags.is_empty(), tool, args, empty)
+    }
+    let with_docker: Vec<str> = ["overview", "growth", "suggest", "explain_path"]
+    let selected = args.get("category") ?? empty
+    if with_docker.contains(tool) || ((tool == "scan" || tool == "list_findings") &&
+        (args.get("category") is .None || (selected.as_str() ?? "") == "docker")) {
+        prepare_docker(home, mut config)
+    }
+    if config.environment.probe_simulators {
+        let category = args.get("category") ?? empty
+        let inventory = (tool == "scan" || tool == "list_findings") &&
+            (args.get("category") is .None || (category.as_str() ?? "") == "simulators")
+        let with_devices: Vec<str> = ["overview", "growth", "suggest", "explain_path"]
+        if inventory || with_devices.contains(tool) {
+            config.simulators = .Some(simulator_inventory(home, config.protect))
+        }
+    }
+    if tool == "scan" || tool == "list_findings" {
+        return mcp_inventory(id, home, roots, config, structured_only, tool, args)
+    }
+    if tool == "overview" {
+        if args.len() != 0 { return rpc_error(id, -32602, "unexpected overview arguments") }
+        return mcp_output(id, mcp_overview(home, roots, config), structured_only, false)
+    }
+    if tool == "growth" {
+        let since: u64 = 7
+        if args.len() > 0 {
+            let days = args.get("since_days") ?? empty
+            since = days.as_u64() ?? 0
+            if args.len() != 1 || since < 1 || since > 365 {
+                return rpc_error(id, -32602, "expected since_days between 1 and 365")
+            }
+        }
+        let report = match growth_for_roots(home, roots, since, config) {
+            .Ok(doc) => doc
+            .Err(message) => return mcp_failure(id, message)
+        }
+        return mcp_output(id, std.json.encode(report), structured_only, false)
+    }
+    if tool == "explain_path" {
+        let raw = args.get("path") ?? empty
+        let .Some(path) = raw.as_str() else { return mcp_failure(id, "explain_path requires string `path`") }
+        if args.len() != 1 { return rpc_error(id, -32602, "unexpected explain_path arguments") }
+        if path.contains("\u{0}") { return mcp_failure(id, "explain_path does not accept NUL in `path`") }
+        let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+        let doc = explain_report(home, projects, expand_home(path, home), config)
+        return mcp_output(id, mcp_explanation(home, move doc), structured_only, false)
+    }
+    if tool == "disk" {
+        let threshold: Option<u64> = .None
+        if args.len() > 0 {
+            let warn = args.get("warn_below") ?? empty
+            let .Some(size) = warn.as_str() else { return rpc_error(id, -32602, "expected warn_below size") }
+            if args.len() != 1 { return rpc_error(id, -32602, "unexpected disk arguments") }
+            threshold = match parse_size_result(size) {
+                .Ok(bytes) => .Some(bytes)
+                .Err(message) => return mcp_failure(id, message)
+            }
+        }
+        let space = match free_space(home) {
+            .Ok(value) => value
+            .Err(reason) => return mcp_failure(id, reason)
+        }
+        let below = if threshold is .Some(limit) { std.json.encode(space.available < limit) } else { "null" }
+        let payload = "{\"available_bytes\":${space.available},\"below_threshold\":$below,\"operation\":\"disk\",\"total_bytes\":${space.total}}"
+        return mcp_output(id, payload, structured_only, false)
+    }
+    // Older preview clients may still call largest directly.
+    if tool == "largest" || tool == "suggest" {
+        let top: u64 = if tool == "suggest" { 15 } else { 20 }
+        if args.len() > 0 {
+            let limit = args.get("top") ?? empty
+            top = limit.as_u64() ?? 0
+            if args.len() != 1 || top < 1 || top > 100 {
+                return rpc_error(id, -32602, "expected top between 1 and 100")
+            }
+        }
+        let projects = if roots.is_empty() { project_roots(home) } else { roots.clone() }
+        if tool == "suggest" {
+            let data = suggest_report(home, projects, top, config)
+            let payload = "{\"errors\":${std.json.encode(data.errors)},\"findings\":${std.json.encode(data.findings)},\"operation\":\"suggest\"}"
+            return mcp_output(id, payload, structured_only, false)
+        }
+        let data = inventory(projects, true)
+        return mcp_output(id, inventory_json("largest", data, top), structured_only, data.errors.len() > 0)
+    }
+    if tool == "history" {
+        let limit: u64 = 20
+        if args.len() > 0 {
+            let value = args.get("limit") ?? empty
+            let .Some(n) = value.as_u64() else { return rpc_error(id, -32602, "expected integer limit") }
+            if args.len() != 1 { return rpc_error(id, -32602, "unexpected history arguments") }
+            limit = std.num.clamp(n, 1, 200)
+        }
+        let data = read_history(home, limit) catch {
+            HistoryError { message } => return mcp_failure(id, message)
+        }
+        return mcp_output(id, std.json.encode(data), structured_only, false)
+    }
+    if tool == "snapshots" {
+        if args.len() != 0 { return rpc_error(id, -32602, "unexpected snapshots arguments") }
+        let data = snapshots()
+        let payload = "{\"errors\":${std.json.encode(data.errors)},\"findings\":${std.json.encode(data.findings)},\"operation\":\"snapshots\"}"
+        return mcp_output(id, payload, structured_only, false)
+    }
+    mcp_failure(id, "unknown tool `$tool`")
+}
+
+priv fn mcp_reply(text: str, home: str, roots: Vec<str>, structured_only: bool, allow_apply: bool) -> str
+    needs { std.os.Libc, Volume, std.sys.Env, Journal, JournalWriter, TrashWriter, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
+        bad => return rpc_parse_error(text, bad)
+    }
+    let request = doc.root()
+    let empty = std.json.Doc.parse("{}") catch {
+        std.json.Bad { .. } => return rpc_error("null", -32603, "internal error")
+    }
+    if !mcp_unique_fields(request) { return rpc_error("null", -32600, "expected request object with unique keys") }
+    let id_node = request.get("id") ?? empty.root()
+    let id = mcp_id(id_node)
+    let rpc = request.get("jsonrpc") ?? empty.root()
+    let method_node = request.get("method") ?? empty.root()
+    let method = method_node.as_str() ?? ""
+    if (rpc.as_str() ?? "") != "2.0" {
+        return rpc_error(id, -32600, "invalid request: jsonrpc must be \"2.0\"")
+    }
+    if !method_node.is_str() { return rpc_error(id, -32600, "invalid request: missing method") }
+    if request.get("id") is .None && method.starts_with("notifications/") { return "" }
+    if !id_node.is_number() && !id_node.is_str() {
+        return rpc_error("null", -32600, "invalid request: non-notification calls require a string or numeric `id`")
+    }
+    let params = request.get("params") ?? empty.root()
+    if !mcp_unique_fields(params) { return rpc_error(id, -32602, "invalid params: MCP request params must be a JSON object when present") }
+    match method {
+        "initialize" => {
+            let requested = params.get("protocolVersion") ?? empty.root()
+            let version = if (requested.as_str() ?? "") == "2025-03-26" { "2025-03-26" } else { "2024-11-05" }
+            let info = "{\"name\":\"devtrim\",\"version\":${std.json.encode(VERSION)}}"
+            rpc_result(id, "{\"capabilities\":{\"tools\":{}},\"instructions\":\"devtrim inspects and safely trims closed categories of developer disk output on macOS. Start with `overview` or `disk`. Use `list_findings`, `explain_path`, `growth`, `snapshots`, and `suggest` to inspect disk state. Preview cleanups with `plan` or `free_plan`, which return a cryptographic `plan_digest`. The MCP server is read-only by default; `apply` defaults to `dry_run: true`, requires starting `devtrim mcp --allow-apply` plus `dry_run: false`, `approved_by_user: true`, and the exact fresh `plan_digest`. It only moves items to the Trash, in plans of danger <= 8: a plan holding permanent deletion or a typed command (Docker prune, simulator delete) is refused, and the refusal names the command the user can run.\",\"protocolVersion\":\"$version\",\"serverInfo\":$info}")
+        }
+        "ping" => rpc_result(id, "{}")
+        "tools/list" => {
+            let .Some(tools) = mcp_ordered(mcp_tools()) else { return rpc_error(id, -32603, "internal error") }
+            rpc_result(id, tools)
+        }
+        "tools/call" => {
+            let name = params.get("name") ?? empty.root()
+            if (name.as_str() ?? "") == "apply" && request.len() != 4 {
+                return rpc_error(id, -32600, "invalid tools/call envelope")
+            }
+            mcp_call(id, home, roots, structured_only, allow_apply, params, empty.root())
+        }
+        _ => rpc_error(id, -32601, "unknown method `$method`")
+    }
+}
+
+priv fn mcp(home: str, roots: Vec<str>, structured_only: bool, allow_apply: bool) -> u8
+    needs { std.sys.Stdio, std.os.Libc, Volume, std.sys.Env, Journal, JournalWriter, TrashWriter, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    loop {
+        let .Some(text) = mcp_message(mut input)? else { return 0 }
+        if std.text.trim(text) == "" { continue }
+        let reply = mcp_reply(std.text.trim(text), home, roots, structured_only, allow_apply)
+        if reply != "" { std.sys.Stdio.write_out("$reply\n")? }
+    }
+}

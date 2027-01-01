@@ -1,0 +1,487 @@
+namespace devtrim
+
+// This linear handle wraps stdin. Return the descriptor without closing it.
+priv fn release_stdin(move fd: std.os.Fd) {
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn restore_terminal() needs { std.os.Libc } fails { std.sys.IoError } {
+    let code = std.os.term_exit_finish_for(1, 1)
+    if code != 0 { fail std.sys.io_of(code, "<terminal>") }
+}
+
+// Zero means the first key may still be incomplete. Bound malformed CSI sequences.
+priv fn explorer_key_size(input: std.bytes.Bytes) -> u64 {
+    if input.is_empty() { return 0 }
+    if input.byte(0) != 27 { return 1 }
+    if input.len() == 1 { return 0 }
+    // Alt+key and SS3 function keys are one event, never a standalone Escape.
+    if input.byte(1) != '[' && input.byte(1) != 'O' { return 2 }
+    for i in 2..input.len() {
+        let byte = input.byte(i)
+        if byte < 0x20 || byte > 0x7e { return i }
+        if byte >= 0x40 || i == 15 { return i + 1 }
+    }
+    0
+}
+
+priv fn enter_screen() needs { std.os.Libc } fails { std.sys.IoError } {
+    let step = std.os.term_exit_step_for(1, 1, b"\x1b[?1049h\x1b[?25l\x1b[?2004h", b"\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l")
+    if step != 0 { fail std.sys.io_of(step, "<terminal>") }
+}
+
+priv fn terminal_small(pt: bool, cols: u64, rows: u64) -> str {
+    if pt { return "\x1b[H\x1b[2JAmplie para 64×18. q sair" }
+    "\x1b[H\x1b[2Jdevtrim — terminal too small\r\nNeed at least 64×18; current ${cols}×${rows}.\r\nResize the terminal, or press q to quit."
+}
+
+// Clip by rendered cells so composed accents, emoji and wide names stay intact.
+priv fn explorer_clip(text: str, width: u64) -> str {
+    if std.text.str_width(text) <= width { return text.clone() }
+    let offset: u64 = 0
+    let used: u64 = 0
+    while offset < text.len() {
+        let cluster = std.text.cluster_at(text, offset)
+        if used + cluster.width >= width { break }
+        used += cluster.width
+        offset = cluster.end
+    }
+    "${text[0..offset]}…"
+}
+
+// Repeated addition keeps the eighth-cell ratio exact without overflowing
+// size * width. The chart has at most 24 cells, independent of tree size.
+priv fn explorer_bar(size: u64, largest: u64, width: u64) -> str {
+    if largest == 0 { return "" }
+    let eighths: u64 = 0
+    let remainder: u64 = 0
+    for _ in 0..(width * 8) {
+        if remainder >= largest - size {
+            remainder -= largest - size
+            eighths += 1
+        } else { remainder += size }
+    }
+    let blocks = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+    let bar = std.text.repeat("█", eighths / 8)
+    bar.push(blocks[eighths % 8])
+    bar
+}
+
+priv fn explorer_help(pt: bool) -> str {
+    let screen = "\x1b[H\x1b[2J\x1b[1m"
+    if pt {
+        screen.push("Atalhos\x1b[0m\r\n\r\n  ↑/↓, k/j      mover o cursor\r\n  PgUp/PgDn     mover uma página\r\n  g/G, Home/End primeira ou última entrada\r\n  Enter, →, l   abrir a pasta selecionada\r\n  Esc, ←, h, b  subir um nível\r\n  m             seguir a maior parte do espaço\r\n  v, f          medir cobertura, filtrar resultados\r\n  r             medir esta pasta novamente\r\n  ?             abrir ou fechar esta referência\r\n  q, Ctrl+C     sair\r\n\r\nSomente leitura. Esta tela nunca apaga arquivos.")
+    } else {
+        screen.push("Keys\x1b[0m\r\n\r\n  ↑/↓, k/j      move the cursor\r\n  PgUp/PgDn     move a page\r\n  g/G, Home/End first or last entry\r\n  Enter, →, l   open the selected directory\r\n  Esc, ←, h, b  go up one level\r\n  m             follow the dominant folder or file\r\n  v, f          check scan coverage, filter matches\r\n  r             measure this directory again\r\n  ?             open or close this reference\r\n  q, Ctrl+C     quit\r\n\r\nRead-only. This screen never deletes anything.")
+    }
+    screen
+}
+
+priv struct ExplorerState {
+    path: str
+    pt: bool
+    history: Vec<str> = []
+    listing: Inventory = Inventory { rows: [], errors: [] }
+    shown: Vec<u64> = []
+    selected: u64 = 0
+    total: u64 = 0
+    partial: bool = false
+    loading: bool = true
+    checking: bool = false
+    loaded: bool = false
+    filtered: bool = false
+    help: bool = false
+    coverage: ScanCoverage = ScanCoverage {}
+    anchor: str = ""
+    notice: str = ""
+    warnings: Vec<str> = []
+}
+
+priv struct ExplorerReply {
+    listing: Inventory = Inventory { rows: [], errors: [] }
+    coverage: ScanCoverage = ScanCoverage {}
+    levels: Vec<str> = []
+    anchor: str = ""
+    notice: str = ""
+}
+
+priv enum ExplorerRequest { Measure(str), Follow(str), Check }
+
+// Reopen every component without following links, then measure the descriptor
+// that was checked. A mount appearing between keystrokes cannot widen scope.
+priv fn explorer_measure(path: str, device: u64, stop: std.sync.Atomic<bool>) -> Inventory needs { std.os.Libc } {
+    let dir = open_inventory_root_until(path, false, stop) catch {
+        e => return Inventory { rows: [], errors: [analyze_root_error(path, e.code)] }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => return Inventory { rows: [], errors: [analyze_root_error(path, e.code)] }
+    }
+    if std.sys.stat_dev(st) != device {
+        return Inventory { rows: [], errors: ["refusing to enter $path: it is on a different device"] }
+    }
+    let walk = Walk { mode: .Analyze }
+    let _ = measure_inventory(mut walk, dir, path, device, 0, stop)
+    rank_inventory(mut walk.report.rows)
+    walk.report
+}
+
+priv fn explorer_unit(path: str) -> bool {
+    let name = std.text.ascii_lower_str(std.path.file_name(path) ?? "")
+    if name == "node_modules" { return true }
+    for suffix in [".app", ".framework", ".bundle", ".photoslibrary", ".xcarchive"] {
+        if name.len() > suffix.len() && name.ends_with(suffix) { return true }
+    }
+    false
+}
+
+// Resolve a dominant chain only on request. Stop at whole packages, Git
+// checkouts and incomplete measurements rather than guessing a culprit.
+priv fn explorer_follow(path: str, device: u64, stop: std.sync.Atomic<bool>) -> ExplorerReply needs { std.os.Libc } {
+    let result = ExplorerReply {}
+    let current = path.clone()
+    while !stop.load(.Acquire) && result.levels.len() < 256 {
+        let listing = explorer_measure(current, device, stop)
+        if !listing.errors.is_empty() {
+            result.notice = listing.errors[0].clone()
+            result.listing = move listing
+            return result
+        }
+        let whole = explorer_unit(current)
+        let total: u64 = 0
+        for row in listing.rows {
+            if row.path == std.path.join(current, ".git") { whole = true }
+            total = std.u64.saturating_add(total, row.size_bytes)
+        }
+        let largest = if listing.rows.is_empty() { 0u64 } else { listing.rows[0].size_bytes }
+        if whole || largest == 0 || largest < total - largest {
+            if result.levels.is_empty() { result.notice = "no single folder holds most of $current." }
+            result.listing = move listing
+            return result
+        }
+        result.levels.push(move current)
+        current = listing.rows[0].path.clone()
+        if !listing.rows[0].directory {
+            result.anchor = move current
+            result.listing = move listing
+            return result
+        }
+    }
+    result.notice = "directory depth limit reached at $current"
+    result.listing.errors.push(result.notice.clone())
+    result
+}
+
+priv fn explorer_worker(home: str, opts: Options, device: u64, stop: std.sync.Atomic<bool>,
+                        requests: std.sync.Channel<ExplorerRequest>, replies: std.sync.Channel<ExplorerReply>)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, Volume } {
+    defer replies.close()
+    loop {
+        let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if stop.load(.Acquire) { break }
+        let reply = match request {
+            .Measure(path) => ExplorerReply { listing: explorer_measure(path, device, stop) }
+            .Follow(path) => explorer_follow(path, device, stop)
+            .Check => {
+                let report = tui_scan(home, opts, "all").report
+                let coverage = ScanCoverage {}
+                for row in report.findings {
+                    if row.path is .Some(path) { coverage_record(mut coverage, path) }
+                }
+                ExplorerReply { coverage, listing: Inventory { rows: [], errors: report.errors } }
+            }
+        }
+        if replies.try_send(move reply) is .Err(_) { break }
+    }
+}
+
+priv fn explorer_index(mut s: ExplorerState) {
+    s.selected = 0
+    s.shown = []
+    s.total = 0
+    s.partial = false
+    for i in 0..s.listing.rows.len() {
+        let row = s.listing.rows[i]
+        s.total = std.u64.saturating_add(s.total, row.size_bytes)
+        if row.partial { s.partial = true }
+        if s.filtered && !coverage_overlaps(s.coverage, row.path) { continue }
+        if row.path == s.anchor { s.selected = s.shown.len() }
+        s.shown.push(i)
+    }
+    s.anchor = ""
+}
+
+priv fn explorer_receive(mut s: ExplorerState, move reply: ExplorerReply) {
+    for warning in reply.listing.errors {
+        if !s.warnings.contains(warning) { s.warnings.push(warning.clone()) }
+    }
+    s.notice = move reply.notice
+    if s.checking {
+        s.loaded = reply.listing.errors.is_empty()
+        s.filtered = false
+        if !s.loaded { s.notice = reply.listing.errors[0].clone() }
+        s.coverage = move reply.coverage
+        s.checking = false
+    } else {
+        s.loading = false
+        if !s.notice.is_empty() { return }
+        for level in move reply.levels {
+            s.history.push(s.path.clone())
+            s.path = move level
+        }
+        if !reply.anchor.is_empty() { s.anchor = move reply.anchor }
+        s.listing = move reply.listing
+    }
+    explorer_index(mut s)
+}
+
+// Inventory overlap is evidence of measurement, never authorization to clean.
+priv fn explorer_tag(s: ExplorerState, path: str, home: str, settings: Settings) -> str {
+    if protected_path(path, settings.protect) is .Some || builtin_protection(path, home) is .Some {
+        return if s.pt { "PROTEGIDO" } else { "PROTECTED" }
+    }
+    if s.coverage.measured.contains(path) { return if s.pt { "MEDIDO" } else { "MEASURED" } }
+    if s.coverage.ancestors.contains(path) { return if s.pt { "CONTÉM" } else { "HOLDS" } }
+    if coverage_overlaps(s.coverage, path) { return if s.pt { "INCLUÍDO" } else { "INCLUDED" } }
+    if s.pt { "SEM OFERTA" } else { "NOT OFFERED" }
+}
+
+priv fn explorer_screen(s: ExplorerState, home: str, settings: Settings, width: u64, page: u64) -> str {
+    if s.help { return explorer_help(s.pt) }
+    let screen = "\x1b[H\x1b[2J"
+    let pt = s.pt
+    let plus = if s.partial { "+" } else { "" }
+    terminal_header(mut screen, "analyze · ${s.path} · ${gb(s.total)}$plus", width)
+    let title = if s.loading {
+        if pt { " Medindo… " } else { " Measuring… " }
+    } else if pt { " Conteúdo " } else { " Contents " }
+    if s.filtered { title.push(if pt { "· filtrado " } else { "· filtered " }) }
+    terminal_border(mut screen, title, width, false)
+    let count = s.shown.len()
+    let start = std.u64.saturating_sub(s.selected + 1, page)
+    let largest = if count == 0 { 0u64 } else { s.listing.rows[0].size_bytes }
+    let chart = std.num.min(width - (if s.loaded { 51u64 } else { 39u64 }), 24)
+    let status = if pt { "Somente leitura. Esta tela nunca apaga arquivos." } else { "Read-only. This screen never deletes anything." }
+    let can_follow = false
+    for i in start..(start + page) {
+        let line = ""
+        if !s.loading && i < count {
+            let row = s.listing.rows[s.shown[i]]
+            let name = std.path.file_name(row.path) ?? row.path.clone()
+            line.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
+            line.push(if row.partial { "+ " } else { "  " })
+            line.push(explorer_bar(row.size_bytes, largest, chart))
+            line.push(std.text.repeat(" ", std.u64.saturating_sub(chart + 12, std.text.str_width(line))))
+            if s.loaded {
+                let tag = explorer_tag(s, row.path, home, settings)
+                line.push(tag)
+                line.push(std.text.repeat(" ", 12 - std.text.str_width(tag)))
+                if i == s.selected { status = "$tag · ${terminal_safe(row.path)}" }
+            }
+            line.push(terminal_safe(name))
+            if row.directory { line.push("/") }
+            if i == s.selected && row.directory && !row.partial { can_follow = true }
+        }
+        terminal_row(mut screen, line, width, !s.loading && i == s.selected && i < count)
+    }
+    terminal_border(mut screen, "", width, true)
+    if !s.listing.errors.is_empty() {
+        let first = terminal_safe(s.listing.errors[0])
+        let n = s.listing.errors.len()
+        status = if n == 1 { first.clone() } else if pt { "1 de $n erros: $first" } else { "1 of $n errors: $first" }
+    } else if !s.notice.is_empty() { status = terminal_safe(s.notice) }
+    else if s.checking { status = if pt { "Verificando cobertura…" } else { "Checking scan coverage…" } }
+    else if s.filtered && count == 0 { status = if pt { "Filtro: nenhum item medido." } else { "Filtered: no matching inventory here." } }
+    else if s.partial { status = if pt { "+ indica medição parcial." } else { "+ marks a lower bound: part of it was unreadable." } }
+    let keys = if pt { "↑↓ mover · Enter abrir · Esc voltar" } else { "↑↓ move · Enter open · Esc back" }
+    if can_follow { keys.push(if pt { " · m maior" } else { " · m culprit" }) }
+    if !s.checking { keys.push(if pt { " · v cobertura" } else { " · v coverage" }) }
+    if s.loaded {
+        if pt { keys.push(if s.filtered { " · f todos" } else { " · f filtrar" }) }
+        else { keys.push(if s.filtered { " · f all" } else { " · f filter" }) }
+    }
+    let end = if pt { " · r reler · q sair · ? teclas" } else { " · r rescan · q quit · ? keys" }
+    if std.text.str_width(keys) + std.text.str_width(end) >= width {
+        keys = if pt { "↑↓ mover · Enter abrir · Esc voltar" } else { "↑↓ move · Enter open · Esc back" }
+        if can_follow { keys.push(" · m") }
+        if !s.checking { keys.push(" · v") }
+        if s.loaded { keys.push(" · f") }
+        keys.push(if pt { " · r · q sair · ?" } else { " · r · q quit · ?" })
+    } else { keys.push(end) }
+    terminal_footer(mut screen, keys, status, width, page + 5)
+    screen
+}
+
+priv fn explorer_request(mut s: ExplorerState, key: str, page: u64) -> Option<ExplorerRequest> {
+    if s.loading { return .None }
+    s.notice = ""
+    let count = s.shown.len()
+    if s.checking {
+        if count > 0 {
+            s.selected = tui_move(key, s.selected, count - 1, page)
+            s.anchor = s.listing.rows[s.shown[s.selected]].path.clone()
+        }
+        return .None
+    }
+    let path = if count == 0 { "" } else { s.listing.rows[s.shown[s.selected]].path.clone() }
+    match key {
+        "v" => {
+            s.checking = true
+            s.anchor = move path
+            return .Some(.Check)
+        }
+        "f" if s.loaded => {
+            s.filtered = !s.filtered
+            s.anchor = move path
+            explorer_index(mut s)
+            return .None
+        }
+        "m" | "\r" | "\n" | "l" | "\x1b[C" => {
+            if count == 0 || !s.listing.rows[s.shown[s.selected]].directory { return .None }
+            if key == "m" {
+                if s.listing.rows[s.shown[s.selected]].partial { return .None }
+                s.loading = true
+                return .Some(.Follow(move path))
+            }
+            s.history.push(s.path.clone())
+            s.path = move path
+        }
+        "b" | "h" | "\x1b" | "\x1b[D" | "\x7f" => {
+            let .Some(parent) = s.history.try_pop() else { return .None }
+            s.anchor = s.path.clone()
+            s.path = parent.clone()
+        }
+        "r" => {
+            s.anchor = move path
+            s.loaded = false
+            s.filtered = false
+        }
+        _ => {
+            if count > 0 { s.selected = tui_move(key, s.selected, count - 1, page) }
+            return .None
+        }
+    }
+    s.loading = true
+    .Some(.Measure(s.path.clone()))
+}
+
+priv fn explorer_terminal(mut s: ExplorerState, home: str, settings: Settings,
+                          requests: std.sync.Channel<ExplorerRequest>, replies: std.sync.Channel<ExplorerReply>) -> u8
+    needs { std.sys.Stdio, std.os.Libc, std.sys.Tty } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(0)
+    defer release_stdin(move fd)
+    let code = std.os.term_exit_enter_raw(0, 1)
+    if code != 0 { fail std.sys.io_of(code, "<terminal>") }
+    defer restore_terminal()?
+    enter_screen()?
+    let input = std.bytes.Bytes.new()
+    let pasting = false
+    let dirty = true
+    let cols: u64 = 0
+    let rows: u64 = 0
+    let first = true
+    loop {
+        match replies.try_recv() {
+            .Ok(reply) => {
+                explorer_receive(mut s, reply.clone())
+                dirty = true
+            }
+            .Err(.Closed) => return 1
+            .Err(.Empty) => ()
+        }
+        let size = std.sys.Tty.winsize(fd)?
+        let w = if size.cols == 0 { 80u64 } else { size.cols.to_u64() }
+        let h = if size.rows == 0 { 24u64 } else { size.rows.to_u64() }
+        let small = w < 64 || h < 18
+        if dirty || w != cols || h != rows {
+            cols = w
+            rows = h
+            let frame = if small {
+                terminal_small(s.pt, cols, rows)
+            } else {
+                explorer_screen(s, home, settings, std.num.min(cols - 1, 512), std.num.min(rows - 5, 256))
+            }
+            std.sys.Stdio.write_out(frame)?
+            if first {
+                if requests.try_send(.Measure(s.path.clone())) is .Err(_) { return 1 }
+                first = false
+            }
+            dirty = false
+        }
+        let ready = std.os.term_poll(0, std.os.POLLIN, 80)
+        if ready < 0 { fail std.sys.io_of(-ready, "<terminal>") }
+        if ready > 0 && std.sys.Stdio.read_in_max(mut input, 32)? == 0 { return 1 }
+        while !input.is_empty() {
+            let n = explorer_key_size(input)
+            if n == 0 && ready > 0 { break }
+            let count = if n == 0 { input.len() } else { n }
+            let key = input.to_str_range(0, count) ?? ""
+            input.consume(count)
+            if key == "\x1b[200~" { pasting = true; continue }
+            if key == "\x1b[201~" { pasting = false; continue }
+            if pasting && key != "\x03" { continue }
+            dirty = true
+            if key == "\x03" || key == "\x04" || (key == "q" && (small || !s.help)) {
+                return if s.warnings.is_empty() { 0 } else { 1 }
+            }
+            if small { continue }
+            if s.help {
+                if key == "?" || key == "\x1b" || key == "q" { s.help = false }
+                continue
+            }
+            if key == "?" { s.help = true; continue }
+            if explorer_request(mut s, key, std.num.min(rows - 5, 256)) is .Some(request) {
+                if requests.try_send(request.clone()) is .Err(_) { return 1 }
+            }
+        }
+    }
+}
+
+priv fn explore(root: str, pt: bool, home: str, opts: Options) -> u8
+    needs { std.sys.Stdio, std.os.Libc, std.sys.Tty, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Volume }
+    fails { std.sys.IoError } {
+    let dir = open_inventory_root(root, false) catch {
+        e => {
+            std.sys.Stdio.eprintln("error: ${terminal_safe(analyze_root_error(root, e.code))}")
+            return 1
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => {
+            std.sys.Stdio.eprintln("error: ${terminal_safe(analyze_root_error(root, e.code))}")
+            return 1
+        }
+    }
+    let device = std.sys.stat_dev(st)
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.eprintln("error: analyze requires an interactive terminal, or --json for automation")
+        return 1
+    }
+    let requests = std.sync.Channel.new<ExplorerRequest>(1)
+    let replies = std.sync.Channel.new<ExplorerReply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let stop = std.sync.Atomic.new<bool>(false)
+    let s = ExplorerState { path: root.clone(), pt }
+    scope {
+        let worker = fork { explorer_worker(home, opts, device, stop, requests, replies) }
+        let outcome = try explorer_terminal(mut s, home, opts.settings, requests, replies)
+        stop.store(true, .Release)
+        requests.close()
+        for message in s.warnings { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
+        let exit_code = match outcome {
+            .Ok(code) => code
+            .Err(_) => 1u8
+        }
+        if !worker.is_finished() {
+            std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled {} => std.os.exit(exit_code) }
+        }
+        if !worker.is_finished() { std.os.exit(exit_code) }
+        std.tasks.Task.join_ok(move worker)
+        match move outcome {
+            .Ok(code) => code
+            .Err(err) => fail err
+        }
+    }
+}

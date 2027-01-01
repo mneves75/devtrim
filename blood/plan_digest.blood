@@ -1,0 +1,165 @@
+namespace devtrim
+
+// The fields bound by src/report.rs::plan_digest are independent of JSON
+// formatting. The caller supplies the original path, never a rendered label.
+@derive(Copy, Eq)
+priv struct PlanIdentity {
+    dev: u64
+    ino: u64
+    generation: u32 = 0
+}
+
+priv fn plan_identity(dir: std.os.DirFd) -> Result<PlanIdentity, str>
+    needs { std.os.Libc, Volume } {
+    let st = dir.borrow().fstat() catch {
+        e => return .Err("cannot inspect the pinned plan directory (errno ${e.code})")
+    }
+    if !(std.sys.stat_meta(st).kind is .Dir) { return .Err("plan target is not a directory") }
+    let generation = Volume.plan_generation(dir.borrow().raw_fd())
+    if generation < 0 || generation > 4294967295i64 { return .Err("cannot read the pinned directory generation") }
+    .Ok(PlanIdentity {
+        dev: std.sys.stat_dev(st)
+        ino: std.sys.stat_ino(st)
+        generation: generation.to_u64().to_u32()
+    })
+}
+
+@derive(Eq)
+priv struct PlanNode {
+    name: str
+    endpoint: str
+    ids: Vec<str>
+}
+
+@derive(Eq)
+priv struct PlanBuildx {
+    host: str
+    builder: str
+    nodes: Vec<PlanNode>
+}
+
+// These tags describe the context reviewed with a command. They do not
+// authorize dispatch, and the digest code has no process or filesystem access.
+priv enum PlanBinding {
+    None,
+    DockerImagePrune(str),
+    DockerBuilderPrune(str),
+    DockerBuildxPrune(PlanBuildx),
+    DeleteSimulator(str),
+    Maintenance(str)
+}
+
+priv struct PlanCommand {
+    program: str
+    args: Vec<str>
+    binding: PlanBinding = .None
+}
+
+priv enum PlanAction { Trash, Shred, Command(PlanCommand), Info, None }
+
+priv struct PlanEntry {
+    label: str
+    target: Option<str> = .None
+    project: Option<str> = .None
+    identity: Option<PlanIdentity> = .None
+    action: PlanAction
+    danger: u8
+    size_bytes: u64
+}
+
+priv fn plan_string(mut bytes: std.bytes.Bytes, value: str) {
+    bytes.push_u64_le(value.len())
+    bytes.push_str(value)
+}
+
+priv fn plan_strings(mut bytes: std.bytes.Bytes, values: Vec<str>) {
+    bytes.push_u64_le(values.len())
+    for value in values { plan_string(mut bytes, value) }
+}
+
+priv fn plan_optional(mut bytes: std.bytes.Bytes, value: Option<str>) {
+    if value is .Some(text) {
+        bytes.push_byte(1)
+        plan_string(mut bytes, text)
+    } else {
+        bytes.push_byte(0)
+    }
+}
+
+priv fn plan_binding(mut bytes: std.bytes.Bytes, binding: PlanBinding) {
+    match binding {
+        .None => bytes.push_byte(0)
+        .DockerImagePrune(host) => {
+            bytes.push_byte(1)
+            plan_string(mut bytes, host)
+        }
+        .DockerBuilderPrune(host) => {
+            bytes.push_byte(2)
+            plan_string(mut bytes, host)
+        }
+        .DockerBuildxPrune(ctx) => {
+            bytes.push_byte(3)
+            plan_string(mut bytes, ctx.host)
+            plan_string(mut bytes, ctx.builder)
+            bytes.push_u64_le(ctx.nodes.len())
+            for node in ctx.nodes {
+                plan_string(mut bytes, node.name)
+                plan_string(mut bytes, node.endpoint)
+                plan_strings(mut bytes, node.ids)
+            }
+        }
+        .DeleteSimulator(udid) => {
+            bytes.push_byte(4)
+            plan_string(mut bytes, udid)
+        }
+        .Maintenance(name) => {
+            bytes.push_byte(5)
+            plan_string(mut bytes, name)
+        }
+    }
+}
+
+priv fn plan_digest(operation: str, entries: Vec<PlanEntry>) -> str {
+    let hash = std.crypto.Sha256.new()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("devtrim-plan-v1")
+    bytes.push_byte(0)
+    plan_string(mut bytes, operation)
+    hash.update(bytes.view_of())
+    let count: u64 = 0
+    for entry in entries {
+        bytes.clear()
+        plan_string(mut bytes, entry.label)
+        plan_optional(mut bytes, entry.target)
+        plan_optional(mut bytes, entry.project)
+        if entry.identity is .Some(id) {
+            bytes.push_byte(1)
+            bytes.push_u64_le(id.dev)
+            bytes.push_u64_le(id.ino)
+            if std.os.macos() { bytes.push_u32_le(id.generation) }
+        } else {
+            bytes.push_byte(0)
+        }
+        match entry.action {
+            .Info | .None => continue
+            .Trash | .Shred => {
+                bytes.push_byte(if entry.action is .Trash { 1 } else { 2 })
+                bytes.push_byte(0)
+            }
+            .Command(cmd) => {
+                bytes.push_byte(3)
+                plan_string(mut bytes, cmd.program)
+                plan_strings(mut bytes, cmd.args)
+                plan_binding(mut bytes, cmd.binding)
+            }
+        }
+        bytes.push_byte(entry.danger)
+        bytes.push_u64_le(entry.size_bytes)
+        hash.update(bytes.view_of())
+        count += 1
+    }
+    bytes.clear()
+    bytes.push_u64_le(count)
+    hash.update(bytes.view_of())
+    std.enc.hex_32(hash.finish())
+}

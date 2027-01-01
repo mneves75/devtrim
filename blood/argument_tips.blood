@@ -1,0 +1,116 @@
+namespace devtrim
+
+// clap_builder 4.6 uses Jaro similarity for diagnostics. Only compare
+// against the closed ASCII vocabulary. Suggestions never enter dispatch.
+priv fn argument_score(input: Vec<u32>, name: str) -> f64 {
+    let radius = std.num.max(input.len(), name.len()) / 2
+    if radius > 0 { radius -= 1 }
+    let used: Vec<bool> = []
+    for _ in 0..name.len() { used.push(false) }
+    let matched: Vec<u64> = []
+    for i in 0..input.len() {
+        let start = if i > radius { i - radius } else { 0 }
+        let end = std.num.min(name.len(), i + radius + 1)
+        for j in start..end {
+            if !used[j] && input[i] == name.byte(j).to_u32() {
+                used[j] = true
+                matched.push(j)
+                break
+            }
+        }
+    }
+    if matched.is_empty() { return 0.0 }
+    let pos: u64 = 0
+    let displaced: u64 = 0
+    for j in 0..name.len() {
+        if !used[j] { continue }
+        if name.byte(j) != name.byte(matched[pos]) { displaced += 1 }
+        pos += 1
+    }
+    let count = matched.len().to_f64()
+    (count / input.len().to_f64() + count / name.len().to_f64() +
+        (matched.len() - displaced / 2).to_f64() / count) / 3.0
+}
+
+priv struct ArgumentTip {
+    name: str
+    score: f64
+    order: u64
+}
+
+priv fn suggestions(value: str, names: Vec<str>) -> Vec<str> {
+    // Even matching every character cannot score above 0.7 once the
+    // input is ten times longer. Bound work on untrusted argv.
+    let longest: u64 = 0
+    for name in names { longest = std.num.max(longest, name.len()) }
+    let input: Vec<u32> = []
+    for ch in value.chars() {
+        if input.len() >= longest * 10 { return [] }
+        let code: u32 = ch
+        input.push(code)
+    }
+    let matches: Vec<ArgumentTip> = []
+    for name in names {
+        let score = argument_score(input, name)
+        if score > 0.7 {
+            let order = matches.len()
+            matches.push(ArgumentTip { name: name.clone(), score, order })
+        }
+    }
+    matches.sort_by { a, b =>
+        if a.score < b.score { .Less }
+        else if a.score > b.score { .Greater }
+        else { a.order.cmp(b.order) }
+    }
+    let result: Vec<str> = []
+    for item in matches { result.push(item.name.clone()) }
+    result
+}
+
+priv fn similar_argument(value: str, names: Vec<str>) -> str {
+    let options = suggestions(value, names)
+    if options.is_empty() { "" } else { options[options.len() - 1].clone() }
+}
+
+// When a switch receives a value, clap groups previously supplied
+// command-local options together at the end of the usage line.
+priv fn value_usage(cmd: str, seen: Vec<str>, settled: u64, label: str) -> Vec<str> {
+    let local = if cmd.is_empty() { GLOBAL_OPTIONS.split(" ") } else { command_options(cmd) }
+    let group: Vec<str> = []
+    for name in local { group.push(option_label("--$name")) }
+    let grouped = false
+    let flags: Vec<str> = []
+    for i in 0..settled {
+        let flag = seen[i]
+        if group.contains(flag) { grouped = true }
+        else if flag != label { flags.push(flag.clone()) }
+    }
+    flags.push(label.clone())
+    if grouped { flags.push("<${std.text.join(group, "|")}>") }
+    flags
+}
+
+priv fn unexpected_flag(mut opts: Options, flag: str, seen: Vec<str>, args: Vec<str>, next: u64) -> Option<str> {
+    opts.unexpected_flag = flag.clone()
+    if flag.starts_with("--") {
+        opts.usage_flags = seen.clone()
+        let name = flag[2..]
+        let suggestion = similar_argument(name, completion_options(opts.command))
+        if !suggestion.is_empty() {
+            opts.tip = "a similar argument exists: '--$suggestion'"
+            let label = option_label("--$suggestion")
+            if !seen.contains(label) { opts.usage_flags.push(label) }
+        } else if opts.command.is_empty() {
+            for i in next..args.len() {
+                let cmd = args[i]
+                if !COMMANDS.split(" ").contains(cmd) { continue }
+                let suggested = similar_argument(name, completion_options(cmd))
+                if !suggested.is_empty() {
+                    opts.tip = "'$cmd --$suggested' exists"
+                    break
+                }
+            }
+        }
+    }
+    .Some("unexpected argument '$flag' found")
+}

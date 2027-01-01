@@ -1,0 +1,233 @@
+namespace devtrim_desktop
+
+// Marks refer to original inventory rows. They never change a preview or leave this window.
+priv struct Review {
+    cost: str = ""
+    largest_items: bool = false
+    suggestion: Option<Suggestion> = .None
+    breakdown: Vec<Suggestion> = []
+    marked: Vec<bool> = []
+    count: u64 = 0
+    only_marked: bool = false
+    position: Option<u64> = .None
+    explanation: Option<devtrim.Explanation> = .None
+    errors: Vec<str> = []
+}
+
+priv struct Suggestion { category: str, bytes: u64, start: u64 }
+
+// The inventory groups each category once, in declaration order. Keep the
+// first tie. A command counts toward size but rules out a Trash shortcut.
+priv fn summarize_categories(mut review: Review, home: str, rows: Vec<devtrim.Finding>, trash: bool) {
+    let largest: u64 = 0
+    let i: u64 = 0
+    while i < rows.len() {
+        let category = rows[i].category ?? ""
+        let start = i
+        let eligible = trash && category != "all" && clean_scope(category)
+        let bytes: u64 = 0
+        let paths: Set<str> = Set.new()
+        while i < rows.len() && (rows[i].category ?? "") == category {
+            let row = rows[i]
+            i += 1
+            if row.action.kind == "none" || row.action.kind == "info" { continue }
+            if !actionable(row) || row.size_bytes > std.u64.MAX - bytes {
+                eligible = false
+                continue
+            }
+            bytes += row.size_bytes
+            if !eligible { continue }
+            let path = row.path ?? ""
+            if row.action.kind != "trash" || row.danger > 8 || row.size_bytes == 0 ||
+                !path.starts_with("$home/") || !std.path.is_normalized(path) ||
+                !paths.insert(path.clone()) {
+                eligible = false
+            }
+        }
+        if bytes == 0 || category.is_empty() { continue }
+        let summary = Suggestion { category: category.clone(), bytes, start }
+        if eligible && bytes > largest {
+            largest = bytes
+            review.suggestion = .Some(summary.clone())
+        }
+        review.breakdown.push(move summary)
+    }
+    review.breakdown.sort_by { a, b =>
+        if a.bytes == b.bytes { a.start.cmp(b.start) } else { b.bytes.cmp(a.bytes) }
+    }
+}
+
+priv fn filtered(s: State) -> bool {
+    !s.filter.is_empty() || s.review.only_marked || s.review.largest_items || !s.review.cost.is_empty()
+}
+
+priv fn actionable(row: devtrim.Finding) -> bool {
+    row.action.kind == "trash" || row.action.kind == "command" || row.action.kind == "shred"
+}
+
+priv fn can_rank(s: State) -> bool {
+    s.phase is .Results && !s.explorer && s.category == "all" && !s.result.preview &&
+        s.result.reclaimable > 0 && s.result.report.errors.is_empty() && s.review.position.is_none()
+}
+
+// Keep only six source indices. Equal sizes retain scan order and the
+// underlying inventory stays in category order for marks and review.
+priv fn rank_item(mut s: State, index: u64) {
+    let row = s.result.findings[index]
+    if !actionable(row) { return }
+    let at = s.matches.len()
+    while at > 0 && s.result.findings[s.matches[at - 1]].size_bytes < row.size_bytes { at -= 1 }
+    if at >= 6 { return }
+    if s.matches.len() < 6 { s.matches.push(index) }
+    let i = s.matches.len() - 1
+    while i > at {
+        let prior = s.matches[i - 1]
+        s.matches[i] = prior
+        i -= 1
+    }
+    s.matches[at] = index
+}
+
+priv fn complete_scope(s: State) -> bool {
+    !s.outcome_unknown && !s.explorer && s.review.count == 0 &&
+        !filtered(s) && s.result.report.errors.is_empty() && !s.result.findings.is_empty()
+}
+
+// A finding can suggest a category to scan, never a target to approve.
+priv fn inspector_category(s: State) -> Option<str> {
+    let .Some(position) = s.review.position else { return .None }
+    if !(s.phase is .Results) || s.result.preview || !complete_scope(s) ||
+        position >= s.result.findings.len() || !s.review.errors.is_empty() { return .None }
+    if s.review.explanation is .Some(doc) && !doc.errors.is_empty() { return .None }
+    let row = s.result.findings[position]
+    let .Some(category) = row.category else { return .None }
+    if category == "all" || !clean_scope(category) || (s.category != "all" && s.category != category) { return .None }
+    if row.action.kind == "command" && (category == "docker" || category == "simulators") {
+        return .Some(category.clone())
+    }
+    let .Some(path) = row.path else { return .None }
+    if s.shred_preview {
+        if row.action.kind != "shred" || category == "agents" { return .None }
+    } else if row.action.kind != "trash" || row.danger > 8 { return .None }
+    if row.size_bytes == 0 ||
+        !path.starts_with("${s.home}/") || !std.path.is_normalized(path) { return .None }
+    .Some(category.clone())
+}
+
+priv fn source_index(s: State, position: u64) -> u64 {
+    if filtered(s) { s.matches[position] } else { position }
+}
+
+priv fn review_controls(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let pt = s.pt
+    let count = s.review.count
+    let label = if s.review.only_marked {
+        if pt { "Ver todos" } else { "Show all" }
+    } else if pt { "Ver marcados" } else { "Show marked" }
+    let style = ui.kit.ButtonStyle { size: .Sm }
+    v.row("review", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("count", if pt { "Marcados · $count" } else { "Marked · $count" }, p.secondary)
+        v.describe_live_polite()
+        v.space()
+        ui.kit.button(mut v, "show", label, style, p.kit, .ShowMarked(!s.review.only_marked))
+        ui.kit.button(mut v, "reset", if pt { "Desmarcar" } else { "Clear marks" }, style, p.kit, .ClearMarks)
+    }
+}
+
+priv fn finding_row(s: State, mut v: ui.View<Msg>, position: u64, p: Palette) {
+    let source = source_index(s, position)
+    let check: ui.kit.CheckState = if s.review.marked[source] { .Checked } else { .Unchecked }
+    v.col_ix(source, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 6.0) }) { mut v =>
+        finding(s.result.findings[source], mut v, source, s.pt, p, false)
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.checkbox(mut v, "mark", if s.pt { "Marcar para comparar" } else { "Mark for comparison" },
+                check, .Mark { source, revision: s.revision }, p.kit)
+            ui.kit.button(mut v, "details", if s.pt { "Detalhes" } else { "Details" },
+                ui.kit.ButtonStyle { size: .Sm }, p.kit, .Inspect { position, revision: s.revision })
+        }
+    }
+}
+
+priv fn inspector(s: State, mut v: ui.View<Msg>, position: u64, p: Palette) {
+    let pt = s.pt
+    let count = result_count(s)
+    let source = source_index(s, position)
+    let row = s.result.findings[source]
+    let style = ui.kit.ButtonStyle { size: .Sm }
+    v.row("navigation", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        ui.kit.button(mut v, "list", if pt { "Lista" } else { "List" }, style, p.kit, .CloseInspector)
+        v.text("index", "${position + 1} / $count", p.secondary)
+        v.describe_live_polite()
+        v.space()
+        if position > 0 {
+            v.key(.Left, ui.Mods {}, .Inspect { position: position - 1, revision: s.revision })
+            ui.kit.button(mut v, "previous", if pt { "Anterior" } else { "Previous" }, style, p.kit,
+                .Inspect { position: position - 1, revision: s.revision })
+        }
+        if position + 1 < count {
+            v.key(.Right, ui.Mods {}, .Inspect { position: position + 1, revision: s.revision })
+            ui.kit.button(mut v, "next", if pt { "Próximo" } else { "Next" }, style, p.kit,
+                .Inspect { position: position + 1, revision: s.revision })
+        }
+    }
+    v.scroll("detail-${s.revision}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        if !s.result.report.errors.is_empty() {
+            v.text_box("partial", if pt { "Análise parcial. Confira os erros na lista." }
+                else { "Partial scan. Review the errors in the list." }, .Fill, .Hug, p.warning)
+        }
+        finding(row, mut v, source, pt, p, true)
+        if row.path is .Some(path) && std.path.is_abs(path) {
+            ui.kit.button(mut v, "explain", if pt { "Verificar proteções do caminho" } else { "Check path protections" },
+                ui.kit.ButtonStyle { fill: true }, p.kit, .Explain { revision: s.revision })
+            v.key(.Char { ch: 101u32 }, ui.Mods { cmd: true }, .Explain { revision: s.revision })
+        }
+        if inspector_category(s) is .Some(category) {
+            let name = category_label(category, pt)
+            let label = if pt { "Ver prévia da categoria inteira" } else { "Preview entire category" }
+            ui.kit.button(mut v, "preview-category", label, ui.kit.ButtonStyle { fill: true }, p.kit, .PreviewCategory(s.revision))
+            v.describe_label("$label · $name")
+            v.text_box("preview-scope", if pt { "$name · Nova análise sem mover arquivos." }
+                else { "$name · Fresh scan without moving files." }, .Fill, .Hug, p.secondary)
+        }
+        for i in 0..s.review.errors.len() {
+            v.text_box("error$i", devtrim.terminal_safe(s.review.errors[i]), .Fill, .Hug, p.warning)
+        }
+        if s.review.explanation is .Some(doc) {
+            protection_details(doc, mut v, pt, p)
+        }
+        v.text_box("keys", if pt { "← → para navegar · Esc para voltar à lista" }
+            else { "← → to navigate · Esc to return to the list" }, .Fill, .Hug, p.secondary)
+    }
+}
+
+priv fn protection_details(doc: devtrim.Explanation, mut v: ui.View<Msg>, pt: bool,
+                           p: Palette) {
+    let guard = doc.protected
+    let summary = if !doc.errors.is_empty() {
+        if pt { "Verificação incompleta. Consulte os erros abaixo." } else { "Incomplete check. See the errors below." }
+    } else if guard.builtin || guard.config.is_some() || guard.project_keep.is_some() {
+        if pt { "Caminho protegido" } else { "Protected path" }
+    } else if pt { "Nenhuma proteção encontrada. A remoção ainda exige uma análise própria." }
+    else { "No protection found. Removal still requires a separate review." }
+    v.text_box("protection", summary, .Fill, .Hug, if doc.errors.is_empty() { p.primary } else { p.warning })
+    v.describe_live_polite()
+    if guard.builtin {
+        v.text_box("builtin", if pt { "Proteção integrada do devtrim" } else { "Built-in devtrim protection" }, .Fill, .Hug, p.warning)
+    }
+    if guard.config is .Some(rule) {
+        let label = if pt { "Regra de configuração" } else { "Configuration rule" }
+        v.text_box("rule", "$label · ${devtrim.terminal_safe(rule)}", .Fill, .Hug, p.warning)
+    }
+    if guard.project_keep is .Some(marker) {
+        let label = if pt { "Projeto pausado" } else { "Paused project" }
+        v.text_box("keep", "$label · ${devtrim.terminal_safe(marker)}", .Fill, .Hug, p.warning)
+    }
+    for i in 0..doc.errors.len() {
+        v.text_box("issue$i", devtrim.terminal_safe(doc.errors[i]), .Fill, .Hug, p.warning)
+    }
+    if doc.errors.is_empty() {
+        let count = doc.findings.len()
+        v.text_box("related", if pt { "Itens relacionados na nova análise · $count" }
+            else { "Related findings in the new scan · $count" }, .Fill, .Hug, p.secondary)
+    }
+}

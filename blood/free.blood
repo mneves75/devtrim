@@ -1,0 +1,101 @@
+namespace devtrim
+
+@derive(std.Json)
+priv struct FreeCategory {
+    category: str
+    inventory_bytes: u64
+    items: u64
+}
+
+// Keep inventory out of findings. Only an authorized plan could reduce the shortfall.
+@derive(std.Json)
+priv struct FreeReport {
+    operation: str = "free"
+    applied: bool = false
+    target_bytes: u64
+    selected_bytes: u64 = 0
+    shortfall_bytes: u64
+    findings: Vec<Finding> = []
+    categories: Vec<FreeCategory> = []
+    unmeasured_items: u64 = 0
+    note: str = "Removal eligibility is unknown. Sizes can overlap and do not predict space reclaimed."
+    errors: Vec<str>
+}
+
+priv fn free_inventory(mut doc: FreeReport, rows: Vec<Finding>) {
+    for row in rows {
+        if row.category is .None { doc.unmeasured_items += 1 }
+    }
+    for name in inventory_categories() {
+        let bytes: u64 = 0
+        let items: u64 = 0
+        for row in rows {
+            if (row.category ?? "") != name { continue }
+            if row.size_bytes > std.u64.MAX - bytes {
+                doc.errors.push("Cannot total $name inventory without overflow.")
+                items = 0
+                break
+            }
+            bytes += row.size_bytes
+            items += 1
+        }
+        if items > 0 {
+            doc.categories.push(FreeCategory { category: name.clone(), inventory_bytes: bytes, items })
+        }
+    }
+    doc.categories.sort_by { a, b =>
+        if a.inventory_bytes == b.inventory_bytes { a.category.cmp(b.category) } else { b.inventory_bytes.cmp(a.inventory_bytes) }
+    }
+}
+
+priv fn free_report(home: str, size: str, roots: Vec<str>, origin: str, settings: Settings, json: bool) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Volume } fails { std.sys.IoError } {
+    let target = match parse_size_result(size) {
+        .Ok(bytes) => bytes
+        .Err(reason) => {
+            let detail = "invalid value '$size' for '<SIZE>': $reason"
+            let safe = if json { detail.clone() } else { terminal_safe(detail) }
+            let message = "error: $safe\n\nFor more information, try '--help'."
+            if json { return error_report("free", "$message\n", 2, true)? }
+            std.sys.Stdio.eprintln(message)
+            return 2
+        }
+    }
+    if !json {
+        std.sys.Stdio.eprintln("devtrim planning least-regret cleanup for ${gb(target)}…")
+        std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}")
+    }
+    let config = settings.clone()
+    let scan = cli_inventory(home, roots, "all", "free", mut config)
+    let reviewed = review_scan(scan, home, roots, config, .Some(target))
+    match move reviewed {
+        .Ok(plan) => {
+            if !plan.findings.is_empty() { scan.plan_digest = .Some(move plan.plan_digest) }
+            else if !json { return output("✓ nothing actionable to reclaim\n")? }
+            scan.findings = move plan.findings
+            let note = if !json && plan.actionable_bytes < target {
+                "note: selected ${gb(plan.actionable_bytes)} of ${gb(target)} requested (${gb(target - plan.actionable_bytes)} shortfall)"
+            } else { "" }
+            return print_report_with_note(scan, json, note)?
+        }
+        .Err(reason) => { if scan.errors.is_empty() { scan.errors.push(move reason) } }
+    }
+    let doc = FreeReport { target_bytes: target, shortfall_bytes: target, errors: scan.errors }
+    free_inventory(mut doc, scan.findings)
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(doc)}\n")?
+    } else {
+        let text = "Free space goal · report only\n  Requested $target bytes · selected 0 bytes · shortfall $target bytes\n"
+        text.push("${doc.note}\n")
+        if !doc.categories.is_empty() {
+            text.push("\nStorage inventory · use scan --all to inspect individual items\n")
+            for row in doc.categories {
+                text.push("  ${gb(row.inventory_bytes)}  ${row.category} (${row.items})\n")
+            }
+        }
+        if doc.unmeasured_items > 0 { text.push("Not measured: ${doc.unmeasured_items} items\n") }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        for message in doc.errors { std.sys.Stdio.eprintln("warn: ${terminal_safe(message)}") }
+    }
+    if doc.errors.is_empty() { 0 } else { 1 }
+}

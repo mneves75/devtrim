@@ -1,0 +1,139 @@
+namespace devtrim
+
+// Parsed observations only. A socket spelling or builder name cannot establish
+// ownership, daemon identity, or permission to invoke Docker.
+@derive(Eq)
+priv enum DockerEstimateKind { Images, BuildCache, Buildx(PlanBuildx) }
+
+@derive(Eq)
+priv struct DockerEstimate {
+    kind: DockerEstimateKind
+    label: str
+    size_bytes: u64
+    note: str
+    danger: u8
+}
+
+// None denotes a failed version probe, not an absent Docker installation.
+// Preserve the three known VM disk disclosures even on a daemon failure.
+priv fn docker_inventory_version_error(output: Option<str>, images: Vec<Finding>) -> Option<str> {
+    if output is .Some(text) {
+        if text.len() > 1048576 { return .Some("docker version output exceeds the inventory limit") }
+        if text.trim().is_empty() { return .Some("`docker version` returned empty output") }
+        return .None
+    }
+    let reason = "Docker daemon unreachable, so no image or build-cache plan was produced"
+    for i in 0..std.num.min(images.len(), 3) {
+        let row = images[i]
+        if row.label == "Docker Desktop VM disk image" || row.label == "OrbStack VM disk image" {
+            reason.push("; ${row.label} is ${gb(row.size_bytes)} on this host")
+        }
+    }
+    .Some(move reason)
+}
+
+priv fn docker_local_host(host: str) -> bool {
+    if host.len() > 4096 || !host.starts_with("unix:///") { return false }
+    let path = host[7..].clone()
+    if path == "/" || !std.path.is_normalized(path) || path.ends_with("/") ||
+        path.split("/").contains("..") || path.split("/").contains(".") { return false }
+    for ch in path.chars() {
+        let cp: u32 = ch
+        if std.text.is_term_hazard(cp) || cp < 32 || cp == 127 { return false }
+    }
+    true
+}
+
+// Docker uses decimal GB and binary GiB. Like the Rust reporter, round to
+// bytes and reject the ambiguous f64 representation of the i64 limit.
+priv fn docker_inventory_size(value: str) -> Option<u64> {
+    if value.len() > 128 || !value.is_ascii() { return .None }
+    for i in 0..value.len() {
+        if value.byte(i) < 32 || value.byte(i) == 127 { return .None }
+    }
+    let end = value.find("(") ?? value.len()
+    let raw = value[0..end].trim()
+    let split: u64 = 0
+    while split < raw.len() {
+        let b = raw.byte(split)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { break }
+        split += 1
+    }
+    let amount = std.num.parse_f64(raw[0..split].trim()) catch { std.Malformed { .. } => return .None }
+    let scale: f64 = match std.text.ascii_lower_str(raw[split..].trim()) {
+        "b" => 1.0
+        "kb" => 1000.0
+        "mb" => 1000000.0
+        "gb" => 1000000000.0
+        "tb" => 1000000000000.0
+        "pb" => 1000000000000000.0
+        "eb" => 1000000000000000000.0
+        "kib" => 1024.0
+        "mib" => 1048576.0
+        "gib" => 1073741824.0
+        "tib" => 1099511627776.0
+        "pib" => 1125899906842624.0
+        "eib" => 1152921504606846976.0
+        _ => return .None
+    }
+    let bytes = std.f64.round(amount * scale)
+    if !bytes.is_finite() || amount < 0.0 || bytes >= std.i64.MAX.to_f64() { return .None }
+    .Some(bytes.to_i64().to_u64())
+}
+
+// Exactly {{.Type}} TAB {{.Size}} TAB {{.Reclaimable}} TAB {{.Active}}.
+// A failed row invalidates the batch. Containers and volumes are never estimates.
+priv fn docker_inventory_df(output: str, host: str) -> Result<Vec<DockerEstimate>, str> {
+    if !docker_local_host(host) { return .Err("refusing non-local Docker endpoint") }
+    if output.len() > 65536 { return .Err("docker system df output exceeds the inventory limit") }
+    if output.trim().is_empty() { return .Err("docker system df returned empty output") }
+    let estimates: Vec<DockerEstimate> = []
+    let seen: Set<str> = Set.new()
+    let index: u64 = 0
+    for line in output.lines() {
+        index += 1
+        let invalid = "invalid Docker system df row $index"
+        if index > 256 || line.len() > 4096 { return .Err(invalid) }
+        let parts = line.split("\t")
+        if parts.len() != 4 || parts[0].is_empty() || parts[1].is_empty() || parts[2].is_empty() {
+            return .Err(invalid)
+        }
+        let images = parts[0] == "Images"
+        if !images && parts[0] != "Build Cache" { continue }
+        if !seen.insert(parts[0].clone()) { return .Err(invalid) }
+        let total = parts[1]
+        let reclaimable = parts[2]
+        let .Some(size) = docker_inventory_size(total) else {
+            return .Err("invalid Docker size in system df row $index")
+        }
+        let active: u64 = 0
+        if !images {
+            active = std.num.parse_u64(parts[3]) catch {
+                std.Malformed { .. } | std.Overflow { .. } => return .Err("invalid Docker build cache active count")
+            }
+        }
+        let bytes = size
+        if images || active > 0 {
+            let .Some(reported) = docker_inventory_size(reclaimable) else {
+                return .Err("invalid Docker reclaimable size in system df row $index")
+            }
+            bytes = reported
+        }
+        if bytes == 0 { continue }
+        let detail = if images {
+            "removes every image not referenced by a container, including untagged local builds"
+        } else if active == 0 {
+            "up to this much: no record is in use, and `builder prune -a` removes every record, including cache shared with images that Docker does not count as reclaimable; bytes an image still references stay on disk"
+        } else {
+            "at least this much: $active in-use records are kept, and `builder prune -a` also removes unused cache shared with images, which this estimate leaves out"
+        }
+        estimates.push(DockerEstimate {
+            kind: if images { .Images } else { .BuildCache }
+            label: "Docker ${parts[0]} reclaimable"
+            size_bytes: bytes
+            note: "$total total on local endpoint $host; $detail; volumes are never touched"
+            danger: review_danger(6, bytes)
+        })
+    }
+    .Ok(move estimates)
+}

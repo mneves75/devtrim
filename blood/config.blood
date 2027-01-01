@@ -1,0 +1,392 @@
+namespace devtrim
+
+priv fn config_permission_error(fd: std.os.BorrowedFd, st: std.sys.CStat, what: str, path: str, sticky_allowed: bool)
+    -> Option<str> needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if Volume.check_ownership(fd.raw_fd()) != 0 {
+        return .Some("refusing $what on a volume that ignores ownership: $path")
+    }
+    let .Some(uid) = std.os.current_euid() else { return .Some("cannot determine effective UID") }
+    let owner = std.sys.stat_uid(st)
+    if owner != 0 && owner != uid {
+        return .Some("refusing $what owned by UID $owner (expected $uid or root): $path")
+    }
+    let mode = std.sys.stat_mode(st)
+    if (mode & 0o022u16) != 0 && !(sticky_allowed && (mode & 0o1000u16) != 0) {
+        return .Some("refusing $what that its group or others can write: $path")
+    }
+    let acl = Volume.config_acl(fd.raw_fd())
+    if acl < 0 { return .Some("cannot inspect ACLs of $what: $path") }
+    if acl != 0 {
+        return .Some("refusing $what: an extended ACL grants access to another account (check its contents, list entries with ls -le, remove the granting one with chmod -a# <index>): $path")
+    }
+    // The permission bits and the ACL must refer to one unchanged state.
+    let before = std.sys.stat_ctime(st)
+    let after = std.sys.stat_ctime(fd.fstat()?)
+    if before.sec != after.sec || before.nsec != after.nsec {
+        return .Some("permissions changed while reading $what: $path")
+    }
+    .None
+}
+
+// Config files may live behind dotfile links. Inspect every link through
+// its parent descriptor. Only the final regular file is read.
+priv fn link_target(dir: std.os.DirFd, name: str, before: std.sys.CStat) -> str
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let out: [u8] = buf.slice_mut(0, 4096)
+    let n = std.os.readlinkat(dir, name, mut out)?
+    if n == 0 || n == 4096 { fail std.os.Errno { code: std.os.EINVAL } }
+    let after = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let t = std.sys.stat_ctime(before)
+    let u = std.sys.stat_ctime(after)
+    if std.sys.stat_dev(before) != std.sys.stat_dev(after) || std.sys.stat_ino(before) != std.sys.stat_ino(after) ||
+        t.sec != u.sec || t.nsec != u.nsec {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    buf.to_str_range(0, n) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+}
+
+priv fn push_parts(mut pending: Vec<str>, path: str) {
+    let parts = path.split("/")
+    parts.reverse()
+    for part in move parts {
+        if !part.is_empty() && part != "." { pending.push(move part) }
+    }
+}
+
+priv struct ConfigPath { path: str, bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+priv fn config_source(dir: std.os.DirFd, name: str, path: str, expected: std.sys.CStat)
+    -> Result<ConfigPath, str> needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    if !(std.sys.stat_meta(expected).kind is .File) { return .Err("refusing non-regular config: $path") }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if std.sys.stat_dev(st) != std.sys.stat_dev(expected) || std.sys.stat_ino(st) != std.sys.stat_ino(expected) ||
+        !(std.sys.stat_meta(st).kind is .File) {
+        return .Err("config changed while opening: $path")
+    }
+    let issue = config_permission_error(fd.borrow(), st, "config", path, false)?
+    if issue is .Some(message) { return .Err(message.clone()) }
+    if std.sys.stat_size(st) > 1048576 { return .Err("config exceeds 1048576 bytes: $path") }
+    .Ok(ConfigPath { path: path.clone(), bytes: read_stable_file(fd, st, 1048576)? })
+}
+
+// Protect entries record an alias without reading the target file.
+priv fn config_path(path: str, read_config: bool, observed: bool) -> Result<ConfigPath, str>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let pending: Vec<str> = []
+    push_parts(mut pending, path)
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let walked = "/"
+    let parents: Vec<LinkId> = []
+    let hops: u64 = 0
+    let leaf_seen = observed
+    while !pending.is_empty() {
+        let part = pending.pop() catch { std.NotFound {} => return .Err("invalid path: $path") }
+        let leaf = pending.is_empty()
+        let current = dir.borrow().fstat()?
+        if read_config {
+            let issue = config_permission_error(dir.borrow(), current, "config ancestor", walked, !leaf)?
+            if issue is .Some(message) { return .Err(message.clone()) }
+        }
+        if part == ".." {
+            if parents.is_empty() { continue }
+            let parent = parents.pop() catch { std.NotFound {} => return .Err("invalid parent: $path") }
+            let up = dir.open_dir_at_nofollow("..")?
+            let old = std.mem.replace(mut dir, move up)
+            std.os.DirFd.close_quiet(move old)
+            let st = dir.borrow().fstat()?
+            if std.sys.stat_dev(st) != parent.dev || std.sys.stat_ino(st) != parent.ino {
+                return .Err("parent changed while resolving $path")
+            }
+            walked = std.path.parent(walked) catch { std.NotFound {} => return .Err("invalid parent: $path") }
+            continue
+        }
+        let next = std.path.join(walked, part)
+        let st = dir.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                if e.code != std.os.ENOENT { fail std.os.Errno { code: e.code } }
+                if read_config {
+                    if leaf_seen { return .Err("refusing missing config or symlink target: $next") }
+                    return .Ok(ConfigPath { path: next.clone() })
+                }
+                if pending.contains("..") { return .Err("unresolved parent in protect entry: $path") }
+                pending.reverse()
+                let missing = next.clone()
+                for item in pending { missing = std.path.join(missing, item) }
+                return .Ok(ConfigPath { path: move missing })
+            }
+        }
+        if std.sys.stat_meta(st).kind is .Symlink {
+            hops += 1
+            if hops > 32 { return .Err("too many symlink hops: $path") }
+            if read_config {
+                let .Some(uid) = std.os.current_euid() else { return .Err("cannot determine effective UID") }
+                let owner = std.sys.stat_uid(st)
+                if owner != 0 && owner != uid { return .Err("untrusted config symlink: $next") }
+                if leaf { leaf_seen = true }
+            }
+            let target = link_target(dir, part, st)?
+            if read_config && leaf && (target.ends_with("/") || target.ends_with("/.") || target == ".") {
+                return .Err("config link requires a directory: $next")
+            }
+            if std.path.is_abs(target) {
+                let root = std.os.DirFd.open_dir_nofollow("/")?
+                let old = std.mem.replace(mut dir, move root)
+                std.os.DirFd.close_quiet(move old)
+                walked = "/"
+                parents = []
+            }
+            push_parts(mut pending, target)
+            continue
+        }
+        if leaf {
+            if read_config { return config_source(dir, part, next, st)? }
+            return .Ok(ConfigPath { path: next.clone() })
+        }
+        let child = dir.open_dir_at_nofollow(part)?
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+        parents.push(LinkId { dev: std.sys.stat_dev(current), ino: std.sys.stat_ino(current) })
+        walked = move next
+    }
+    if read_config { return .Err("config resolves to a directory: $path") }
+    .Ok(ConfigPath { path: move walked })
+}
+
+priv fn read_stable_file(fd: std.os.Fd, st: std.sys.CStat, limit: i64) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let size = std.sys.stat_size(st)
+    if size < 0 || size > limit { fail std.os.Errno { code: std.os.EINVAL } }
+    // One extra byte distinguishes EOF from a file growing after fstat.
+    let cap = size.to_u64() + 1
+    let bytes = std.bytes.Bytes.zeroed(cap)
+    let used: u64 = 0
+    while used < cap {
+        let chunk: [u8] = bytes.slice_mut(used, cap)
+        let n = fd.read(mut chunk)?
+        if n == 0 { break }
+        used += n
+    }
+    let before = std.sys.stat_ctime(st)
+    let after = std.sys.stat_ctime(fd.fstat()?)
+    if used != size.to_u64() || before.sec != after.sec || before.nsec != after.nsec {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    bytes.truncate(used)
+    bytes
+}
+
+pub struct Protection { literal: str, resolved: str }
+
+pub struct ScanEnvironment {
+    docker_host: Option<str> = .None
+    probe_simulators: bool = false
+    default_cache_paths: bool = false
+    cache_search_path: Option<str> = .None
+    npm_cache_root: Option<str> = .None
+    brew_cache_pinned: bool = false
+    go_module_cache: Option<str> = .None
+    swiftly_home: Option<str> = .Some("")
+}
+
+// Capture once at the command, MCP request or window boundary. Workers
+// recheck paths on every scan without consulting the process environment.
+pub fn scan_environment(home: str) -> ScanEnvironment needs { std.sys.Env } {
+    ScanEnvironment {
+        docker_host: docker_host_setting(home)
+        cache_search_path: std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .None }
+        npm_cache_root: npm_cache_root(home)
+        brew_cache_pinned: package_cache_pinned(home, "brew")
+        go_module_cache: std.sys.Env.var_strict("GOMODCACHE") catch { std.Malformed { .. } => .None }
+        default_cache_paths: cache_environment_clear(home)
+        probe_simulators: can_probe_simulators()
+        swiftly_home: swiftly_environment()
+    }
+}
+
+pub struct Settings {
+    environment: ScanEnvironment = ScanEnvironment {}
+    preview_shred: bool = false
+    cache_layout_verified: bool = false
+    simulators: Option<SimulatorInventory> = .None
+    docker: Option<DockerInventory> = .None
+    roots: Vec<str> = []
+    protect: Vec<Protection> = []
+    codex_homes: Vec<str> = []
+    active_days: u64 = 30
+    retain_days: u64 = 30
+}
+
+priv fn config_codex_home(raw: str, home: str, others: Vec<str>, mut ids: Set<LinkId>) -> Option<str>
+    needs { std.os.Libc } {
+    let path = expand_home(raw, home)
+    if !path.starts_with("$home/") || path.split("/").contains("..") || path.split("/").contains(".") {
+        return .None
+    }
+    let clean = std.path.normalize(path)
+    let parts = clean.split("/")
+    if clean == home || overlaps_entry(parts, "$home/.codex") { return .None }
+    for other in others {
+        if overlaps_entry(parts, other) { return .None }
+    }
+    let dir = open_inventory_root(clean, true) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    let id = LinkId { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) }
+    if !ids.insert(id) { return .None }
+    .Some(move clean)
+}
+
+// A linked default could alias another profile. Do not follow it.
+priv fn reserve_default_codex(home: str, mut ids: Set<LinkId>) -> bool needs { std.os.Libc } {
+    let st = std.os.lstat("$home/.codex") catch { e => return e.code == std.os.ENOENT }
+    if !(std.sys.stat_meta(st).kind is .Dir) { return false }
+    ids.insert(LinkId { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) })
+}
+
+priv fn config_values(doc: toml.Value, home: str) -> Result<Settings, str> needs { std.os.Libc, Volume } {
+    let .Table(entries) = doc else { return .Err("expected a table") }
+    let result = Settings {}
+    let retain: Option<u64> = .None
+    let ids: Set<LinkId> = Set.new()
+    for entry in entries {
+        let key = entry.key
+        if key == "active_days" || key == "retain_days" {
+            let .Int(days) = entry.value else { return .Err("$key must be an integer") }
+            if days < 0 || days > 4294967295i64 { return .Err("$key must be between 0 and 4294967295") }
+            if key == "active_days" {
+                result.active_days = std.num.max(1, days.to_u64())
+            } else {
+                retain = .Some(std.num.max(1, days.to_u64()))
+            }
+            continue
+        }
+        if key != "protect" && key != "roots" && key != "codex_homes" { return .Err("unknown field `$key`") }
+        let .Array(items) = entry.value else { return .Err("$key must be an array of strings") }
+        if key == "codex_homes" && !items.is_empty() && !reserve_default_codex(home, mut ids) {
+            return .Err("cannot verify codex_homes against $home/.codex")
+        }
+        for item in items {
+            let .Str(raw) = item else { return .Err("$key must be an array of strings") }
+            if raw.contains("\u{0}") { return .Err("NUL in $key entry") }
+            if key == "roots" {
+                if raw.is_empty() || raw.split("/").contains("..") { return .Err("invalid roots entry `$raw`") }
+                result.roots.push(raw.clone())
+                continue
+            }
+            if key == "codex_homes" {
+                let .Some(path) = config_codex_home(raw, home, result.codex_homes, mut ids) else {
+                    return .Err("invalid or overlapping codex_homes entry `$raw`")
+                }
+                result.codex_homes.push(move path)
+                continue
+            }
+            let path = expand_home(raw, home)
+            if !std.path.is_abs(path) { return .Err("protect entry `$raw` must expand to an absolute path") }
+            if path.split("/").contains("..") { return .Err("parent component in protect entry `$raw`") }
+            let clean = std.path.normalize(path)
+            let alias = config_path(clean, false, false) catch {
+                e => return .Err("cannot resolve protect entry `$raw` (errno ${e.code})")
+            }
+            match alias {
+                .Err(reason) => return .Err(reason.clone())
+                .Ok(resolved) => result.protect.push(Protection { literal: clean.clone(), resolved: resolved.path.clone() })
+            }
+        }
+    }
+    result.retain_days = retain ?? std.num.max(30, result.active_days)
+    .Ok(move result)
+}
+
+// A home on a noowners volume can be inspected when there is no config.
+// Only a missing entry permits skipping the permission checks.
+@derive(Copy)
+priv enum ConfigProbe { Missing, Unknown, Present }
+
+priv fn config_probe(home: str) -> ConfigProbe needs { std.os.Libc } fails { std.os.Errno } {
+    let user = open_inventory_root(home, true)?
+    defer std.os.DirFd.close_quiet(move user)
+    let dir = user.open_dir_at_nofollow(".config") catch {
+        e => return if e.code == std.os.ENOENT { .Missing } else { .Unknown }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let _ = dir.fstatat("devtrim.toml", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => return if e.code == std.os.ENOENT { .Missing } else { .Unknown }
+    }
+    .Present
+}
+
+pub fn configured_settings(home: str) -> Result<Settings, str>
+    needs { std.os.Libc, Volume } {
+    let probe = config_probe(home) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .Ok(Settings {}) }
+            return .Err("cannot inspect $home/.config (errno ${e.code})")
+        }
+    }
+    if probe is .Missing { return .Ok(Settings {}) }
+    let loaded = config_path("$home/.config/devtrim.toml", true, probe is .Present) catch {
+        e => {
+            return .Err("cannot safely read $home/.config/devtrim.toml (regular file, maximum 1 MiB, errno ${e.code})")
+        }
+    }
+    let source = match move loaded {
+        .Err(message) => return .Err(move message)
+        .Ok(value) => value
+    }
+    let doc = toml.parse_bytes(source.bytes.view_of()) catch {
+        e => return .Err("invalid config: $home/.config/devtrim.toml at line ${e.line}, column ${e.col}")
+    }
+    match config_values(doc, home) {
+        .Err(message) => .Err("invalid config: $home/.config/devtrim.toml: $message")
+        .Ok(settings) => .Ok(move settings)
+    }
+}
+
+priv fn warn_named_root(root: str, spelling: str, home: str) -> bool needs { std.os.Libc, std.sys.Stdio } {
+    let dir = open_inventory_root(root, true) catch {
+        e => {
+            if e.code == std.os.ENOENT {
+                std.sys.Stdio.eprintln("warn scan root does not exist and was skipped: ${terminal_safe(spelling)}")
+            }
+            return e.code != std.os.ENOENT
+        }
+    }
+    std.os.DirFd.close_quiet(move dir)
+    let folded = std.text.ascii_lower_str(root)
+    let shown = terminal_safe(root)
+    if suggest_under(std.text.ascii_lower_str(home), folded) {
+        std.sys.Stdio.eprintln("warn scan root $shown is the home folder or contains it; the walk enters every folder under it, which is slow and can trigger macOS privacy prompts for Desktop, Documents and Downloads")
+    }
+    if protected_system_root(folded) is .Some(base) {
+        std.sys.Stdio.eprintln("warn scan root $shown is inside $base, which devtrim never removes from; nothing under it is offered")
+    }
+    true
+}
+
+// A protected descendant also prevents recommending its enclosing directory.
+priv fn overlaps_entry(parts: Vec<str>, entry: str) -> bool {
+    if entry == "/" { return true }
+    let target = entry.split("/")
+    for i in 0..std.num.min(parts.len(), target.len()) {
+        if !std.text.eq_fold(parts[i], target[i]) { return false }
+    }
+    true
+}
+
+priv fn protected_path(path: str, protected: Vec<Protection>) -> Option<str> {
+    if protected.is_empty() { return .None }
+    let normalized = std.path.normalize(path)
+    let parts = normalized.split("/")
+    for entry in protected {
+        if normalized == "/" || overlaps_entry(parts, entry.literal) ||
+            (entry.literal != entry.resolved && overlaps_entry(parts, entry.resolved)) {
+            return .Some(entry.literal.clone())
+        }
+    }
+    .None
+}

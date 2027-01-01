@@ -1,0 +1,9 @@
+namespace devtrim_cli
+
+pub fn main() -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError } {
+    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, devtrim.JournalWriter, devtrim.TrashWriter, devtrim.EmptyWriter, std.tasks.PoolTasks } {
+        devtrim.run_cli()?
+    }
+}

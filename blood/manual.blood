@@ -1,0 +1,69 @@
+namespace devtrim
+
+priv const CLI_ABOUT: str = "Developer-machine disk hygiene: measure, classify, trim — safely."
+
+// Only escape prose, never the roff macros or font controls.
+priv fn roff_text(value: str) -> str {
+    let text = value.replace("\\", "\\\\").replace("-", "\\-").replace("'", "\\*(Aq")
+    text = text.replace("\n.", "\n\\&.")
+    if text.starts_with(".") { return "\\&$text" }
+    text
+}
+
+priv fn roff_flag(long: str, separator: str) -> str {
+    let short = completion_short(long)
+    let names = ""
+    if !short.is_empty() { names.push("\\fB\\-$short\\fR$separator") }
+    names.push("\\fB\\-\\-${roff_text(long)}\\fR")
+    names
+}
+
+// In a filled paragraph, roff renders these source breaks as spaces.
+priv fn roff_paragraph(value: str) -> str {
+    let text = ""
+    let width: u64 = 0
+    for word in roff_text(value).split(" ") {
+        if width > 0 && width + word.len() >= 79 {
+            text.push("\n")
+            width = 0
+        } else if width > 0 {
+            text.push(" ")
+            width += 1
+        }
+        if width == 0 && word.starts_with(".") { text.push("\\&") }
+        text.push(word)
+        width += word.len()
+    }
+    text
+}
+
+priv fn manual_page() -> str {
+    let text = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n.TH DEVTRIM 1 \"December 31, 2026\" \"devtrim $VERSION\"\n"
+    let about = roff_text(CLI_ABOUT)
+    text.push(".SH NAME\ndevtrim \\-\n$about\n.SH SYNOPSIS\n\\fBdevtrim\\fR")
+    let options = completion_options("")
+    for flag in options {
+        let names = roff_flag(flag, "|")
+        text.push(" [$names]")
+    }
+    text.push(" [\\fIsubcommands\\fR]\n.SH DESCRIPTION\n$about\n.SH OPTIONS\n")
+    for flag in options {
+        let names = roff_flag(flag, ", ")
+        text.push(".TP\n$names")
+        let label = completion_value(flag)
+        if !label.is_empty() { text.push(" \\fI<$label>\\fR") }
+        let description = roff_paragraph(completion_help("", flag))
+        text.push("\n$description\n")
+    }
+    text.push(".SH SUBCOMMANDS\n")
+    for cmd in completion_children().split(" ") {
+        let title = roff_text("devtrim-${cmd}(1)")
+        let description = roff_paragraph(command_description(cmd))
+        text.push(".TP\n$title\n$description\n")
+    }
+    text.push(".SH EXTRA\n")
+    text.push(roff_text(examples()))
+    let version = roff_text(VERSION)
+    text.push(".SH VERSION\nv$version\n.SH AUTHORS\nMarcus Neves\n")
+    text
+}

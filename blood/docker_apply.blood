@@ -1,0 +1,92 @@
+namespace devtrim
+
+// Only these three typed cache commands can reach the dispatcher.
+priv struct DockerApproval {
+    host: str
+    identity: SnapshotIdentity
+    estimate: DockerEstimate
+}
+
+priv fn docker_action(approval: DockerApproval) -> PlanCommand {
+    let host = approval.host
+    if approval.estimate.kind is .Buildx(plan) {
+        return PlanCommand {
+            program: "docker"
+            args: ["--host", host.clone(), "buildx", "prune", "--builder", plan.builder.clone(), "-a", "-f"]
+            binding: .DockerBuildxPrune(plan.clone())
+        }
+    }
+    let images = approval.estimate.kind == .Images
+    PlanCommand {
+        program: "docker"
+        args: ["--host", host.clone(), if images { "image" } else { "builder" }, "prune", "-a", "-f"]
+        binding: if images { .DockerImagePrune(host.clone()) } else { .DockerBuilderPrune(host.clone()) }
+    }
+}
+
+priv fn docker_finding(approval: DockerApproval) -> Finding {
+    let row = approval.estimate
+    let command = docker_action(approval)
+    Finding {
+        category: .Some("docker")
+        label: row.label.clone()
+        path: .None
+        size_bytes: row.size_bytes
+        note: row.note.clone()
+        danger: row.danger
+        action: Info { kind: "command", program: .Some(move command.program), args: .Some(move command.args) }
+    }
+}
+
+priv fn review_docker(row: Finding, settings: Settings) -> Option<ReviewItem> {
+    let .Some(inventory) = settings.docker else { return .None }
+    if !inventory.report.errors.is_empty() { return .None }
+    for approval in inventory.approvals {
+        let expected = docker_finding(approval)
+        if std.json.encode(row) == std.json.encode(expected) {
+            return .Some(ReviewItem { finding: move expected, source: .Docker(approval.clone()) })
+        }
+    }
+    .None
+}
+
+priv fn docker_refresh(home: str, focus: Option<DockerEstimateKind>) -> Option<DockerObservation>
+    needs { std.os.Libc, Volume, std.sys.Env, std.sys.Process } {
+    if !account_home_matches(home) { return .None }
+    let .Ok(settings) = configured_settings(home) else { return .None }
+    if protected_path("$home/.docker/run/docker.sock", settings.protect).is_some() { return .None }
+    let env = scan_environment(home)
+    let .Ok(observed) = docker_client(home, env.cache_search_path, env.docker_host, [], focus) else { return .None }
+    move observed
+}
+
+priv fn docker_matches(observed: Option<DockerObservation>, approval: DockerApproval) -> bool {
+    let .Some(current) = observed else { return false }
+    current.host == approval.host && current.identity == approval.identity && current.estimates.contains(approval.estimate)
+}
+
+priv fn dispatch_docker(home: str, state: str, approval: DockerApproval, mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    let action = docker_action(approval)
+    let argv: Vec<str> = [action.program.clone()]
+    for arg in action.args { argv.push(arg.clone()) }
+    let ticket = journal_command_begin(state, "docker", argv, approval.estimate.size_bytes)?
+    defer journal_close(ticket)
+    let cleanup_failed = false
+    let observed = docker_refresh(home, .Some(approval.estimate.kind.clone()))
+    if !docker_matches(observed, approval) {
+        item.error = .Some("Docker endpoint or reclaimable storage changed after journaling")
+    } else if approval.estimate.kind is .Buildx(plan) {
+        item.status = "unknown"
+        item.error = buildx_dispatch(home, approval.identity, plan, action.args, std.text.join(argv, " "), mut cleanup_failed)?
+    } else {
+        item.status = "unknown"
+        let command = docker_command(approval.host, action.args, "/var/empty")
+        item.error = command_failure(command, std.text.join(argv, " "))?
+    }
+    finish_attempt(ticket, mut item, .None)?
+    if cleanup_failed {
+        fail HistoryError { message: "Docker result recorded but could not remove private Buildx configuration. Check history before retrying." }
+    }
+}

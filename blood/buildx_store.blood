@@ -1,0 +1,185 @@
+namespace devtrim
+
+// Installed names are candidates for a live probe. No stored driver option,
+// credential, platform, or command line becomes part of that probe.
+@derive(Eq)
+priv struct LocalBuilder {
+    name: str
+    nodes: Vec<str>
+}
+
+priv fn buildx_unique(node: std.json.DocNode, depth: u64) -> bool {
+    if depth > 8 { return false }
+    if node.is_object() {
+        let seen: Set<str> = Set.new()
+        let fields = node.fields()
+        loop {
+            let .Some(field) = fields.next(node) else { break }
+            if !seen.insert(field.key_str()) || !buildx_unique(field.value, depth + 1) { return false }
+        }
+    } else if node.is_array() {
+        let items = node.elems()
+        loop {
+            let .Some(item) = items.next(node) else { break }
+            if !buildx_unique(item, depth + 1) { return false }
+        }
+    }
+    true
+}
+
+priv fn buildx_instance_fields(node: std.json.DocNode, worker: bool) -> bool {
+    let fields = node.fields()
+    loop {
+        let .Some(field) = fields.next(node) else { break }
+        let key = field.key_str()
+        let value = field.value
+        if key == "Name" { continue }
+        if worker {
+            if key == "Endpoint" { continue }
+            if key == "DriverOpts" || key == "Files" {
+                if value.is_null() || value.is_object() { continue }
+            }
+            if key == "Platforms" || key == "Flags" || key == "BuildkitdFlags" {
+                if value.is_null() || value.is_array() { continue }
+            }
+        } else {
+            if key == "Driver" || key == "Nodes" { continue }
+            if key == "Dynamic" && value.as_bool() == .Some(false) { continue }
+            if key == "LastActivity" {
+                if value.is_null() { continue }
+                if value.as_str() is .Some(stamp) && stamp.len() <= 128 { continue }
+            }
+        }
+        return false
+    }
+    true
+}
+
+priv struct BuildxStore {
+    home: str
+    host: str
+    endpoints: Map<str, bool>
+}
+
+priv fn buildx_instance(text: str, filename: str, mut store: BuildxStore)
+    -> Result<Option<LocalBuilder>, str> needs { std.os.Libc, Volume } {
+    let invalid = "invalid or unsupported Buildx instance `$filename`"
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return .Err(invalid)
+    }
+    let root = doc.root()
+    if !root.is_object() || !buildx_unique(root, 0) { return .Err(invalid) }
+    let .Some(name) = root.get("Name") else { return .Err(invalid) }
+    if name.as_str() != .Some(filename.clone()) { return .Err(invalid) }
+    let .Some(field) = root.get("Driver") else { return .Err(invalid) }
+    let .Some(driver) = field.as_str() else { return .Err(invalid) }
+    if driver != "docker-container" {
+        if !docker_builder_name(driver) { return .Err(invalid) }
+        return .Ok(.None)
+    }
+    if !buildx_instance_fields(root, false) { return .Err(invalid) }
+    let .Some(nodes) = root.get("Nodes") else { return .Err(invalid) }
+    if !nodes.is_array() || nodes.len() == 0 || nodes.len() > 64 { return .Err(invalid) }
+    let names: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let local = true
+    let items = nodes.elems()
+    loop {
+        let .Some(node) = items.next(nodes) else { break }
+        if !node.is_object() || !buildx_instance_fields(node, true) { return .Err(invalid) }
+        let .Some(id) = node.get("Name") else { return .Err(invalid) }
+        let .Some(worker) = id.as_str() else { return .Err(invalid) }
+        if !docker_builder_name(worker) || !seen.insert(worker.clone()) { return .Err(invalid) }
+        let .Some(address) = node.get("Endpoint") else { return .Err(invalid) }
+        let .Some(endpoint) = address.as_str() else { return .Err(invalid) }
+        if endpoint.is_empty() || endpoint.len() > 4096 || endpoint.trim() != endpoint ||
+            std.text.escape_term_hazards(endpoint) != endpoint { return .Err(invalid) }
+        if endpoint != store.host {
+            if store.endpoints.get_cloned(endpoint) is .Some(accepted) {
+                if !accepted { local = false }
+            } else {
+                if store.endpoints.len() >= 128 { return .Err("too many Docker endpoints") }
+                let accepted = buildx_endpoint(store.home, endpoint, store.host)?
+                store.endpoints.insert(endpoint.clone(), accepted)
+                if !accepted { local = false }
+            }
+        }
+        names.push(move worker)
+    }
+    if !local { return .Ok(.None) }
+    names.sort()
+    .Ok(.Some(LocalBuilder { name: filename.clone(), nodes: move names }))
+}
+
+priv fn buildx_instances_dir(home: str) -> std.os.DirFd needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    buildx_directory(home, [".docker", "buildx", "instances"])?
+}
+
+priv fn buildx_read_store(home: str, host: str) -> Result<Vec<LocalBuilder>, str>
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let dir = buildx_instances_dir(home) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .Ok([]) }
+            fail std.os.Errno { code: e.code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let path = "$home/.docker/buildx/instances"
+    let initial = tagged_directory(dir, path)?
+    let builders: Vec<LocalBuilder> = []
+    let store = BuildxStore { home: home.clone(), host: host.clone(), endpoints: Map.new() }
+    let files: Vec<(str, SnapshotIdentity)> = []
+    let seen: Set<str> = Set.new()
+    let remaining: i64 = 1048576
+    let buffer = std.bytes.Bytes.new()
+    let cursor = std.os.DirCursor.new()
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    loop {
+        let .Some(entry) = cursor.next(dir, mut buffer, 65536)? else { break }
+        let name = buffer.to_str_range(entry.name_off, entry.name_off + entry.name_len) catch {
+            std.Malformed { .. } => return .Err("non-UTF-8 Buildx instance name")
+        }
+        if name == "." || name == ".." { continue }
+        if files.len() >= 128 { return .Err("too many Buildx instances") }
+        if !docker_builder_name(name) || !seen.insert(name.clone()) {
+            return .Err("invalid or duplicate Buildx instance name")
+        }
+        let expected = tagged_file(dir, name, initial.dev)?
+        let file = dir.open_at_bytes(name, flags, 0)?
+        defer std.os.close_quiet(move file)
+        if checked_snapshot_file(file, "$path/$name", false)? != expected {
+            return .Err("Buildx instance changed while opening")
+        }
+        let st = file.fstat()?
+        if snapshot_identity(st) != expected { return .Err("Buildx instance changed before reading") }
+        let bytes = read_stable_file(file, st, std.num.min(remaining, 65536))?
+        remaining -= bytes.len().to_i64()
+        let text = std.bytes.to_str(bytes.view_of()) catch {
+            std.Malformed { .. } => return .Err("non-UTF-8 Buildx instance")
+        }
+        match buildx_instance(text, name, mut store) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(.Some(builder)) => builders.push(move builder)
+            .Ok(.None) => ()
+        }
+        files.push((name.clone(), expected))
+    }
+    let current = buildx_instances_dir(home)?
+    defer std.os.DirFd.close_quiet(move current)
+    let changed = "Buildx instance store changed during inspection"
+    if tagged_directory(current, path)? != initial { return .Err(changed) }
+    for (name, expected) in files {
+        if tagged_file(current, name, initial.dev)? != expected { return .Err(changed) }
+    }
+    if tagged_directory(current, path)? != initial { return .Err(changed) }
+    builders.sort_by { a, b => a.name.cmp(b.name) }
+    .Ok(move builders)
+}
+
+priv fn local_builders(home: str, host: str) -> Result<Vec<LocalBuilder>, str>
+    needs { std.os.Libc, Volume } {
+    if !package_home(home) || !docker_local_host(host) { return .Err("invalid Buildx home or endpoint") }
+    buildx_read_store(home, host) catch {
+        e => .Err("cannot verify local Buildx instances (errno ${e.code})")
+    }
+}

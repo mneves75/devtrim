@@ -1,0 +1,342 @@
+namespace devtrim_desktop
+
+priv fn category_label(name: str, pt: bool) -> str {
+    match name {
+        "all" => if pt { "Todas as categorias" } else { "All categories" }
+        "caches" => if pt { "Caches de ferramentas" } else { "Tool caches" }
+        "node-modules" => "node_modules"
+        "artifacts" => if pt { "Arquivos de compilação" } else { "Build artifacts" }
+        "xcode" => "Xcode"
+        "simulators" => if pt { "Simuladores" } else { "Simulators" }
+        "toolchains" => if pt { "Ferramentas Swift" } else { "Swift toolchains" }
+        "installers" => if pt { "Instaladores" } else { "Installers" }
+        "docker" => "Docker"
+        "agents" => if pt { "Agentes de IA" } else { "AI agents" }
+        "leftovers" => if pt { "Arquivos residuais" } else { "Leftovers" }
+        "icloud" => "iCloud Drive"
+        "free" => if pt { "Prévia de liberação de espaço" } else { "Free space preview" }
+        "growth" => if pt { "Crescimento" } else { "Growth" }
+        "history" => if pt { "Histórico" } else { "History" }
+        "status" => if pt { "Sistema" } else { "Vitals" }
+        "settings" => if pt { "Configurações" } else { "Settings" }
+        _ => devtrim.terminal_safe(name)
+    }
+}
+
+priv fn category_controls(s: State, mut v: ui.View<Msg>, compact: bool, busy: bool, p: Palette) {
+    let pt = s.pt
+    if (s.shred_preview && s.category.is_empty()) || permanent_scope(s) {
+        v.text_box("permanent", if pt { "Exclusão permanente ativada. Desative em Configurações para usar a Lixeira." }
+            else { "Permanent deletion is on. Turn it off in Settings to use Trash." }, .Fill, .Hug, p.warning)
+    }
+    if s.category.is_empty() {
+        let heading = v.style(ui.Style { color: .Some(p.theme.text), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+        let label = if pt { "Analisar tudo" } else { "Scan all categories" }
+        v.row("overview", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.col("intro", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text_box("title", if pt { "Uso do disco" } else { "Disk usage" }, .Fill, .Hug, heading)
+                v.describe_heading()
+                let style = if s.overview is .Incomplete { p.warning }
+                    else if s.overview is .Measured { .. } { p.primary } else { p.secondary }
+                v.text_box("state", overview_state(s), .Fill, .Hug, style)
+                if !(s.overview is .Idle) { v.describe_live_polite() }
+            }
+            if !compact { scan_button(mut v, "all", label, .Hug, .Category("all")) }
+        }
+        if compact { scan_button(mut v, "all", label, .Fill, .Category("all")) }
+        // Reserve the capacity line and its bar, so the launch reply moves nothing below.
+        v.col("disk", ui.Box { gap: 6.0, min_h: if compact { 48.0 } else { 30.0 } }) { mut v =>
+            if s.overview is .Measured { space, runway, .. } { disk_usage(space, .Some(runway), mut v, pt, p) }
+        }
+        return
+    }
+    v.row("toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let style = ui.kit.ButtonStyle { size: if compact { .Sm } else { .Md }, disabled: busy }
+        ui.kit.button(mut v, "back", if pt { "Voltar" } else { "Back" }, style, p.kit, .Section(false))
+        v.text_box("heading", category_label(s.category, pt), .Fill, .Hug, p.primary)
+        v.describe_heading()
+        ui.kit.button(mut v, "refresh", if pt { "Atualizar" } else { "Refresh" }, style, p.kit, .Category(s.category.clone()))
+    }
+    if s.category == "history" {
+        let hint = if s.result.truncated {
+            if pt { "Últimos 100 registros · Há registros anteriores" } else { "Latest 100 entries · Older entries exist" }
+        } else if pt { "Operações anteriores · Horários em UTC" } else { "Previous operations · Times in UTC" }
+        v.text_box("history-scope", hint, .Fill, .Hug, p.secondary)
+        return
+    }
+    if s.category == "growth" || s.category == "status" || s.category == "settings" { return }
+    if s.category == "free" {
+        let goal = devtrim.terminal_safe(s.goal)
+        let summary = if busy {
+            if pt { "Meta de $goal · Verificando os itens…" } else { "Goal $goal · Checking items…" }
+        } else if !s.result.report.errors.is_empty() || !(s.phase is .Results) {
+            if pt { "Meta de $goal · Prévia indisponível" } else { "Goal $goal · Preview unavailable" }
+        } else {
+            let target = devtrim.parse_size(s.goal) ?? 0
+            let selected = devtrim.gb(s.result.selected)
+            let gap = devtrim.gb(std.u64.saturating_sub(target, s.result.selected))
+            if pt { "Meta de $goal · Seleção de $selected · Faltam $gap" }
+            else { "Goal $goal · Selected $selected · Shortfall $gap" }
+        }
+        v.text_box("goal-summary", summary, .Fill, .Hug, p.primary)
+        if !s.shred_preview {
+            v.text_box("preview", if pt { "Mover itens para a Lixeira não garante espaço livre." }
+                else { "Moving items to Trash does not guarantee free space." }, .Fill, .Hug, p.secondary)
+        }
+        return
+    }
+    if s.result.volume is .Some(space) {
+        let runway: Option<devtrim.Runway> = if s.category == "all" && !s.result.preview &&
+            s.result.report.errors.is_empty() { .Some(s.result.runway) } else { .None }
+        disk_usage(space, runway, mut v, pt, p)
+        return
+    }
+    v.text_box("capacity", if busy {
+        if pt { "Medindo espaço livre…" } else { "Checking free space…" }
+    } else if pt { "Espaço livre indisponível" } else { "Free space unavailable" }, .Fill, .Hug, p.secondary)
+}
+
+priv fn disk_usage(space: devtrim.FreeSpace, runway: Option<devtrim.Runway>, mut v: ui.View<Msg>, pt: bool, p: Palette) {
+    let free = devtrim.gb(space.available)
+    let total = devtrim.gb(space.total)
+    let capacity = if pt { "Disco · $free livres de $total" } else { "Disk · $free free of $total" }
+    if space.total == 0 || space.available > space.total {
+        v.text_box("capacity", capacity, .Fill, .Hug, p.secondary)
+        return
+    }
+    let used = (space.total - space.available).to_f32() / space.total.to_f32()
+    let pct = std.text.fmt_f64_fixed_ties_even(used.to_f64() * 100.0, 0)
+    capacity = if pt { "$capacity · $pct% em uso" } else { "$capacity · $pct% used" }
+    if runway is .Some(forecast) {
+        let trend = match forecast {
+            .Stable => if pt { "Espaço livre estável" } else { "Free space stable" }
+            .Unknown => if pt { "Projeção não medida" } else { "Runway not measured" }
+            .Days(days) => {
+                let count = std.text.fmt_f64_fixed_ties_even(days, 1)
+                if pt { "~$count dias até encher" } else { "~$count days until full" }
+            }
+        }
+        capacity = "$capacity · $trend"
+    }
+    v.text_box("capacity", capacity, .Fill, .Hug, p.secondary)
+    ui.kit.meter(mut v, "usage", used, 0.85, 0.95, 0.0, p.kit)
+}
+
+priv fn overview_state(s: State) -> str {
+    let pt = s.pt
+    if s.phase is .Unavailable { return if pt { "Medição interrompida." } else { "Measurement stopped." } }
+    match s.overview {
+        .Idle => if pt { "Confira seus projetos e sua pasta pessoal sem remover arquivos." }
+            else { "Check your projects and home folder without removing files." }
+        .Reading => if pt { "Medindo o espaço em disco…" } else { "Measuring disk usage…" }
+        .Incomplete => if pt { "Medição incompleta. Analise tudo." }
+            else { "Measurement incomplete. Scan all." }
+        .Measured { reclaimable, .. } => {
+            let bytes = devtrim.gb(reclaimable)
+            if pt { "Até $bytes recuperáveis" } else { "Up to $bytes reclaimable" }
+        }
+    }
+}
+
+// A category without a measured size stays blank. Zero would claim a result.
+priv fn measured_size(s: State, name: str) -> str {
+    if s.overview is .Measured { groups, .. } {
+        for group in groups {
+            if group.category == name { return devtrim.gb(group.bytes) }
+        }
+    }
+    ""
+}
+
+priv fn breakdown(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let groups = s.review.breakdown
+    if groups.is_empty() || s.offset != 0 || filtered(s) || s.review.count != 0 { return }
+    v.col("breakdown", ui.Box { gap: 6.0, pad: ui.Insets.xy(2.0, 8.0) }) { mut v =>
+        let total = devtrim.gb(s.result.reclaimable)
+        let heading = if s.pt { "Medido por categoria · $total" } else { "Measured by category · $total" }
+        v.text_box("heading", heading, .Fill, .Hug, p.primary)
+        v.describe_heading()
+        for i in 0..std.num.min(groups.len(), 7) {
+            let group = groups[i]
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("label", category_label(group.category, s.pt), .Fill, .Hug, p.secondary)
+                v.text("amount", devtrim.gb(group.bytes), p.primary)
+            }
+            ui.kit.progress_bar(mut v, "bar$i", group.bytes.to_f32() / groups[0].bytes.to_f32(), 0.0, p.kit)
+        }
+        ui.kit.divider_h(mut v, "bottom", p.kit)
+    }
+}
+
+priv fn category_symbol(name: str) -> str {
+    match name {
+        "caches" => "externaldrive"
+        "node-modules" => "shippingbox"
+        "artifacts" => "hammer"
+        "simulators" => "iphone"
+        "xcode" => "wrench.and.screwdriver"
+        "docker" => "cube.box"
+        "toolchains" => "swift"
+        "installers" => "arrow.down.circle"
+        "agents" => "terminal"
+        "leftovers" => "tray.full"
+        _ => "folder"
+    }
+}
+
+priv fn category_link(mut v: ui.View<Msg>, key: str, name: str, size: str, pt: bool, compact: bool, p: Palette) {
+    let t = p.theme
+    let title = category_label(name, pt)
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(if compact { 44.0 } else { 38.0 }) }) { mut v =>
+        let id = v.scope_id().child("open")
+        let style = v.style(ui.Style {
+            bg: .Some(t.surface), hover_bg: .Some(t.border), pressed_bg: .Some(p.pressed)
+            radius: 7.0, focus_for: id
+        })
+        v.button_box("open", "", .Fill, .Fill, style, .Category(name.clone()))
+        v.describe_label(if size.is_empty() { title.clone() } else { "$title · $size" })
+        v.row("label", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 10.0 }) { mut v =>
+            v.decorative()
+            let ink = p.link
+            v.system_symbol("symbol", category_symbol(name), 18.0, 15.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: ink })
+            v.text_box("title", title, .Fill, .Hug, p.primary)
+            if !size.is_empty() { v.text("size", size, p.secondary) }
+            v.system_symbol("chevron", "chevron.right", 12.0, 10.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: t.muted })
+        }
+    }
+}
+
+priv fn categories(s: State, mut v: ui.View<Msg>, compact: bool, p: Palette) {
+    let names = devtrim.inventory_categories()
+    let columns: u64 = if compact { 1 } else { 2 }
+    let style = ui.kit.ButtonStyle { fill: true, size: if compact { .Lg } else { .Md } }
+    v.scroll("category-list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        let valid = (devtrim.parse_size(s.goal) ?? 0) > 0
+        let goal_label = if s.pt { "Quanto espaço deseja liberar?" } else { "How much space do you need?" }
+        let help = if s.pt { "Use um valor positivo, como 10GiB." }
+            else { "Enter a positive size, like 10GiB." }
+        if valid { v.text_box("goal-label", goal_label, .Fill, .Hug, p.secondary) }
+        else {
+            v.text_box("goal-error", help, .Fill, .Hug, p.warning)
+            v.describe_live_polite()
+        }
+        v.row("goal-controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let field = input_spec(mut v, "goal", p)
+            v.field("goal", if s.pt { "Meta de espaço" } else { "Space goal" }, s.goal, field,
+                { move text => Msg.Goal(move text) })
+            if valid { v.on_key(.Enter, ui.Mods {}, .Category("free")) }
+            ui.kit.button(mut v, "preview", if s.pt { "Ver prévia" } else { "Preview" },
+                ui.kit.ButtonStyle { disabled: !valid }, p.kit, .Category("free"))
+        }
+        ui.kit.divider_h(mut v, "reports-divider", p.kit)
+        let wide = v.width() >= 650.0
+        if !wide {
+            v.row("reports", ui.Box { gap: 8.0 }) { mut v =>
+                ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, p.kit, .Category("growth"))
+                ui.kit.button(mut v, "history", category_label("history", s.pt), style, p.kit, .Category("history"))
+            }
+        }
+        v.row("system", ui.Box { gap: 8.0 }) { mut v =>
+            if wide {
+                ui.kit.button(mut v, "growth", category_label("growth", s.pt), style, p.kit, .Category("growth"))
+                ui.kit.button(mut v, "history", category_label("history", s.pt), style, p.kit, .Category("history"))
+            }
+            ui.kit.button(mut v, "status", category_label("status", s.pt), style, p.kit, .Category("status"))
+            ui.kit.button(mut v, "settings", category_label("settings", s.pt), style, p.kit, .Category("settings"))
+        }
+        v.text("group", if s.pt { "Categorias" } else { "Categories" }, p.secondary)
+        v.describe_heading()
+        for i in 0..names.len() {
+            if i % columns != 0 { continue }
+            v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                for j in i..std.num.min(i + columns, names.len()) {
+                    category_link(mut v, "category$j", names[j], measured_size(s, names[j]), s.pt, compact, p)
+                }
+            }
+        }
+        ui.kit.divider_h(mut v, "cloud-divider", p.kit)
+        v.row("cloud", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "icloud", "iCloud Drive", ui.kit.ButtonStyle {}, p.kit, .Category("icloud"))
+            v.text_box("cloud-hint", if s.pt { "Consulta separada, sem baixar arquivos" }
+                else { "Inspect separately without downloading files" }, .Fill, .Hug, p.secondary)
+        }
+    }
+}
+
+priv fn rebuild_label(cost: str, pt: bool) -> str {
+    match cost {
+        "none" => if pt { "Sem reconstrução" } else { "No rebuild" }
+        "redownload" => if pt { "Baixar novamente" } else { "Re-download" }
+        "rebuild" => if pt { "Reconstruir" } else { "Rebuild" }
+        "irreplaceable" => if pt { "Insubstituível" } else { "Irreplaceable" }
+        _ => devtrim.terminal_safe(cost)
+    }
+}
+
+priv fn cost_controls(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let names = ["none", "redownload", "rebuild", "irreplaceable"]
+    let columns: u64 = if v.width() < 720.0 { 2 } else { 4 }
+    let pt = s.pt
+    for group in 0..(4 / columns) {
+        v.row("costs$group", ui.Box { gap: 6.0 }) { mut v =>
+            for column in 0..columns {
+                let name = names[group * columns + column]
+                let bytes = s.result.costs.get_cloned(name)
+                let size = devtrim.gb(bytes ?? 0)
+                let selected = s.review.cost == name
+                let label = if pt && name == "none" { "Sem custo" }
+                    else if pt && name == "redownload" { "Baixar" }
+                    else { rebuild_label(name, pt) }
+                let style = ui.kit.ButtonStyle {
+                    fill: true, size: .Sm, disabled: bytes.is_none(), kind: if selected { .Secondary } else { .Ghost }
+                }
+                ui.kit.button(mut v, name, "$label · $size", style, p.kit,
+                    .Cost { name: name.clone(), revision: s.revision })
+                if bytes.is_some() { v.describe_radio(selected) }
+            }
+        }
+    }
+}
+
+priv fn finding(row: devtrim.Finding, mut v: ui.View<Msg>, index: u64, pt: bool,
+                p: Palette, detailed: bool) {
+    v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 10.0) }) { mut v =>
+        if row.category is .Some(name) {
+            v.text_box("category", category_label(name, pt), .Fill, .Hug, p.secondary)
+        }
+        v.row("summary", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            let missing = row.category.is_none() && row.size_bytes == 0
+            let label = if pt && row.label == "Not measured" { "Sem medição" } else { devtrim.terminal_safe(row.label) }
+            v.text_box("name", label, .Fill, .Hug, if missing { p.warning } else { p.primary })
+            v.text("size", if missing { "—" } else { devtrim.gb(row.size_bytes) }, p.primary)
+        }
+        if row.path is .Some(path) {
+            v.text_box("path", devtrim.terminal_safe(path), .Fill, .Hug, p.secondary)
+        }
+        if detailed && row.project is .Some(path) {
+            let label = if pt { "Projeto" } else { "Project" }
+            v.text_box("project", "$label · ${devtrim.terminal_safe(path)}", .Fill, .Hug, p.secondary)
+        }
+        if row.action.kind == "trash" || row.action.kind == "shred" || row.action.kind == "command" {
+            let risk = if pt { "Risco" } else { "Danger" }
+            let cost = rebuild_label(devtrim.rebuild_cost(row), pt)
+            let preview = if row.action.kind == "shred" {
+                if pt { "Prévia de exclusão permanente" } else { "Permanent deletion preview" }
+            } else if row.action.kind == "command" {
+                if pt { "Comando irreversível" } else { "Irreversible command" }
+            } else if pt { "Prévia da Lixeira" } else { "Trash preview" }
+            if row.action.program is .Some(program) && row.action.args is .Some(args) {
+                let command = devtrim.terminal_safe("$program ${std.text.join(args, " ")}")
+                v.text_box("command", command, .Fill, .Hug, p.warning)
+            }
+            v.text_box("review", "$preview · $risk ${row.danger}/10 · $cost", .Fill, .Hug,
+                if row.danger >= 4 { p.warning } else { p.primary })
+        }
+        if detailed && row.rebuild_hint is .Some(hint) {
+            v.text_box("rebuild", devtrim.terminal_safe(hint), .Fill, .Hug, p.secondary)
+        }
+        if (detailed || row.category.is_none()) && !row.note.is_empty() {
+            v.text_box("note", devtrim.terminal_safe(row.note), .Fill, .Hug, p.secondary)
+        }
+    }
+}

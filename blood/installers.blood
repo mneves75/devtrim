@@ -1,0 +1,130 @@
+namespace devtrim
+
+// Whole days since modification. Subtract seconds first so old timestamps
+// don't overflow when converted to nanoseconds.
+priv fn retained_file_age(st: std.sys.CStat, retain_days: u64) -> Option<u64> needs { std.sys.Clock } {
+    let modified = std.sys.stat_mtime(st)
+    let now = std.sys.Clock.wall().ns
+    let seconds = now / 1000000000
+    if now <= 0 || modified.sec > seconds { return .None }
+    let elapsed = std.i64.saturating_sub(seconds, modified.sec)
+    if modified.nsec > now % 1000000000 { elapsed -= 1 }
+    if elapsed < 0 { return .None }
+    let days = elapsed.to_u64() / 86400
+    if days < retain_days { .None } else { .Some(days) }
+}
+
+priv fn installer_path(home: str, path: str) -> bool {
+    if !path.starts_with("$home/") || !std.path.is_normalized(path) { return false }
+    let relative = path[home.len() + 1..].clone()
+    let parts = relative.split("/")
+    parts.len() == 2 && (parts[0] == "Downloads" || parts[0] == "Desktop") && matches_source(.Installer, parts[1])
+}
+
+// Retention and allocation are checked on the handle and then rechecked
+// against the directory entry. A name alone never authorizes a move.
+priv fn review_installer(home: str, relative: str, path: str, bytes: u64, retain_days: u64)
+    -> Option<ReviewItem> needs { std.os.Libc, std.sys.Clock, Volume } fails { std.os.Errno } {
+    let parts = relative.split("/")
+    if parts.len() != 2 || (parts[0] != "Downloads" && parts[0] != "Desktop") ||
+        !matches_source(.Installer, parts[1]) { return .None }
+    let base = inspect_home_dir(home, parts[0])?
+    defer std.os.DirFd.close_quiet(move base)
+    let dev = std.sys.stat_dev(base.borrow().fstat()?)
+    let original = tagged_file(base, parts[1], dev)?
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = base.open_at_bytes(parts[1], flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if !(std.sys.stat_meta(st).kind is .File) || snapshot_identity(st) != original ||
+        disk_allocation(st) != .Some(bytes) { return .None }
+    let .Some(days) = retained_file_age(st, retain_days) else { return .None }
+    if config_permission_error(fd.borrow(), st, "installer", path, false)?.is_some() { return .None }
+    let generation = Volume.plan_generation(fd.borrow().raw_fd())
+    if generation < 0 || generation > 4294967295i64 { return .None }
+    let again = inspect_home_dir(home, parts[0])?
+    defer std.os.DirFd.close_quiet(move again)
+    if tagged_file(again, parts[1], dev)? != original || snapshot_identity(fd.fstat()?) != original { return .None }
+    let identity = PlanIdentity { dev, ino: original.ino, generation: generation.to_u64().to_u32() }
+    let finding = Finding {
+        category: .Some("installers")
+        path: .Some(path.clone())
+        label: "installer archive: ${parts[1]}"
+        size_bytes: bytes
+        note: "untouched for $days days; installers do not re-download automatically, re-obtain from the vendor if needed"
+        danger: review_danger(3, bytes)
+        action: Info { kind: "trash" }
+    }
+    .Some(ReviewItem { source: .Filesystem(identity), finding: move finding })
+}
+
+priv fn retained_file_witness(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope) -> Option<u64>
+    needs { std.os.Libc, std.sys.Clock, Volume } {
+    let .Some(path) = row.path else { return .None }
+    if row.project.is_some() || target_scope(home, row) != .Some(scope) {
+        return .None
+    }
+    let .Ok(settings) = configured_settings(home) else { return .None }
+    if protected_path(path, settings.protect).is_some() { return .None }
+    if scope == .HistoryFile {
+        if history_witness(home, path, row, expected, settings) { return .Some(settings.retain_days) }
+        return .None
+    }
+    if scope != .Installer { return .None }
+    let item = review_installer(home, path[home.len() + 1..], path, row.size_bytes, settings.retain_days) catch {
+        std.os.Errno { .. } => return .None
+    }
+    let .Some(reviewed) = item else { return .None }
+    let .Filesystem(identity) = reviewed.source else { return .None }
+    preview_action(mut reviewed.finding, row.action.kind == "shred")
+    reviewed.finding.category = .None
+    if identity == expected && std.json.encode(reviewed.finding) == std.json.encode(row) { .Some(0) } else { .None }
+}
+
+priv fn checked_retained_file(home: str, row: Finding, expected: PlanIdentity, scope: TargetScope, fd: std.os.BorrowedFd)
+    -> Option<CheckedTarget> needs { std.os.Libc, std.sys.Clock, Volume } {
+    let before = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    if !(std.sys.stat_meta(before).kind is .File) || std.sys.stat_nlink(before) != 1 ||
+        std.sys.stat_dev(before) != expected.dev || std.sys.stat_ino(before) != expected.ino ||
+        Volume.plan_generation(fd.raw_fd()) != expected.generation.to_u64().to_i64() { return .None }
+    let .Some(days) = retained_file_witness(home, row, expected, scope) else { return .None }
+    let after = fd.fstat() catch { std.os.Errno { .. } => return .None }
+    let .Some(birth) = std.sys.stat_birth(after) else { return .None }
+    if snapshot_identity(before) != snapshot_identity(after) { return .None }
+    .Some(CheckedTarget {
+        identity: TrashIdentity { dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec }
+        scope: scope
+        history_days: days
+        project: .None
+    })
+}
+
+priv fn pin_retained_file(home: str, path: str) -> std.os.Fd needs { std.os.Libc } fails { HistoryError } {
+    let relative = path[home.len() + 1..].clone()
+    let parent = std.path.parent(relative) catch { std.NotFound {} => fail HistoryError { message: "missing parent" } }
+    let leaf = std.path.file_name(relative) ?? ""
+    let dir = inspect_home_dir(home, parent) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot open parent directory: $path" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    dir.open_at_bytes(leaf, flags, 0) catch {
+        std.os.Errno { .. } => fail HistoryError { message: "cannot pin reviewed file: $path" }
+    }
+}
+
+priv fn move_retained_file(home: str, state: str, operation: str, row: Finding, expected: PlanIdentity, scope: TargetScope,
+                       stop: std.sync.Atomic<bool>, mut item: CacheResult)
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { HistoryError } {
+    let .Some(path) = item.path else { fail HistoryError { message: "missing retained file path" } }
+    if target_scope(home, row) != .Some(scope) || row.path != item.path {
+        fail HistoryError { message: "unrecognized retained file: $path" }
+    }
+    let fd = pin_retained_file(home, path)?
+    defer std.os.close_quiet(move fd)
+    let .Some(checked) = checked_retained_file(home, row, expected, scope, fd.borrow()) else {
+        fail HistoryError { message: "retained file changed since preview: $path" }
+    }
+    send_reviewed(home, state, operation, [], row, expected, fd.borrow(), checked, -1, stop, mut item)?
+}

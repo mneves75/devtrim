@@ -1,0 +1,294 @@
+namespace devtrim
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct GrowthSnapshot {
+    ts: u64
+    free_bytes: u64
+    total_bytes: u64
+    categories: Map<str, u64>
+}
+
+@derive(std.Json)
+pub struct GrowthReport {
+    operation: str = "growth"
+    since_days: u64
+    recorded: bool = false
+    sample_count: u64 = 0
+    baseline_ts: Option<u64> = .None
+    current: GrowthSnapshot
+    free_delta_bytes: Option<i64> = .None
+    daily_burn_bytes: Option<i64> = .None
+    days_until_full: Option<f64> = .None
+    categories: Vec<CategoryDelta> = []
+    errors: Vec<str> = []
+}
+
+priv fn snapshot_bytes(path: str) -> Result<std.bytes.Bytes, str> needs { std.os.Libc } fails { std.os.Errno } {
+    for part in std.text.split(path, "/") {
+        if part == ".." { return .Err("refusing non-normal state directory path $path") }
+    }
+    let dir = open_inventory_root(path, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes("snapshots.jsonl", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    let .Some(uid) = std.os.current_euid() else { fail std.os.Errno { code: std.os.EACCES } }
+    let file = "$path/snapshots.jsonl"
+    if !(std.sys.stat_meta(st).kind is .File) { return .Err("refusing non-regular state file $file") }
+    if std.sys.stat_nlink(st) != 1 { return .Err("refusing hard-linked state file $file") }
+    if std.sys.stat_uid(st) != uid { return .Err("refusing state file not owned by current user: $file") }
+    let limit: i64 = 4194304
+    if std.sys.stat_size(st) > limit {
+        return .Err("snapshot file $file exceeds $limit byte safety cap")
+    }
+    .Ok(read_stable_file(fd, st, limit)?)
+}
+
+priv fn growth_delta(current: u64, older: u64) -> i64 {
+    let limit = std.i64.MAX.to_u64()
+    if current >= older { return std.num.min(current - older, limit).to_i64() }
+    if older - current > limit { return std.i64.MIN }
+    -(older - current).to_i64()
+}
+
+priv fn growth_burn(rate: f64) -> i64 {
+    let rounded = std.f64.round(rate)
+    if rounded >= std.i64.MAX.to_f64() { return std.i64.MAX }
+    if rounded <= std.i64.MIN.to_f64() { return std.i64.MIN }
+    rounded.to_i64()
+}
+
+priv fn forecast(mut report: GrowthReport, ts: u64, free: u64) {
+    let elapsed = report.current.ts - ts
+    report.baseline_ts = .Some(ts)
+    if report.current.total_bytes == 0 { return }
+    let delta = growth_delta(report.current.free_bytes, free)
+    report.free_delta_bytes = .Some(delta)
+    if elapsed < 3600 { return }
+    let rate = -delta.to_f64() / (elapsed.to_f64() / 86400.0)
+    report.daily_burn_bytes = .Some(growth_burn(rate))
+    if rate > 1.0 && report.current.free_bytes > 0 {
+        report.days_until_full = .Some(std.f64.round(report.current.free_bytes.to_f64() / rate * 10.0) / 10.0)
+    }
+}
+
+// Keep only the closest prior sample. On ties prefer the earlier timestamp,
+// matching the stable timestamp sort in the original reader.
+priv fn scan_snapshots(mut report: GrowthReport, data: [u8], path: str, mut index: SnapshotIndex) -> Option<str> {
+    std.bytes.validate_utf8(data) catch {
+        std.Malformed { .. } => return .Some("snapshot file $path is not valid UTF-8")
+    }
+    let now = report.current.ts
+    let target = now - std.num.min(now, report.since_days * 86400)
+    let distance = std.u64.MAX
+    let ts: u64 = 0
+    let free: u64 = 0
+    let previous: Map<str, u64> = Map.new()
+    let count: u64 = 0
+    let line: u64 = 0
+    let at: u64 = 0
+    while at < data.len {
+        line += 1
+        let start = at
+        let blank = true
+        while at < data.len && data[at] != '\n' {
+            if data[at] != ' ' && data[at] != '\r' && data[at] != '\t' { blank = false }
+            at += 1
+        }
+        let end = at
+        if at < data.len { at += 1 }
+        if blank { continue }
+        let parser = std.json.Pull.with_surrogates(data[start..end], .Reject)
+        let sample: GrowthSnapshot = parser.decode() catch {
+            std.json.Bad { .. } => return .Some("malformed snapshot record at $path line $line")
+        }
+        if !parser.at_end() || sample.total_bytes == 0 || sample.free_bytes > sample.total_bytes {
+            return .Some("invalid snapshot record at $path line $line")
+        }
+        if index.collect { index.lines.push(SnapshotLine { ts: sample.ts, start, end }) }
+        count += 1
+        if sample.ts >= now { continue }
+        let diff = if sample.ts >= target { sample.ts - target } else { target - sample.ts }
+        if diff < distance || (diff == distance && sample.ts < ts) {
+            distance = diff
+            ts = sample.ts
+            free = sample.free_bytes
+            previous = sample.categories
+        }
+    }
+    report.sample_count = count
+    if distance != std.u64.MAX {
+        forecast(mut report, ts, free)
+        growth_compare(mut report.categories, previous)
+    }
+    .None
+}
+
+priv fn growth_history(mut report: GrowthReport, root: str) needs { std.os.Libc } {
+    let loaded = snapshot_bytes("$root/devtrim") catch {
+        e => {
+            if e.code != std.os.ENOENT {
+                report.errors.push("cannot safely read $root/devtrim/snapshots.jsonl (owned single-link regular file, maximum 4 MiB, errno ${e.code})")
+            }
+            return
+        }
+    }
+    let bytes = match move loaded {
+        .Err(reason) => { report.errors.push(move reason); return }
+        .Ok(value) => value
+    }
+    let index = SnapshotIndex { collect: false }
+    if scan_snapshots(mut report, bytes.view_of(), "$root/devtrim/snapshots.jsonl", mut index) is .Some(reason) {
+        report.errors.push(reason.clone())
+    }
+}
+
+pub fn growth_report(home: str, since: u64, settings: Settings) -> Result<GrowthReport, str>
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume, std.sys.Process } {
+    growth_for_roots(home, [], since, settings)
+}
+
+priv fn growth_for_roots(home: str, roots: Vec<str>, since: u64, settings: Settings) -> Result<GrowthReport, str>
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, Volume, std.sys.Process } {
+    let root = journal_root(home) catch {
+        HistoryError { message } => return .Err(message.clone())
+    }
+    let config = settings.clone()
+    config.environment = scan_environment(home)
+    growth_report_at(home, since, root, roots, config)
+}
+
+priv fn growth_roots(home: str, roots: Vec<str>) -> Vec<str> needs { std.os.Libc } {
+    if roots.is_empty() { project_roots(home) } else { roots.clone() }
+}
+
+pub fn growth_report_at(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings) -> Result<GrowthReport, str>
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let coverage: Option<ScanCoverage> = .None
+    let paths = growth_roots(home, roots)
+    let report = current_growth(home, since, root, paths, settings, mut coverage)?
+    growth_history(mut report, root)
+    .Ok(move report)
+}
+
+@derive(Copy)
+pub enum Runway { Unknown, Stable, Days(f64) }
+
+// Reuse the overview's own measurement. Reading the prior sample must
+// never start another scan or record the current one.
+pub fn desktop_runway(root: str, space: FreeSpace) -> Runway needs { std.os.Libc, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if now <= 0 || !std.path.is_abs(root) || space.total == 0 || space.available > space.total { return .Unknown }
+    let trend = GrowthReport {
+        since_days: 7
+        current: GrowthSnapshot {
+            ts: now.to_u64(), free_bytes: space.available, total_bytes: space.total, categories: Map.new()
+        }
+    }
+    growth_history(mut trend, root)
+    if !trend.errors.is_empty() { return .Unknown }
+    if trend.days_until_full is .Some(days) { return .Days(days) }
+    let .Some(burn) = trend.daily_burn_bytes else { return .Unknown }
+    if burn <= 1 { .Stable } else { .Days(0.0) }
+}
+
+pub struct DesktopGrowth {
+    trend: GrowthReport
+    snapshot_count: u64
+    snapshot_errors: Vec<str>
+    unexplained: Option<Report>
+}
+
+// Use the same roots and evidence for both panels. Incomplete category
+// coverage cannot establish that a folder lies outside every category.
+pub fn desktop_growth_at(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings,
+                         stop: std.sync.Atomic<bool>) -> Result<DesktopGrowth, str>
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let paths = growth_roots(home, roots)
+    let coverage: Option<ScanCoverage> = .Some(ScanCoverage {})
+    let trend = current_growth(home, since, root, paths, settings, mut coverage)?
+    growth_history(mut trend, root)
+    if stop.load(.Acquire) { return .Err("growth cancelled") }
+    let local = snapshots()
+    let unexplained: Option<Report> = .None
+    if coverage is .Some(known) {
+        let ranked = inventory_until(paths, true, stop)
+        if stop.load(.Acquire) { return .Err("growth cancelled") }
+        unexplained = .Some(suggest_uncovered(home, 8, settings, known, move ranked, []))
+    }
+    .Ok(DesktopGrowth {
+        trend: move trend
+        snapshot_count: local.findings.len()
+        snapshot_errors: move local.errors
+        unexplained: move unexplained
+    })
+}
+
+priv fn current_growth(home: str, since: u64, root: str, roots: Vec<str>, settings: Settings,
+                       mut coverage: Option<ScanCoverage>) -> Result<GrowthReport, str>
+    needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    if !std.path.is_abs(root) { return .Err("invalid XDG_STATE_HOME") }
+    let report = GrowthReport {
+        since_days: std.num.clamp(since, 1, 365)
+        current: GrowthSnapshot { ts: 0, free_bytes: 0, total_bytes: 0, categories: Map.new() }
+    }
+    let config = worker_settings(home, "all", settings)
+    growth_measure(mut report, home, roots, config, mut coverage)
+    // A long scan must not backdate the free-space measurement used for the forecast.
+    let space = match free_space(home) {
+        .Ok(value) => value
+        .Err(reason) => {
+            report.errors.push("volume space unavailable: $reason: $home")
+            FreeSpace { available: 0, total: 0 }
+        }
+    }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if now <= 0 { return .Err("invalid system time") }
+    report.current.ts = now.to_u64()
+    report.current.free_bytes = space.available
+    report.current.total_bytes = space.total
+    .Ok(move report)
+}
+
+priv fn growth_text(report: GrowthReport) -> str {
+    let free = if report.current.total_bytes > 0 {
+        "${gb(report.current.free_bytes)} / ${gb(report.current.total_bytes)}"
+    } else { "unavailable" }
+    let text = "growth (window: ${report.since_days}d, samples: ${report.sample_count}, free: $free)\n"
+    if report.free_delta_bytes is .Some(delta) {
+        let sign = if delta >= 0 { "+" } else { "-" }
+        text.push("  free space change: $sign${gb(std.i64.unsigned_abs(delta))}\n")
+    } else if report.errors.is_empty() {
+        text.push("  no prior snapshot yet; run `devtrim growth --record` periodically to build history\n")
+    }
+    if report.days_until_full is .Some(days) {
+        let runway = std.text.fmt_f64_fixed_ties_even(days, 1)
+        text.push("  runway at current burn rate: $runway days (~$runway days until full)\n")
+    }
+    for row in report.categories { text.push("${growth_row(row)}\n") }
+    text
+}
+
+priv fn growth(home: str, roots: Vec<str>, since: u64, record: bool, json: bool, settings: Settings) -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, Volume, std.sys.Process } fails { std.sys.IoError } {
+    let root = journal_root(home) catch {
+        HistoryError { message } => return error_report("growth", message, 1, json)?
+    }
+    let coverage: Option<ScanCoverage> = .None
+    let paths = growth_roots(home, roots)
+    let report = match current_growth(home, since, root, paths, settings, mut coverage) {
+        .Ok(value) => value
+        .Err(reason) => return error_report("growth", reason, 1, json)?
+    }
+    if !record || !report.errors.is_empty() { growth_history(mut report, root) }
+    if record { record_growth(mut report, root) }
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
+    } else {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(growth_text(report))?
+        for err in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(err)}") }
+    }
+    if report.errors.is_empty() { 0 } else { 1 }
+}

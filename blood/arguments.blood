@@ -1,0 +1,446 @@
+namespace devtrim
+
+priv struct Options {
+    command: str = ""
+    operand: Option<str> = .None
+    roots: Vec<str> = []
+    origin: str = "default"
+    display_roots: Vec<str> = []
+    settings: Settings = Settings {}
+    implicit: bool = false
+    display: str = ""
+    usage_flags: Vec<str> = []
+    unexpected_flag: str = ""
+    tip: str = ""
+    only_devtrim: bool = false
+    confirm_gb: Option<u64> = .None
+    apply: bool = false
+    yes: bool = false
+    yolo: bool = false
+    shred: bool = false
+    digest: Option<str> = .None
+    tasks: Vec<str> = []
+    warn: Option<str> = .None
+    top: Option<u64> = .None
+    limit: Option<u64> = .None
+    since: Option<u64> = .None
+    record: bool = false
+    output_file: Option<str> = .None
+    no_open: bool = false
+    all: bool = false
+    watch: bool = false
+    structured_only: bool = false
+    allow_apply: bool = false
+    json: bool = false
+}
+
+priv fn option_label(flag: str) -> str {
+    match flag {
+        "--root" => "--root <ROOTS>"
+        "--task" => "--task <TASKS>"
+        "--top" => "--top <TOP>"
+        "--limit" => "--limit <LIMIT>"
+        "--confirm" => "--confirm <CONFIRM_GB>"
+        "--since" => "--since <SINCE>"
+        "--warn-below" => "--warn-below <SIZE>"
+        "--output" => "--output <OUTPUT>"
+        "--expect-digest" => "--expect-digest <SHA256>"
+        "-y" => "--yes"
+        _ => flag.clone()
+    }
+}
+
+// clap parses --since through a signed 64-bit intermediate before
+// checking the u32 range. All other integer options parse directly as u64.
+priv fn argument_count(flag: str, value: str) -> Result<u64, str> {
+    if value.is_empty() { return .Err("cannot parse integer from empty string") }
+    let signed = flag == "--since"
+    let negative = signed && value.starts_with("-")
+    let start: u64 = if value.len() > 1 && (negative || value.starts_with("+")) { 1 } else { 0 }
+    let limit: u64 = if !signed { std.u64.MAX } else if negative { 9223372036854775808 } else { 9223372036854775807 }
+    let number: u64 = 0
+    for i in start..value.len() {
+        if !std.text.is_ascii_digit(value.byte(i)) { return .Err("invalid digit found in string") }
+        let digit = value.byte(i).to_u64() - '0'
+        if number > (limit - digit) / 10 {
+            if negative { return .Err("number too small to fit in target type") }
+            return .Err("number too large to fit in target type")
+        }
+        number = number * 10 + digit
+    }
+    if signed && (number > 4294967295 || (negative && number != 0)) {
+        let sign = if negative { "-" } else { "" }
+        return .Err("$sign$number is not in 0..=4294967295")
+    }
+    .Ok(number)
+}
+
+priv fn assign_value(mut opts: Options, flag: str, value: str) -> Option<str> {
+    let label = option_label(flag)
+    match flag {
+        "--root" => opts.roots.push(value.clone())
+        "--task" => opts.tasks.push(value.clone())
+        "--expect-digest" => opts.digest = .Some(value.clone())
+        "--output" => {
+            if value.is_empty() { return .Some("a value is required for '$label' but none was supplied") }
+            opts.output_file = .Some(value.clone())
+        }
+        "--warn-below" => {
+            if parse_size_result(value) is .Err(reason) { return .Some("invalid value '$value' for '$label': $reason") }
+            opts.warn = .Some(value.clone())
+        }
+        "--since" | "--limit" | "--top" | "--confirm" => {
+            let count = match argument_count(flag, value) {
+                .Err(reason) => return .Some("invalid value '$value' for '$label': $reason")
+                .Ok(amount) => amount
+            }
+            match flag {
+                "--confirm" => opts.confirm_gb = .Some(count)
+                "--since" => opts.since = .Some(std.num.clamp(count, 1, 365))
+                "--limit" => opts.limit = .Some(std.num.clamp(count, 1, 1000))
+                _ => opts.top = .Some(std.num.clamp(count, 1, 100))
+            }
+        }
+        _ => return .Some("unexpected argument '$flag' found")
+    }
+    .None
+}
+
+priv fn flag_name(arg: str) -> str {
+    if arg.starts_with("--") { return arg[0..arg.find("=") ?? arg.len()].clone() }
+    let name = "-"
+    for ch in arg[1..].chars() { name.push_char(ch); break }
+    name
+}
+
+priv fn known_flag(command: str, flag: str) -> bool {
+    flag == "-h" || flag == "-y" || (flag == "-V" && command.is_empty()) ||
+        (flag.starts_with("--") && completion_options(command).contains(flag[2..]))
+}
+
+// The help subcommand consumes topics verbatim, including tokens that
+// would normally be parsed as flags or an end-of-options delimiter.
+priv fn help_topics(args: Vec<str>, from: u64, mut opts: Options) -> Option<str> {
+    for i in from..args.len() {
+        let topic = args[i]
+        if i > from || (topic != "help" && !COMMANDS.split(" ").contains(topic)) {
+            return .Some("unrecognized subcommand '$topic'")
+        }
+        opts.command = topic.clone()
+    }
+    opts.display = "help"
+    .None
+}
+
+priv fn parse_args(args: Vec<str>, mut opts: Options) -> Option<str> {
+    let literal = false
+    let pending: Option<str> = .None
+    let settled: u64 = 0
+    let operand_settled = false
+    let seen: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let prior_count = settled
+        let prior_operand = operand_settled
+        settled = seen.len()
+        operand_settled = opts.operand.is_some()
+        let arg = args[i]
+        i += 1
+        if !literal && arg == "--" {
+            literal = true
+            continue
+        }
+        if !literal && arg.starts_with("-") && arg != "-" {
+            let flag = flag_name(arg)
+            let free_size = opts.command == "free" && opts.operand.is_none()
+            let unknown_short = false
+            if free_size && !arg.starts_with("--") {
+                for ch in arg[1..].chars() {
+                    if ch != 'y' && ch != 'h' { unknown_short = true; break }
+                }
+            }
+            if unknown_short || !known_flag(opts.command, flag) {
+                if free_size {
+                    // SIZE accepts a hyphenated value for a precise diagnostic.
+                    opts.operand = .Some(arg.clone())
+                    pending = validate_operand(opts)
+                    continue
+                }
+                return unexpected_flag(mut opts, flag, seen, args, i)
+            }
+            // Rust checks the pending operand at the next recognized
+            // option or end of input. An unexpected token takes precedence.
+            if pending.is_some() { return pending }
+            if !flag.starts_with("--") {
+                for ch in arg[1..].chars() {
+                    let short = "-"
+                    short.push_char(ch)
+                    match short {
+                        "-h" => { opts.display = "help"; return .None }
+                        "-V" if opts.command.is_empty() => { opts.display = "version"; return .None }
+                        "-y" if opts.yes => return .Some("the argument '--yes' cannot be used multiple times")
+                        "-y" => { opts.yes = true; seen.push("--yes") }
+                        _ => return unexpected_flag(mut opts, short, seen, args, i)
+                    }
+                }
+                settled = seen.len()
+                continue
+            }
+            let end = flag.len()
+            let label = option_label(flag)
+            if end < arg.len() && label == flag {
+                let extra = arg[end + 1..].clone()
+                opts.usage_flags = value_usage(opts.command, seen, prior_count, label)
+                if !prior_operand { opts.operand = .None }
+                return .Some("unexpected value '$extra' for '$label' found; no more were expected")
+            }
+            // An authorization repeated across the command boundary must
+            // never replace a digest or silently upgrade a request.
+            let repeated = match flag {
+                "--apply" => opts.apply
+                "--yes" => opts.yes
+                "--yolo" => opts.yolo
+                "--shred" => opts.shred
+                "--expect-digest" => opts.digest.is_some()
+                _ => false
+            }
+            if repeated || (seen.contains(label) && flag != "--task" && flag != "--root") {
+                return .Some("the argument '$label' cannot be used multiple times")
+            }
+            if !seen.contains(label) {
+                // clap propagates the innermost explicit global option.
+                // Repeated roots append only within the same command scope.
+                if flag == "--root" && !opts.command.is_empty() { opts.roots = [] }
+                seen.push(label.clone())
+            }
+            // A detached value is still pending when the next token is
+            // malformed. Only completed flags appear in clap's usage line.
+            if end < arg.len() || label == flag { settled = seen.len() }
+            match arg {
+                "--help" => { opts.display = "help"; return .None }
+                "--version" if opts.command.is_empty() => { opts.display = "version"; return .None }
+                "--json" => continue
+                "--all" => { opts.all = true; continue }
+                "--watch" => { opts.watch = true; continue }
+                "--record" => { opts.record = true; continue }
+                "--no-open" => { opts.no_open = true; continue }
+                "--structured-only" => { opts.structured_only = true; continue }
+                "--allow-apply" if opts.command == "mcp" && !opts.allow_apply => { opts.allow_apply = true; continue }
+                "--only-devtrim" => { opts.only_devtrim = true; continue }
+                "--apply" if !opts.apply => { opts.apply = true; continue }
+                "--yes" if !opts.yes => { opts.yes = true; continue }
+                "--yolo" if !opts.yolo => { opts.yolo = true; continue }
+                "--shred" if !opts.shred => { opts.shred = true; continue }
+                _ => ()
+            }
+            match flag {
+                "--root" | "--task" | "--top" | "--limit" | "--since" | "--warn-below" | "--output" | "--expect-digest" | "--confirm" => {
+                    let value = if end < arg.len() {
+                        arg[end + 1..arg.len()].clone()
+                    } else {
+                        if i == args.len() { return .Some("a value is required for '$label' but none was supplied") }
+                        if flag != "--warn-below" && args[i].starts_with("-") && args[i] != "-" {
+                            let next = args[i]
+                            if next == "--" {
+                                if i + 1 < args.len() && !opts.command.is_empty() && operand_label(opts.command).is_empty() {
+                                    return .Some("unexpected argument '${args[i + 1]}' found")
+                                }
+                            } else {
+                                let other = flag_name(next)
+                                if !known_flag(opts.command, other) {
+                                    seen.retain { item => item != label }
+                                    return unexpected_flag(mut opts, other, seen, args, i + 1)
+                                }
+                            }
+                            return .Some("a value is required for '$label' but none was supplied")
+                        }
+                        i += 1
+                        args[i - 1].clone()
+                    }
+                    if assign_value(mut opts, flag, value) is .Some(error) { return .Some(error) }
+                    continue
+                }
+                _ => return .Some("unexpected argument '$flag' found")
+            }
+        }
+        if opts.command.is_empty() {
+            if arg != "help" && !COMMANDS.split(" ").contains(arg) {
+                let commands = COMMANDS.split(" ")
+                commands.push("help")
+                let suggested = suggestions(arg, commands)
+                if suggested.len() == 1 { opts.tip = "a similar subcommand exists: '${suggested[0]}'" }
+                if suggested.len() > 1 { opts.tip = "some similar subcommands exist: '${std.text.join(suggested, "', '")}'" }
+                return .Some("unrecognized subcommand '$arg'")
+            }
+            if literal {
+                opts.tip = "subcommand '$arg' exists; to use it, remove the '--' before it"
+                return .Some("unexpected argument '$arg' found")
+            }
+            if arg == "help" { return help_topics(args, i, mut opts) }
+            opts.command = arg.clone()
+            seen = []
+            settled = 0
+        } else if opts.operand is .None && !operand_label(opts.command).is_empty() {
+            opts.operand = .Some(arg.clone())
+            pending = validate_operand(opts)
+        } else {
+            return .Some("unexpected argument '$arg' found")
+        }
+    }
+    if opts.command.is_empty() { opts.command = "tui"; opts.implicit = true }
+    opts.usage_flags = move seen
+    if opts.operand.is_none() && operand_label(opts.command).starts_with("<") {
+        return .Some("the following required arguments were not provided:")
+    }
+    pending
+}
+
+priv fn validate_operand(opts: Options) -> Option<str> {
+    let cmd = opts.command
+    if opts.operand == .Some("") && (cmd == "clean" || cmd == "explain" || cmd == "dashboard") {
+        return .Some("a value is required for '${operand_label(cmd)}' but none was supplied")
+    }
+    match cmd {
+        "free" => {
+            let size = opts.operand ?? ""
+            if parse_size_result(size) is .Err(reason) {
+                return .Some("invalid value '$size' for '<SIZE>': $reason")
+            }
+        }
+        "clean" => {
+            let category = opts.operand ?? "all"
+            if category != "all" && !inventory_categories().contains(category) {
+                return .Some("invalid value '$category' for '[TARGET]'")
+            }
+        }
+        "completions" => {
+            let shell = opts.operand ?? ""
+            if !SHELLS.split(" ").contains(shell) {
+                return .Some("invalid value '$shell' for '<SHELL>': supported shells: bash, zsh, fish")
+            }
+        }
+        _ => ()
+    }
+    .None
+}
+
+// Match the original CLI even when a flag precedes the verb. A literal
+// filename following -- cannot turn a terminal invocation into a JSON one.
+priv fn wants_json(args: Vec<str>) -> bool {
+    for arg in args {
+        if arg == "--" { break }
+        if arg == "--json" { return true }
+    }
+    false
+}
+
+priv fn operation_name(args: Vec<str>) -> str {
+    let root = false
+    let clean = false
+    for arg in args {
+        if arg == "--" { break }
+        if root { root = false; continue }
+        if arg == "--root" { root = true; continue }
+        if arg.starts_with("-") { continue }
+        if clean {
+            if inventory_categories().contains(arg) { return arg.clone() }
+            return "clean"
+        }
+        if arg == "clean" { clean = true; continue }
+        if COMMANDS.split(" ").contains(arg) { return arg.clone() }
+        return "unknown"
+    }
+    if clean { "clean" } else { "unknown" }
+}
+
+priv fn selected_operation(opts: Options) -> str {
+    if opts.implicit { return "tui" }
+    if opts.command == "clean" && opts.operand is .Some(target) && target != "all" {
+        return target.clone()
+    }
+    opts.command.clone()
+}
+
+priv fn rejected_flags(opts: Options) -> Option<str> {
+    let cmd = opts.command
+    let target = opts.operand ?? ""
+    let clean = cmd == "clean" && target != "leftovers"
+    let plan = clean || cmd == "purge" || cmd == "free"
+    let apply = plan || cmd == "trash-empty" || cmd == "optimize"
+    let shred = cmd == "scan" || (plan && target != "docker" && target != "simulators")
+    let rejected: Vec<str> = []
+    if opts.apply && !apply { rejected.push("--apply") }
+    if opts.yes && !apply { rejected.push("-y/--yes") }
+    if opts.yolo && !apply { rejected.push("--yolo") }
+    if opts.shred && !shred { rejected.push("--shred") }
+    if opts.digest.is_some() && (!opts.apply || !plan) { rejected.push("--expect-digest") }
+    if opts.json && (cmd == "tui" || cmd == "skill" || cmd == "mcp") {
+        rejected.push("--json")
+    }
+    if !rejected.is_empty() {
+        let name = selected_operation(opts)
+        let list = std.text.join(rejected, ", ")
+        return .Some("$name does not accept flag(s): $list")
+    }
+    // The dispatch gate is --apply. Prompt flags alone leave a preview
+    // read-only, and never grant authority to a command rejected above.
+    if opts.apply && plan && opts.digest is .Some(digest) {
+        if digest.len() != 64 { return .Some("invalid value for --expect-digest") }
+        for j in 0..digest.len() {
+            if !std.text.is_ascii_hexdigit(digest.byte(j)) { return .Some("invalid value for --expect-digest") }
+        }
+    }
+    .None
+}
+
+priv fn cli_failure(operation: str, message: str, code: u8, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json { return error_report(operation, message, code, true)? }
+    std.sys.Stdio.eprintln("error: ${terminal_safe(message)}")
+    code
+}
+
+priv fn usage_failure(operation: str, opts: Options, message: str) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = opts.command
+    let json = opts.json
+    let reason = if json { message.clone() } else { terminal_safe(message) }
+    let text = "error: $reason"
+    if message.starts_with("invalid value ") || message.starts_with("a value is required for ") {
+        if cmd == "clean" && message.contains("for '[TARGET]'") {
+            let names = inventory_categories()
+            text.push("\n  [possible values: all, ${std.text.join(names, ", ")}]")
+            names.push("all")
+            let suggested = similar_argument(opts.operand ?? "", names)
+            if !suggested.is_empty() { text.push("\n\n  tip: a similar value exists: '$suggested'") }
+        }
+    } else if message == "the following required arguments were not provided:" {
+        let label = operand_label(cmd)
+        text.push("\n  $label\n\nUsage: devtrim $cmd")
+        for flag in opts.usage_flags { text.push(" $flag") }
+        text.push(" $label")
+    } else {
+        let operand = operand_label(cmd)
+        let flag_error = !operand.is_empty() && (!opts.unexpected_flag.is_empty() || message.starts_with("unexpected value "))
+        if !opts.tip.is_empty() { text.push("\n\n  tip: ${opts.tip}") }
+        else if !operand.is_empty() && !opts.unexpected_flag.is_empty() {
+            let flag = if json { opts.unexpected_flag.clone() } else { terminal_safe(opts.unexpected_flag) }
+            text.push("\n\n  tip: to pass '$flag' as a value, use '-- $flag'")
+        }
+        if opts.usage_flags.is_empty() && !(opts.unexpected_flag.starts_with("--") && opts.operand.is_some()) {
+            text.push("\n\nUsage: ${usage(cmd)}")
+        } else {
+            text.push("\n\nUsage: devtrim")
+            if !cmd.is_empty() { text.push(" $cmd") }
+            for flag in opts.usage_flags { text.push(" $flag") }
+            if flag_error {
+                let label = if opts.operand.is_some() { operand.replace("[", "<").replace("]", ">") } else { operand.clone() }
+                text.push(" $label")
+            }
+        }
+    }
+    if cmd != "help" { text.push("\n\nFor more information, try '--help'.") }
+    if json { return error_report(operation, "$text\n", 2, true)? }
+    std.sys.Stdio.eprintln(text)
+    2
+}

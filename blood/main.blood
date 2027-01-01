@@ -1,0 +1,211 @@
+namespace devtrim
+
+pub const VERSION: str = "0.29.0-alpha.20"
+
+priv fn expand_home(path: str, home: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") { return "$home${path[1..]}" }
+    path.clone()
+}
+
+// A lexical ".." may remove a link or a nonexistent component. Only
+// collapse it if both spellings open the same directory without links.
+priv fn same_root(original: str, normalized: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let first = open_inventory_root(original, true)?
+    defer std.os.DirFd.close_quiet(move first)
+    let second = open_inventory_root(normalized, true)?
+    defer std.os.DirFd.close_quiet(move second)
+    storage_identity(first.borrow().fstat()?) == storage_identity(second.borrow().fstat()?)
+}
+
+pub fn resolve_root(raw: str, home: str) -> Result<str, str> needs { std.sys.Fs, std.os.Libc } {
+    let root = expand_home(raw, home)
+    if root.is_empty() { return .Err("root must not be empty") }
+    let absolute = if std.path.is_abs(root) { root.clone() } else {
+        let cwd = std.sys.Fs.resolve(".") catch {
+            std.sys.IoError { .. } => return .Err("cannot resolve current directory")
+        }
+        std.path.join(cwd, root)
+    }
+    let normalized = std.path.normalize(absolute)
+    if root.split("/").contains("..") {
+        let verified = same_root(absolute, normalized) catch { std.os.Errno { .. } => return .Err("cannot resolve scan root: $root") }
+        if !verified { return .Err("cannot resolve scan root: $root") }
+    }
+    .Ok(normalized)
+}
+
+// Rust project::normalized_roots removes descendants by path components.
+// The empty path has no components, so it covers every other root, but
+// cannot itself be walked. Only an omitted list selects default projects.
+priv fn selected_projects(home: str, roots: Vec<str>) -> Vec<str> needs { std.os.Libc } {
+    if roots.is_empty() { return project_roots(home) }
+    if roots.contains("") { return [] }
+    roots.clone()
+}
+
+priv fn project_roots(home: str) -> Vec<str> needs { std.os.Libc } {
+    let names: Vec<str> = [
+        "dev", "Developer", "Development", "Projects", "Code", "GitHub", "Repos", "Workspace", "www",
+        ".codex/worktrees", ".t3/worktrees", ".local/share/opencode/worktree", ".windsurf/worktrees", ".cursor/worktrees"
+    ]
+    let roots: Vec<str> = []
+    for name in names {
+        let path = std.path.join(home, name)
+        let meta = std.os.lstat(path) catch {
+            err => {
+                if err.code != std.os.ENOENT { roots.push(path.clone()) }
+                continue
+            }
+        }
+        if !(std.sys.stat_meta(meta).kind is .File) { roots.push(path) }
+    }
+    roots
+}
+
+pub fn portuguese() -> bool needs { std.sys.Env } {
+    for key in ["DEVTRIM_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var(key) is .Some(value) {
+            if !value.is_empty() { return std.text.ascii_lower_str(value).starts_with("pt") }
+        }
+    }
+    false
+}
+
+priv fn run(opts: Options, home: str) -> u8
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, EmptyWriter, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    match opts.command {
+        "disk" => disk(home, opts.warn, opts.json)?
+        "growth" => growth(home, opts.roots, opts.since ?? 7, opts.record, opts.json, opts.settings)?
+        "dashboard" => dashboard(home, opts)?
+        "trash-empty" => trash_empty(home, opts.only_devtrim, opts.json, opts.settings.protect)?
+        "status" if opts.watch => watch_status()?
+        "status" => status(opts.json)?
+        "scan" | "clean" | "purge" => scan(home, opts)?
+        "app-storage" => print_report(app_storage(home, opts.roots), opts.json)?
+        "uninstall" => uninstall(home, opts.operand ?? "", opts.json)?
+        "optimize" => optimize(opts.tasks, opts.json)?
+        "snapshots" => print_report(snapshots(), opts.json)?
+        "icloud" => print_report(icloud(home), opts.json)?
+        "largest" | "suggest" | "explain" | "worktrees" | "free" => {
+            let roots = if opts.roots.is_empty() { project_roots(home) } else { opts.roots.clone() }
+            if opts.command == "free" { return free_report(home, opts.operand ?? "", roots, opts.origin, opts.settings, opts.json)? }
+            if opts.command == "worktrees" { return print_worktrees(home, roots, opts.origin, opts.json)? }
+            if opts.command == "suggest" { return suggest(home, roots, opts.top ?? 15, opts.origin, opts.json, opts.settings)? }
+            if opts.command == "explain" { return explain(home, roots, opts.operand ?? "", opts.origin, opts.json, opts.settings)? }
+            print_largest(home, roots, opts.origin, opts.top ?? 20, opts.json)?
+        }
+        "tui" => tui(home, opts, portuguese())?
+        "analyze" => {
+            let root = opts.operand ?? home.clone()
+            if opts.json {
+                print_inventory("analyze", analyze_inventory(root), std.u64.MAX, true)?
+            } else {
+                explore(root, portuguese(), home, opts)?
+            }
+        }
+        _ => error_report(opts.command, "Unsupported command in the Blood preview. Use --help.", 2, opts.json)?
+    }
+}
+
+pub fn run_cli() -> u8
+    needs { std.os.Libc, Volume, Journal, JournalWriter, TrashWriter, EmptyWriter, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let raw = std.os.args_bytes()
+    let args: Vec<str> = []
+    let malformed = false
+    for value in raw {
+        let arg = value.to_str() catch { std.Malformed { .. } => { malformed = true; continue } }
+        args.push(arg)
+    }
+    let opts = Options { json: wants_json(args) }
+    let operation = operation_name(args)
+    if malformed { return cli_failure(operation, "argument is not UTF-8", 2, opts.json)? }
+    if parse_args(args, mut opts) is .Some(message) {
+        return usage_failure(operation, opts, message)?
+    }
+    if !opts.display.is_empty() {
+        if opts.json { return cli_failure(operation, "${opts.display} has no JSON form", 1, true)? }
+        if opts.display == "version" { return output("devtrim $VERSION\n")? }
+        return output(command_help(opts.command))?
+    }
+    if rejected_flags(opts) is .Some(message) {
+        return cli_failure(selected_operation(opts), message, 2, opts.json)?
+    }
+    if opts.implicit && (!std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1)) {
+        let _ = output("${help()}\n")?
+        return 2
+    }
+    if opts.command == "skill" || opts.command == "manpage" || opts.command == "completions" {
+        if opts.json { return cli_failure(operation, "${opts.command} has no JSON form", 1, true)? }
+        return reference(opts.command, opts.operand)?
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") || home == "/" {
+        return error_report(opts.command, "HOME must name an absolute home directory", 1, opts.json)?
+    }
+    if Volume.metadata_only() != 0 {
+        return error_report(opts.command, "cannot disable file downloads during inspection", 1, opts.json)?
+    }
+    if opts.command == "history" { return history(home, opts.limit ?? 20, opts.json)? }
+    if opts.command == "mcp" { return mcp(home, opts.roots, opts.structured_only, opts.allow_apply)? }
+    let config = match configured_settings(home) {
+        .Err(message) => return cli_failure(operation, message, 1, opts.json)?
+        .Ok(settings) => settings
+    }
+    if !opts.roots.is_empty() {
+        opts.origin = "flag"
+    } else if !config.roots.is_empty() && opts.command != "app-storage" {
+        opts.origin = "config"
+        opts.roots = config.roots.clone()
+    }
+    opts.settings = move config
+    if opts.watch && opts.json {
+        return cli_failure("status", "status --watch has no JSON form; use `status --json` for one document", 1, true)?
+    }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        if opts.watch { return cli_failure("status", "status --watch requires an interactive terminal; use --json for automation", 1, false)? }
+        if opts.command == "tui" { return cli_failure("tui", "the TUI requires an interactive stdin and stdout terminal", 1, false)? }
+    }
+    for i in 0..opts.roots.len() {
+        // Preserve a missing flag through selection. An apply must replay
+        // a reviewed digest, even at an interactive prompt.
+        if opts.roots[i].is_empty() && opts.origin == "flag" && (!opts.apply || opts.digest.is_some()) && !opts.record &&
+            opts.command != "tui" && opts.command != "dashboard" {
+            std.sys.Stdio.eprintln("warn scan root does not exist and was skipped: ")
+            opts.display_roots.push("")
+            continue
+        }
+        let absolute = match resolve_root(opts.roots[i], home) {
+            .Ok(path) => path
+            .Err(message) => return cli_failure(operation, message, 2, opts.json)?
+        }
+        if opts.command != "tui" && opts.command != "dashboard" && !(opts.apply && opts.json) {
+            let spelling = expand_home(opts.roots[i], home)
+            let present = warn_named_root(absolute, spelling, home)
+            if !opts.json {
+                opts.display_roots.push(if present { absolute.clone() } else { spelling.clone() })
+            }
+        }
+        opts.roots[i] = move absolute
+    }
+    opts.settings.environment = scan_environment(home)
+    if opts.command == "clean" || opts.command == "free" || opts.command == "scan" ||
+       opts.command == "explain" || opts.command == "tui" {
+        opts.settings.cache_layout_verified = opts.settings.environment.default_cache_paths &&
+            cache_locations_clear(home, opts.settings.environment.cache_search_path)
+    }
+    opts.settings.preview_shred = opts.shred
+    if opts.apply {
+        if opts.command == "optimize" { return apply_maintenance(home, opts)? }
+        if opts.command == "trash-empty" { return apply_empty(home, opts)? }
+        return apply_reviewed(home, opts)?
+    }
+    let queries: Vec<str> = ["growth", "suggest", "explain"]
+    if queries.contains(opts.command) { prepare_docker(home, mut opts.settings) }
+    if opts.settings.environment.probe_simulators && queries.contains(opts.command) {
+        opts.settings.simulators = .Some(simulator_cli(home, opts.settings.protect))
+    }
+    run(opts, home)?
+}

@@ -1,0 +1,271 @@
+namespace devtrim
+
+// Preserve the Rust CLI's debug escapes for untrusted paths, including
+// backslashes. Keep decomposed Latin accents attached to their base.
+pub fn terminal_safe(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let marks: u64 = 2
+    for ch in text.chars() {
+        let cp: u32 = ch
+        let accent = cp >= 0x300u32 && cp <= 0x36fu32 && cp != 0x34fu32
+        if accent && marks < 2 {
+            out.push_char(ch)
+            marks += 1
+            continue
+        }
+        marks = 2
+        if cp == 92 { out.push("\\\\") }
+        else if cp == 0 { out.push("\\0") }
+        else if cp == 9 { out.push("\\t") }
+        else if cp == 10 { out.push("\\n") }
+        else if cp == 13 { out.push("\\r") }
+        else if std.text.is_term_hazard(cp) || cp == 0xa0u32 || cp == 0xadu32 ||
+                (cp >= 0x80u32 && std.text.char_width(ch) == 0) {
+            out.push("\\u{")
+            std.text.push_hex_u64(mut out, cp.to_u64(), 1)
+            out.push("}")
+        } else {
+            out.push_char(ch)
+            marks = 0
+        }
+    }
+    out
+}
+
+priv fn scaled(bytes: u64, unit: u64, precision: u64) -> u64 {
+    let whole = bytes / unit * precision
+    let fraction = bytes % unit * precision
+    let floor = whole + fraction / unit
+    let rest = fraction % unit
+    if rest * 2 > unit || (rest * 2 == unit && floor % 2 != 0) { floor + 1 } else { floor }
+}
+
+pub fn gb(bytes: u64) -> str {
+    scaled_size(bytes, bytes)
+}
+
+priv fn scaled_size(bytes: u64, basis: u64) -> str {
+    if basis >= 1073741824 {
+        let tenths = scaled(bytes, 1073741824, 10)
+        return "${tenths / 10}.${tenths % 10} GB"
+    }
+    if basis >= 1048576 { return "${scaled(bytes, 1048576, 1)} MB" }
+    if basis >= 1024 { return "${scaled(bytes, 1024, 1)} KB" }
+    "$bytes B"
+}
+
+@derive(std.Json)
+pub struct Info {
+    @std.Json(rename: "type") kind: str = "info"
+    @std.Json(omit_empty) program: Option<str> = .None
+    @std.Json(omit_empty) args: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+pub struct Finding {
+    @std.Json(omit_empty) category: Option<str> = .None
+    label: str
+    path: Option<str>
+    size_bytes: u64
+    @std.Json(omit_empty) frees_at_least_bytes: Option<u64> = .None
+    note: str
+    danger: u8 = 1
+    action: Info = Info {}
+    @std.Json(omit_empty) rebuild_cost: Option<str> = .None
+    @std.Json(omit_empty) rebuild_hint: Option<str> = .None
+    @std.Json(omit_empty) project: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Report {
+    operation: str
+    applied: bool = false
+    @std.Json(omit_empty) plan_digest: Option<str> = .None
+    findings: Vec<Finding>
+    errors: Vec<str>
+}
+
+pub fn error_report(operation: str, message: str, code: u8, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json {
+        let report = Report { operation: operation.clone(), findings: [], errors: [message.clone()] }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
+    } else {
+        std.sys.Stdio.eprintln("error: ${terminal_safe(message)}")
+    }
+    code
+}
+
+priv fn inventory_note(largest: bool, partial: bool) -> str {
+    if largest {
+        if partial { return "report-only; sizes are estimated allocated bytes and lower bounds: unreadable entries were skipped" }
+        return "report-only; sizes are estimated allocated bytes"
+    }
+    if partial { return "report-only; lower bound, some entries below this path were unreadable" }
+    "report-only; estimated allocated bytes"
+}
+
+priv fn inventory_report(operation: str, data: Inventory, top: u64) -> Report {
+    let findings: Vec<Finding> = []
+    let largest = operation == "largest"
+    for i in 0..std.num.min(top, data.rows.len()) {
+        let row = data.rows[i]
+        let label = if largest { "large directory" } else if row.directory { "directory" } else { "file" }
+        findings.push(Finding {
+            label
+            path: .Some(row.path.clone())
+            size_bytes: row.size_bytes
+            note: inventory_note(largest, row.partial || (largest && !data.errors.is_empty()))
+        })
+    }
+    Report { operation: operation.clone(), findings, errors: data.errors.clone() }
+}
+
+pub fn inventory_json(operation: str, data: Inventory, top: u64) -> str {
+    std.json.encode(inventory_report(operation, data, top))
+}
+
+priv fn print_inventory(operation: str, data: Inventory, top: u64, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    print_report(inventory_report(operation, data, top), json)?
+}
+
+priv fn roots_note(home: str, roots: Vec<str>, origin: str) -> str {
+    let list = ""
+    for i in 0..roots.len() {
+        let root = roots[i]
+        if i != 0 { list.push(", ") }
+        if root == home { list.push("~") }
+        else if root.starts_with("$home/") {
+            list.push("~")
+            list.push(root[home.len()..root.len()])
+        } else { list.push(root) }
+    }
+    if origin == "flag" { return "scan roots: $list (from --root)" }
+    if origin == "config" { return "scan roots: $list (from `roots` in ~/.config/devtrim.toml; --root replaces them)" }
+    if roots.is_empty() {
+        return "scan roots: none; no default project folder exists (~/dev, ~/Developer, ~/Development, ~/Projects, ~/Code, ~/GitHub, ~/Repos, ~/Workspace, ~/www, ~/.codex/worktrees, ~/.t3/worktrees, ~/.local/share/opencode/worktree, ~/.windsurf/worktrees, ~/.cursor/worktrees); pass --root or set `roots` in ~/.config/devtrim.toml"
+    }
+    "scan roots: $list (default project folders; --root or `roots` in ~/.config/devtrim.toml replaces them)"
+}
+
+priv fn print_largest(home: str, roots: Vec<str>, origin: str, top: u64, json: bool) -> u8
+    needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    if !json { std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}") }
+    print_inventory("largest", inventory(roots, true), std.num.clamp(top, 1, 100), json)?
+}
+
+priv fn human_action(row: Finding) -> str {
+    match row.action.kind {
+        "trash" => "move to Trash"
+        "command" => "run `${terminal_safe(row.action.program ?? "")} ${terminal_safe(std.text.join(row.action.args ?? [], " "))}`"
+        "shred" => "permanently delete"
+        "none" => "excluded"
+        _ => "information only"
+    }
+}
+
+priv fn show_finding(mut text: str, row: Finding) {
+    let path = row.path ?? "-"
+    text.push_pad_start(gb(row.size_bytes), 9, std.text.Char(32))
+    text.push("  danger:${row.danger}  ${terminal_safe(row.label)}  ${terminal_safe(path)}\n")
+    let action = human_action(row)
+    text.push("           └─ ${terminal_safe(row.note)}")
+    if row.frees_at_least_bytes is .Some(floor) {
+        text.push("; frees at least ${gb(floor)}: hard links or clones can share blocks")
+    }
+    text.push("; action: $action\n")
+}
+
+priv fn show_rows(mut text: str, rows: Vec<Finding>, start: u64, end: u64) {
+    let next_project: u64 = 0
+    for i in start..end {
+        let row = rows[i]
+        if i >= next_project && row.project is .Some(root) {
+            next_project = i
+            let bytes: u64 = 0
+            while next_project < end && rows[next_project].project == row.project {
+                bytes = std.u64.saturating_add(bytes, rows[next_project].size_bytes)
+                next_project += 1
+            }
+            text.push("\n${terminal_safe(root)} · ${gb(bytes)} in ${next_project - i} item(s)\n")
+        }
+        show_finding(mut text, row)
+    }
+}
+
+priv fn print_errors(errors: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    for message in errors { std.sys.Stdio.eprintln("error: ${terminal_safe(message)}") }
+    1
+}
+
+priv fn print_report(report: Report, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    print_report_with_note(report, json, "")?
+}
+
+priv fn print_report_with_note(report: Report, json: bool, note: str) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(report)}\n")?
+    } else {
+        let text = ""
+        let total: u64 = 0
+        let actionable: u64 = 0
+        show_rows(mut text, report.findings, 0, report.findings.len())
+        for row in report.findings {
+            total = std.u64.saturating_add(total, row.size_bytes)
+            if row.action.kind == "trash" || row.action.kind == "shred" || row.action.kind == "command" {
+                actionable = std.u64.saturating_add(actionable, row.size_bytes)
+            }
+        }
+        if report.plan_digest.is_some() && report.errors.is_empty() {
+            text.push("\n${gb(actionable)} actionable across ${report.findings.len()} finding(s)\n")
+            if !note.is_empty() { text.push("$note\n") }
+            text.push("\ndry-run no changes made. Re-run with --apply to act.\n")
+        } else if report.findings.is_empty() {
+            text.push("\n0 B actionable across 0 finding(s)\n")
+        } else {
+            text.push("\n${gb(total)} reported across ${report.findings.len()} finding(s); report only, nothing here is removed\n")
+        }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
+    }
+    if report.errors.is_empty() { 0 } else { 1 }
+}
+
+// Keep pasteable roots in the user's order, including names with newlines.
+// Three octal digits keep a following digit literal in Bash and zsh.
+priv fn explicit_root_flags(roots: Vec<str>) -> str {
+    // An empty argument cannot be made absolute. Leave Rust's visible gap
+    // instead of suggesting a command that drops or changes the scope.
+    if roots.is_empty() || roots.contains("") { return " --root …" }
+    let flags = std.text.with_capacity(64)
+    for root in roots {
+        if terminal_safe(root) == root {
+            let quoted = root.replace("'", "'\\''")
+            flags.push(" --root '$quoted'")
+            continue
+        }
+        flags.push(r#" --root $'"#)
+        for ch in root.chars() {
+            let code: u32 = ch
+            if code == 92 { flags.push("\\\\"); continue }
+            let one = ""
+            one.push_char(ch)
+            if code != 39 && code != 33 && terminal_safe(one) == one {
+                flags.push(one)
+                continue
+            }
+            for i in 0..one.len() {
+                let b = one.byte(i).to_u64()
+                flags.push("\\")
+                for digit in [b / 64, b / 8 % 8, b % 8] {
+                    flags.push("$digit")
+                }
+            }
+        }
+        flags.push("'")
+    }
+    flags
+}

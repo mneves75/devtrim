@@ -1,0 +1,281 @@
+namespace devtrim
+
+@derive(Copy, Eq)
+priv enum TargetScope {
+    FixedCache, PnpmMetadata, ProjectArtifact, NodeModules, TaggedCache,
+    AgentCache, XcodeDirectory, UvCache, GradleCache, Installer, Toolchain,
+    NpmStore, BrewCache, BrewEntry, GoModules, HistoryFile, SessionDay, CodexRelease
+}
+
+priv fn cache_scope(scope: Option<TargetScope>) -> bool {
+    scope == .Some(.FixedCache) || scope == .Some(.UvCache) ||
+        scope == .Some(.PnpmMetadata) || scope == .Some(.GradleCache) ||
+        scope == .Some(.NpmStore) || scope == .Some(.BrewCache) || scope == .Some(.BrewEntry) ||
+        scope == .Some(.GoModules)
+}
+
+priv fn target_scope_code(scope: TargetScope) -> i32 {
+    match scope {
+        .FixedCache => 0
+        .PnpmMetadata => 1
+        .ProjectArtifact => 2
+        .NodeModules => 3
+        .TaggedCache => 4
+        .AgentCache => 5
+        .XcodeDirectory => 6
+        .UvCache => 7
+        .GradleCache => 8
+        .Installer => 9
+        .Toolchain => 11
+        .NpmStore => 12
+        .BrewCache => 13
+        .BrewEntry => 14
+        .GoModules => 15
+        .HistoryFile => 16
+        .SessionDay => 17
+        .CodexRelease => 18
+    }
+}
+
+@derive(Eq)
+priv struct CheckedTarget {
+    identity: TrashIdentity
+    scope: TargetScope
+    project: Option<PlanIdentity>
+    history_days: u64 = 0
+}
+
+// Cheap batch veto only. A name or a preview label cannot prove the
+// presence of the manifest, tag or checkout required for dispatch.
+priv fn target_scope(home: str, row: Finding) -> Option<TargetScope> {
+    let .Some(path) = row.path else { return .None }
+    if home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
+        !path.starts_with("$home/") || !std.path.is_normalized(path) ||
+        (row.action.kind != "trash" && row.action.kind != "shred") || row.size_bytes == 0 ||
+        (row.action.kind == "trash" && row.danger > 8) || (row.action.kind == "shred" && row.danger != 9) ||
+        builtin_protection(path, home).is_some() { return .None }
+    if row.project is .Some(root) {
+        let parent = std.path.parent(path) catch { std.NotFound {} => return .None }
+        if parent != root || !root.starts_with("$home/") { return .None }
+        let leaf = std.path.file_name(path) ?? ""
+        if leaf == "node_modules" { return .Some(.NodeModules) }
+        if leaf.is_empty() || !project_cache_name(leaf) { return .None }
+        if row.label == "stale CACHEDIR.TAG cache" { return .Some(.TaggedCache) }
+        return .Some(.ProjectArtifact)
+    }
+    let leaf = std.path.file_name(path) ?? ""
+    if path == "$home/Library/Developer/Toolchains/$leaf" && toolchain_name(leaf) &&
+        !leaf.starts_with(".") && !leaf.eq_ignore_ascii_case("swift-latest.xctoolchain") {
+        return .Some(.Toolchain)
+    }
+    if installer_path(home, path) { return .Some(.Installer) }
+    if extra_directory_scope(home, path) is .Some(scope) {
+        if scope == .XcodeDirectory || row.action.kind == "trash" { return .Some(scope) }
+        return .None
+    }
+    if row.action.kind == "trash" {
+        if path == "$home/go/pkg/mod" { return .Some(.GoModules) }
+        if row.rebuild_cost == .Some("irreplaceable") {
+            return history_scope(path[home.len() + 1..])
+        }
+        if row.rebuild_cost == .Some("none") && codex_release_path(path[home.len() + 1..]) {
+            return .Some(.CodexRelease)
+        }
+    }
+    if path == "$home/.cache/uv" { return .Some(.UvCache) }
+    if owner_cache_scope(home, path) is .Some(scope) { return .Some(scope) }
+    if path == "$home/.gradle/caches" || path == "$home/.gradle/wrapper/dists" { return .Some(.GradleCache) }
+    if static_cache_label(path[home.len() + 1..]).is_some() { return .Some(.FixedCache) }
+    if review_pnpm(home, path, row.size_bytes) is .Some { return .Some(.PnpmMetadata) }
+    .None
+}
+
+// A SwiftPM child has an extra component. Verify its sibling checkout separately.
+priv fn extra_directory_scope(home: str, path: str) -> Option<TargetScope> {
+    let prefix = "$home/Library/Developer/Xcode/"
+    if !path.starts_with(prefix) {
+        if path == "$home/.claude/cache" || path == "$home/.pi/web-search-cache" || path == "$home/.cache/opencode" {
+            return .Some(.AgentCache)
+        }
+        if path.starts_with("$home/") {
+            let relative = path[home.len() + 1..].clone()
+            let parts = relative.split("/")
+            if parts.len() == 2 && parts[1] == "cache" && codex_store_name(parts[0]) { return .Some(.AgentCache) }
+        }
+        return .None
+    }
+    let suffix = path[prefix.len()..].clone()
+    let parts = suffix.split("/")
+    if parts.len() != 2 && parts.len() != 3 { return .None }
+    if parts[0] != "DerivedData" && (parts.len() != 2 || !xcode_devices().contains(parts[0])) {
+        return .None
+    }
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if part.is_empty() { return .None }
+        for j in 0..part.len() {
+            if part.byte(j) < 32 || part.byte(j) >= 127 { return .None }
+        }
+        match std.text.ascii_lower_str(part) {
+            "." | ".." | ".git" | ".trash" | "sourcepackages" | "archives" |
+            "disk_space_keep" | "node_modules" => return .None
+            _ => {}
+        }
+    }
+    .Some(.XcodeDirectory)
+}
+
+// When DerivedData is split, the retained siblings must still be real
+// checkout directories. A file or a link cannot stand in for one.
+priv fn swiftpm_neighbors(home: str, path: str, device: u64) -> bool
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let prefix = "$home/Library/Developer/Xcode/DerivedData/"
+    if !path.starts_with(prefix) { return true }
+    let tail = path[prefix.len()..].clone()
+    if !tail.contains("/") { return true }
+    let parent = std.path.parent(path) catch { std.NotFound {} => return false }
+    let checkouts = "$parent/SourcePackages/checkouts"
+    let dir = inspect_home_dir(home, checkouts[home.len() + 1..])?
+    defer std.os.DirFd.close_quiet(move dir)
+    let before = tagged_directory(dir, checkouts)?
+    if before.dev != device { return false }
+    let names = xcode_names(dir, checkouts) catch { DirectoryError { .. } => return false }
+    if names.is_empty() { return false }
+    for name in names {
+        let child = dir.open_dir_at_nofollow(name)?
+        defer std.os.DirFd.close_quiet(move child)
+        let current = tagged_directory(child, "$checkouts/$name")?
+        if current.dev != device { return false }
+    }
+    tagged_directory(dir, checkouts)? == before
+}
+
+priv fn extra_directory_safe(home: str, dir: std.os.DirFd, path: str, scope: TargetScope, settings: Settings)
+    -> bool needs { std.os.Libc, Volume } {
+    if scope == .XcodeDirectory {
+        let source = project_marker(dir, "SourcePackages") catch { DirectoryError { .. } => return false }
+        if source.is_some() { return false }
+        let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return false }
+        let neighbors = swiftpm_neighbors(home, path, std.sys.stat_dev(st)) catch {
+            std.os.Errno { .. } => return false
+        }
+        if !neighbors { return false }
+    }
+    let policy: LinkPolicy = if scope == .AgentCache { .MoveAgentCache } else { .Strict }
+    safe_output_tree(dir, path, settings, policy)
+}
+
+// Reconstruct the inventory input from pinned evidence. review_project
+// independently opens the checkout and verifies Git, age, pause and activity.
+priv fn target_project(home: str, roots: Vec<str>, root: str, path: str, row: Finding,
+                       dir: std.os.DirFd, scope: TargetScope, settings: Settings) -> Option<PlanIdentity>
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    let parent = standalone_checkout(home, root) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move parent)
+    let .Ok(id) = plan_identity(parent) else { return .None }
+    let leaf = std.path.file_name(path) ?? ""
+    let before = tagged_state(home, root, leaf) catch { std.os.Errno { .. } => return .None }
+    let checkout = tagged_directory(parent, root) catch { std.os.Errno { .. } => return .None }
+    let cache = tagged_directory(dir, path) catch { std.os.Errno { .. } => return .None }
+    if checkout != before.checkout || cache != before.cache { return .None }
+    let proof = project_witness(parent, dir, leaf, id.dev) catch { std.os.Errno { .. } => return .None }
+    if proof != before.evidence { return .None }
+    let node = leaf == "node_modules"
+    let tag = proof.source == "CACHEDIR.TAG signature"
+    let actual: TargetScope = if node { .NodeModules } else if tag { .TaggedCache } else { .ProjectArtifact }
+    if actual != scope || (node && proof.source != "sibling package.json") { return .None }
+    let input = Finding {
+        category: .Some(if node { "node-modules" } else { "artifacts" })
+        label: if node { "node_modules" } else if tag { "CACHEDIR.TAG cache" } else { "$leaf artifacts" }
+        path: .Some(path.clone())
+        size_bytes: row.size_bytes
+        note: ""
+    }
+    let .Some(current) = review_project(home, path, input, roots, settings) else { return .None }
+    preview_action(mut current, row.action.kind == "shred")
+    current.category = .None
+    if std.json.encode(current) != std.json.encode(row) { return .None }
+    let after = tagged_state(home, root, leaf) catch { std.os.Errno { .. } => return .None }
+    if before != after { return .None }
+    .Some(id)
+}
+
+priv fn checked_target(home: str, roots: Vec<str>, row: Finding, expected: PlanIdentity, dir: std.os.DirFd)
+    -> Option<CheckedTarget> needs { std.os.Libc, Volume, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let .Some(scope) = target_scope(home, row) else { return .None }
+    let .Some(path) = row.path else { return .None }
+    let .Ok(actual) = plan_identity(dir) else { return .None }
+    if actual != expected { return .None }
+    let .Ok(settings) = configured_settings(home) else { return .None }
+    if protected_path(path, settings.protect).is_some() { return .None }
+    let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    let .Some(birth) = std.sys.stat_birth(st) else { return .None }
+    let snapshot = snapshot_identity(st)
+    let project: Option<PlanIdentity> = .None
+    if row.project is .Some(root) {
+        let links: LinkPolicy = if row.action.kind == "trash" { .MoveProject } else { .PermanentOutput }
+        if !safe_output_tree(dir, path, settings, links) ||
+            project_review_size(dir, path, expected.dev) != .Some(row.size_bytes) { return .None }
+        let .Some(id) = target_project(home, roots, root, path, row, dir, scope, settings) else { return .None }
+        project = .Some(id)
+    } else if scope == .CodexRelease {
+        if !safe_output_tree(dir, path, settings, .CodexRelease) { return .None }
+        let .Some(current) = review_codex_release(home, path, row, settings) else { return .None }
+        current.category = .None
+        if std.json.encode(current) != std.json.encode(row) { return .None }
+    } else if scope == .SessionDay {
+        if !history_witness(home, path, row, expected, settings) ||
+            !safe_output_tree(dir, path, settings, .Strict) { return .None }
+    } else if scope == .GoModules {
+        write_cache_settings(home, mut settings)
+        let .Some(current) = review_package_cache(home, path, row, settings) else { return .None }
+        current.category = .None
+        if std.json.encode(current) != std.json.encode(row) ||
+            strict_cache_bytes(dir, path, settings, .PackageStore) != .Some(row.size_bytes) { return .None }
+    } else if scope == .Toolchain {
+        settings.environment.swiftly_home = swiftly_environment()
+        if project_review_size(dir, path, expected.dev) != .Some(row.size_bytes) ||
+            !writable_toolchain(home, path, row, dir, settings) { return .None }
+    } else if scope == .AgentCache || scope == .XcodeDirectory {
+        if !extra_directory_safe(home, dir, path, scope, settings) ||
+            project_review_size(dir, path, expected.dev) != .Some(row.size_bytes) { return .None }
+        let candidate = if scope == .AgentCache { review_agent_cache(home, path, row.size_bytes, settings) }
+            else { review_xcode(home, path, row, settings) }
+        let .Some(current) = candidate else { return .None }
+        preview_action(mut current, row.action.kind == "shred")
+        current.category = .None
+        if std.json.encode(current) != std.json.encode(row) { return .None }
+    } else {
+        write_cache_settings(home, mut settings)
+        let candidate = match scope {
+            .PnpmMetadata => review_pnpm(home, path, row.size_bytes)
+            .GradleCache => review_gradle(home, path, row.size_bytes)
+            .NpmStore | .BrewCache | .BrewEntry => reviewed_owner_cache(home, path, row.size_bytes, settings)
+            .FixedCache | .UvCache => cache_rule(home, path, row.size_bytes)
+            _ => return .None
+        }
+        let .Some(current) = candidate else { return .None }
+        preview_action(mut current, row.action.kind == "shred")
+        current.category = .None
+        settings.preview_shred = row.action.kind == "shred"
+        let policy = cache_policy(scope == .UvCache, settings.preview_shred, owner_cache_scope(home, path))
+        if std.json.encode(current) != std.json.encode(row) || !settings.cache_layout_verified ||
+            !safe_output_tree(dir, path, settings, policy) ||
+            cache_review_size(dir, path, expected.dev, home, settings, false) != .Some(row.size_bytes) { return .None }
+    }
+    review_build_folder(path, snapshot) catch { DirectoryError { .. } => return .None }
+    if scope == .GradleCache && Volume.gradle_busy() != 0 { return .None }
+    let again = inspect_home_dir(home, path[home.len() + 1..]) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move again)
+    let .Ok(final_id) = plan_identity(again) else { return .None }
+    let after = again.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    if final_id != expected || snapshot_identity(after) != snapshot { return .None }
+    .Some(CheckedTarget {
+        identity: TrashIdentity {
+            dev: expected.dev, ino: expected.ino, birth_secs: birth.sec, birth_nanos: birth.nsec
+        }
+        scope: scope
+        project: project
+        history_days: if scope == .SessionDay { settings.retain_days } else { 0 }
+    })
+}

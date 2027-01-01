@@ -1,0 +1,187 @@
+namespace devtrim
+
+priv const WORKTREES_NOT_ASSESSED: str = "not assessed: ignored files, submodule changes, open files by other users, or whether work is still wanted. `git worktree remove <path>` runs the repository's configured programs: use it only in a repository you trust, after your own review"
+
+priv fn worktree_main(mut walk: Walk, mut index: WorktreeIndex, slot: u64) {
+    let main = index.entries[slot].main.clone()
+    if index.reported.insert(main.clone()) {
+        walk.findings.push(Finding {
+            label: "main worktree"
+            path: .Some(move main)
+            size_bytes: 0
+            note: "the repository itself; not measured"
+        })
+    }
+}
+
+priv fn worktree_candidate(mut walk: Walk, mut index: WorktreeIndex, candidate: WorktreeCandidate)
+    needs { std.os.Libc, Volume } fails { std.os.Errno } {
+    let path = candidate.path.clone()
+    let device = candidate.identity.dev
+    let dir = open_inventory_root(path, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if tagged_directory(dir, path)? != candidate.identity { fail std.os.Errno { code: std.os.EINVAL } }
+    let st = tagged_file(dir, ".git", device)?
+    let line = worktree_line(dir, ".git", device)?
+    let target = std.text.strip_prefix(line, "gitdir: ") ?? ""
+    let slot = index.registrations.get_cloned(target)
+    let label = "Possible linked worktree"
+    let note = "A regular .git file can also indicate a submodule or separate Git directory. Linkage, branch, ownership, activity and removal eligibility are unknown."
+    if slot is .Some(i) {
+        let registered = registered_checkout(index.entries[i])?
+        if registered.path != path { fail std.os.Errno { code: std.os.EINVAL } }
+        note = move registered.note
+        note.push("; activity, uncommitted changes and removal eligibility are unknown")
+        label = "linked worktree"
+    } else if target.contains("/.git/modules/") || target.starts_with(".git/modules/") {
+        label = "Possible submodule"
+        note = "The gitfile names a modules directory. Submodule membership has not been verified."
+    }
+    // Each row reports the allocation of this checkout independently.
+    walk.links = Set.new()
+    let before = walk.issue_count
+    let size = inventory_total(mut walk, dir, path, device)
+    if tagged_file(dir, ".git", device)? != st || tagged_directory(dir, path)? != candidate.identity {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    if slot is .Some(i) {
+        let _ = index.matched.insert(i)
+        worktree_main(mut walk, mut index, i)
+    }
+    walk.findings.push(Finding {
+        label: move label
+        path: .Some(move path)
+        size_bytes: size
+        note: if walk.issue_count == before { note } else { "Partial measurement, lower bound only. $note" }
+    })
+}
+
+// Match repository discovery: stop at the first Git marker on each branch.
+priv fn discover_worktrees(mut walk: Walk, mut index: WorktreeIndex, dir: std.os.DirFd, path: str, device: u64, depth: u64)
+    needs { std.os.Libc, Volume } fails { DirectoryError } {
+    if project_marker(dir, ".git")? is .Some(kind) {
+        if kind is .Dir {
+            index_worktrees(mut index, mut walk, dir, path, device) catch {
+                e => fail DirectoryError { message: "cannot inspect worktree registry at $path (errno ${e.code})" }
+            }
+            return
+        }
+        if kind is .File {
+            let here = dir.borrow().fstat() catch {
+                e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+            }
+            if !index.seen.insert(LinkId { dev: device, ino: std.sys.stat_ino(here) }) { return }
+            index.candidates.push(WorktreeCandidate { path: path.clone(), identity: snapshot_identity(here) })
+            return
+        }
+        fail DirectoryError { message: "refusing symlink or special file as Git marker under $path" }
+    }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut walk.buffer, mut errors)
+    let incomplete = !errors.is_empty()
+    for message in move errors { walk_error(mut walk, move message) }
+    if incomplete { return }
+    if names.contains(".git") {
+        fail DirectoryError { message: "Git marker appeared while inspecting $path" }
+    }
+    for name in move names {
+        let folded = project_fold(name)
+        if folded == ".git" || folded == "node_modules" { continue }
+        let child = std.path.join(path, name)
+        let st = project_stat(dir, name, child, device) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+        let opened = inventory_child(dir, name, child, st, depth + 1) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        defer std.os.DirFd.close_quiet(move opened)
+        discover_worktrees(mut walk, mut index, opened, child, device, depth + 1) catch {
+            DirectoryError { message } => walk_error(mut walk, "$child: $message")
+        }
+    }
+}
+
+priv fn worktree_root(mut walk: Walk, root: str, mut index: WorktreeIndex)
+    needs { std.os.Libc, Volume } fails { DirectoryError } {
+    if !std.path.is_abs(root) || root == "/" || !std.path.is_normalized(root) {
+        fail DirectoryError { message: "expected a normalized absolute project directory" }
+    }
+    for part in root.split("/") {
+        let folded = project_fold(part)
+        if folded == ".git" || folded == "node_modules" {
+            fail DirectoryError { message: "excluded project directory" }
+        }
+    }
+    let dir = open_inventory_root(root, true) catch {
+        e => {
+            if e.code == std.os.ENOENT { return }
+            fail DirectoryError { message: "cannot open root (errno ${e.code})" }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => fail DirectoryError { message: "cannot inspect root (errno ${e.code})" }
+    }
+    let device = std.sys.stat_dev(st)
+    discover_worktrees(mut walk, mut index, dir, root, device, 0)?
+}
+
+priv fn worktree_report(roots: Vec<str>) -> Report needs { std.os.Libc, Volume } {
+    let walk = Walk { mode: .Totals }
+    let sorted = roots.clone()
+    sorted.sort()
+    sorted.dedup()
+    // Discovery stops at Git boundaries. An explicit nested root may still add a checkout.
+    let index = WorktreeIndex {}
+    for root in sorted {
+        if root.is_empty() { break }
+        worktree_root(mut walk, root, mut index) catch {
+            DirectoryError { message } => walk_error(mut walk, "$root: $message")
+        }
+    }
+    let candidates = std.mem.replace(mut index.candidates, [])
+    for candidate in candidates {
+        worktree_candidate(mut walk, mut index, candidate) catch {
+            e => walk_error(mut walk, "cannot verify worktree metadata at ${candidate.path} (errno ${e.code})")
+        }
+    }
+    for i in 0..index.entries.len() {
+        if index.matched.contains(i) { continue }
+        // A registration may point beyond the requested roots. Describe it
+        // from the common directory alone. Never open its untrusted path.
+        let registered = registered_checkout(index.entries[i]) catch {
+            e => { walk_error(mut walk, "cannot verify worktree registration under ${index.entries[i].main} (errno ${e.code})"); continue }
+        }
+        worktree_main(mut walk, mut index, i)
+        walk.findings.push(Finding {
+            label: "linked worktree"
+            path: .Some(move registered.path)
+            size_bytes: 0
+            note: "${registered.note}; registered only; not measured: checkout not verified under the scan roots"
+        })
+    }
+    Report { operation: "worktrees", findings: walk.findings, errors: walk.report.errors }
+}
+
+priv fn print_worktrees(home: str, roots: Vec<str>, origin: str, json: bool) -> u8
+    needs { std.sys.Stdio, std.os.Libc, Volume } fails { std.sys.IoError } {
+    if !json { std.sys.Stdio.eprintln("info ${terminal_safe(roots_note(home, roots, origin))}") }
+    let report = worktree_report(roots)
+    if json {
+        report.findings.push(Finding {
+            label: "not assessed"
+            path: .None
+            size_bytes: 0
+            note: WORKTREES_NOT_ASSESSED
+        })
+        return print_report(report, true)?
+    }
+    let text = ""
+    if report.findings.is_empty() && report.errors.is_empty() { text.push("no linked worktrees under the scan roots\n") }
+    for row in report.findings { show_finding(mut text, row) }
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+    std.sys.Stdio.eprintln("info $WORKTREES_NOT_ASSESSED")
+    for message in report.errors { std.sys.Stdio.eprintln("warn ${terminal_safe(message)}") }
+    if report.errors.is_empty() { 0 } else { 1 }
+}

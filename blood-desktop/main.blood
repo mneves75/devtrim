@@ -1,0 +1,766 @@
+namespace devtrim_desktop
+
+priv struct Request {
+    path: str
+    largest: bool
+    category: str = ""
+    target: u64 = 0
+    revision: u64 = 0
+    preview: bool = false
+    shred_preview: bool = false
+    approved: Option<Approval> = .None
+}
+
+// std.sys.Env belongs to the main thread. Keep the worker's inputs immutable.
+priv struct Inputs {
+    home: str
+    state_root: Result<str, str>
+    environment: devtrim.ScanEnvironment
+}
+
+priv fn journal_path(home: str) -> Result<str, str> needs { std.sys.Env } {
+    let root = devtrim.journal_root(home) catch {
+        devtrim.HistoryError { message } => return .Err(message.clone())
+    }
+    .Ok(root)
+}
+
+priv fn inputs(home: str) -> Inputs needs { std.sys.Env } {
+    let state_root = journal_path(home)
+    Inputs { home: home.clone(), state_root, environment: devtrim.scan_environment(home) }
+}
+
+priv struct Reply {
+    revision: u64 = 0
+    settings: Vec<Setting> = []
+    report: devtrim.Inventory = devtrim.Inventory { rows: [], errors: [] }
+    findings: Vec<devtrim.Finding> = []
+    volume: Option<devtrim.FreeSpace> = .None
+    runway: devtrim.Runway = .Unknown
+    entries: Vec<devtrim.JournalRecord> = []
+    truncated: bool = false
+    growth: Option<devtrim.DesktopGrowth> = .None
+    vitals: Option<str> = .None
+    complete: bool = false
+    selected: u64 = 0
+    reclaimable: u64 = 0
+    costs: Map<str, u64> = Map.new()
+    preview: bool = false
+    shred: bool = false
+    commands: bool = false
+    digest: Option<str> = .None
+    cli: Option<devtrim.DesktopCli> = .None
+    roots: Vec<str> = []
+    outcome: Outcome = .Unknown
+    explanation: Option<devtrim.Explanation> = .None
+}
+
+priv enum Setting {
+    Activity(u64)
+    Retention(u64)
+    Journal(str)
+    Root { path: str, configured: bool }
+    NoRoots
+    Protected(devtrim.Protection)
+    NoProtectionRules
+}
+
+priv fn settings_reply(env: Inputs, settings: devtrim.Settings, roots: Vec<str>) -> Reply needs { std.os.Libc } {
+    let reply = Reply {}
+    reply.settings.push(.Activity(settings.active_days))
+    reply.settings.push(.Retention(settings.retain_days))
+    let journal: Result<str, str> = match env.state_root {
+        .Ok(root) => devtrim.desktop_journal_path(root)
+        .Err(message) => .Err(message.clone())
+    }
+    match journal {
+        .Ok(path) => reply.settings.push(.Journal(path.clone()))
+        .Err(message) => reply.report.errors.push(message.clone())
+    }
+    let paths = devtrim.desktop_roots(env.home, roots)
+    if paths.is_empty() { reply.settings.push(.NoRoots) }
+    for path in paths {
+        reply.settings.push(.Root { path: path.clone(), configured: !roots.is_empty() })
+    }
+    if settings.protect.is_empty() { reply.settings.push(.NoProtectionRules) }
+    for entry in settings.protect { reply.settings.push(.Protected(entry.clone())) }
+    reply
+}
+
+priv fn measure(request: Request, stop: std.sync.Atomic<bool>, env: Inputs) -> Reply
+    needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal } {
+    // A refresh must observe changed settings. Explorer paths are never config roots.
+    if !std.path.is_abs(env.home) || env.home == "/" {
+        return Reply { report: devtrim.Inventory { rows: [], errors: ["HOME must name an absolute home directory"] } }
+    }
+    // Keep recovery and independent views available when a scan config fails.
+    let settings = if request.category.is_empty() || request.category == "icloud" ||
+        request.category == "history" || request.category == "status" {
+        devtrim.Settings {}
+    } else {
+        match devtrim.configured_settings(env.home) {
+            .Ok(value) => value
+            .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+        }
+    }
+    let roots: Vec<str> = []
+    for raw in settings.roots {
+        match devtrim.resolve_root(raw, env.home) {
+            .Ok(absolute) => roots.push(absolute.clone())
+            .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+        }
+    }
+    if request.category == "settings" { return settings_reply(env, settings, roots) }
+    if request.category.is_empty() {
+        return Reply { report: devtrim.inventory_until([request.path.clone()], request.largest, stop) }
+    }
+    if request.category == "status" {
+        let (text, complete) = devtrim.status_snapshot(env.environment.cache_search_path)
+        return Reply { vitals: .Some(text), complete }
+    }
+    settings.environment = env.environment.clone()
+    if request.category == "explain" {
+        return Reply { explanation: .Some(devtrim.explain_report(env.home, roots, request.path, settings)) }
+    }
+    if request.category == "history" || request.category == "growth" {
+        let root = match env.state_root {
+            .Ok(path) => path.clone()
+            .Err(reason) => return Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+        }
+        if request.category == "growth" {
+            return match devtrim.desktop_growth_at(env.home, 7, root, roots, settings, stop) {
+                .Ok(details) => Reply { growth: .Some(move details) }
+                .Err(reason) => Reply { report: devtrim.Inventory { rows: [], errors: [reason.clone()] } }
+            }
+        }
+        let log = devtrim.read_history_at(root, 100) catch {
+            devtrim.HistoryError { message } => {
+                return Reply { report: devtrim.Inventory { rows: [], errors: [message.clone()] } }
+            }
+        }
+        return Reply {
+            report: devtrim.Inventory { rows: [], errors: log.errors }
+            entries: log.entries
+            truncated: log.truncated
+        }
+    }
+    settings.preview_shred = request.shred_preview
+    let data = if request.category == "icloud" {
+        devtrim.icloud(request.path)
+    } else if request.category == "free" || request.preview {
+        devtrim.desktop_preview(request.path, roots, request.category, request.target, settings)
+    } else {
+        devtrim.desktop_inventory(request.path, roots, request.category, settings)
+    }
+    let volume: Option<devtrim.FreeSpace> = match devtrim.free_space(request.path) {
+        .Ok(space) => .Some(space)
+        .Err(reason) => {
+            data.errors.push(reason.clone())
+            .None
+        }
+    }
+    let selected: u64 = 0
+    let reclaimable: u64 = 0
+    let costs: Map<str, u64> = Map.new()
+    let preview = request.category == "free" || request.preview
+    let commands = false
+    if preview {
+        if !data.errors.is_empty() { data.findings.clear() }
+        for row in data.findings {
+            if row.action.kind == "command" { commands = true }
+            selected = std.u64.saturating_add(selected, row.size_bytes)
+        }
+    } else if data.errors.is_empty() {
+        for row in data.findings {
+            if actionable(row) {
+                reclaimable = std.u64.saturating_add(reclaimable, row.size_bytes)
+                let cost = devtrim.rebuild_cost(row)
+                let previous = costs.get_cloned(cost) ?? 0
+                costs.insert(cost.clone(), std.u64.saturating_add(previous, row.size_bytes))
+            }
+        }
+    }
+    let runway: devtrim.Runway = if request.category == "all" && !preview && data.errors.is_empty() &&
+        volume is .Some(space) && env.state_root is .Ok(root) {
+        devtrim.desktop_runway(root, space)
+    } else { .Unknown }
+    Reply {
+        digest: if preview && data.errors.is_empty() { data.plan_digest.clone() } else { .None }
+        shred: request.shred_preview
+        commands
+        runway
+        preview
+        roots: move roots
+        report: devtrim.Inventory { rows: [], errors: data.errors }
+        findings: data.findings
+        volume
+        selected
+        reclaimable
+        costs: move costs
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Appearance { System, Light, Dark }
+
+priv enum Msg {
+    Prepare(u64)
+    PreviewLargest(u64)
+    PreviewCategory(u64)
+    ReviewPlan(u64)
+    Acknowledge(u64)
+    Typed { revision: u64, value: str }
+    ConfirmPlan(u64)
+    CancelPlan
+    Language
+    SetAppearance(Appearance)
+    ToggleShred(u64)
+    Cost { name: str, revision: u64 }
+    SystemDark(bool)
+    MenuReady
+    Menu(MenuAction)
+    Quit
+    Path(str)
+    Filter(str)
+    LargestItems(u64)
+    Mark { source: u64, revision: u64 }
+    ShowMarked(bool)
+    ClearMarks
+    Inspect { position: u64, revision: u64 }
+    CloseInspector
+    Explain { revision: u64 }
+    Goal(str)
+    Scan(bool)
+    Open { index: u64, revision: u64 }
+    Parent(u64)
+    Back
+    Poll
+    Page { offset: u64, revision: u64 }
+    Section(bool)
+    Category(str)
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Ready, Busy, Results, Invalid, Unavailable, Confirming, Applying, Finished }
+
+// A dashboard measurement can outlive the view that started it. It never
+// carries a path, approval, plan digest or a handle to the sibling CLI.
+priv enum Overview {
+    Idle
+    Reading
+    Incomplete
+    Measured { space: devtrim.FreeSpace, reclaimable: u64, runway: devtrim.Runway, groups: Vec<Suggestion> }
+}
+
+priv struct State {
+    pt: bool
+    home: str
+    appearance: Appearance = .System
+    system_dark: bool = true
+    shred_preview: bool = false
+    explorer: bool = false
+    category: str = ""
+    path: str = ""
+    history: Vec<Request> = []
+    largest: bool = false
+    phase: Phase = .Ready
+    overview: Overview = .Idle
+    revision: u64 = 0
+    offset: u64 = 0
+    filter: str = ""
+    matches: Vec<u64> = []
+    review: Review = Review {}
+    acknowledged: bool = false
+    typed: str = ""
+    outcome_unknown: bool = false
+    goal: str = "10GiB"
+    result: Reply = Reply {}
+}
+
+priv fn is_dark(s: State) -> bool {
+    match s.appearance {
+        .System => s.system_dark
+        .Light => false
+        .Dark => true
+    }
+}
+
+priv fn filter_findings(mut s: State) {
+    s.matches.clear()
+    s.offset = 0
+    s.revision += 1
+    if !filtered(s) { return }
+    let query = std.text.ascii_lower_str(s.filter.trim())
+    for i in 0..s.result.findings.len() {
+        if s.review.only_marked && !s.review.marked[i] { continue }
+        let row = s.result.findings[i]
+        if !s.review.cost.is_empty() && devtrim.rebuild_cost(row) != s.review.cost { continue }
+        if query.is_empty() || std.text.ascii_lower_str(row.label).contains(query) ||
+            std.text.ascii_lower_str(row.path ?? "").contains(query) ||
+            std.text.ascii_lower_str(row.note).contains(query) ||
+            std.text.ascii_lower_str(row.rebuild_hint ?? "").contains(query) ||
+            std.text.ascii_lower_str(category_label(row.category ?? "", false)).contains(query) ||
+            std.text.ascii_lower_str(category_label(row.category ?? "", true)).contains(query) {
+            if s.review.largest_items { rank_item(mut s, i) }
+            else { s.matches.push(i) }
+        }
+    }
+}
+
+priv fn start_overview(mut s: State, requests: std.sync.Channel<Request>) {
+    if !(s.overview is .Idle) || !(s.phase is .Ready) { return }
+    if !std.path.is_abs(s.home) || s.home == "/" || std.text.escape_term_hazards(s.home) != s.home {
+        s.overview = .Incomplete
+        return
+    }
+    let request = Request { path: s.home.clone(), largest: false, category: "all" }
+    if requests.try_send(move request) is .Err(_) { s.phase = .Unavailable; return }
+    s.overview = .Reading
+}
+
+priv fn measurement(reply: Reply, groups: Vec<Suggestion>) -> Overview {
+    let .Some(space) = reply.volume else { return .Incomplete }
+    if reply.preview || !reply.report.errors.is_empty() || space.total == 0 || space.available > space.total {
+        return .Incomplete
+    }
+    .Measured { space, reclaimable: reply.reclaimable, runway: reply.runway, groups: groups.clone() }
+}
+
+priv fn scan_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>,
+                  stop: std.sync.Atomic<bool>, env: Inputs)
+    needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, devtrim.Volume, devtrim.Journal, DesktopHost } {
+    defer replies.close()
+    loop {
+        let request = requests.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if stop.load(.Acquire) { break }
+        let report = if request.approved is .Some(ticket) {
+            Reply { outcome: dispatch_plan(env.home, ticket) }
+        } else { measure(request, stop, env) }
+        if report.preview && report.digest.is_some() && !stop.load(.Acquire) {
+            report.cli = matching_cli(env.home)
+        }
+        report.revision = request.revision
+        if stop.load(.Acquire) { break }
+        if replies.try_send(move report) is .Err(_) { break }
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>,
+               requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) {
+    if msg is .SystemDark(dark) { s.system_dark = dark; return }
+    if msg is .Quit {
+        if !(s.phase is .Applying) { cmds.quit() }
+        return
+    }
+    if msg is .Language {
+        s.pt = !s.pt
+        return
+    }
+    // One worker returns the launch measurement first. It cannot replace
+    // a page, filter or request selected while the scan was in progress.
+    if msg is .Poll && s.overview is .Reading {
+        match replies.try_recv() {
+            .Ok(report) => {
+                if report.revision != 0 { s.phase = .Unavailable; s.overview = .Incomplete; return }
+                let summary = Review {}
+                summarize_categories(mut summary, s.home, report.findings, false)
+                s.overview = measurement(report, summary.breakdown)
+            }
+            .Err(.Empty) => return
+            .Err(.Closed) => { s.phase = .Unavailable; s.overview = .Incomplete; return }
+        }
+        if s.phase is .Busy { cmds.after(std.time.millis(1), .Poll) }
+        return
+    }
+    if s.phase is .Applying {
+        if msg is .Poll {
+            match replies.try_recv() {
+                .Ok(report) => {
+                    if report.revision != s.revision {
+                        cmds.after(std.time.millis(80), .Poll)
+                        return
+                    }
+                    if report.outcome is .Unknown { s.outcome_unknown = true }
+                    s.result = report.clone()
+                    s.phase = .Finished
+                }
+                .Err(.Empty) => cmds.after(std.time.millis(80), .Poll)
+                .Err(.Closed) => {
+                    s.outcome_unknown = true
+                    s.result = Reply { outcome: .Unknown }
+                    s.phase = .Finished
+                }
+            }
+        }
+        return
+    }
+    if s.phase is .Confirming {
+        match move msg {
+            .CancelPlan => {
+                s.phase = .Results
+                s.acknowledged = false
+                s.typed = ""
+                s.revision += 1
+            }
+            .Page { offset, revision } => {
+                if revision != s.revision || offset >= s.result.findings.len() ||
+                    (offset != s.offset + PAGE_SIZE && offset + PAGE_SIZE != s.offset) { return }
+                s.offset = offset
+                s.revision += 1
+                s.acknowledged = false
+                s.typed = ""
+            }
+            .Typed { revision, value } if revision == s.revision && s.result.shred &&
+                s.offset + PAGE_SIZE >= s.result.findings.len() => {
+                s.typed = if value.len() <= 11 && std.text.escape_term_hazards(value) == value { value.clone() } else { "" }
+            }
+            .Acknowledge(revision) if revision == s.revision &&
+                s.offset + PAGE_SIZE >= s.result.findings.len() => s.acknowledged = !s.acknowledged
+            .ConfirmPlan(revision) if revision == s.revision && confirmed(s) => {
+                let .Some(ticket) = approval(s) else { return }
+                s.revision += 1
+                s.acknowledged = false
+                s.typed = ""
+                s.review = Review {}
+                s.result = Reply {}
+                let request = Request { path: s.home.clone(), largest: false, approved: .Some(move ticket), revision: s.revision }
+                if requests.try_send(move request) is .Err(_) {
+                    s.result.outcome = .NotStarted
+                    s.phase = .Finished
+                    return
+                }
+                s.phase = .Applying
+                s.overview = .Idle
+                cmds.after(std.time.millis(80), .Poll)
+            }
+            _ => ()
+        }
+        return
+    }
+    if s.phase is .Unavailable { return }
+    if s.phase is .Finished && !(msg is .Section(_)) && !(msg is .Category("history")) { return }
+    if s.phase is .Busy {
+        if msg is .Poll {
+            match replies.try_recv() {
+                .Ok(report) => {
+                    if report.revision != s.revision {
+                        cmds.after(std.time.millis(80), .Poll)
+                        return
+                    }
+                    if s.review.position.is_some() {
+                        s.review.explanation = report.explanation.clone()
+                        s.review.errors = report.report.errors.clone()
+                    } else {
+                        if s.category == "all" && !report.preview {
+                            if report.report.errors.is_empty() {
+                                summarize_categories(mut s.review, s.home, report.findings, !s.shred_preview)
+                            }
+                            s.overview = measurement(report, s.review.breakdown)
+                        }
+                        for _ in report.findings { s.review.marked.push(false) }
+                        s.result = report.clone()
+                    }
+                    s.phase = .Results
+                }
+                .Err(.Empty) => cmds.after(std.time.millis(80), .Poll)
+                .Err(.Closed) => s.phase = .Unavailable
+            }
+        }
+        return
+    }
+
+    let preview = false
+    match move msg {
+        .SystemDark(_) | .MenuReady | .Quit => return
+        .Menu(action) => {
+            if menu_gated(s) { return }
+            match action {
+                .Activate => {
+                    // AppKit already raised the window. Keep any ongoing review intact.
+                    if s.phase is .Ready && s.explorer && s.path == s.home { reset_section(mut s, false) }
+                    return
+                }
+                .Explorer => { reset_section(mut s, true); return }
+                .Rescan | .Free20 | .Growth => {
+                    s.explorer = false
+                    s.category = if action is .Growth { "growth" } else if action is .Free20 { "free" } else { "all" }
+                    if action is .Free20 { s.goal = "20GiB" }
+                }
+            }
+        }
+        .Language | .Poll | .Acknowledge(_) | .Typed { .. } | .ConfirmPlan(_) | .CancelPlan => return
+        .SetAppearance(choice) => {
+            if !s.explorer && s.category == "settings" && s.phase is .Results { s.appearance = choice }
+            return
+        }
+        .ToggleShred(revision) => {
+            if revision != s.revision || s.explorer || s.category != "settings" || !(s.phase is .Results) { return }
+            s.shred_preview = !s.shred_preview
+            s.revision += 1
+            return
+        }
+        .Cost { name, revision } => {
+            if revision != s.revision || s.review.position.is_some() || !(s.phase is .Results) ||
+                (!name.is_empty() && s.result.costs.get_cloned(name).is_none()) { return }
+            s.review.cost = if name == s.review.cost { "" } else { name.clone() }
+            filter_findings(mut s)
+            return
+        }
+        .Prepare(revision) => {
+            if revision != s.revision || !can_prepare(s) { return }
+            preview = true
+        }
+        .PreviewLargest(revision) => {
+            if revision != s.revision || s.category != "all" || !can_prepare(s) { return }
+            let .Some(choice) = s.review.suggestion else { return }
+            s.category = choice.category.clone()
+            preview = true
+        }
+        .PreviewCategory(revision) => {
+            if revision != s.revision { return }
+            let .Some(category) = inspector_category(s) else { return }
+            s.category = category.clone()
+            preview = true
+        }
+        .ReviewPlan(revision) => {
+            if revision != s.revision || !(s.phase is .Results) || approval(s).is_none() { return }
+            s.revision += 1
+            s.offset = 0
+            s.acknowledged = false
+            s.typed = ""
+            s.phase = .Confirming
+            return
+        }
+        .Goal(text) => {
+            if !s.explorer && s.category.is_empty() {
+                if std.text.escape_term_hazards(text) != text { s.goal = "" }
+                else { s.goal = move text }
+            }
+            return
+        }
+        .LargestItems(revision) => {
+            if revision != s.revision || !can_rank(s) { return }
+            s.review.largest_items = !s.review.largest_items
+            filter_findings(mut s)
+            return
+        }
+        .Filter(text) => {
+            if s.review.position.is_some() { return }
+            if s.phase is .Results && !s.result.findings.is_empty() && std.text.escape_term_hazards(text) == text {
+                s.filter = move text
+                filter_findings(mut s)
+            }
+            return
+        }
+        .Mark { source, revision } => {
+            if revision != s.revision || source >= s.review.marked.len() { return }
+            if s.review.marked[source] { s.review.count -= 1 } else { s.review.count += 1 }
+            s.review.marked[source] = !s.review.marked[source]
+            if s.review.only_marked {
+                if s.review.count == 0 { s.review.only_marked = false }
+                filter_findings(mut s)
+            }
+            return
+        }
+        .ShowMarked(only) => {
+            if s.review.position.is_some() { return }
+            if only && s.review.count == 0 { return }
+            s.review.only_marked = only
+            filter_findings(mut s)
+            return
+        }
+        .ClearMarks => {
+            if s.review.position.is_some() { return }
+            for i in 0..s.review.marked.len() { s.review.marked[i] = false }
+            s.review.count = 0
+            s.review.only_marked = false
+            filter_findings(mut s)
+            return
+        }
+        .Inspect { position, revision } => {
+            if revision != s.revision || s.result.findings.is_empty() || position >= result_count(s) { return }
+            s.review.position = .Some(position)
+            s.review.explanation = .None
+            s.review.errors.clear()
+            s.offset = (position + s.result.report.errors.len()) / PAGE_SIZE * PAGE_SIZE
+            s.revision += 1
+            return
+        }
+        .CloseInspector => {
+            s.review.position = .None
+            s.review.explanation = .None
+            s.review.errors.clear()
+            s.revision += 1
+            return
+        }
+        .Explain { revision } => {
+            let .Some(position) = s.review.position else { return }
+            if revision != s.revision || position >= result_count(s) { return }
+            let row = s.result.findings[source_index(s, position)]
+            let .Some(path) = row.path else { return }
+            if !std.path.is_abs(path) { return }
+            s.revision += 1
+            let request = Request { path: path.clone(), largest: false, category: "explain", revision: s.revision }
+            if requests.try_send(move request) is .Err(_) {
+                s.phase = .Unavailable
+                return
+            }
+            s.phase = .Busy
+            cmds.after(std.time.millis(80), .Poll)
+            return
+        }
+        .Page { offset, revision } => {
+            let count = result_count(s)
+            if revision == s.revision && offset < count + s.result.report.errors.len() { s.offset = offset }
+            return
+        }
+        .Section(explorer) => {
+            reset_section(mut s, explorer)
+            // An applied plan clears the measurement. Leaving its receipt takes a new one.
+            start_overview(mut s, requests)
+            return
+        }
+        .Category(category) => {
+            if s.explorer { return }
+            if category == "free" && (devtrim.parse_size(s.goal) ?? 0) == 0 { return }
+            s.category = move category
+        }
+        .Path(text) => {
+            if !s.explorer { return }
+            s.history.clear()
+            s.revision += 1
+            s.offset = 0
+            s.result = Reply {}
+            if std.text.escape_term_hazards(text) != text {
+                s.phase = .Invalid
+                s.path = ""
+            } else {
+                s.phase = .Ready
+                s.path = move text
+            }
+            return
+        }
+        .Open { index, revision } => {
+            if !s.explorer || revision != s.revision || index >= s.result.report.rows.len() { return }
+            let row = s.result.report.rows[index]
+            if !can_open(row) { return }
+            let path = row.path.clone()
+            open_folder(mut s, move path)
+        }
+        .Parent(revision) => {
+            if !s.explorer || revision != s.revision { return }
+            let .Some(parent) = explorer_parent(s.path) else { return }
+            open_folder(mut s, parent.clone())
+        }
+        .Back => {
+            if !s.explorer { return }
+            let previous = s.history.pop() catch { std.NotFound { .. } => return }
+            s.path = previous.path.clone()
+            s.largest = previous.largest
+        }
+        .Scan(largest) => {
+            if !s.explorer { return }
+            s.largest = largest
+        }
+    }
+
+    s.revision += 1
+    s.offset = 0
+    s.filter = ""
+    s.matches.clear()
+    s.review = Review {}
+    s.result = Reply {}
+    let path = if s.explorer { s.path.clone() } else { s.home.clone() }
+    if !std.path.is_abs(path) || (!s.explorer && path == "/") || std.text.escape_term_hazards(path) != path {
+        s.phase = .Invalid
+        return
+    }
+    let target = if s.category == "free" { devtrim.parse_size(s.goal) ?? 0 } else { 0 }
+    let shred_preview = permanent_scope(s)
+    let request = Request { path, largest: s.largest, category: s.category.clone(), target, revision: s.revision, preview, shred_preview }
+    if requests.try_send(move request) is .Err(_) {
+        s.phase = .Unavailable
+        return
+    }
+    s.phase = .Busy
+    if !(s.overview is .Reading) { cmds.after(std.time.millis(80), .Poll) }
+}
+
+priv fn reset_section(mut s: State, explorer: bool) {
+    if explorer && s.explorer { return }
+    s.explorer = explorer
+    s.revision += 1
+    s.offset = 0
+    s.category = ""
+    s.filter = ""
+    s.matches.clear()
+    s.review = Review {}
+    s.result = Reply {}
+    s.phase = .Ready
+}
+
+priv fn result_count(s: State) -> u64 {
+    if s.explorer { return s.result.report.rows.len() }
+    if s.category == "history" { return s.result.entries.len() }
+    if s.category == "settings" { return s.result.settings.len() }
+    if filtered(s) { return s.matches.len() }
+    s.result.findings.len()
+}
+
+priv fn can_open(row: devtrim.Row) -> bool {
+    row.directory && !row.partial && std.text.escape_term_hazards(row.path) == row.path
+}
+
+priv fn explorer_parent(path: str) -> Option<str> {
+    if !std.path.is_abs(path) || path.split("/").contains("..") ||
+        std.text.escape_term_hazards(path) != path { return .None }
+    let folder = std.path.normalize(path)
+    if folder == "/" { return .None }
+    let parent = std.path.parent(folder) catch { std.NotFound {} => return .None }
+    .Some(parent.clone())
+}
+
+priv fn open_folder(mut s: State, move path: str) {
+    s.history.push(Request { path: s.path.clone(), largest: s.largest })
+    s.path = move path
+    s.largest = false
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    provide { devtrim.Volume } {
+        if devtrim.Volume.metadata_only() != 0 {
+            std.sys.Stdio.eprintln("devtrim: cannot disable file downloads during inspection")
+            return 1
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let env = inputs(home)
+    let path = if std.text.escape_term_hazards(home) == home { home.clone() } else { "" }
+    let state = State { pt: devtrim.portuguese(), home, path }
+    // The launch read and one foreground request may both be queued.
+    let requests = std.sync.Channel.new<Request>(2)
+    let replies = std.sync.Channel.new<Reply>(2)
+    let stop = std.sync.Atomic.new<bool>(false)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    start_overview(mut state, requests)
+    provide { std.os.Libc, devtrim.Volume, devtrim.Journal, DesktopHost, DesktopMenu, std.tasks.PoolTasks, ui.WindowHost } {
+        scope {
+            let worker = fork { scan_loop(requests, replies, stop, env) }
+            let code = run_window(mut state, requests, replies)
+            // A confirmed request may still be queued. Drain it once even if
+            // the window closes before the worker starts the child.
+            let pending = state.phase is .Applying
+            if !pending { stop.store(true, .Release) }
+            requests.close()
+            // A blocked filesystem call cannot observe stop. Give the read-only
+            // scan one grace period, then exit with its borrowed state still live.
+            if !pending && !worker.is_finished() {
+                std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled {} => std.os.exit(code) }
+            }
+            if !pending && !worker.is_finished() { std.os.exit(code) }
+            std.tasks.Task.join_ok(move worker)
+            code
+        }
+    }
+}

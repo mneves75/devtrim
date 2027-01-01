@@ -1,0 +1,186 @@
+namespace devtrim
+
+priv fn trash_failure(move message: str) -> Report {
+    Report { operation: "trash-empty", findings: [], errors: [message] }
+}
+
+// A moved object can be restored and sent to the Trash again. Its birth
+// time survives both renames, so require the recorded entry time as well.
+priv fn recorded_move(st: std.sys.CStat, moves: Set<TrashMove>) -> bool {
+    if !(std.sys.stat_meta(st).kind is .Dir) && std.sys.stat_nlink(st) != 1 { return false }
+    let .Some(birth) = std.sys.stat_birth(st) else { return false }
+    let changed = std.sys.stat_ctime(st)
+    moves.contains(TrashMove {
+        identity: TrashIdentity {
+            dev: std.sys.stat_dev(st)
+            ino: std.sys.stat_ino(st)
+            birth_secs: birth.sec
+            birth_nanos: birth.nsec
+        }
+        changed: EntryChanged { secs: changed.sec, nanos: changed.nsec }
+    })
+}
+
+// A protected or unmeasurable descendant invalidates the whole top-level item.
+priv fn trash_size(mut walk: Walk, dir: std.os.DirFd, name: str, path: str, st: std.sys.CStat, depth: u64) -> u64
+    needs { std.os.Libc } fails { DirectoryError } {
+    if name.eq_ignore_ascii_case(".git") {
+        fail DirectoryError { message: "skipping Git metadata in Trash: $path" }
+    }
+    let device = std.sys.stat_dev(st)
+    let kind = std.sys.stat_meta(st).kind
+    let bytes = if kind is .Dir {
+        let .Some(child) = readable_child(mut walk.unreadable, dir, name, path, st, depth)? else { return 0 }
+        defer std.os.DirFd.close_quiet(move child)
+        let errors: Vec<str> = []
+        let names = inventory_names(child, path, mut walk.buffer, mut errors)
+        for message in move errors { walk_error(mut walk, move message) }
+        let total: u64 = 0
+        for entry in move names {
+            let nested = std.path.join(path, entry)
+            let info = project_stat(child, entry, nested, device)?
+            let size = trash_size(mut walk, child, entry, nested, info, depth + 1)?
+            if size > std.u64.MAX - total {
+                fail DirectoryError { message: "allocated size overflow under $path" }
+            }
+            total += size
+        }
+        total
+    } else if kind is .File {
+        allocated_file(mut walk, st, path)
+    } else {
+        fail DirectoryError { message: "skipping link or special file in Trash: $path" }
+    }
+    let current = project_stat(dir, name, path, device)?
+    let first = std.sys.stat_ctime(st)
+    let last = std.sys.stat_ctime(current)
+    if std.sys.stat_ino(current) != std.sys.stat_ino(st) || first.sec != last.sec || first.nsec != last.nsec {
+        fail DirectoryError { message: "Trash item changed during inspection: $path" }
+    }
+    bytes
+}
+
+priv fn trash_report(home: str, only_devtrim: bool, protected: Vec<Protection>) -> Report
+    needs { std.os.Libc, Volume, Journal, std.sys.Env, std.sys.Stdio } {
+    if !std.path.is_abs(home) || home == "/" || !std.path.is_normalized(home) {
+        return trash_failure("expected a normalized absolute home directory")
+    }
+    let moves: Set<TrashMove> = Set.new()
+    if only_devtrim {
+        let audit = scan_journal(home, 0, true) catch {
+            HistoryError { message } => return trash_failure("cannot read the apply journal that records what devtrim moved to the Trash: $message")
+        }
+        moves = move audit.moves
+    }
+    let notices: Vec<str> = []
+    let report = trash_inventory(home, only_devtrim, moves, protected, mut notices)
+    for message in move notices { std.sys.Stdio.eprintln(message) }
+    move report
+}
+
+// The TUI worker measures the whole Trash without journal or terminal access.
+priv fn trash_inventory(home: str, only_devtrim: bool, moves: Set<TrashMove>, protected: Vec<Protection>,
+                        mut notices: Vec<str>) -> Report needs { std.os.Libc, Volume } {
+    if !std.path.is_abs(home) || home == "/" || !std.path.is_normalized(home) {
+        return trash_failure("expected a normalized absolute home directory")
+    }
+    let root = std.path.join(home, ".Trash")
+    let dir = inspect_home_dir(home, ".Trash") catch {
+        e => {
+            if e.code == std.os.ENOENT {
+                return trash_failure("cannot inspect Trash: $root: No such file or directory (os error 2)")
+            }
+            return trash_failure("cannot open $root (errno ${e.code})")
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent = dir.borrow().fstat() catch {
+        e => return trash_failure("cannot inspect $root (errno ${e.code})")
+    }
+    let .Some(uid) = std.os.current_euid() else { return trash_failure("cannot verify Trash ownership") }
+    if Volume.check_ownership(dir.raw_fd()) != 0 ||
+        std.sys.stat_uid(parent) != uid || (std.sys.stat_mode(parent) & 0o077u16) != 0 {
+        return trash_failure("expected a private Trash directory owned by the current user: $root")
+    }
+    let device = std.sys.stat_dev(parent)
+    let walk = Walk { mode: .Totals }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, root, mut walk.buffer, mut errors)
+    for message in move errors { walk_error(mut walk, move message) }
+    let others: u64 = 0
+    for name in move names {
+        let path = std.path.join(root, name)
+        if builtin_protection(path, home).is_some() || protected_path(path, protected).is_some() {
+            notices.push("info skipping protected path: ${terminal_safe(path)}")
+            continue
+        }
+        let st = project_stat(dir, name, path, device) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        if only_devtrim && !recorded_move(st, moves) {
+            others += 1
+            continue
+        }
+        // Failed measurements must not consume another item's hard links.
+        walk.links = Set.new()
+        let before = walk.issue_count
+        let denied = walk.unreadable.paths.len()
+        let bytes = trash_size(mut walk, dir, name, path, st, 1) catch {
+            DirectoryError { message } => { walk_error(mut walk, message); continue }
+        }
+        if before != walk.issue_count || denied != walk.unreadable.paths.len() { continue }
+        // The link set is scoped to this item. Even when two links are here,
+        // another may survive elsewhere. Without a private-block measurement
+        // for the other files, zero is the safe lower bound for a mixed tree.
+        let floor: Option<u64> = if bytes > 0 && !walk.links.is_empty() { .Some(0) } else { .None }
+        walk.findings.push(Finding {
+            label: "Trash item: $name"
+            path: .Some(path)
+            size_bytes: bytes
+            frees_at_least_bytes: floor
+            note: "permanent purge; Finder recovery is no longer available afterward"
+            danger: 9
+            action: Info { kind: "shred" }
+        })
+    }
+    if others > 0 {
+        notices.push("info leaving $others Trash item(s) devtrim did not move there")
+    }
+    let report = Report { operation: "trash-empty", findings: walk.findings, errors: walk.report.errors }
+    report_unreadable(walk.unreadable, mut report, "", "Trash items")
+    report
+}
+
+priv fn trash_empty(home: str, only_devtrim: bool, json: bool, protected: Vec<Protection>) -> u8
+    needs { std.os.Libc, Volume, Journal, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let report = trash_report(home, only_devtrim, protected)
+    if json { return print_report(report, true)? }
+    if report.findings.is_empty() {
+        if report.errors.is_empty() { return output("✓ nothing to purge in the Trash\n")? }
+        return print_errors(report.errors)
+    }
+    let text = ""
+    let total: u64 = 0
+    let count: u64 = 0
+    for row in report.findings {
+        show_finding(mut text, row)
+        if row.action.kind != "shred" { continue }
+        count += 1
+        total = std.u64.saturating_add(total, row.size_bytes)
+    }
+    let errors = report.findings.len() - count
+    let extra = if errors > 0 { " and $errors error(s)" } else { "" }
+    text.push("\n${gb(total)} actionable across $count finding(s)$extra\n")
+    for i in 0..(report.errors.len() - errors) { std.sys.Stdio.eprintln("warn ${terminal_safe(report.errors[i])}") }
+    if count == 0 {
+        text.push("✗ nothing offered: the Trash items above could not be measured\n")
+    } else if only_devtrim {
+        text.push("\npreview-only no changes made. This list is what devtrim moved to the Trash; it is never purged from here.\n")
+    } else if report.errors.len() == errors {
+        text.push("\ndry-run no changes made. Re-run with --apply and --confirm=${total / 1073741824} to act.\n")
+    } else {
+        text.push("\nIncomplete preview. Check the errors before attempting a purge.\n")
+    }
+    let _ = output(text)?
+    if report.errors.is_empty() { 0 } else { 1 }
+}

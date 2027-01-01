@@ -1,0 +1,301 @@
+namespace devtrim
+
+@derive(Copy)
+priv enum StorageScope { WhatsApp { start: u64 }, Search, Bundle }
+
+priv struct AppStorage {
+    report: Report = Report { operation: "app-storage", findings: [], errors: [] }
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    files: Set<LinkId> = Set.new()
+    bundles: Set<LinkId> = Set.new()
+    projects: Vec<Row> = []
+    omitted_count: u64 = 0
+    omitted_bytes: u64 = 0
+    omitted_errors: u64 = 0
+    links: u64 = 0
+    devices: u64 = 0
+    excluded: u64 = 0
+    roots: u64 = 0
+    totals: Vec<u64> = []
+    present: Vec<bool> = []
+}
+
+priv const PROJECT_LIMIT: u64 = 100
+
+priv fn AppStorage.error(mut app: AppStorage, move message: str) {
+    if app.report.errors.len() < 32 {
+        app.report.errors.push(move message)
+    } else {
+        app.omitted_errors += 1
+    }
+}
+
+priv fn AppStorage.sum(mut app: AppStorage, total: u64, bytes: u64, path: str) -> u64 {
+    if bytes > std.u64.MAX - total {
+        app.error("allocated size overflow under $path")
+        return total
+    }
+    total + bytes
+}
+
+priv fn storage_identity(st: std.sys.CStat) -> LinkId {
+    LinkId { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) }
+}
+
+// A single-link file may still be reached through overlapping roots or an APFS firmlink.
+priv fn AppStorage.file_bytes(mut app: AppStorage, st: std.sys.CStat, path: str) -> u64 {
+    if !app.files.insert(storage_identity(st)) { return 0 }
+    let .Some(bytes) = disk_allocation(st) else {
+        app.error("invalid allocated block count for $path")
+        return 0
+    }
+    bytes
+}
+
+priv fn studio_excluded(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    match lower {
+        ".git" | "node_modules" | "target" | ".build" | ".next" | ".turbo" | ".venv" | "venv" | ".cache" => true
+        _ => match (std.path.extension(lower) ?? "") {
+            "app" | "framework" | "photoslibrary" | "xcarchive" => true
+            _ => false
+        }
+    }
+}
+
+priv fn studio_project(path: str) -> bool {
+    std.text.ascii_lower_str(std.path.extension(path) ?? "") == "screenstudio"
+}
+
+priv fn AppStorage.keep_project(mut app: AppStorage, path: str, bytes: u64) {
+    app.projects.push(Row { path: path.clone(), size_bytes: bytes, directory: true })
+    app.projects.sort_by { a, b =>
+        if a.size_bytes == b.size_bytes { a.path.cmp(b.path) } else { b.size_bytes.cmp(a.size_bytes) }
+    }
+    if app.projects.len() > PROJECT_LIMIT {
+        let omitted = app.projects[PROJECT_LIMIT].size_bytes
+        app.projects.truncate(PROJECT_LIMIT)
+        app.omitted_count += 1
+        app.omitted_bytes = app.sum(app.omitted_bytes, omitted, path)
+    }
+}
+
+priv fn whatsapp_bucket(relative: str) -> u64 {
+    if relative == "Message/Media" || relative.starts_with("Message/Media/") { return 0 }
+    match relative {
+        "ChatStorage.sqlite" => 1
+        "ChatStorage.sqlite-wal" => 2
+        "ChatStorage.sqlite-shm" => 3
+        _ => 4
+    }
+}
+
+priv fn AppStorage.whatsapp_findings(mut app: AppStorage, root: str) {
+    let names = ["Message/Media", "ChatStorage.sqlite", "ChatStorage.sqlite-wal", "ChatStorage.sqlite-shm", ""]
+    for i in 0..names.len() {
+        if !app.present[i] { continue }
+        let label = if i == 0 { "WhatsApp media" } else if i == 4 { "WhatsApp other data" } else { "WhatsApp database" }
+        let path = if i == 4 { root.clone() } else { std.path.join(root, names[i]) }
+        app.report.findings.push(Finding {
+            label
+            path: .Some(path)
+            size_bytes: app.totals[i]
+            note: "metadata-only live snapshot; categories do not overlap; not deletion authority"
+        })
+    }
+}
+
+priv fn AppStorage.walk(mut app: AppStorage, dir: std.os.DirFd, path: str, st: std.sys.CStat,
+                        scope: StorageScope, depth: u64) -> u64 needs { std.os.Libc } {
+    let project = scope is .Search && studio_project(path)
+    if project && !app.bundles.insert(storage_identity(st)) { return 0 }
+    let mode: StorageScope = if project { .Bundle } else { scope }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut app.buffer, mut errors)
+    for message in move errors { app.error(move message) }
+    let total: u64 = 0
+    for name in move names {
+        let child = std.path.join(path, name)
+        let meta = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                app.error("cannot inspect storage entry $child (errno ${e.code})")
+                continue
+            }
+        }
+        let kind = std.sys.stat_meta(meta).kind
+        if kind is .Symlink {
+            app.links += 1
+            continue
+        }
+        if std.sys.stat_dev(meta) != std.sys.stat_dev(st) {
+            app.devices += 1
+            continue
+        }
+        if mode is .WhatsApp(start) {
+            let relative = child[start..child.len()]
+            let bucket = whatsapp_bucket(relative)
+            if relative == "Message/Media" {
+                if !(kind is .Dir) {
+                    app.error("WhatsApp media is not a directory: $child")
+                    continue
+                }
+                app.present[0] = true
+            }
+            if bucket > 0 && bucket < 4 {
+                if !(kind is .File) {
+                    app.error("WhatsApp database is not a regular file: $child")
+                    continue
+                }
+                app.present[bucket] = true
+            }
+            if kind is .File {
+                let bytes = app.file_bytes(meta, child)
+                let sum = app.sum(app.totals[bucket], bytes, child)
+                app.totals[bucket] = sum
+                continue
+            }
+            if !(kind is .Dir) {
+                app.error("unsupported WhatsApp storage entry: $child")
+                continue
+            }
+        } else if kind is .Dir {
+            if studio_excluded(name) {
+                app.excluded += 1
+                continue
+            }
+        } else {
+            if mode is .Search {
+                if studio_project(name) { app.error("Screen Studio bundle is not a directory: $child") }
+            } else if kind is .File {
+                let bytes = app.file_bytes(meta, child)
+                total = app.sum(total, bytes, child)
+            } else {
+                app.error("unsupported Screen Studio storage entry: $child")
+            }
+            continue
+        }
+
+        let opened = inventory_child(dir, name, child, meta, depth + 1) catch {
+            DirectoryError { message } => {
+                app.error(move message)
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move opened)
+        let bytes = app.walk(opened, child, meta, mode, depth + 1)
+        total = app.sum(total, bytes, child)
+    }
+    if project {
+        app.keep_project(path, total)
+        return 0
+    }
+    total
+}
+
+priv fn AppStorage.root(mut app: AppStorage, path: str, whatsapp: bool) needs { std.os.Libc } {
+    let dir = open_inventory_root(path, true) catch {
+        e => {
+            if !whatsapp || e.code != std.os.ENOENT {
+                app.error("cannot inspect storage root $path (errno ${e.code})")
+            }
+            return
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => {
+            app.error("cannot inspect storage directory $path (errno ${e.code})")
+            return
+        }
+    }
+    if whatsapp {
+        app.totals = Vec.filled(5, 0)
+        app.present = Vec.filled(5, false)
+        app.present[4] = true
+        let _ = app.walk(dir, path, st, .WhatsApp(path.len() + 1), 0)
+        app.whatsapp_findings(path)
+    } else {
+        app.roots += 1
+        for part in std.text.split(path, "/") {
+            if studio_excluded(part) {
+                app.excluded += 1
+                app.error("Screen Studio search root is inside an excluded directory scope: $path")
+                return
+            }
+        }
+        let _ = app.walk(dir, path, st, .Search, 0)
+    }
+}
+
+priv fn AppStorage.finish(mut app: AppStorage) {
+    for row in app.projects {
+        app.report.findings.push(Finding {
+            label: "Screen Studio saved project"
+            path: .Some(row.path.clone())
+            size_bytes: row.size_bytes
+            note: "saved .screenstudio bundle, not an application cache; metadata-only live snapshot; not deletion authority"
+        })
+    }
+    if app.omitted_count > 0 {
+        app.report.findings.push(Finding {
+            label: "Screen Studio bundles omitted"
+            path: .None
+            size_bytes: app.omitted_bytes
+            note: "${app.omitted_count} additional bundles measured; retained detail is limited to $PROJECT_LIMIT; not deletion authority"
+        })
+    }
+    let note = "Metadata only, live snapshot: files may change during measurement; no message, media or database contents opened. "
+    note.push("WhatsApp: four known Group Containers only. Screen Studio: saved .screenstudio bundles under explicit --root paths only (${app.roots} root(s)); no implicit home or configured-root search. ")
+    note.push("Estimated allocated regular-file bytes; hard links counted once across the report, APFS clones may share blocks. ")
+    note.push("Symlinks and foreign devices are not followed (${app.links} links, ${app.devices} device boundaries skipped). ")
+    note.push("Screen Studio excludes .git, node_modules, target, .build, .next, .turbo, .venv, venv, .cache and .app/.framework/.photoslibrary/.xcarchive packages (${app.excluded} directories skipped). ")
+    note.push("Errors make totals lower bounds; not deletion authority")
+    app.report.findings.push(Finding { label: "app-storage scope", path: .None, size_bytes: 0, note })
+    if app.omitted_errors > 0 {
+        app.report.errors.push("${app.omitted_errors} additional errors omitted; totals are lower bounds")
+    }
+}
+
+priv fn storage_path(home: str, raw: str) -> Result<str, str> needs { std.sys.Fs } {
+    if raw.trim().is_empty() { return .Err("app-storage --root must not be blank") }
+    // Reject parent components before normalization could erase a link in the path.
+    if raw.split("/").contains("..") { return .Err("storage root has a parent component: $raw") }
+    let absolute = if raw == "~" {
+        home.clone()
+    } else if raw.starts_with("~/") {
+        "$home/${raw[2..raw.len()]}"
+    } else if std.path.is_abs(raw) {
+        raw.clone()
+    } else {
+        let cwd = std.sys.Fs.resolve(".") catch {
+            std.sys.IoError { .. } => return .Err("cannot resolve app-storage --root: $raw")
+        }
+        std.path.join(cwd, raw)
+    }
+    .Ok(std.path.normalize(absolute))
+}
+
+pub fn app_storage(home: str, roots: Vec<str>) -> Report needs { std.os.Libc, std.sys.Fs } {
+    let app = AppStorage {}
+    let containers = [
+        "group.net.whatsapp.WhatsApp.shared"
+        "group.net.whatsapp.WhatsApp.private"
+        "group.net.whatsapp.WhatsAppSMB.shared"
+        "group.net.whatsapp.family"
+    ]
+    for name in containers {
+        app.root(std.path.join(home, "Library/Group Containers/$name"), true)
+    }
+    let paths: Vec<str> = []
+    for raw in roots {
+        match storage_path(home, raw) {
+            .Ok(path) => paths.push(move path)
+            .Err(reason) => app.error(move reason)
+        }
+    }
+    paths.sort()
+    paths.dedup()
+    for path in paths { app.root(path, false) }
+    app.finish()
+    app.report
+}

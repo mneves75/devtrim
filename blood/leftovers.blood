@@ -1,0 +1,175 @@
+namespace devtrim
+
+// src/ops/leftovers.rs::is_agent_scratch. Only a direct child of a project
+// root qualifies. The six-byte suffix is deliberately ASCII-only.
+priv fn agent_scratch_name(name: str) -> bool {
+    if name.len() < 7 { return false }
+    let dot = name.len() - 7
+    if name.byte(dot) != '.' { return false }
+    let prefix = name[0..dot]
+    if !prefix.starts_with("kimi-") && prefix != "codex-worktree" && prefix != "claude-worktree" { return false }
+    let suffix = name[dot + 1..]
+    for i in 0..suffix.len() {
+        let b = suffix.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= 'A' && b <= 'Z') && !std.text.is_ascii_digit(b) { return false }
+    }
+    true
+}
+
+priv fn leftover_row(mut walk: Walk, dir: std.os.DirFd, path: str, device: u64,
+                     label: str, note: str, skip_empty: bool) needs { std.os.Libc } {
+    let before = walk.issue_count
+    let size = inventory_total(mut walk, dir, path, device)
+    let partial = walk.issue_count != before
+    if skip_empty && !partial && size == 0 { return }
+    walk.findings.push(Finding {
+        category: .Some("leftovers")
+        label: label.clone()
+        path: .Some(path.clone())
+        size_bytes: size
+        note: if partial { "$note Partial measurement, lower bound only." } else { note.clone() }
+    })
+}
+
+priv fn leftover_child(mut walk: Walk, dir: std.os.DirFd, name: str, path: str, device: u64, listed: bool)
+    -> Option<std.os.DirFd> needs { std.os.Libc } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if listed || e.code != std.os.ENOENT { walk_error(mut walk, "cannot inspect $path (errno ${e.code})") }
+            return .None
+        }
+    }
+    if !(std.sys.stat_meta(st).kind is .Dir) { return .None }
+    if std.sys.stat_dev(st) != device {
+        walk_error(mut walk, "skipped another device at $path")
+        return .None
+    }
+    readable_child(mut walk.unreadable, dir, name, path, st, 1) catch {
+        DirectoryError { message } => { walk_error(mut walk, message); return .None }
+    }
+}
+
+priv fn supergoal_rows(mut walk: Walk, mut visited: Set<str>, dir: std.os.DirFd, path: str, device: u64) needs { std.os.Libc } {
+    if !visited.insert(path.clone()) { return }
+    for name in ["evidence", "perf"] {
+        let child = std.path.join(path, name)
+        let .Some(opened) = leftover_child(mut walk, dir, name, child, device, false) else { continue }
+        defer std.os.DirFd.close_quiet(move opened)
+        leftover_row(mut walk, opened, child, device, "supergoal $name artifacts",
+                     "review manually; completion cannot be inferred from a path", false)
+    }
+}
+
+// The shallow .supergoal and agent hints are independent of repository
+// discovery. Git evidence for repository .scratch is checked separately.
+priv fn leftover_root(mut walk: Walk, mut visited: Set<str>, mut search: LeftoverSearch, root: str) needs { std.os.Libc } {
+    if !std.path.is_abs(root) || root == "/" || !std.path.is_normalized(root) {
+        walk_error(mut walk, "expected a normalized absolute project directory: $root")
+        return
+    }
+    for part in root.split("/") {
+        let folded = project_fold(part)
+        if folded == ".git" || folded == "node_modules" {
+            walk_error(mut walk, "excluded project directory: $root")
+            return
+        }
+    }
+    let dir = open_inventory_root(root, true) catch {
+        e => {
+            if e.code != std.os.ENOENT { walk_error(mut walk, "cannot open $root (errno ${e.code})") }
+            return
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch {
+        e => { walk_error(mut walk, "cannot inspect $root (errno ${e.code})"); return }
+    }
+    let device = std.sys.stat_dev(st)
+    if root.ends_with("/.supergoal") {
+        supergoal_rows(mut walk, mut visited, dir, root, device)
+        return
+    }
+    leftover_git_root(mut walk, mut search, root, snapshot_identity(st)) catch {
+        DirectoryError { message } => walk_error(mut walk, message)
+    }
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, root, mut walk.buffer, mut errors)
+    for message in move errors { walk_error(mut walk, move message) }
+    for name in move names {
+        if name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("node_modules") { continue }
+        let path = std.path.join(root, name)
+        let .Some(child) = leftover_child(mut walk, dir, name, path, device, true) else { continue }
+        defer std.os.DirFd.close_quiet(move child)
+        if name == ".supergoal" {
+            supergoal_rows(mut walk, mut visited, child, path, device)
+        } else if agent_scratch_name(name) {
+            leftover_row(mut walk, child, path, device, "possible agent scratch `$name`",
+                         "review manually; worktree staleness cannot be proven", false)
+        } else {
+            let target = std.path.join(path, ".supergoal")
+            let .Some(goal) = leftover_child(mut walk, child, ".supergoal", target, device, false) else { continue }
+            defer std.os.DirFd.close_quiet(move goal)
+            supergoal_rows(mut walk, mut visited, goal, target, device)
+        }
+    }
+}
+
+priv fn leftover_report(home: str, roots: Vec<str>, settings: Settings) -> Report
+    needs { std.os.Libc, std.sys.Process, Volume } {
+    let walk = Walk { mode: .Totals }
+    let models: Vec<(str, str)> = [
+        (".ollama/models", "Ollama local models"),
+        (".lmstudio/models", "LM Studio local models")
+    ]
+    for (relative, label) in models {
+        let path = std.path.join(home, relative)
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code != std.os.ENOENT && e.code != std.os.ENOTDIR && e.code != std.os.ELOOP {
+                    walk_error(mut walk, "cannot open $path (errno ${e.code})")
+                }
+                continue
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = dir.borrow().fstat() catch {
+            e => { walk_error(mut walk, "cannot inspect $path (errno ${e.code})"); continue }
+        }
+        let note = if relative == ".ollama/models" { "local AI models (report-only); manage with `ollama rm`" }
+                   else { "local AI models (report-only); manage in LM Studio" }
+        leftover_row(mut walk, dir, path, std.sys.stat_dev(st), label, note, true)
+    }
+    let sorted = roots.clone()
+    sorted.sort()
+    sorted.dedup()
+    // Each explicit root adds a level of coverage, including roots inside another one.
+    let visited: Set<str> = Set.new()
+    let search = LeftoverSearch {}
+    for root in sorted {
+        leftover_root(mut walk, mut visited, mut search, root)
+    }
+    for candidate in search.candidates {
+        scratch_rows(mut walk, home, candidate, settings) catch {
+            DirectoryError { message } => walk_error(mut walk, "${candidate.root}/.scratch: $message")
+        }
+    }
+    // An explicit root can also be a measured scratch folder under another
+    // root. Its aggregate already includes any nested Git or evidence rows.
+    let measured: Set<str> = Set.new()
+    for row in walk.findings {
+        if row.path is .Some(path) { let _ = measured.insert(path.clone()) }
+    }
+    let findings: Vec<Finding> = []
+    for row in move walk.findings {
+        let nested = false
+        if row.path is .Some(path) {
+            for i in 1..path.len() {
+                if path.byte(i) == '/' && measured.contains_str(path[0..i]) { nested = true; break }
+            }
+        }
+        if !nested { findings.push(move row) }
+    }
+    let report = Report { operation: "leftovers", findings: move findings, errors: walk.report.errors }
+    report_unreadable(walk.unreadable, mut report, "leftovers", "leftovers")
+    report
+}

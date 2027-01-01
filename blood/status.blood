@@ -1,0 +1,561 @@
+namespace devtrim
+
+@derive(Copy)
+priv enum StatusTool {
+    BootTime, LoadAverage, LogicalCpuCount, PhysicalMemory, VmStat,
+    DataVolume, RootFilesystem, Battery, Thermal, NetworkInterfaces, Processes, LinuxProcesses
+}
+
+// The metric name, absolute executable and complete argument vector travel together.
+priv fn StatusTool.parts(tool: StatusTool) -> (str, str, Vec<str>) {
+    match tool {
+        .BootTime => ("uptime", "/usr/sbin/sysctl", ["-n", "kern.boottime"])
+        .LoadAverage => ("load", "/usr/sbin/sysctl", ["-n", "vm.loadavg"])
+        .LogicalCpuCount => ("cpu", "/usr/sbin/sysctl", ["-n", "hw.logicalcpu"])
+        .PhysicalMemory => ("memory", "/usr/sbin/sysctl", ["-n", "hw.memsize"])
+        .VmStat => ("memory", "/usr/bin/vm_stat", [])
+        .DataVolume => ("disk", "/bin/df", ["-k", "/System/Volumes/Data"])
+        .RootFilesystem => ("disk", "/bin/df", ["-k", "/"])
+        .Battery => ("battery", "/usr/bin/pmset", ["-g", "batt"])
+        .Thermal => ("thermal", "/usr/bin/pmset", ["-g", "therm"])
+        .NetworkInterfaces => ("network", "/usr/sbin/netstat", ["-ib"])
+        .Processes => ("processes", "/bin/ps", ["-Aco", "pid,pcpu,rss,comm", "-r"])
+        .LinuxProcesses => ("processes", "/usr/bin/ps", ["-eo", "pid,pcpu,rss,comm", "--sort=-pcpu"])
+    }
+}
+
+// A watch may be closed while a system tool is still running. Drain both
+// output pipes while waiting and reap the owned child on every exit path.
+priv fn status_command(command: std.sys.Command) -> Option<std.sys.Output>
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.tasks.scope_cancelled() { return .None }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .Capture
+        own_group: true
+        reset_sigpipe: true
+    })?
+    loop {
+        let done = child.wait_within(80_000_000) catch {
+            err => {
+                std.sys.IoChild.abort(move child)
+                fail err
+            }
+        }
+        if done is .Some { return .Some(std.sys.IoChild.close(move child)?) }
+        if std.tasks.scope_cancelled() {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+    }
+}
+
+priv const STATUS_SYSTEM_PATH: str = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+priv fn status_path() -> Option<str> needs { std.sys.Env } {
+    if std.os.linux() { return .None }
+    std.sys.Env.var_strict("PATH") catch { std.Malformed { .. } => .Some("") }
+}
+
+// Linux uses the fixed probes independently of a login shell's PATH.
+priv fn status_probe<T>(mut unavailable: Vec<str>, tool: StatusTool, parse: str -> Option<T> from {})
+    -> Option<T> needs { std.sys.Process } {
+    status_probe_in(mut unavailable, STATUS_SYSTEM_PATH.split(":"), tool, parse)
+}
+
+priv fn status_probe_in<T>(mut unavailable: Vec<str>, dirs: Vec<str>, tool: StatusTool, parse: str -> Option<T> from {})
+    -> Option<T> needs { std.sys.Process } {
+    let (metric, program, args) = tool.parts()
+    let argv = std.text.join(args, " ")
+    // PATH controls availability only. Never build an executable path from it.
+    let parent = std.path.parent(program) catch {
+        std.NotFound {} => {
+            unavailable.push("$metric: missing system tool directory for $program")
+            return .None
+        }
+    }
+    let name = std.path.file_name(program) ?? program.clone()
+    let command_name = "`$name $argv`"
+    if parent.is_empty() || !dirs.contains(parent) {
+        unavailable.push("$metric: cannot run $command_name: No such file or directory (os error 2)")
+        return .None
+    }
+    let label = if std.os.linux() { "$metric: $program $argv" } else { "$metric: $command_name" }
+    let command = std.sys.Command {
+        program
+        args
+        cwd: "/"
+        env: .Some(["PATH=$STATUS_SYSTEM_PATH", "LC_ALL=C"])
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 5_000_000_000
+    }
+    let result = status_command(command) catch {
+        e => {
+            if !std.os.linux() && e.kind is .NotFound {
+                unavailable.push("$metric: cannot run $command_name: No such file or directory (os error 2)")
+            } else {
+                unavailable.push("$label failed: $e")
+            }
+            return .None
+        }
+    }
+    let .Some(output) = result else { return .None }
+    if output.timed_out {
+        unavailable.push("$label timed out")
+        return .None
+    }
+    if !(output.status is .Code(0)) {
+        if !std.os.linux() && output.status is .Code(code) {
+            let detail = output.stderr.trim()
+            let suffix = if detail.is_empty() { "" } else { ": $detail" }
+            unavailable.push("$label failed with exit status: $code$suffix")
+        } else {
+            unavailable.push("$label failed with ${output.status}: ${output.stderr.trim()}")
+        }
+        return .None
+    }
+    if output.stdout.contains("\u{fffd}") {
+        unavailable.push("$label returned ambiguous UTF-8")
+        return .None
+    }
+    let value = parse(output.stdout)
+    if value.is_none() { unavailable.push("$label returned invalid or incomplete output") }
+    value
+}
+
+@derive(std.Json)
+priv struct StatusMemory {
+    total_bytes: u64
+    free_bytes: u64
+    active_bytes: u64
+    inactive_bytes: u64
+    wired_bytes: Option<u64>
+    compressed_bytes: Option<u64>
+    used_bytes: u64
+}
+
+@derive(Copy, std.Json)
+priv struct StatusDisk {
+    total_bytes: u64
+    used_bytes: u64
+    available_bytes: u64
+}
+
+@derive(std.Json)
+priv struct StatusBattery {
+    percent: u8
+    state: str
+    on_ac_power: bool
+}
+
+@derive(Copy, std.Json)
+priv struct StatusThermal { cpu_speed_limit_percent: Option<u8> }
+
+@derive(Copy, std.Json)
+priv struct StatusNetwork { received_bytes: u64, sent_bytes: u64 }
+
+@derive(std.Json)
+priv struct StatusProcess {
+    pid: u32
+    cpu_percent: f64
+    resident_bytes: u64
+    command: str
+}
+
+@derive(std.Json)
+priv struct StatusHealth {
+    score: Option<u8> = .None
+    missing_inputs: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct StatusReport {
+    uptime_seconds: Option<u64>
+    load_average: Option<Vec<f64>>
+    cpu_count: Option<u32>
+    memory: Option<StatusMemory>
+    disk: Option<StatusDisk>
+    battery: Option<StatusBattery>
+    thermal: Option<StatusThermal>
+    network: Option<StatusNetwork>
+    top_processes: Vec<StatusProcess>
+    health: StatusHealth = StatusHealth {}
+    unavailable: Vec<str>
+}
+
+priv fn status_count(text: str) -> Option<u64> {
+    let value = std.num.parse_u64(text.trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None
+    }
+    .Some(value)
+}
+
+priv fn status_positive(text: str) -> Option<u64> {
+    let value = status_count(text)?
+    if value == 0 { .None } else { .Some(value) }
+}
+
+priv fn status_cpus(text: str) -> Option<u32> {
+    let count = status_positive(text)?
+    if count > std.u32.MAX.to_u64() { return .None }
+    .Some(count.to_u32())
+}
+
+priv fn status_float(text: str) -> Option<f64> {
+    let value = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
+    if !value.is_finite() || value < 0.0 { return .None }
+    .Some(value)
+}
+
+priv fn status_load(text: str) -> Option<Vec<f64>> {
+    let raw = text.trim()
+    if !raw.starts_with("{") || !raw.ends_with("}") { return .None }
+    let fields = std.text.split_whitespace(raw[1..raw.len() - 1])
+    if fields.len() != 3 { return .None }
+    .Some([status_float(fields[0])?, status_float(fields[1])?, status_float(fields[2])?])
+}
+
+priv fn status_uptime(text: str, now: i64) -> Option<u64> {
+    let raw = text.trim()
+    if now < 0 || !raw.starts_with("{") { return .None }
+    let end = raw.find("}") catch { NotFound { .. } => return .None }
+    let boot: Option<u64> = .None
+    let fields = raw[1..end].clone()
+    for field in fields.split(",") {
+        let pair = field.split("=")
+        if pair[0].trim() != "sec" { continue }
+        if pair.len() != 2 || boot.is_some() { return .None }
+        boot = .Some(status_count(pair[1])?)
+    }
+    let seconds = boot?
+    (try std.u64.checked_sub(now.to_u64(), seconds)).ok()
+}
+
+priv fn status_pages(lines: Vec<str>, key: str, page_size: u64) -> Option<u64> {
+    for line in lines {
+        if !line.starts_with(key) { continue }
+        let pair = line.split(":")
+        if pair.len() != 2 || pair[0] != key { return .None }
+        let raw = pair[1].trim()
+        let digits = std.text.strip_suffix(raw, ".") ?? raw.clone()
+        let count = status_count(digits)?
+        return (try std.u64.checked_mul(count, page_size)).ok()
+    }
+    // Systems without a compressor omit this counter altogether.
+    if key == "Pages occupied by compressor" { .Some(0) } else { .None }
+}
+
+priv fn status_memory(text: str, total: u64) -> Option<StatusMemory> {
+    let lines = text.lines()
+    if lines.is_empty() { return .None }
+    let header = lines[0].split("page size of ")
+    if header.len() != 2 { return .None }
+    let fields = std.text.split_whitespace(header[1])
+    if fields.is_empty() { return .None }
+    let size = status_positive(fields[0])?
+    let free = status_pages(lines, "Pages free", size)?
+    let speculative = status_pages(lines, "Pages speculative", size)?
+    let active = status_pages(lines, "Pages active", size)?
+    let inactive = status_pages(lines, "Pages inactive", size)?
+    let wired = status_pages(lines, "Pages wired down", size)?
+    let compressed = status_pages(lines, "Pages occupied by compressor", size)?
+    let available = (try std.u64.checked_add(free, speculative)).ok()?
+    let resident = (try std.u64.checked_add(active, wired)).ok()?
+    let used = (try std.u64.checked_add(resident, compressed)).ok()?
+    .Some(StatusMemory {
+        total_bytes: total
+        free_bytes: available
+        active_bytes: active
+        inactive_bytes: inactive
+        wired_bytes: .Some(wired)
+        compressed_bytes: .Some(compressed)
+        used_bytes: std.num.min(used, total)
+    })
+}
+
+priv fn status_kib(text: str) -> Option<u64> {
+    let kib = status_count(text)?
+    (try std.u64.checked_mul(kib, 1024)).ok()
+}
+
+priv fn status_df(text: str) -> Option<StatusDisk> {
+    let lines = text.lines()
+    if lines.len() < 2 { return .None }
+    let fields = std.text.split_whitespace(lines[1])
+    if fields.len() < 4 { return .None }
+    let used_bytes = status_kib(fields[2])?
+    let available_bytes = status_kib(fields[3])?
+    let total_bytes = (try std.u64.checked_add(used_bytes, available_bytes)).ok()?
+    if total_bytes == 0 { return .None }
+    .Some(StatusDisk { total_bytes, used_bytes, available_bytes })
+}
+
+// A failed Data probe must never fall back to the sealed system snapshot.
+priv fn status_disk(mut unavailable: Vec<str>, dirs: Vec<str>) -> Option<StatusDisk> needs { std.sys.Fs, std.sys.Process } {
+    let metadata = std.sys.Fs.stat("/System/Volumes/Data") catch {
+        e => {
+            if e.kind is .NotFound {
+                return status_probe_in(mut unavailable, dirs, .RootFilesystem, status_df)
+            }
+            unavailable.push("disk: cannot inspect /System/Volumes/Data: $e")
+            return .None
+        }
+    }
+    if !(metadata.kind is .Dir) {
+        unavailable.push("disk: /System/Volumes/Data is not a directory")
+        return .None
+    }
+    status_probe_in(mut unavailable, dirs, .DataVolume, status_df)
+}
+
+priv fn status_percent(text: str) -> Option<u8> {
+    let amount = status_count(text)?
+    if amount > 100 { return .None }
+    .Some(amount.to_u8())
+}
+
+// A valid AC-only desktop reading is distinct from an unreadable battery probe.
+priv fn status_battery(text: str) -> Option<Option<StatusBattery>> {
+    let on_ac_power = text.contains("'AC Power'")
+    for line in text.lines() {
+        if !line.contains("%") { continue }
+        let parts = line.split(";")
+        let fields = std.text.split_whitespace(parts[0])
+        if fields.is_empty() { return .None }
+        let field = fields[fields.len() - 1]
+        let digits = std.text.strip_suffix(field, "%") catch { NotFound { .. } => return .None }
+        let percent = status_percent(digits)?
+        let state = if parts.len() > 1 { parts[1].trim() } else { "unknown" }
+        return .Some(.Some(StatusBattery { percent, state, on_ac_power }))
+    }
+    if on_ac_power && !text.contains("InternalBattery") { .Some(.None) } else { .None }
+}
+
+priv fn status_thermal(text: str) -> Option<StatusThermal> {
+    for line in text.lines() {
+        if !line.contains("CPU_Speed_Limit") { continue }
+        let parts = line.split("=")
+        if parts.len() != 2 || parts[0].trim() != "CPU_Speed_Limit" { return .None }
+        let limit = status_percent(parts[1])?
+        return .Some(StatusThermal { cpu_speed_limit_percent: .Some(limit) })
+    }
+    if !text.contains("No CPU power status has been recorded") { return .None }
+    .Some(StatusThermal { cpu_speed_limit_percent: .None })
+}
+
+// Only link rows count. The optional hardware address shifts the counters from the left.
+priv fn status_network(text: str) -> Option<StatusNetwork> {
+    let received_bytes: u64 = 0
+    let sent_bytes: u64 = 0
+    let found = false
+    let lines = text.lines()
+    if lines.len() < 2 { return .None }
+    for i in 1..lines.len() {
+        let fields = std.text.split_whitespace(lines[i])
+        let n = fields.len()
+        if n < 3 || !fields[2].starts_with("<Link#") { continue }
+        if n != 10 && n != 11 { return .None }
+        let incoming = status_count(fields[n - 5])?
+        let outgoing = status_count(fields[n - 2])?
+        received_bytes = (try std.u64.checked_add(received_bytes, incoming)).ok()?
+        sent_bytes = (try std.u64.checked_add(sent_bytes, outgoing)).ok()?
+        found = true
+    }
+    if !found { return .None }
+    .Some(StatusNetwork { received_bytes, sent_bytes })
+}
+
+priv fn status_process(line: str) -> Option<StatusProcess> {
+    let fields = std.text.split_whitespace(line)
+    if fields.len() < 4 { return .None }
+    let pid = status_count(fields[0])?
+    if pid > std.u32.MAX.to_u64() { return .None }
+    let cpu_percent = status_float(fields[1])?
+    let resident_bytes = status_kib(fields[2])?
+    let command = std.text.join(fields.slice(3, fields.len()), " ")
+    .Some(StatusProcess { pid: pid.to_u32(), cpu_percent, resident_bytes, command })
+}
+
+priv fn status_processes(text: str) -> Option<Vec<StatusProcess>> {
+    let rows: Vec<StatusProcess> = []
+    let lines = text.lines()
+    if lines.len() < 2 { return .None }
+    for i in 1..lines.len() {
+        if status_process(lines[i]) is .Some(row) { rows.push(move row) }
+        if rows.len() == 8 { break }
+    }
+    if rows.is_empty() { .None } else { .Some(rows) }
+}
+
+priv fn status_used(used: u64, total: u64) -> f64 {
+    used.to_f64() * 100.0 / total.to_f64()
+}
+
+priv fn disk_penalty(disk: StatusDisk) -> u8 {
+    let used = status_used(disk.used_bytes, disk.total_bytes)
+    if used >= 95.0 { return 40 }
+    if used >= 90.0 { return 25 }
+    if used >= 80.0 { return 10 }
+    0
+}
+
+priv fn pressure_penalty(value: f64, elevated: f64, high: f64) -> u8 {
+    if value >= high { return 20 }
+    if value >= elevated { return 10 }
+    0
+}
+
+priv fn status_health(report: StatusReport) -> StatusHealth {
+    let result = StatusHealth {}
+    let score: u8 = 100
+    if report.disk is .Some(disk) {
+        score -= disk_penalty(disk)
+    } else { result.missing_inputs.push("disk") }
+    if report.memory is .Some(memory) {
+        score -= pressure_penalty(status_used(memory.used_bytes, memory.total_bytes), 85.0, 95.0)
+    } else { result.missing_inputs.push("memory") }
+    if report.load_average is .Some(load) && report.cpu_count is .Some(cpus) {
+        score -= pressure_penalty(load[0] / cpus.to_f64(), 1.0, 2.0)
+    } else { result.missing_inputs.push("load") }
+    if report.thermal is .Some(thermal) {
+        if (thermal.cpu_speed_limit_percent ?? 100) < 100 { score -= 20 }
+    } else if !std.os.linux() { result.missing_inputs.push("thermal") }
+    // Rust's macOS JSON carries the numeric accumulator even when there
+    // was no input. The user-facing verdict must still say unknown.
+    if !std.os.linux() || result.missing_inputs.len() < 3 { result.score = .Some(score) }
+    result
+}
+
+priv fn collect_status(path: Option<str>) -> StatusReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if std.os.linux() { return linux_status() }
+    let search = path ?? STATUS_SYSTEM_PATH
+    let dirs = search.split(":")
+    let unavailable: Vec<str> = []
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let uptime_seconds = status_probe_in(mut unavailable, dirs, .BootTime) { text => status_uptime(text, now) }
+    let load_average = status_probe_in(mut unavailable, dirs, .LoadAverage, status_load)
+    let cpu_count = status_probe_in(mut unavailable, dirs, .LogicalCpuCount, status_cpus)
+    let memory: Option<StatusMemory> = .None
+    if status_probe_in(mut unavailable, dirs, .PhysicalMemory, status_positive) is .Some(total) {
+        memory = status_probe_in(mut unavailable, dirs, .VmStat) { text => status_memory(text, total) }
+    }
+    let disk = status_disk(mut unavailable, dirs)
+    let battery = status_probe_in(mut unavailable, dirs, .Battery, status_battery).unwrap_or(.None)
+    let thermal = status_probe_in(mut unavailable, dirs, .Thermal, status_thermal)
+    let network = status_probe_in(mut unavailable, dirs, .NetworkInterfaces, status_network)
+    let top_processes = status_probe_in(mut unavailable, dirs, .Processes, status_processes).unwrap_or([])
+    let report = StatusReport {
+        uptime_seconds
+        load_average
+        cpu_count
+        memory
+        disk
+        battery
+        thermal
+        network
+        top_processes
+        unavailable
+    }
+    report.health = status_health(report)
+    report
+}
+
+priv fn status_headline(health: StatusHealth) -> str {
+    let score = match health.score {
+        .Some(value) if health.missing_inputs.len() < 4 => value
+        _ => return "health unknown (no signal could be read)"
+    }
+    let band = if score >= 90 { "healthy" } else if score >= 70 { "degraded" } else { "critical" }
+    if !health.missing_inputs.is_empty() {
+        let missing = std.text.join(health.missing_inputs, ", ")
+        band.push(", without $missing")
+    }
+    "health $score/100 ($band)"
+}
+
+priv fn status_duration(seconds: u64) -> str {
+    let days = seconds / 86400
+    let hours = seconds % 86400 / 3600
+    let minutes = seconds % 3600 / 60
+    if days > 0 { return "${days}d ${hours}h ${minutes}m" }
+    if hours > 0 { return "${hours}h ${minutes}m" }
+    "${minutes}m"
+}
+
+priv fn status_metric(mut text: str, key: str, value: str) {
+    let gap = std.text.repeat(" ", std.u64.saturating_sub(16, key.len()))
+    text.push("  $key$gap${terminal_safe(value)}\n")
+}
+
+priv fn status_capacity(mut text: str, report: StatusReport) {
+    if report.memory is .Some(m) {
+        let percent = std.text.fmt_f64_fixed_ties_even(status_used(m.used_bytes, m.total_bytes), 0)
+        if m.wired_bytes is .Some(wired) && m.compressed_bytes is .Some(compressed) {
+            status_metric(mut text, "memory", "${gb(m.used_bytes)} of ${gb(m.total_bytes)} used ($percent%) = active + wired + compressed")
+            status_metric(mut text, "", "${gb(wired)} wired, ${gb(compressed)} compressed, ${gb(m.inactive_bytes)} inactive (reclaimable), ${gb(m.free_bytes)} free")
+        } else {
+            status_metric(mut text, "memory", "${gb(m.used_bytes)} of ${gb(m.total_bytes)} used ($percent%) = total - available")
+            status_metric(mut text, "", "${gb(m.total_bytes - m.used_bytes)} available, ${gb(m.free_bytes)} free")
+        }
+    }
+    if report.disk is .Some(d) {
+        let percent = std.text.fmt_f64_fixed_ties_even(status_used(d.used_bytes, d.total_bytes), 0)
+        status_metric(mut text, "disk", "${gb(d.used_bytes)} used, ${gb(d.available_bytes)} available ($percent% of used + available)")
+    }
+}
+
+priv fn status_column(value: str, width: u64) -> str {
+    let gap = std.text.repeat(" ", std.u64.saturating_sub(width, value.len()))
+    "$gap$value"
+}
+
+priv fn status_text(report: StatusReport) -> str {
+    let text = "machine\n"
+    if report.uptime_seconds is .Some(seconds) {
+        status_metric(mut text, "uptime", status_duration(seconds))
+    }
+    if report.load_average is .Some(load) && report.cpu_count is .Some(cpus) {
+        let values = [std.text.fmt_f64_fixed_ties_even(value, 2) for value in load]
+        let numbers = std.text.join(values, " ")
+        status_metric(mut text, "load", "$numbers  over $cpus logical CPUs")
+    }
+    status_capacity(mut text, report)
+    if report.battery is .Some(battery) {
+        let ac = if battery.on_ac_power { ", on AC" } else { "" }
+        status_metric(mut text, "battery", "${battery.percent}%, ${battery.state}$ac")
+    }
+    if report.thermal is .Some(thermal) {
+        let line = if thermal.cpu_speed_limit_percent is .Some(limit) { "CPU limited to $limit%" } else { "no limit recorded" }
+        status_metric(mut text, "thermal", line)
+    }
+    if report.network is .Some(network) {
+        status_metric(mut text, "network", "${gb(network.received_bytes)} in, ${gb(network.sent_bytes)} out (cumulative since boot)")
+    }
+    if !report.top_processes.is_empty() { text.push("\nbusiest processes\n") }
+    for row in report.top_processes {
+        let pid = status_column("${row.pid}", 7)
+        let cpu = status_column(std.text.fmt_f64_fixed_ties_even(row.cpu_percent, 1), 6)
+        let resident = status_column(gb(row.resident_bytes), 9)
+        text.push("  $pid  $cpu%  $resident  ${terminal_safe(row.command)}\n")
+    }
+    text.push("\n${status_headline(report.health)}\n")
+    for reason in report.unavailable {
+        text.push("  unavailable: ${terminal_safe(reason)}\n")
+    }
+    text
+}
+
+pub fn status_snapshot(path: Option<str>) -> (str, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let report = collect_status(path)
+    (status_text(report), report.unavailable.is_empty())
+}
+
+pub fn status(json: bool) -> u8
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let report = collect_status(status_path())
+    let text = if json { "${std.json.encode(report)}\n" } else { status_text(report) }
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+    if report.unavailable.is_empty() { 0 } else { 1 }
+}

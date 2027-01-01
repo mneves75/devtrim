@@ -1,0 +1,58 @@
+namespace devtrim
+
+// Each qualifying path gets its own logical and local sizes, even for hard links.
+priv fn record_icloud_file(mut walk: Walk, start: u64, path: str, st: std.sys.CStat) {
+    let logical = std.sys.stat_size(st)
+    if logical < 0 {
+        walk_error(mut walk, "invalid logical size for $path")
+        return
+    }
+    if logical < 100 * 1024 * 1024 { return }
+    let .Some(allocated) = disk_allocation(st) else {
+        walk_error(mut walk, "invalid allocated block count for $path")
+        return
+    }
+    let relative = path[start..path.len()]
+    walk.findings.push(Finding {
+        label: "large iCloud Drive file: $relative"
+        path: .Some(path.clone())
+        size_bytes: logical.to_u64()
+        note: "$allocated bytes allocated locally for $logical logical bytes; allocation is an estimate and does not indicate iCloud upload status"
+    })
+}
+
+pub fn icloud(home: str) -> Report needs { std.os.Libc } {
+    let root = std.path.join(home, "Library/Mobile Documents/com~apple~CloudDocs")
+    let walk = Walk { mode: .Cloud(root.len() + 1) }
+    let stop = std.sync.Atomic.new<bool>(false)
+    // Sorted depth-first traversal already emits component-ordered paths.
+    walk_root(mut walk, root, stop) catch {
+        e => {
+            let errors: Vec<str> = []
+            if e.code == std.os.ENOTDIR || e.code == std.os.ELOOP {
+                errors.push("iCloud Drive root is not a directory: $root")
+            } else if e.code != std.os.ENOENT {
+                errors.push("cannot inspect iCloud Drive root $root (errno ${e.code})")
+            }
+            return Report { operation: "icloud", findings: [], errors }
+        }
+    }
+    let count = walk.issue_count
+    let errors = walk.report.errors
+    if !errors.is_empty() {
+        let note = "${count} folder(s) could not be read while looking for iCloud Drive files, so nothing in them is offered: "
+        for i in 0..std.num.min(errors.len(), 3) {
+            if i > 0 { note.push(", ") }
+            note.push(errors[i])
+        }
+        if count > 3 { note.push(" and ${count - 3} more") }
+        walk.findings.push(Finding {
+            label: "iCloud Drive files: unreadable folders"
+            path: .None
+            size_bytes: 0
+            danger: 5
+            note
+        })
+    }
+    Report { operation: "icloud", findings: walk.findings, errors }
+}

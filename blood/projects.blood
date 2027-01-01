@@ -1,0 +1,357 @@
+namespace devtrim
+
+// The only content probe is the fixed cache-tag prefix. No Git process or cleanup action.
+priv struct ProjectScan {
+    report: Report
+    unreadable: FolderFailures = FolderFailures {}
+    issue_count: u64 = 0
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn ProjectScan.record_error(mut scan: ProjectScan, move message: str) {
+    scan.issue_count += 1
+    if scan.issue_count <= 32 {
+        scan.report.errors.push(move message)
+    } else if scan.issue_count == 33 {
+        scan.report.errors.push("1 additional project error omitted")
+    } else {
+        scan.report.errors[32] = "${scan.issue_count - 32} additional project errors omitted"
+    }
+}
+
+// A partial listing is unusable even after the report's error limit is reached.
+priv fn ProjectScan.names(mut scan: ProjectScan, dir: std.os.DirFd, path: str) -> Option<Vec<str>>
+    needs { std.os.Libc } {
+    let errors: Vec<str> = []
+    let names = inventory_names(dir, path, mut scan.buffer, mut errors)
+    if errors.is_empty() { return .Some(names) }
+    for message in move errors { scan.record_error(move message) }
+    .None
+}
+
+priv fn project_fold(name: str) -> str {
+    if name.is_ascii() { return std.text.ascii_lower_str(name) }
+    // APFS full folds to ASCII, including the ligatures in ambiguous cache names.
+    let folded = name.replace("ſ", "s").replace("K", "k").replace("ﬅ", "st").replace("ﬆ", "st")
+    let expanded = folded.replace("ß", "ss").replace("ẞ", "ss").replace("ﬀ", "ff").replace("ﬁ", "fi")
+    std.text.ascii_lower_str(expanded.replace("ﬂ", "fl").replace("ﬃ", "ffi").replace("ﬄ", "ffl"))
+}
+
+// Rust excludes these ambiguous names even if a tag appears under them.
+priv fn project_cache_name(name: str) -> bool {
+    match project_fold(name) {
+        "build" | "dist" | "out" | "vendor" | "bin" | "obj" | "coverage" | "node_modules" | "deriveddata" => false
+        _ => true
+    }
+}
+
+// The cache directory tagging specification allows arbitrary data after byte 43.
+// Pin the marker and reject special files before attempting to read its signature.
+priv fn project_cache_tag(dir: std.os.DirFd, device: u64) -> bool
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let tag = "CACHEDIR.TAG"
+    let st = dir.fstatat(tag, std.os.AT_SYMLINK_NOFOLLOW)?
+    if !(std.sys.stat_meta(st).kind is .File) { return false }
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(tag, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let opened = fd.fstat()?
+    if !(std.sys.stat_meta(opened).kind is .File) || std.sys.stat_dev(st) != device ||
+        std.sys.stat_dev(opened) != device || std.sys.stat_ino(opened) != std.sys.stat_ino(st) {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+    let signature = b"Signature: 8a477f597d28d172789f06886806bc55"
+    let prefix = std.bytes.Bytes.zeroed(signature.len())
+    let used: u64 = 0
+    while used < signature.len() {
+        let chunk: [u8] = prefix.slice_mut(used, signature.len())
+        let n = fd.read(mut chunk)?
+        if n == 0 { return false }
+        used += n
+    }
+    std.bytes.eq(prefix.view_of(), signature)
+}
+
+priv fn project_tagged(dir: std.os.DirFd, leaf: str, device: u64) -> bool
+    needs { std.os.Libc } fails { DirectoryError } {
+    if !project_cache_name(leaf) { return false }
+    project_cache_tag(dir, device) catch {
+        e => {
+            if e.code == std.os.ENOENT { return false }
+            fail DirectoryError { message: "cannot inspect $leaf/CACHEDIR.TAG (errno ${e.code})" }
+        }
+    }
+}
+
+priv fn project_marker(dir: std.os.DirFd, name: str) -> Option<std.sys.FileKind>
+    needs { std.os.Libc } fails { DirectoryError } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail DirectoryError { message: "cannot inspect $name (errno ${e.code})" }
+        }
+    }
+    .Some(std.sys.stat_meta(st).kind)
+}
+
+// A worktree or submodule can have a regular gitfile. Its contents never
+// authorize access to a gitdir or establish ownership of the project.
+priv fn project_git_context(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { DirectoryError } {
+    let .Some(kind) = project_marker(dir, ".git")? else { return false }
+    if kind is .File | .Dir { return true }
+    fail DirectoryError { message: "refusing symlink or special file as .git marker" }
+}
+
+priv fn ProjectScan.omit(mut scan: ProjectScan, path: str, reason: str) {
+    scan.report.findings.push(Finding {
+        label: "Not measured"
+        path: .Some(path.clone())
+        size_bytes: 0
+        note: reason.clone()
+    })
+}
+
+priv fn project_evidence(parent: std.os.DirFd, dir: std.os.DirFd, name: str) -> Option<str>
+    needs { std.os.Libc } fails { DirectoryError } {
+    let siblings: Vec<str> = match name {
+        "node_modules" | ".next" | ".nuxt" | ".turbo" | ".parcel-cache" | ".svelte-kit" | ".astro" | ".expo" | ".angular" => ["package.json"]
+        "target" => ["Cargo.toml"]
+        ".venv" | "venv" => {
+            if project_marker(dir, "pyvenv.cfg")? is .Some(.File) { return .Some("pyvenv.cfg") }
+            return .None
+        }
+        "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".ruff_cache" => return .Some("directory name")
+        ".tox" => ["tox.ini", "setup.cfg", "pyproject.toml"]
+        ".nox" => ["noxfile.py"]
+        "Pods" => ["Podfile"]
+        ".gradle" => ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
+        ".build" => ["Package.swift"]
+        ".dart_tool" => ["pubspec.yaml"]
+        ".zig-cache" | "zig-out" => ["build.zig"]
+        ".cxx" => ["build.gradle", "build.gradle.kts"]
+        ".terragrunt-cache" => ["terragrunt.hcl"]
+        ".output" => ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts", "nuxt.config.cjs", "nuxt.config.cts"]
+        _ => return .None
+    }
+    for file in move siblings {
+        if project_marker(parent, file)? is .Some(.File) { return .Some(file) }
+    }
+    .None
+}
+
+priv fn project_stat(dir: std.os.DirFd, name: str, path: str, device: u64) -> std.sys.CStat
+    needs { std.os.Libc } fails { DirectoryError } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        e => fail DirectoryError { message: "cannot inspect $path (errno ${e.code})" }
+    }
+    if std.sys.stat_dev(st) != device {
+        fail DirectoryError { message: "skipped another device at $path" }
+    }
+    st
+}
+
+// A partial measurement or a protected descendant withholds the entire output.
+priv fn ProjectScan.measure(mut scan: ProjectScan, dir: std.os.DirFd, output: str, path: str, device: u64,
+                           depth: u64, mut seen: Set<LinkId>, move names: Vec<str>) -> Option<u64>
+    needs { std.os.Libc } fails { DirectoryError } {
+    let total: u64 = 0
+    for name in move names {
+        let folded = project_fold(name)
+        let child = std.path.join(path, name)
+        if folded == ".git" || folded == "disk_space_keep" || folded.ends_with("-keypair.json")
+            || folded.ends_with(".tfstate") || folded.ends_with(".tfstate.backup") {
+            scan.omit(output, "Protected entry at $child. The entire directory was excluded.")
+            return .None
+        }
+        let st = project_stat(dir, name, child, device)?
+        let size = match std.sys.stat_meta(st).kind {
+            .Dir => {
+                let sub = inventory_child(dir, name, child, st, depth + 1)?
+                defer std.os.DirFd.close_quiet(move sub)
+                let .Some(children) = scan.names(sub, child) else { return .None }
+                let .Some(bytes) = scan.measure(sub, output, child, device, depth + 1, mut seen, move children)? else { return .None }
+                bytes
+            }
+            .File => {
+                if std.sys.stat_nlink(st) > 1 && !seen.insert(LinkId { dev: device, ino: std.sys.stat_ino(st) }) {
+                    continue
+                }
+                let .Some(bytes) = disk_allocation(st) else {
+                    fail DirectoryError { message: "invalid allocated block count for $child" }
+                }
+                bytes
+            }
+            _ => continue
+        }
+        if size > std.u64.MAX - total { fail DirectoryError { message: "allocated size overflow under $path" } }
+        total += size
+    }
+    .Some(total)
+}
+
+// Recheck authored entries during the final pinned measurement. A new
+// repository, keypair or state file can replace an equally large cache file.
+priv fn project_review_size(dir: std.os.DirFd, path: str, device: u64) -> Option<u64>
+    needs { std.os.Libc } {
+    let scan = ProjectScan { report: Report { operation: "review", findings: [], errors: [] } }
+    let .Some(names) = scan.names(dir, path) else { return .None }
+    let seen: Set<LinkId> = Set.new()
+    scan.measure(dir, path, path, device, 0, mut seen, move names) catch {
+        DirectoryError { .. } => .None
+    }
+}
+
+priv fn ProjectScan.output(mut scan: ProjectScan, dir: std.os.DirFd, path: str, device: u64,
+                          depth: u64, node: bool, move label: str, evidence: str, move names: Vec<str>)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let seen: Set<LinkId> = Set.new()
+    let .Some(size) = scan.measure(dir, path, path, device, depth, mut seen, move names)? else { return }
+    scan.report.findings.push(Finding {
+        category: .Some(if node { "node-modules" } else { "artifacts" })
+        label: move label
+        path: .Some(path.clone())
+        size_bytes: size
+        note: "Estimated allocated bytes for this directory ($evidence). The Git marker provides inventory context only. Ownership, tracking, activity and removal eligibility were not checked."
+    })
+}
+
+priv fn ProjectScan.directory(mut scan: ProjectScan, parent: std.os.DirFd, name: str, path: str,
+                             st: std.sys.CStat, depth: u64, git_context: bool)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let device = std.sys.stat_dev(st)
+    let node = project_fold(name) == "node_modules"
+    if node && (name != "node_modules" || scan.report.operation == "artifacts") { return }
+    let .Some(dir) = readable_child(mut scan.unreadable, parent, name, path, st, depth)? else { return }
+    defer std.os.DirFd.close_quiet(move dir)
+    if project_evidence(parent, dir, name)? is .Some(evidence) {
+        if !node && scan.report.operation == "node-modules" { return }
+        if !git_context {
+            scan.omit(path, "No Git marker was found in the parent directory or its ancestors.")
+            return
+        }
+        let label = if node { "node_modules" } else { "$name artifacts" }
+        let .Some(names) = scan.names(dir, path) else { return }
+        scan.output(dir, path, device, depth, node, move label, evidence, move names)?
+        return
+    }
+    if node {
+        scan.omit(path, "No regular package.json beside node_modules.")
+    } else {
+        scan.visit(dir, name, path, device, depth, git_context)?
+    }
+}
+
+priv fn ProjectScan.visit(mut scan: ProjectScan, dir: std.os.DirFd, leaf: str, path: str, device: u64,
+                         depth: u64, inherited: bool)
+    needs { std.os.Libc } fails { DirectoryError } {
+    let .Some(names) = scan.names(dir, path) else { return }
+    let git_context = inherited
+    let cache_hint = false
+    for name in names {
+        if project_fold(name) == "disk_space_keep" {
+            scan.omit(path, "DISK_SPACE_KEEP pauses this directory and its descendants.")
+            return
+        }
+        if name.eq_ignore_ascii_case("CACHEDIR.TAG") { cache_hint = true }
+        if name.eq_ignore_ascii_case(".git") {
+            if name != ".git" || !project_git_context(dir)? {
+                fail DirectoryError { message: "unsupported Git marker under $path" }
+            }
+            git_context = true
+        }
+    }
+    if cache_hint && inherited && !names.contains(".git") && project_tagged(dir, leaf, device)? {
+        if scan.report.operation != "node-modules" {
+            scan.output(dir, path, device, depth, false, "CACHEDIR.TAG cache", "CACHEDIR.TAG signature", move names)?
+        }
+        return
+    }
+    for name in move names {
+        if name.eq_ignore_ascii_case(".git") { continue }
+        let child = std.path.join(path, name)
+        let st = project_stat(dir, name, child, device) catch {
+            DirectoryError { message } => { scan.record_error(move message); continue }
+        }
+        if !(std.sys.stat_meta(st).kind is .Dir) { continue }
+        scan.directory(dir, name, child, st, depth + 1, git_context) catch {
+            DirectoryError { message } => scan.record_error("$child: $message")
+        }
+    }
+}
+
+priv fn ProjectScan.root(mut scan: ProjectScan, root: str) needs { std.os.Libc } fails { DirectoryError } {
+    if !std.path.is_abs(root) || root == "/" || !std.path.is_normalized(root) {
+        fail DirectoryError { message: "expected a normalized absolute project directory" }
+    }
+    // Conservatively respect even an ancestor checkout's pause without asking Git
+    // whether the selected project is registered as a submodule.
+    let dir = open_inventory_root("/", false) catch {
+        e => fail DirectoryError { message: "cannot open filesystem root (errno ${e.code})" }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let git_context = false
+    let parts = root.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part == "" { continue }
+        let folded = project_fold(part)
+        let last = i + 1 == parts.len()
+        if folded == ".git" || (folded == "node_modules" && !last) {
+            scan.omit(root, "Project discovery skips Git metadata and dependency trees.")
+            return
+        }
+        if project_marker(dir, "DISK_SPACE_KEEP")? is .Some {
+            scan.omit(root, "DISK_SPACE_KEEP pauses an ancestor of this directory.")
+            return
+        }
+        if project_git_context(dir)? { git_context = true }
+        let st = dir.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            e => {
+                if e.code == std.os.ENOENT { return }
+                fail DirectoryError { message: "cannot inspect $part (errno ${e.code})" }
+            }
+        }
+        if !(std.sys.stat_meta(st).kind is .Dir) {
+            fail DirectoryError { message: "expected a project directory without symlinks" }
+        }
+        if last {
+            scan.directory(dir, part, root, st, 0, git_context)?
+            return
+        }
+        let child = inventory_child(dir, part, root, st, i)?
+        let old = std.mem.replace(mut dir, move child)
+        defer std.os.DirFd.close_quiet(move old)
+        // An explicit nested root cannot turn a bundled copy of a dependency
+        // inside a corroborated build output into an independent installation.
+        if git_context && (project_evidence(old, dir, part)? is .Some ||
+            project_tagged(dir, part, std.sys.stat_dev(st))?) { return }
+    }
+}
+
+priv fn project_covered(root: str, kept: Vec<str>) -> bool {
+    for parent in kept {
+        if root == parent || root.starts_with("$parent/") { return true }
+    }
+    false
+}
+
+pub fn project_output(roots: Vec<str>, category: str) -> Report needs { std.os.Libc } {
+    let scan = ProjectScan { report: Report { operation: category.clone(), findings: [], errors: [] } }
+    if category != "node-modules" && category != "artifacts" && category != "purge" {
+        scan.record_error("unknown project category $category")
+        return scan.report
+    }
+    let sorted = roots.clone()
+    sorted.sort()
+    let kept: Vec<str> = []
+    for root in sorted {
+        if project_covered(root, kept) { continue }
+        kept.push(root.clone())
+        scan.root(root) catch {
+            DirectoryError { message } => scan.record_error("$root: $message")
+        }
+    }
+    if category != "artifacts" { report_unreadable(scan.unreadable, mut scan.report, "node-modules", "node_modules") }
+    if category != "node-modules" { report_unreadable(scan.unreadable, mut scan.report, "artifacts", "artifacts") }
+    scan.report
+}

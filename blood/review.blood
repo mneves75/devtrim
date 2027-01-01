@@ -1,0 +1,324 @@
+namespace devtrim
+
+// Preview data never carries a writable handle. A command preview cannot
+// supply a filesystem identity to the Trash mover.
+priv enum ReviewSource { Filesystem(PlanIdentity), Simulator(SimulatorApproval), Docker(DockerApproval), Disclosure }
+
+priv struct ReviewItem {
+    finding: Finding
+    source: ReviewSource
+    cost: u8 = 0
+}
+
+priv fn review_entry(item: ReviewItem) -> PlanEntry {
+    let entry = PlanEntry {
+        label: item.finding.label.clone()
+        target: item.finding.path.clone()
+        project: item.finding.project.clone()
+        action: .Trash
+        danger: item.finding.danger
+        size_bytes: item.finding.size_bytes
+    }
+    match item.source {
+        .Disclosure => entry.action = .Info
+        .Filesystem(id) => {
+            entry.identity = .Some(id)
+            if item.finding.action.kind == "shred" { entry.action = .Shred }
+        }
+        .Docker(approval) => entry.action = .Command(docker_action(approval))
+        .Simulator(device) => entry.action = .Command(PlanCommand {
+            program: "xcrun", args: ["simctl", "delete", device.udid.clone()], binding: .DeleteSimulator(device.udid.clone())
+        })
+    }
+    entry
+}
+
+priv struct ReviewedPlan {
+    operation: str
+    roots: Vec<str> = []
+    sources: Vec<ReviewSource> = []
+    actionable_bytes: u64
+    plan_danger: u8
+    plan_digest: str
+    findings: Vec<Finding>
+    errors: Vec<str>
+}
+
+priv struct ReviewedFree {
+    roots: Vec<str> = []
+    sources: Vec<ReviewSource> = []
+    target_bytes: u64
+    selected_bytes: u64
+    shortfall_bytes: u64
+    plan_danger: u8
+    plan_digest: str
+    findings: Vec<Finding>
+    errors: Vec<str>
+}
+
+priv fn review_pnpm(home: str, path: str, bytes: u64) -> Option<Finding> {
+    let prefix = "$home/Library/Caches/pnpm/"
+    if !path.starts_with(prefix) { return .None }
+    let relative = path[prefix.len()..].clone()
+    let parts = relative.split("/")
+    if parts.len() == 1 {
+        if !pnpm_metadata_name(parts[0], false) { return .None }
+    } else if parts.len() != 2 || !parts[0].starts_with("v") ||
+              !cache_digits(parts[0][1..]) || !pnpm_metadata_name(parts[1], true) { return .None }
+    .Some(Finding {
+        category: .Some("caches")
+        label: "pnpm metadata cache: $relative"
+        path: .Some(path.clone())
+        size_bytes: bytes
+        note: "package metadata pnpm fetches again on next install; its `dlx` installs stay, since a running `pnpm dlx` command loads them"
+        danger: review_danger(3, bytes)
+        action: Info { kind: "trash" }
+    })
+}
+
+priv fn review_rule(home: str, path: str, row: Finding, roots: Vec<str>, settings: Settings)
+    -> Option<Finding> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    if row.category is .Some("caches") {
+        if !settings.cache_layout_verified { return .None }
+        if path == "$home/go/pkg/mod" { return review_package_cache(home, path, row, settings) }
+        if owner_cache_scope(home, path).is_some() { return reviewed_owner_cache(home, path, row.size_bytes, settings) }
+        if path.starts_with("$home/.gradle/") { return review_gradle(home, path, row.size_bytes) }
+        if path.starts_with("$home/Library/Caches/pnpm/") { return review_pnpm(home, path, row.size_bytes) }
+        return cache_rule(home, path, row.size_bytes)
+    }
+    if row.category is .Some("xcode") { return review_xcode(home, path, row, settings) }
+    if row.category is .Some("toolchains") { return review_toolchain(home, path, row, settings) }
+    if row.category is .Some("agents") {
+        if review_agent_cache(home, path, row.size_bytes, settings) is .Some(cache) { return .Some(move cache) }
+        return review_codex_release(home, path, row, settings)
+    }
+    review_project(home, path, row, roots, settings)
+}
+
+// Re-open from HOME after measuring. Refuse changed paths even if the
+// replacement has the same allocation as the directory we first saw.
+priv fn review_item(home: str, roots: Vec<str>, row: Finding, settings: Settings)
+    -> Option<ReviewItem> needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    if row.action.kind == "none" { return .None }
+    if row.category is .Some("simulators") { return review_simulator(row, settings) }
+    if row.category is .Some("docker") { return review_docker(row, settings) }
+    let .Some(path) = row.path else { return .None }
+    if row.size_bytes == 0 || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
+        !std.path.is_normalized(path) || !path.starts_with("$home/") || home == "/" ||
+        builtin_protection(path, home).is_some() || protected_path(path, settings.protect).is_some() {
+        return .None
+    }
+    let relative = path[home.len() + 1..].clone()
+    if row.category is .Some("caches") && owner_cache_scope(home, path) == .Some(.BrewEntry) &&
+        brew_entry_file(home, path) {
+        return review_brew_file(home, path, row, settings)
+    }
+    if row.category is .Some("agents") && row.rebuild_cost == .Some("irreplaceable") {
+        return review_agent_history(home, path, row, settings)
+    }
+    if row.category is .Some("installers") {
+        return review_installer(home, relative, path, row.size_bytes, settings.retain_days) catch {
+            std.os.Errno { .. } => .None
+        }
+    }
+    let dir = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    let .Some(uid) = std.os.current_euid() else { return .None }
+    if std.sys.stat_uid(st) != uid { return .None }
+    let invalid = config_permission_error(dir.borrow(), st, "preview directory", path, false) catch {
+        std.os.Errno { .. } => return .None
+    }
+    if invalid.is_some() { return .None }
+    let .Ok(identity) = plan_identity(dir) else { return .None }
+    let .Some(finding) = review_rule(home, path, row, roots, settings) else { return .None }
+    if finding.project.is_some() || (settings.preview_shred && row.category == .Some("toolchains")) {
+        let links: LinkPolicy = if settings.preview_shred { .PermanentOutput } else { .MoveProject }
+        if !safe_output_tree(dir, path, settings, links) { return .None }
+    } else if (row.category is .Some("agents") || row.category is .Some("xcode")) &&
+              extra_directory_scope(home, path) is .Some(scope) {
+        if !extra_directory_safe(home, dir, path, scope, settings) { return .None }
+    }
+    // The uv preview never creates its lock. The native writer acquires
+    // it only after the journal admits the reviewed attempt.
+    let size = if row.category is .Some("caches") && relative != "go/pkg/mod" {
+        cache_review_size(dir, path, identity.dev, home, settings, true)
+    } else { project_review_size(dir, path, identity.dev) }
+    if size != .Some(row.size_bytes) { return .None }
+    let again = inspect_home_dir(home, relative) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move again)
+    let .Ok(current) = plan_identity(again) else { return .None }
+    let after = again.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    if identity != current || snapshot_identity(st) != snapshot_identity(after) { return .None }
+    .Some(ReviewItem { finding: move finding, source: .Filesystem(identity) })
+}
+
+// Only the CLI executes permanent removal. Bind its higher danger and
+// distinct action before ranking and computing the review digest.
+priv fn preview_action(mut row: Finding, shred: bool) {
+    if shred && row.action.kind == "trash" && row.category != .Some("agents") {
+        row.action.kind = "shred"
+        row.danger = std.num.max(row.danger, 9)
+    }
+}
+
+priv fn qualify_inventory(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    if !scan.errors.is_empty() { return }
+    qualify_preview_rows(mut scan, home, roots, settings)
+}
+
+// A read-only scan or HTML map can show valid rows alongside errors.
+// Only review_scan can turn a complete report into a plan.
+priv fn qualify_preview_rows(mut scan: Report, home: str, roots: Vec<str>, settings: Settings)
+    needs { std.os.Libc, Volume, std.sys.Clock, std.sys.Process } {
+    let projects = selected_projects(home, roots)
+    for i in 0..scan.findings.len() {
+        if review_item(home, projects, scan.findings[i], settings) is .Some(item) {
+            preview_action(mut item.finding, settings.preview_shred)
+            scan.findings[i] = move item.finding
+        }
+    }
+}
+
+priv fn review_danger(base: u8, bytes: u64) -> u8 {
+    let gb: u64 = 1073741824
+    if bytes > 50 * gb { std.num.max(base, 8) }
+    else if bytes > 10 * gb { std.num.max(base, 7) }
+    else if bytes > gb { std.num.max(base, 5) }
+    else { base }
+}
+
+priv fn review_cost(row: Finding) -> u8 {
+    match rebuild_cost(row) {
+        "none" => 0
+        "redownload" => 1
+        "rebuild" => 2
+        _ => 3
+    }
+}
+
+priv fn cheaper_first(a: Finding, b: Finding) -> Ordering {
+    if a.danger != b.danger { a.danger.cmp(b.danger) }
+    else if a.size_bytes != b.size_bytes { b.size_bytes.cmp(a.size_bytes) }
+    else if a.category != b.category { (a.category ?? "").cmp(b.category ?? "") }
+    else if a.label != b.label { a.label.cmp(b.label) }
+    else { (a.path ?? "").cmp(b.path ?? "") }
+}
+
+priv fn disclosure(row: Finding) -> bool {
+    row.action.kind == "none" || row.category is .Some("leftovers") ||
+    (row.category is .Some("agents") && row.action.kind == "info" && row.rebuild_cost == .Some("none"))
+}
+
+// Category previews retain exclusions (e.g. Swiftly-managed installs).
+// They have no entry in the digest and must never enter the write queue.
+priv fn reviewed_note(row: Finding) -> bool {
+    (row.action.kind == "none" || (row.action.kind == "info" && row.rebuild_cost == .Some("none"))) &&
+        row.action.program.is_none() && row.action.args.is_none()
+}
+
+priv fn review_scan(scan: Report, home: str, roots: Vec<str>, settings: Settings, goal: Option<u64>)
+    -> Result<ReviewedPlan, str> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    if !scan.errors.is_empty() { return .Err(scan.errors[0].clone()) }
+    if (scan.operation == "docker" || scan.operation == "clean" || scan.operation == "free") &&
+        settings.docker.is_none() && !growth_helpers_absent(["docker"], settings.environment.cache_search_path) {
+        return .Err("Docker daemon storage has not been verified. Inspect host disk images with scan.")
+    }
+    if (scan.operation == "caches" || scan.operation == "clean" || scan.operation == "free") &&
+        !settings.cache_layout_verified {
+        return .Err("Cannot verify owner-managed caches. Use scan to inspect the inventory.")
+    }
+    let projects = selected_projects(home, roots)
+    let items: Vec<ReviewItem> = []
+    for row in scan.findings {
+        if disclosure(row) {
+            if goal.is_none() && row.category == .Some(scan.operation.clone()) {
+                items.push(ReviewItem { finding: row.clone(), source: .Disclosure })
+            }
+            continue
+        }
+        let .Some(item) = review_item(home, projects, row, settings) else {
+            return .Err("Incomplete preview for ${scan.operation}. Inspect the inventory with scan.")
+        }
+        if settings.preview_shred && row.category == .Some("agents") {
+            return .Err("Agent data can only be moved to Trash. Preview again without --shred.")
+        }
+        preview_action(mut item.finding, settings.preview_shred)
+        if goal is .Some { item.cost = review_cost(item.finding) }
+        items.push(move item)
+    }
+    if goal is .Some {
+        items.sort_by { a, b =>
+            if a.cost != b.cost { a.cost.cmp(b.cost) } else { cheaper_first(a.finding, b.finding) }
+        }
+    }
+    let entries: Vec<PlanEntry> = []
+    let sources: Vec<ReviewSource> = []
+    let findings: Vec<Finding> = []
+    let total: u64 = 0
+    let danger: u8 = 1
+    for item in move items {
+        if goal is .Some(target) && total >= target { break }
+        if item.source is .Disclosure {
+            sources.push(.Disclosure)
+            item.finding.category = .None
+            findings.push(move item.finding)
+            continue
+        }
+        let entry = review_entry(item)
+        sources.push(move item.source)
+        entries.push(move entry)
+        let row = move item.finding
+        if row.size_bytes > std.u64.MAX - total { return .Err("preview size overflow") }
+        total += row.size_bytes
+        danger = std.num.max(danger, row.danger)
+        row.category = .None
+        findings.push(move row)
+    }
+    .Ok(ReviewedPlan {
+        operation: scan.operation.clone()
+        roots: move projects
+        sources: move sources
+        actionable_bytes: total
+        plan_danger: review_danger(danger, total)
+        plan_digest: plan_digest(scan.operation, entries)
+        findings: move findings
+        errors: []
+    })
+}
+
+priv fn reviewed_plan(home: str, roots: Vec<str>, target: str, settings: Settings)
+    -> Result<ReviewedPlan, str> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let category = if target == "clean" { "all" } else { target.clone() }
+    if category == "leftovers" || (category != "all" && category != "purge" && !inventory_categories().contains(category)) {
+        return .Err("unsupported operation `$target`")
+    }
+    let operation = if category == "all" { "clean" } else { category.clone() }
+    let scan = collect_scan(home, roots, category, operation, settings)
+    review_scan(scan, home, roots, settings, .None)
+}
+
+priv fn reviewed_free(home: str, roots: Vec<str>, size: str, settings: Settings)
+    -> Result<ReviewedFree, str> needs { std.os.Libc, std.sys.Clock, Volume, std.sys.Process } {
+    let target = match parse_size_result(size) {
+        .Ok(bytes) => bytes
+        .Err(message) => return .Err(move message)
+    }
+    let scan = collect_scan(home, roots, "all", "free", settings)
+    let plan = match review_scan(scan, home, roots, settings, .Some(target)) {
+        .Ok(value) => value
+        .Err(message) => return .Err(move message)
+    }
+    .Ok(ReviewedFree {
+        roots: move plan.roots
+        sources: move plan.sources
+        target_bytes: target
+        selected_bytes: plan.actionable_bytes
+        shortfall_bytes: std.u64.saturating_sub(target, plan.actionable_bytes)
+        plan_digest: move plan.plan_digest
+        plan_danger: plan.plan_danger
+        findings: move plan.findings
+        errors: move plan.errors
+    })
+}

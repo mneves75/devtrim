@@ -1,0 +1,191 @@
+namespace devtrim
+
+// Refresh all owners before the attempt and after the journal sync. The
+// absence of a helper is not evidence for moving its store.
+priv fn write_cache_settings(home: str, mut settings: Settings)
+    needs { std.os.Libc, Volume, std.sys.Env } {
+    settings.environment = scan_environment(home)
+    let path = settings.environment.cache_search_path
+    settings.cache_layout_verified = settings.environment.default_cache_paths &&
+        cache_locations_clear(home, path) && known_gradle_layout(home)
+    if !settings.cache_layout_verified { return }
+    for name in ["npm", "brew", "go"] {
+        let found = package_helper(path, name)
+        if found is .Ok(.None) { continue }
+        let .Ok(.Some(entry)) = found else { settings.cache_layout_verified = false; return }
+        let verified = if name == "go" { pinned_go_installation(home, entry, settings) }
+            else { pinned_package_owner(home, name, entry, settings) }
+        if !verified { settings.cache_layout_verified = false; return }
+    }
+}
+
+priv fn cache_environment_clear(home: str) -> bool needs { std.sys.Env } {
+    let defaults: Vec<(str, str)> = [
+        ("NPM_CONFIG_USERCONFIG", "$home/.npmrc"),
+        ("npm_config_userconfig", "$home/.npmrc"),
+        ("XDG_CACHE_HOME", "$home/.cache"),
+        ("GRADLE_USER_HOME", "$home/.gradle"),
+        ("GOPATH", "$home/go"),
+        ("GOMODCACHE", "$home/go/pkg/mod")
+    ]
+    for (name, expected) in defaults {
+        let value = std.sys.Env.var_strict(name) catch { std.Malformed { .. } => return false }
+        if value is .Some(actual) && actual != expected { return false }
+    }
+    for key in ["npm_config_cache", "NPM_CONFIG_CACHE"] {
+        let value = std.sys.Env.var_strict(key) catch { std.Malformed { .. } => return false }
+        if value.is_some() && npm_cache_root(home).is_none() { return false }
+    }
+    package_cache_environment(home)
+}
+
+priv fn cache_locations_clear(home: str, path: Option<str>) -> bool needs { std.os.Libc } {
+    // package_cache_report separately checks the installation and explicit
+    // pin before a complete preview can be issued.
+    for name in ["npm", "brew"] {
+        match package_helper(path, name) {
+            .Err(_) => return false
+            .Ok(.Some(entry)) => { if !package_entry_allowed(name, entry) { return false } }
+            .Ok(.None) => ()
+        }
+    }
+    if !growth_sources_absent(home, [".npmrc"]) { return false }
+    for relative in [".npm", ".cache/npm", ".cache/pnpm", "Library/Caches/pnpm", ".gradle"] {
+        let dir = inspect_home_dir(home, relative) catch {
+            e => {
+                if e.code == std.os.ENOENT { continue }
+                return false
+            }
+        }
+        std.os.DirFd.close_quiet(move dir)
+    }
+    true
+}
+
+// Paths alone cannot rule out case aliases. Keep the identity of every
+// component, including the leaf, and never traverse a redirected component.
+priv fn cache_ancestry(home: str, relative: str) -> Vec<LinkId>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = open_inventory_root(home, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let device = std.sys.stat_dev(dir.borrow().fstat()?)
+    let lineage: Vec<LinkId> = []
+    for part in relative.split("/") {
+        if part == "" || part == "." || part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        let child = dir.open_dir_at_nofollow(part)?
+        let old = std.mem.replace(mut dir, move child)
+        std.os.DirFd.close_quiet(move old)
+        let id = storage_identity(dir.borrow().fstat()?)
+        if id.dev != device { fail std.os.Errno { code: std.os.EXDEV } }
+        lineage.push(id)
+    }
+    lineage
+}
+
+// Both directions matter: a cache might contain an install, or be part
+// of one. Only the owner's exact store may live inside its namespace.
+priv fn cache_layout_disjoint(home: str, relative: str, pinned: LinkId) -> bool
+    needs { std.os.Libc } {
+    let target = cache_ancestry(home, relative) catch { std.os.Errno { .. } => return false }
+    if target.is_empty() || target[target.len() - 1] != pinned { return false }
+    let pnpm = "Library/Caches/pnpm"
+    let npm = npm_store_namespace(relative)
+    let gradle = relative == ".gradle/caches" || relative == ".gradle/wrapper/dists"
+    for root in [".npm", ".cache/npm", ".cache/pnpm", pnpm.clone(), ".gradle", "go/pkg/mod",
+                 ".gradle/caches", ".gradle/wrapper/dists",
+                 ".npm/_npx", ".cache/npm/_npx", ".cache/pnpm/dlx", "Library/Caches/pnpm/dlx"] {
+        let owns = (root == pnpm && relative.starts_with("$pnpm/")) || (gradle && root == ".gradle") ||
+            (npm is .Some(namespace_root) && root == namespace_root)
+        let owner = cache_ancestry(home, root) catch {
+            e => {
+                if !owns && e.code == std.os.ENOENT { continue }
+                return false
+            }
+        }
+        if (gradle || relative == "go/pkg/mod") && root == relative {
+            if owner.is_empty() || owner[owner.len() - 1] != pinned { return false }
+            continue
+        }
+        if owner.is_empty() || owner.contains(pinned) { return false }
+        if target.contains(owner[owner.len() - 1]) != owns { return false }
+    }
+    true
+}
+
+// Withhold an apparent Go module cache without an owner query and
+// writable-root proof. Recheck protected descendants on the pinned tree.
+priv fn cache_review_size(dir: std.os.DirFd, path: str, device: u64, home: str,
+                          settings: Settings, preview: bool) -> Option<u64> needs { std.os.Libc, Volume } {
+    if !path.starts_with("$home/") { return .None }
+    for part in path.split("/") {
+        if part.eq_ignore_ascii_case(".git") { return .None }
+    }
+    let relative = path[home.len() + 1..].clone()
+    let st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+    if std.sys.stat_dev(st) != device || !cache_layout_disjoint(home, relative, storage_identity(st)) ||
+        !growth_sources_absent(home, ["$relative/cache/download"]) { return .None }
+    // Apply keeps a separate measurement after the preflight walk. Preview
+    // can count strict entries during the second traversal after inventory.
+    let uv = relative == ".cache/uv"
+    let store = owner_cache_scope(home, path)
+    if uv || (preview && (static_cache_label(relative).is_some() || store.is_some() || relative.starts_with("Library/Caches/pnpm/"))) {
+        return strict_cache_bytes(dir, path, settings, cache_policy(uv, settings.preview_shred, store))
+    }
+    project_review_size(dir, path, device)
+}
+
+// Closed subset of src/ops/caches.rs::CACHES and MANAGED_LIBRARY_CACHES.
+// uv needs a lock, pnpm owns specific subfolders, and owner-discovered
+// locations cannot be inferred from their names. Never match a prefix.
+priv fn static_cache_label(relative: str) -> Option<str> {
+    match relative {
+        ".cache/huggingface/hub" => .Some("huggingface model cache")
+        ".cache/node/corepack" => .Some("Corepack package-manager cache")
+        ".bun/install/cache" => .Some("bun package cache")
+        ".cache/gh" => .Some("GitHub CLI cache")
+        ".cargo/registry/cache" => .Some("cargo registry download cache")
+        ".cargo/registry/src" => .Some("cargo registry sources")
+        "Library/Caches/pypoetry/cache/repositories" => .Some("Poetry repository metadata cache")
+        "Library/Caches/pypoetry/artifacts" => .Some("Poetry downloaded artifacts cache")
+        "Library/Caches/ms-playwright" => .Some("Playwright browser cache")
+        "Library/Caches/com.microsoft.VSCode.ShipIt" => .Some("VS Code update staging cache")
+        "Library/Caches/com.microsoft.VSCode" => .Some("VS Code cache")
+        "Library/Caches/org.swift.swiftpm" => .Some("SwiftPM cache")
+        "Library/Caches/pip" => .Some("pip package cache")
+        "Library/Caches/go-build" => .Some("Go build cache")
+        "Library/Caches/CocoaPods" => .Some("CocoaPods download cache")
+        "Library/Caches/typescript" => .Some("TypeScript server cache")
+        "Library/Caches/mise" => .Some("mise download cache")
+        "Library/Caches/Yarn" => .Some("Yarn Classic cache")
+        _ => .None
+    }
+}
+
+// Preview metadata only. The caller must independently pin and measure
+// the directory and rule out protection and overlapping owner locations.
+priv fn cache_rule(home: str, path: str, bytes: u64) -> Option<Finding> {
+    let prefix = "$home/"
+    if bytes == 0 || home == "/" || !std.path.is_abs(home) || !std.path.is_normalized(home) ||
+        !path.starts_with(prefix) { return .None }
+    let relative = path[prefix.len()..].clone()
+    // uv requires its own exclusive lock at execution. A preview neither
+    // creates that lock nor grants a fixed-cache capability.
+    let label = if relative == ".cache/uv" { "uv package cache" } else {
+        let .Some(value) = static_cache_label(relative) else { return .None }
+        move value
+    }
+    let note = match relative {
+        "Library/Caches/ms-playwright" => "not rebuilt by its next use; a large cache costs bandwidth; comes back with: npx playwright install"
+        "Library/Caches/CocoaPods" => "not rebuilt by its next use; a large cache costs bandwidth; comes back with: pod install"
+        _ => "regenerated automatically on next use; a large cache costs bandwidth or rebuild time"
+    }
+    .Some(Finding {
+        category: .Some("caches")
+        label: move label
+        path: .Some(path.clone())
+        size_bytes: bytes
+        note: move note
+        danger: review_danger(3, bytes)
+        action: Info { kind: "trash" }
+    })
+}

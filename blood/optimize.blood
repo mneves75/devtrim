@@ -1,0 +1,292 @@
+namespace devtrim
+
+// Wire descriptions only. Maintenance previews have no process capability.
+@derive(std.Json)
+priv struct MaintenanceCommand {
+    @std.Json(rename: "type") kind: str = "command"
+    program: str
+    args: Vec<str>
+}
+
+@derive(std.Json)
+priv struct MaintenancePreview {
+    label: str
+    path: Option<str> = .None
+    size_bytes: u64 = 0
+    note: str
+    danger: u8
+    action: MaintenanceCommand
+}
+
+@derive(std.Json)
+priv struct MaintenanceReport {
+    operation: str = "optimize"
+    applied: bool = false
+    findings: Vec<MaintenancePreview> = []
+    errors: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+priv enum MaintenanceTask { QuickLook, Fonts, LaunchServices }
+
+priv fn maintenance_tasks(tasks: Vec<str>, applying: bool) -> Result<Vec<MaintenanceTask>, str> {
+    let valid = "quicklook, fonts, launch-services"
+    if tasks.is_empty() {
+        if applying {
+            return .Err("optimize --apply needs an explicit --task; one confirmation must not cover unrelated tasks. valid: $valid")
+        }
+        return .Ok([.QuickLook, .Fonts, .LaunchServices])
+    }
+    let selected: Vec<MaintenanceTask> = []
+    for name in tasks {
+        let task: MaintenanceTask = match name {
+            "quicklook" => .QuickLook
+            "fonts" => .Fonts
+            "launch-services" => .LaunchServices
+            _ => return .Err("unknown task `$name`. valid: $valid")
+        }
+        if !selected.contains(task) { selected.push(task) }
+    }
+    .Ok(move selected)
+}
+
+priv fn maintenance_preview(task: MaintenanceTask) -> MaintenancePreview {
+    match task {
+        .QuickLook => MaintenancePreview {
+            label: "QuickLook thumbnail cache"
+            note: "regenerates on demand; frees thumbnail storage of an unknown size"
+            danger: 2
+            action: MaintenanceCommand { program: "qlmanage", args: ["-r", "cache"] }
+        }
+        .Fonts => MaintenancePreview {
+            label: "user font caches"
+            note: "regenerates on demand; running apps may need a restart to pick up fonts"
+            danger: 3
+            action: MaintenanceCommand { program: "atsutil", args: ["databases", "-removeUser"] }
+        }
+        .LaunchServices => MaintenancePreview {
+            label: "Launch Services database"
+            note: "garbage-collects stale Launch Services records and re-registers apps; takes a while"
+            danger: 3
+            action: MaintenanceCommand {
+                program: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+                args: ["-gc", "-r", "-f", "-apps", "local,user"]
+            }
+        }
+    }
+}
+
+priv fn maintenance_report(tasks: Vec<MaintenanceTask>) -> MaintenanceReport {
+    let report = MaintenanceReport {}
+    for task in tasks { report.findings.push(maintenance_preview(task)) }
+    move report
+}
+
+priv fn maintenance_text(report: MaintenanceReport) -> str {
+    let text = ""
+    for row in report.findings {
+        let args = std.text.join(row.action.args, " ")
+        text.push("      0 B  danger:${row.danger}  ${row.label}  -\n")
+        text.push("           └─ ${row.note}; action: run `${row.action.program} $args`\n")
+    }
+    text.push("\n0 B actionable across ${report.findings.len()} finding(s)\n")
+    move text
+}
+
+priv fn optimize(tasks: Vec<str>, json: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let selected = match maintenance_tasks(tasks, false) {
+        .Ok(value) => value
+        .Err(message) => return cli_failure("optimize", message, 1, json)?
+    }
+    let report = maintenance_report(selected)
+    if json { return output("${std.json.encode(report)}\n")? }
+    std.sys.Stdio.eprintln("devtrim scanning 'optimize'…")
+    output("${maintenance_text(report)}\ndry-run no changes made. Re-run with --apply to act.\n")?
+}
+
+@derive(std.Json)
+priv struct MaintenanceResult {
+    finding: u64
+    status: str = "not_attempted"
+    @std.Json(omit_empty) error: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct MaintenanceOutcome {
+    operation: str = "optimize"
+    applied: bool = true
+    findings: Vec<MaintenancePreview>
+    summary: CacheSummary = CacheSummary { op: "optimize" }
+    results: Vec<MaintenanceResult> = []
+    errors: Vec<str> = []
+}
+
+priv fn account_home_matches(home: str) -> bool needs { Volume } {
+    if !std.os.macos() || !std.path.is_normalized(home) { return false }
+    provide { std.mem.Arena } {
+        let root = std.ffi.CStr.from_str(home) catch { std.Malformed { .. } => return false }
+        Volume.account_home(root) == 1
+    }
+}
+
+// Authority comes exclusively from the closed task. No command from the
+// report, persisted state or CLI text can reach the process service.
+priv fn dispatch_maintenance(home: str, state: str, task: MaintenanceTask, mut item: MaintenanceResult)
+    needs { Journal, JournalWriter, std.sys.Clock, std.sys.Process } fails { HistoryError } {
+    let row = maintenance_preview(task)
+    let argv: Vec<str> = [row.action.program.clone()]
+    for arg in row.action.args { argv.push(arg.clone()) }
+    let display = std.text.join(argv, " ")
+    let program = match task {
+        .QuickLook => "/usr/bin/qlmanage"
+        .Fonts => "/usr/bin/atsutil"
+        .LaunchServices => row.action.program.clone()
+    }
+    let command = std.sys.Command {
+        program
+        args: row.action.args.clone()
+        cwd: "/"
+        env: .Some(["HOME=$home", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 900_000_000_000
+    }
+    let ticket = journal_command_begin(state, "optimize", argv, 0)?
+    defer journal_close(ticket)
+    // Leave the durable attempt pending when the child outcome is uncertain.
+    item.status = "unknown"
+    item.error = command_failure(command, display)?
+    let _ = journal_finish(ticket, item.error, .None)?
+    item.status = if item.error.is_none() { "ok" } else { "error" }
+}
+
+// An ordinary exit can close the journal pair. An ambiguous child outcome
+// must propagate without a result, so recovery prevents a second attempt.
+priv fn command_failure(command: std.sys.Command, display: str) -> Option<str>
+    needs { std.sys.Process } fails { HistoryError } {
+    let result = std.sys.run_bytes(command, 65536) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some("cannot run `$display`: No such file or directory (os error 2)")
+        std.sys.IoError { kind: .Denied, .. } => return .Some("cannot run `$display`: Permission denied (os error 13)")
+        e => fail HistoryError { message: "cannot run `$display`: $e; check history before retrying" }
+    }
+    if result.timed_out || !(result.status is .Code(_)) {
+        fail HistoryError { message: "outcome unknown for `$display`; check history before retrying" }
+    }
+    if result.status is .Code(code) && code != 0 {
+        let message = "`$display` failed with exit status: $code"
+        let detail = std.text.from_utf8_lossy(result.stderr.view_of()).trim()
+        if !detail.is_empty() { message.push(": $detail") }
+        if result.truncated { message.push(" [truncated]") }
+        return .Some(move message)
+    }
+    .None
+}
+
+priv fn run_maintenance(home: str, state: str, tasks: Vec<MaintenanceTask>, move report: MaintenanceReport)
+    -> MaintenanceOutcome needs { Volume, Journal, JournalWriter, std.sys.Clock, std.sys.Process } {
+    let out = MaintenanceOutcome { findings: move report.findings }
+    let before = free_space(home)
+    for task in tasks {
+        let item = MaintenanceResult { finding: out.results.len() }
+        if out.errors.is_empty() {
+            dispatch_maintenance(home, state, task, mut item) catch {
+                HistoryError { message } => out.errors.push(message.clone())
+            }
+            if item.status == "ok" {
+                out.summary.items_touched += 1
+                out.summary.notes.push("reset ${out.findings[item.finding].label}")
+            }
+            if item.error is .Some(message) { out.errors.push(message.clone()) }
+        }
+        out.results.push(move item)
+    }
+    if out.summary.items_touched > 0 {
+        out.summary.notes.push("caches rebuild on demand; some apps show stale fonts or icons until restarted")
+        if before is .Ok(a) && free_space(home) is .Ok(b) {
+            if a.available <= 9223372036854775807 && b.available <= 9223372036854775807 {
+                out.summary.home_volume = .Some(CacheVolume {
+                    free_before: a.available, free_after: b.available
+                    gained_bytes: b.available.to_i64() - a.available.to_i64()
+                })
+            }
+        }
+    }
+    move out
+}
+
+priv fn refuse_maintenance(move report: MaintenanceReport, message: str, json: bool)
+    -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    report.errors.push(message.clone())
+    if json { let _ = output("${std.json.encode(report)}\n")? }
+    else { std.sys.Stdio.eprintln("error: ${terminal_safe(message)}") }
+    1
+}
+
+priv fn maintenance_summary(out: MaintenanceOutcome) -> str {
+    let text = ""
+    for note in out.summary.notes { text.push("  $note\n") }
+    let count = out.summary.items_touched
+    let headline = if out.errors.is_empty() { "✓ optimize" } else if count == 0 { "✗ optimize failed" } else { "! optimize partial" }
+    text.push("\n$headline: $count item(s), ~0 B reclaimed estimate\n")
+    if out.summary.home_volume is .Some(space) {
+        let a = space.free_before
+        let b = space.free_after
+        let delta = if a > b { "-${gb(a - b)}" } else { "+${gb(b - a)}" }
+        text.push("free space on the home volume: ${gb(a)} → ${gb(b)} ($delta), measured; other processes also write\n")
+    }
+    move text
+}
+
+priv fn apply_maintenance(home: str, opts: Options) -> u8
+    needs { std.os.Libc, Volume, Journal, JournalWriter, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if opts.command != "optimize" || !opts.apply || opts.shred || opts.digest.is_some() {
+        return cli_failure("optimize", "unsupported write operation", 2, opts.json)?
+    }
+    let tasks = match maintenance_tasks(opts.tasks, true) {
+        .Ok(value) => value
+        .Err(message) => return cli_failure("optimize", message, 1, opts.json)?
+    }
+    let report = maintenance_report(tasks)
+    if !opts.json {
+        std.sys.Stdio.eprintln("devtrim scanning 'optimize'…")
+        let _ = output(maintenance_text(report))?
+    }
+    let danger: u8 = 0
+    for row in report.findings { if row.danger > danger { danger = row.danger } }
+    let prompt = !opts.yes && !opts.yolo
+    if prompt && (!std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2)) {
+        return refuse_maintenance(move report, "non-interactive run: re-run with -y to confirm danger-$danger operations", opts.json)?
+    }
+    if !account_home_matches(home) {
+        return refuse_maintenance(move report, "optimize requires the current non-root macOS account's home directory", opts.json)?
+    }
+    let state = journal_root(home) catch {
+        HistoryError { message } => return refuse_maintenance(move report, message, opts.json)?
+    }
+    if !std.path.is_normalized(state) || !state.starts_with("$home/") {
+        return refuse_maintenance(move report, "unsafe state path", opts.json)?
+    }
+    if !opts.json {
+        std.sys.Stdio.eprintln("DATA-LOSS WARNING: Applying this plan can delete data. devtrim is provided AS IS, without warranties; you assume the risk for the exact targets shown. Keep backups and grant macOS permissions manually only when you understand the request.")
+    }
+    if prompt {
+        std.sys.Stdio.eprintln("confirm danger-$danger: proceed? [y/N]")
+        let answer = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut answer, 8)?
+        let value = answer.to_str_range(0, n) catch {
+            std.Malformed { .. } => return refuse_maintenance(move report, "aborted by user", opts.json)?
+        }
+        if !value.ends_with("\n") || (value.trim() != "y" && value.trim() != "Y") {
+            return refuse_maintenance(move report, "aborted by user", opts.json)?
+        }
+    }
+    let out = run_maintenance(home, state, tasks, move report)
+    if opts.json { let _ = output("${std.json.encode(out)}\n")? }
+    else {
+        let _ = output(maintenance_summary(out))?
+        for message in out.errors { std.sys.Stdio.eprintln("error: ${terminal_safe(message)}") }
+    }
+    if out.errors.is_empty() { 0 } else { 1 }
+}

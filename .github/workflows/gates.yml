@@ -157,9 +157,12 @@ jobs:
         run: scripts/ci/clean-checkout.sh
 
   arm64:
+    # Blood uses /usr/bin/git, which must support --no-lazy-fetch.
     name: arm64 release build
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
+    outputs:
+      preview_id: ${{ steps.preview.outputs.artifact-id }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,11 +180,51 @@ jobs:
           grep -q 'arm64' <<<"$binary_type"
           target/aarch64-apple-darwin/release/devtrim --version
 
+      - name: Build and test the pinned Blood workspace on Apple Silicon
+        env:
+          DEVTRIM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash scripts/ci/blood.sh
+
       - name: Release build leaves the checkout clean
         run: scripts/ci/clean-checkout.sh
 
+      - name: Save the separate Blood preview for testing
+        id: preview
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devtrim-blood-macos-arm64-test-${{ github.run_attempt }}
+          path: target/blood/preview/
+          if-no-files-found: error
+          retention-days: 5
+
+  minimum:
+    name: Blood preview on macOS 15
+    needs: arm64
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the tested Blood preview
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.arm64.outputs.preview_id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/blood-preview
+
+      - name: Verify the packaged binaries on the minimum OS
+        run: bash scripts/ci/blood.sh --verify-minimum
+
+      - name: Minimum OS checks leave the checkout clean
+        run: scripts/ci/clean-checkout.sh
+
   # The planted-violation table, split so its tests run side by side. Two shards and the
-  # three jobs above are five macOS jobs, the most GitHub runs at once outside Enterprise
+  # three independent Mac jobs above are five macOS jobs, the most GitHub runs at once outside Enterprise
   # plans, so a third shard would queue. release-policy.sh requires shards 1/N to N/N, each once.
   planted:
     name: planted violations ${{ matrix.shard }}/2
