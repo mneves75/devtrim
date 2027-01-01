@@ -12,8 +12,16 @@ Supported security fixes target the latest release and `main`.
 
 ## Blood development build
 
-The [Blood alpha](docs/blood.md) accepts no destructive operations. It reads
-filesystem metadata, cache tag signatures, application manifests, growth
+The [Blood alpha](docs/blood.md#execution-and-recovery) can change or
+permanently delete data on macOS. Review every action before approving a
+plan. Docker and simulator commands bypass Trash even without `--shred`.
+Only the CLI executes these commands and permanent removals. Desktop and
+the TUI can request them through the CLI. Only the CLI and TUI can request
+a Trash purge. MCP defaults to read-only. Even with `--allow-apply`, it
+requires explicit consent and a matching plan digest and can only move
+eligible items to Trash.
+
+Blood reads filesystem metadata, cache tag signatures, application manifests, growth
 samples and the existing local journal. Ordinary CLI commands, Desktop and
 MCP read up to 1 MiB of `~/.config/devtrim.toml`. The CLI can still read
 `history` when that configuration is invalid. Configuration links are
@@ -21,8 +29,8 @@ resolved one component at a time, with a limit of 32 hops. The reader checks
 ownership, permissions and ACLs before accepting a regular file. Protection
 entries keep both the supplied and resolved paths. Keep untrusted clients
 away from the MCP server, which can expose paths from journal entries.
-Only `snapshots` and `status` run external programs. Both use fixed absolute paths and arguments,
-a restricted environment and timeouts. The status report can include local
+Previews can run external programs to check project ownership, system
+status and available cleanup actions. The status report can include local
 process names. Treat those names, paths and journal fields as untrusted.
 The Blood dashboard creates a new HTML file with mode 0600. On macOS it
 checks ownership enforcement using the open output directory and file
