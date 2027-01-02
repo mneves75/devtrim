@@ -638,50 +638,51 @@ fn authored_entry_under(path: &Path) -> Result<Option<Authored>> {
 }
 
 fn authored_entry_under_bulk(path: &Path) -> Result<BulkAuthored> {
-    let mut buffer = apfs_size::BulkBuffer::new();
     let mut pending = vec![(path.to_path_buf(), 1usize)];
     let mut subdirs = Vec::new();
-    while let Some((directory, depth)) = pending.pop() {
-        subdirs.clear();
-        let mut found = None;
-        match apfs_size::visit_dir_names(&directory, &mut buffer, |entry| {
-            if found.is_some() {
-                return;
+    crate::safety::with_bulk_buffer(|buffer| {
+        while let Some((directory, depth)) = pending.pop() {
+            subdirs.clear();
+            let mut found = None;
+            match apfs_size::visit_dir_names(&directory, buffer, |entry| {
+                if found.is_some() {
+                    return;
+                }
+                if let Some(authored) = Authored::match_entry(
+                    AuthoredEntry {
+                        parent: Some(&directory),
+                        name: entry.name,
+                    },
+                    depth,
+                ) {
+                    found = Some(authored);
+                    return;
+                }
+                // Authored-file inspection is a fail-closed deletion veto: always
+                // enumerate child directories without skipping empty ones so MAC or
+                // enumeration-time read failures still refuse the target.
+                if entry.kind == apfs_size::EntryKind::Directory {
+                    subdirs.push(entry.name.to_os_string());
+                }
+            }) {
+                Ok(()) => {}
+                Err(apfs_size::BulkError::Unsupported) => return Ok(BulkAuthored::Unsupported),
+                Err(apfs_size::BulkError::Io(error)) => {
+                    return Err(anyhow::Error::new(error).context(format!(
+                        "cannot search {} for a program keypair or a Git repository",
+                        path.display()
+                    )));
+                }
             }
-            if let Some(authored) = Authored::match_entry(
-                AuthoredEntry {
-                    parent: Some(&directory),
-                    name: entry.name,
-                },
-                depth,
-            ) {
-                found = Some(authored);
-                return;
+            if let Some(authored) = found {
+                return Ok(BulkAuthored::Found(authored));
             }
-            // Authored-file inspection is a fail-closed deletion veto: always
-            // enumerate child directories without skipping empty ones so MAC or
-            // enumeration-time read failures still refuse the target.
-            if entry.kind == apfs_size::EntryKind::Directory {
-                subdirs.push(entry.name.to_os_string());
-            }
-        }) {
-            Ok(()) => {}
-            Err(apfs_size::BulkError::Unsupported) => return Ok(BulkAuthored::Unsupported),
-            Err(apfs_size::BulkError::Io(error)) => {
-                return Err(anyhow::Error::new(error).context(format!(
-                    "cannot search {} for a program keypair or a Git repository",
-                    path.display()
-                )));
+            for child in subdirs.drain(..) {
+                pending.push((directory.join(child), depth + 1));
             }
         }
-        if let Some(authored) = found {
-            return Ok(BulkAuthored::Found(authored));
-        }
-        for child in subdirs.drain(..) {
-            pending.push((directory.join(child), depth + 1));
-        }
-    }
-    Ok(BulkAuthored::Clean)
+        Ok(BulkAuthored::Clean)
+    })
 }
 
 fn authored_entry_under_walkdir(path: &Path) -> Result<Option<Authored>> {
@@ -740,19 +741,24 @@ pub(crate) fn fold_apfs_ascii(input: &str) -> String {
 /// Terragrunt "Terragrunt cache"), and nothing regenerates it.
 fn is_terraform_state_name(name: &OsStr) -> bool {
     const SUFFIXES: [&str; 2] = [".tfstate", ".tfstate.backup"];
+    let bytes = name.as_encoded_bytes();
+    if bytes.is_ascii() {
+        return SUFFIXES.iter().any(|suffix| {
+            let suffix = suffix.as_bytes();
+            bytes.len() >= suffix.len()
+                && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        });
+    }
     match name.to_str() {
         Some(name) => {
             let folded = fold_apfs_ascii(name);
             SUFFIXES.iter().any(|suffix| folded.ends_with(suffix))
         }
-        None => {
-            let bytes = name.as_encoded_bytes();
-            SUFFIXES.iter().any(|suffix| {
-                let suffix = suffix.as_bytes();
-                bytes.len() >= suffix.len()
-                    && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-            })
-        }
+        None => SUFFIXES.iter().any(|suffix| {
+            let suffix = suffix.as_bytes();
+            bytes.len() >= suffix.len()
+                && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        }),
     }
 }
 
@@ -763,6 +769,11 @@ fn is_terraform_state_name(name: &OsStr) -> bool {
 /// still recognized. A name that is not UTF-8 compares its bytes.
 pub(crate) fn is_program_keypair_name(name: &OsStr) -> bool {
     const SUFFIX: &str = "-keypair.json";
+    let raw_bytes = name.as_encoded_bytes();
+    if raw_bytes.is_ascii() {
+        return raw_bytes.len() >= SUFFIX.len()
+            && raw_bytes[raw_bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX.as_bytes());
+    }
     match name.to_str() {
         Some(name) => name
             .chars()
@@ -1061,10 +1072,16 @@ pub(super) fn artifact_evidence_for_dir(
     // `node_moduleſ`) must hit the ambiguous-name denylist exactly like
     // `build`, before any positive evidence (including CACHEDIR.TAG) is read.
     if name.is_some_and(|name| {
-        let folded = fold_apfs_ascii(name);
-        EXCLUDED_NAMES
-            .iter()
-            .any(|excluded| folded.eq_ignore_ascii_case(excluded))
+        if name.is_ascii() {
+            EXCLUDED_NAMES
+                .iter()
+                .any(|excluded| name.eq_ignore_ascii_case(excluded))
+        } else {
+            let folded = fold_apfs_ascii(name);
+            EXCLUDED_NAMES
+                .iter()
+                .any(|excluded| folded.eq_ignore_ascii_case(excluded))
+        }
     }) {
         return Ok(None);
     }

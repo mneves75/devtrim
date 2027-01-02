@@ -241,6 +241,8 @@ impl BulkTreeState<'_> {
                         if entry.mountpoint || entry.dev != self.device {
                             self.partial = true;
                             level.offer(0, entry.name, true, None);
+                        } else if entry.can_skip_empty {
+                            level.offer(0, entry.name, true, None);
                         } else {
                             subdirs.push((dir_path.join(entry.name), entry.name.to_os_string()));
                         }
@@ -303,21 +305,99 @@ impl BulkTreeState<'_> {
 /// an explorer that wandered onto a network mount would appear to hang, and one
 /// that followed a link would attribute another tree's bytes to this one.
 /// Returns the total, whether anything was unreadable, and the culprit.
+#[cfg(test)]
 fn measure_tree(path: &Path, device: u64, cancel: &AtomicBool) -> (u64, bool, Option<Culprit>) {
+    let budget =
+        crate::safety::WorkerBudget::new(crate::safety::fs_walk_worker_limit().saturating_sub(1));
+    crate::safety::with_bulk_buffer(|buffer| {
+        measure_tree_with_budget(path, device, cancel, &budget, buffer)
+    })
+}
+
+fn measure_tree_with_budget(
+    path: &Path,
+    device: u64,
+    cancel: &AtomicBool,
+    budget: &crate::safety::WorkerBudget,
+    buffer: &mut apfs_size::BulkBuffer,
+) -> (u64, bool, Option<Culprit>) {
     if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir()) {
         return measure_tree_walkdir(path, device, cancel);
     }
-    match measure_tree_bulk(path, device, cancel) {
-        Ok(result) => result,
-        Err(BulkUnsupported) => measure_tree_walkdir(path, device, cancel),
+    let panicked = AtomicBool::new(false);
+    let (total, partial, culprit) =
+        match measure_tree_bulk(path, device, cancel, budget, &panicked, buffer) {
+            Ok(result) => result,
+            Err(BulkUnsupported) => measure_tree_walkdir(path, device, cancel),
+        };
+    if panicked.load(Ordering::Acquire) {
+        let culprit = culprit.map(|mut item| {
+            item.lower_bound = true;
+            item
+        });
+        (total, true, culprit)
+    } else {
+        (total, partial, culprit)
     }
+}
+
+struct SubtreeSummary {
+    name: OsString,
+    total: u64,
+    partial: bool,
+    linked: bool,
+    hard_links: HashSet<(u64, u64)>,
+    unit: bool,
+    chain: Option<(Vec<OsString>, u64, bool)>,
 }
 
 fn measure_tree_bulk(
     path: &Path,
     device: u64,
     cancel: &AtomicBool,
+    budget: &crate::safety::WorkerBudget,
+    panicked: &AtomicBool,
+    buffer: &mut apfs_size::BulkBuffer,
 ) -> std::result::Result<(u64, bool, Option<Culprit>), BulkUnsupported> {
+    let summary = measure_subtree_bulk(
+        path,
+        OsString::new(),
+        device,
+        cancel,
+        budget,
+        panicked,
+        buffer,
+    )?;
+    let any_panic = panicked.load(Ordering::Acquire);
+    let partial = summary.partial || any_panic;
+    let culprit = if cancel.load(Ordering::Relaxed) {
+        None
+    } else {
+        Culprit::from_chain(summary.chain, partial || summary.linked)
+    };
+    Ok((summary.total, partial, culprit))
+}
+
+fn measure_subtree_bulk(
+    path: &Path,
+    name: OsString,
+    device: u64,
+    cancel: &AtomicBool,
+    budget: &crate::safety::WorkerBudget,
+    panicked: &AtomicBool,
+    buffer: &mut apfs_size::BulkBuffer,
+) -> std::result::Result<SubtreeSummary, BulkUnsupported> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(SubtreeSummary {
+            name,
+            total: 0,
+            partial: true,
+            linked: false,
+            hard_links: HashSet::new(),
+            unit: false,
+            chain: None,
+        });
+    }
     let mut state = BulkTreeState {
         device,
         total: 0,
@@ -326,24 +406,318 @@ fn measure_tree_bulk(
         hard_links: HashSet::new(),
         cancel,
     };
-    let mut buffer = apfs_size::BulkBuffer::new();
-    let mut root_chain = None;
-    let mut stack = vec![PendingDir {
+    let mut root_frame = PendingDir {
         path: path.to_path_buf(),
-        name: OsString::new(),
+        name: name.clone(),
+        subdirs: Vec::new(),
+        level: Level::default(),
+        opened: true,
+    };
+    if state.open_frame(&mut root_frame, buffer)? {
+        return Ok(SubtreeSummary {
+            name,
+            total: state.total,
+            partial: true,
+            linked: state.linked,
+            hard_links: state.hard_links,
+            unit: false,
+            chain: None,
+        });
+    }
+
+    // Keep descending recursively along a single-child spine (e.g.
+    // `Library -> Developer -> Xcode -> DerivedData` or `target -> debug`) while
+    // spare worker permits remain, so wide directories deeper down still fan out.
+    if root_frame.subdirs.len() == 1 && budget.has_available() {
+        let Some((child_path, child_name)) = root_frame.subdirs.pop() else {
+            return finish_subtree_bulk_serial(root_frame, state, buffer);
+        };
+        let summary = measure_subtree_bulk(
+            &child_path,
+            child_name,
+            device,
+            cancel,
+            budget,
+            panicked,
+            buffer,
+        )?;
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(SubtreeSummary {
+                name,
+                total: state.total,
+                partial: true,
+                linked: state.linked,
+                hard_links: state.hard_links,
+                unit: false,
+                chain: None,
+            });
+        }
+        let mut hard_links = state.hard_links;
+        let mut cross_subtree_hard_link = false;
+        for &identity in &summary.hard_links {
+            if !hard_links.insert(identity) {
+                cross_subtree_hard_link = true;
+                break;
+            }
+        }
+        if cross_subtree_hard_link {
+            let mut serial = measure_subtree_bulk_serial(path, name, device, cancel, buffer)?;
+            serial.partial |= panicked.load(Ordering::Acquire);
+            return Ok(serial);
+        }
+        let partial = state.partial || summary.partial || panicked.load(Ordering::Acquire);
+        let linked = state.linked || summary.linked;
+        let Some(total) = state.total.checked_add(summary.total) else {
+            return Ok(SubtreeSummary {
+                name,
+                total: state.total,
+                partial: true,
+                linked,
+                hard_links,
+                unit: false,
+                chain: None,
+            });
+        };
+        root_frame.level.offer(
+            summary.total,
+            &summary.name,
+            true,
+            if summary.unit { None } else { summary.chain },
+        );
+        let unit = root_frame.level.repository || is_whole_unit(&name);
+        let chain = root_frame.level.chain();
+        return Ok(SubtreeSummary {
+            name,
+            total,
+            partial,
+            linked,
+            hard_links,
+            unit,
+            chain,
+        });
+    }
+
+    // Fan out across subdirectories when spare worker permits exist; if a
+    // hard-linked inode spans two sibling subtrees, fall back to serial DFS so
+    // first-folder attribution matches sequential order exactly.
+    if root_frame.subdirs.len() >= 2 {
+        let permits = budget.acquire(root_frame.subdirs.len().saturating_sub(1));
+        if permits.count() > 0 {
+            let subdirs = std::mem::take(&mut root_frame.subdirs);
+            let next_index = AtomicUsize::new(0);
+            let unsupported = AtomicBool::new(false);
+            let run_worker = |worker_buffer: &mut apfs_size::BulkBuffer| {
+                let mut local = Vec::new();
+                while !cancel.load(Ordering::Relaxed) && !unsupported.load(Ordering::Relaxed) {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some((child_path, child_name)) = subdirs.get(index) else {
+                        break;
+                    };
+                    match measure_subtree_bulk(
+                        child_path,
+                        child_name.clone(),
+                        device,
+                        cancel,
+                        budget,
+                        panicked,
+                        worker_buffer,
+                    ) {
+                        Ok(summary) => local.push(summary),
+                        Err(BulkUnsupported) => {
+                            unsupported.store(true, Ordering::Release);
+                            return Err(BulkUnsupported);
+                        }
+                    }
+                }
+                Ok(local)
+            };
+            let (first_result, spawned_results) = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..permits.count())
+                    .map(|_| {
+                        scope.spawn(|| {
+                            crate::safety::with_bulk_buffer(|worker_buffer| {
+                                run_worker(worker_buffer)
+                            })
+                        })
+                    })
+                    .collect();
+                let first_result = run_worker(buffer);
+                let mut spawned_results = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    spawned_results.push(handle.join());
+                }
+                (first_result, spawned_results)
+            });
+            drop(permits);
+            let mut saw_unsupported = unsupported.load(Ordering::Acquire);
+            let mut summaries = match first_result {
+                Ok(batch) => batch,
+                Err(BulkUnsupported) => {
+                    saw_unsupported = true;
+                    Vec::new()
+                }
+            };
+            for joined in spawned_results {
+                match joined {
+                    Ok(Ok(batch)) => summaries.extend(batch),
+                    Ok(Err(BulkUnsupported)) => saw_unsupported = true,
+                    Err(_) => panicked.store(true, Ordering::Release),
+                }
+            }
+            let any_panic = panicked.load(Ordering::Acquire);
+            // Never let a simultaneous `BulkUnsupported` retry mask a worker
+            // panic by succeeding via `walkdir`.
+            if !any_panic && saw_unsupported {
+                return Err(BulkUnsupported);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(SubtreeSummary {
+                    name,
+                    total: state.total,
+                    partial: true,
+                    linked: state.linked,
+                    hard_links: state.hard_links,
+                    unit: false,
+                    chain: None,
+                });
+            }
+            let mut hard_links = state.hard_links;
+            let mut cross_subtree_hard_link = false;
+            for summary in &summaries {
+                for &identity in &summary.hard_links {
+                    if !hard_links.insert(identity) {
+                        cross_subtree_hard_link = true;
+                        break;
+                    }
+                }
+                if cross_subtree_hard_link {
+                    break;
+                }
+            }
+            if cross_subtree_hard_link {
+                match measure_subtree_bulk_serial(path, name.clone(), device, cancel, buffer) {
+                    Ok(mut serial) => {
+                        serial.partial |= any_panic;
+                        return Ok(serial);
+                    }
+                    Err(BulkUnsupported) if !any_panic => return Err(BulkUnsupported),
+                    Err(BulkUnsupported) => {
+                        return Ok(SubtreeSummary {
+                            name,
+                            total: state.total,
+                            partial: true,
+                            linked: state.linked,
+                            hard_links,
+                            unit: false,
+                            chain: None,
+                        });
+                    }
+                }
+            }
+            let mut total = state.total;
+            let mut partial = state.partial || any_panic || saw_unsupported;
+            let mut linked = state.linked;
+            for summary in summaries {
+                partial |= summary.partial;
+                linked |= summary.linked;
+                match total.checked_add(summary.total) {
+                    Some(sum) => total = sum,
+                    None => {
+                        partial = true;
+                        return Ok(SubtreeSummary {
+                            name,
+                            total,
+                            partial,
+                            linked,
+                            hard_links,
+                            unit: false,
+                            chain: None,
+                        });
+                    }
+                }
+                root_frame.level.offer(
+                    summary.total,
+                    &summary.name,
+                    true,
+                    if summary.unit { None } else { summary.chain },
+                );
+            }
+            let unit = root_frame.level.repository || is_whole_unit(&name);
+            let chain = root_frame.level.chain();
+            return Ok(SubtreeSummary {
+                name,
+                total,
+                partial,
+                linked,
+                hard_links,
+                unit,
+                chain,
+            });
+        }
+    }
+
+    finish_subtree_bulk_serial(root_frame, state, buffer)
+}
+
+fn measure_subtree_bulk_serial(
+    path: &Path,
+    name: OsString,
+    device: u64,
+    cancel: &AtomicBool,
+    buffer: &mut apfs_size::BulkBuffer,
+) -> std::result::Result<SubtreeSummary, BulkUnsupported> {
+    let state = BulkTreeState {
+        device,
+        total: 0,
+        partial: false,
+        linked: false,
+        hard_links: HashSet::new(),
+        cancel,
+    };
+    let root_frame = PendingDir {
+        path: path.to_path_buf(),
+        name,
         subdirs: Vec::new(),
         level: Level::default(),
         opened: false,
-    }];
+    };
+    finish_subtree_bulk_serial(root_frame, state, buffer)
+}
+
+fn finish_subtree_bulk_serial(
+    root_frame: PendingDir,
+    mut state: BulkTreeState<'_>,
+    buffer: &mut apfs_size::BulkBuffer,
+) -> std::result::Result<SubtreeSummary, BulkUnsupported> {
+    let root_name = root_frame.name.clone();
+    let mut root_chain = None;
+    let mut root_unit = false;
+    let mut stack = vec![root_frame];
 
     while let Some(frame) = stack.last_mut() {
         if state.cancel.load(Ordering::Relaxed) {
-            return Ok((state.total, true, None));
+            return Ok(SubtreeSummary {
+                name: root_name,
+                total: state.total,
+                partial: true,
+                linked: state.linked,
+                hard_links: state.hard_links,
+                unit: false,
+                chain: None,
+            });
         }
         if !frame.opened {
             frame.opened = true;
-            if state.open_frame(frame, &mut buffer)? {
-                return Ok((state.total, true, None));
+            if state.open_frame(frame, buffer)? {
+                return Ok(SubtreeSummary {
+                    name: root_name,
+                    total: state.total,
+                    partial: true,
+                    linked: state.linked,
+                    hard_links: state.hard_links,
+                    unit: false,
+                    chain: None,
+                });
             }
         }
         if let Some((child_path, child_name)) = frame.subdirs.pop() {
@@ -371,11 +745,19 @@ fn measure_tree_bulk(
             );
         } else {
             root_chain = chain;
+            root_unit = unit;
         }
     }
 
-    let culprit = Culprit::from_chain(root_chain, state.partial || state.linked);
-    Ok((state.total, state.partial, culprit))
+    Ok(SubtreeSummary {
+        name: root_name,
+        total: state.total,
+        partial: state.partial,
+        linked: state.linked,
+        hard_links: state.hard_links,
+        unit: root_unit,
+        chain: root_chain,
+    })
 }
 
 fn measure_tree_walkdir(
@@ -502,7 +884,13 @@ fn child_paths(directory: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn measure_child(path: PathBuf, device: u64, cancel: &AtomicBool) -> Result<Option<Entry>> {
+fn measure_child(
+    path: PathBuf,
+    device: u64,
+    cancel: &AtomicBool,
+    budget: &crate::safety::WorkerBudget,
+    buffer: &mut apfs_size::BulkBuffer,
+) -> Result<Option<Entry>> {
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         // Only a genuine disappearance between listing and stat is a race
@@ -537,7 +925,8 @@ fn measure_child(path: PathBuf, device: u64, cancel: &AtomicBool) -> Result<Opti
                 culprit: None,
             }));
         }
-        let (size, partial, culprit) = measure_tree(&path, device, cancel);
+        let (size, partial, culprit) =
+            measure_tree_with_budget(&path, device, cancel, budget, buffer);
         Ok(Some(Entry {
             path,
             size,
@@ -577,43 +966,54 @@ fn measure_children(
     }
     let device = metadata.dev();
     let paths = child_paths(directory)?;
-    let max_workers = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZeroUsize::get)
-        .min(8);
+    let max_workers = crate::safety::fs_walk_worker_limit();
     let workers = paths.len().min(max_workers);
     if workers <= 1 {
-        for path in paths {
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(());
+        let budget = crate::safety::WorkerBudget::new(max_workers.saturating_sub(1));
+        return crate::safety::with_bulk_buffer(|buffer| {
+            for path in paths {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                if let Some(entry) = measure_child(path, device, cancel, &budget, buffer)? {
+                    report_entry(entry);
+                }
             }
-            if let Some(entry) = measure_child(path, device, cancel)? {
-                report_entry(entry);
-            }
-        }
-        return Ok(());
+            Ok(())
+        });
     }
+    let budget = crate::safety::WorkerBudget::new(max_workers);
+    // Reserve every top-level worker permit before spawning so an early worker
+    // cannot claim all spare permits for nested fan-out before siblings start.
+    let top_permits: Vec<_> = (0..workers).map(|_| budget.acquire(1)).collect();
     let next_index = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let (sender, receiver) = channel::<Result<Option<Entry>>>();
     std::thread::scope(|scope| {
-        for _ in 0..workers {
+        for self_permit in top_permits {
             let worker_sender = sender.clone();
             let paths = &paths;
             let next_index = &next_index;
             let stop = &stop;
+            let budget = &budget;
             scope.spawn(move || {
-                while !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
-                    let index = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = paths.get(index) else {
-                        break;
-                    };
-                    let result = measure_child(path.clone(), device, cancel);
-                    let failed = result.is_err();
-                    if worker_sender.send(result).is_err() || failed {
-                        stop.store(true, Ordering::Relaxed);
-                        break;
+                // Keep this top-level permit until the worker exits so finished
+                // workers immediately release cores to deep subtrees.
+                let _self_permit = self_permit;
+                crate::safety::with_bulk_buffer(|buffer| {
+                    while !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+                        let index = next_index.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = paths.get(index) else {
+                            break;
+                        };
+                        let result = measure_child(path.clone(), device, cancel, budget, buffer);
+                        let failed = result.is_err();
+                        if worker_sender.send(result).is_err() || failed {
+                            stop.store(true, Ordering::Relaxed);
+                            break;
+                        }
                     }
-                }
+                });
             });
         }
         drop(sender);
@@ -2929,5 +3329,51 @@ mod tests {
             1,
             "REVIEW: filter hid an IN OFFER entry: {output}"
         );
+    }
+
+    #[test]
+    fn descendant_panic_survives_ancestor_hard_link_serial_replay() {
+        let fixture = crate::ops::TestFixture::new("analyze-panic-hardlink");
+        let root = fixture.path().join("root");
+        let child = root.join("spine");
+        let leaf_a = child.join("a");
+        let leaf_b = child.join("b");
+        std::fs::create_dir_all(&leaf_a).unwrap();
+        std::fs::create_dir_all(&leaf_b).unwrap();
+
+        // Create a file in the ancestor `root` hard-linked into `spine/a` so
+        // the single-child spine hits `cross_subtree_hard_link` and replays
+        // serially, while `spine` itself fans out across `a` and `b`.
+        let ancestor_file = root.join("shared.bin");
+        std::fs::write(&ancestor_file, vec![0xABu8; 8192]).unwrap();
+        std::fs::hard_link(&ancestor_file, leaf_a.join("shared.bin")).unwrap();
+        std::fs::write(leaf_b.join("other.bin"), vec![0xCDu8; 4096]).unwrap();
+
+        let device = std::fs::symlink_metadata(&root).unwrap().dev();
+        let cancel = AtomicBool::new(false);
+        let budget = crate::safety::WorkerBudget::new(4);
+        let panicked = AtomicBool::new(true);
+
+        let result = crate::safety::with_bulk_buffer(|buffer| {
+            measure_tree_bulk(&root, device, &cancel, &budget, &panicked, buffer)
+        });
+        match result {
+            Ok((_total, partial, culprit)) => {
+                assert!(
+                    partial,
+                    "descendant worker panic must remain partial after ancestor hard-link serial replay"
+                );
+                if let Some(culprit) = culprit {
+                    assert!(
+                        culprit.lower_bound,
+                        "culprit must remain marked lower_bound after descendant panic"
+                    );
+                }
+            }
+            Err(BulkUnsupported) => {
+                #[cfg(target_os = "macos")]
+                panic!("bulk walk must run on macOS APFS to exercise the serial replay branch");
+            }
+        }
     }
 }

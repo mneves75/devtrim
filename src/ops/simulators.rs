@@ -153,6 +153,7 @@ fn findings_from_simctl(output: &str, ctx: &Ctx) -> Result<Vec<Finding>> {
     // malformed identifier is not a measurement and still fails the category.
     let mut unread = Vec::new();
     let mut elsewhere = None;
+    let mut candidates = Vec::new();
     for (udid, device) in simulator_devices(output)? {
         match kept_in(&device_root, &udid, &device.data_path) {
             Ok(true) if device.is_available => continue,
@@ -178,9 +179,14 @@ fn findings_from_simctl(output: &str, ctx: &Ctx) -> Result<Vec<Finding>> {
             );
             continue;
         }
-        let size = match dir_size(&path)
+        candidates.push((udid, path));
+    }
+    let measured = super::project::map_indexed_parallel(&candidates, |(_, path)| {
+        dir_size(path)
             .with_context(|| format!("cannot measure simulator device {}", path.display()))
-        {
+    })?;
+    for ((udid, path), result) in candidates.into_iter().zip(measured) {
+        let size = match result {
             Ok(size) => size,
             Err(error) => {
                 unread.push(UnreadFolder::new(&path, &error));

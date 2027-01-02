@@ -96,6 +96,8 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
         listed: Vec<(u64, u64)>,
         errors: Vec<String>,
     }
+    let process_budget =
+        crate::safety::WorkerBudget::new(crate::safety::worker_limit().saturating_sub(1));
     let evaluate_repo = |repository: &Path| {
         let id = identity(repository);
         match project::orphaned_worktree(repository) {
@@ -113,6 +115,7 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
                     &scan_roots,
                     process_cwds.as_deref(),
                     &ctx.home,
+                    &process_budget,
                     &mut local_listed,
                     &mut local_errors,
                 );
@@ -154,7 +157,9 @@ pub(crate) fn report(ctx: &Ctx) -> WorktreesReport {
         if phase.is_empty() {
             return;
         }
-        match project::map_indexed_parallel(&phase, |(_, repository)| evaluate_repo(repository)) {
+        match project::map_indexed_with_budget(&phase, &process_budget, |(_, repository)| {
+            evaluate_repo(repository)
+        }) {
             Ok(results) => {
                 for ((index, repository), evaluation) in phase.into_iter().zip(results) {
                     if evaluation.id.is_some_and(|found| listed.contains(&found)) {
@@ -353,6 +358,7 @@ fn measure_linked_worktree(
     paths: &HashSet<PathBuf>,
     process_cwds: Option<&[crate::liveness::Held]>,
     home: &Path,
+    budget: &crate::safety::WorkerBudget,
     note: &mut String,
     errors: &mut Vec<String>,
 ) -> u64 {
@@ -361,10 +367,67 @@ fn measure_linked_worktree(
             .map_err(|error| errors.push(format!("{error:#}")))
             .ok()
     });
+    let nested: HashSet<PathBuf> = paths
+        .iter()
+        .filter(|path| *path != &record.path)
+        .cloned()
+        .collect();
+    let probe_activity = || match project::repo_last_activity_with_budget(&record.path, budget) {
+        Ok(date) => Ok(format!("last active {date} UTC")),
+        Err(error) => {
+            if project::unborn_branch(&record.path) {
+                Ok("no commits yet".to_owned())
+            } else {
+                Err(error)
+            }
+        }
+    };
+    // Acquire spare worker permits from the shared worktree budget so nested
+    // repo x worktree x probe fan-out never oversubscribes logical cores.
+    let wanted_helpers = if record.detached { 3 } else { 2 };
+    let permits = budget.acquire(wanted_helpers);
+    let (own_commits_result, dirty_result, activity_result, measured) = if permits.count()
+        >= wanted_helpers
+    {
+        let result = std::thread::scope(|scope| {
+            let commits_handle = record
+                .detached
+                .then(|| scope.spawn(|| project::commits_on_no_branch(&record.path)));
+            let dirty_handle = scope
+                .spawn(|| project::worktree_dirty_count_with_budget(&record.path, Some(budget)));
+            let activity_handle = scope.spawn(probe_activity);
+            let measured = measure_lenient(&record.path, &nested);
+            let commits = commits_handle.map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("worktree commits thread panicked")))
+            });
+            let dirty = dirty_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("worktree status thread panicked")));
+            let activity = activity_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("worktree activity thread panicked")));
+            (commits, dirty, activity, measured)
+        });
+        drop(permits);
+        result
+    } else {
+        drop(permits);
+        let commits = record
+            .detached
+            .then(|| project::commits_on_no_branch(&record.path));
+        let dirty = project::worktree_dirty_count_with_budget(&record.path, Some(budget));
+        let activity = probe_activity();
+        let measured = measure_lenient(&record.path, &nested);
+        (commits, dirty, activity, measured)
+    };
     let own_commits = if record.detached {
-        project::commits_on_no_branch(&record.path)
-            .map_err(|error| errors.push(format!("{error:#}")))
-            .ok()
+        own_commits_result.and_then(|result| {
+            result
+                .map_err(|error| errors.push(format!("{error:#}")))
+                .ok()
+        })
     } else {
         Some(0)
     };
@@ -373,32 +436,18 @@ fn measure_linked_worktree(
         Some(1) => note.push_str("; 1 commit on no branch or tag"),
         Some(count) => note.push_str(&format!("; {count} commits on no branch or tag")),
     }
-    let dirty = project::worktree_dirty_count(&record.path)
+    let dirty = dirty_result
         .map_err(|error| errors.push(format!("{error:#}")))
         .ok();
-    let activity = match project::repo_last_activity(&record.path) {
-        Ok(date) => Some(format!("last active {date} UTC")),
-        Err(error) => {
-            if project::unborn_branch(&record.path) {
-                Some("no commits yet".to_owned())
-            } else {
-                errors.push(format!("{error:#}"));
-                None
-            }
-        }
-    };
+    let activity = activity_result
+        .map_err(|error| errors.push(format!("{error:#}")))
+        .ok();
     if let Some(state) = format_worktree_state(active, dirty, own_commits.is_some()) {
         note.push_str(&format!("; {state}"));
     }
     if let Some(activity) = activity {
         note.push_str(&format!("; {activity}"));
     }
-    let nested: HashSet<PathBuf> = paths
-        .iter()
-        .filter(|path| *path != &record.path)
-        .cloned()
-        .collect();
-    let measured = measure_lenient(&record.path, &nested);
     if let Some(lower_bound) = measured.lower_bound_note() {
         note.push_str(&format!("; {lower_bound}"));
     }
@@ -414,6 +463,7 @@ fn list_repository(
     scan_roots: &[PathBuf],
     process_cwds: Option<&[crate::liveness::Held]>,
     home: &Path,
+    budget: &crate::safety::WorkerBudget,
     listed: &mut HashSet<(u64, u64)>,
     errors: &mut Vec<String>,
 ) -> Result<Vec<Finding>> {
@@ -428,43 +478,66 @@ fn list_repository(
     let common = identity(&common)
         .with_context(|| format!("cannot inspect the Git directory {}", common.display()))?;
     let paths: HashSet<PathBuf> = records.iter().map(|record| record.path.clone()).collect();
-    let mut rows = Vec::new();
-    for (index, record) in records.iter().enumerate() {
-        if index == 0 {
-            let (label, note) = if record.bare {
-                ("bare repository", "the repository itself; not measured")
-            } else {
-                ("main worktree", "the repository itself; not measured")
-            };
-            rows.push(Finding::new(
-                label,
-                Some(record.path.clone()),
-                0,
-                note,
-                1,
-                Action::Info,
-            ));
-            continue;
-        }
-        let mut note = record.describe();
-        let size = match leads_back(&record.path, scan_roots, common) {
-            Ok(()) => {
-                listed.extend(identity(&record.path));
-                measure_linked_worktree(record, &paths, process_cwds, home, &mut note, errors)
-            }
-            Err(reason) => {
-                note.push_str(&format!("; not measured: {reason}"));
-                0
-            }
+    let mut rows = Vec::with_capacity(records.len());
+    if let Some(main) = records.first() {
+        let (label, note) = if main.bare {
+            ("bare repository", "the repository itself; not measured")
+        } else {
+            ("main worktree", "the repository itself; not measured")
         };
         rows.push(Finding::new(
-            "linked worktree",
-            Some(record.path.clone()),
-            size,
-            &note,
+            label,
+            Some(main.path.clone()),
+            0,
+            note,
             1,
             Action::Info,
         ));
+    }
+    let linked_records = &records[1..];
+    let measured = project::map_indexed_with_budget(linked_records, budget, |record| {
+        let mut note = record.describe();
+        let mut local_errors = Vec::new();
+        // Validate ownership and scan-root scope immediately before measuring
+        // each worktree so earlier validations cannot go stale while queued.
+        let (verified_id, size) = match leads_back(&record.path, scan_roots, common) {
+            Ok(()) => {
+                let verified_id = identity(&record.path);
+                let size = measure_linked_worktree(
+                    record,
+                    &paths,
+                    process_cwds,
+                    home,
+                    budget,
+                    &mut note,
+                    &mut local_errors,
+                );
+                (verified_id, size)
+            }
+            Err(reason) => {
+                note.push_str(&format!("; not measured: {reason}"));
+                (None, 0)
+            }
+        };
+        (
+            Finding::new(
+                "linked worktree",
+                Some(record.path.clone()),
+                size,
+                &note,
+                1,
+                Action::Info,
+            ),
+            verified_id,
+            local_errors,
+        )
+    })?;
+    for (finding, verified_id, local_errors) in measured {
+        if let Some(id) = verified_id {
+            listed.insert(id);
+        }
+        errors.extend(local_errors);
+        rows.push(finding);
     }
     Ok(rows)
 }

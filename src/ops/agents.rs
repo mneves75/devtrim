@@ -701,7 +701,7 @@ fn codex_digest_matches(path: &Path, expected: &str) -> Result<bool> {
         return Ok(false);
     };
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0u8; 65_536];
     loop {
         let read = file
             .read(&mut buffer)
@@ -880,31 +880,43 @@ impl Agents {
         // A folder that cannot be read or measured offers nothing and is named
         // in one error finding (S8); every other entry is still judged.
         let mut unread = Vec::new();
-        for entry in REGENERABLE {
-            for (path, suffix) in placements(entry.relative, &ctx.home, &extra) {
-                let size = match dir_measure(&path) {
-                    Ok(size) => size,
-                    Err(error) => {
-                        unread.push(UnreadFolder::new(&path, &error));
-                        continue;
-                    }
-                };
-                if size.allocated > 0 {
-                    findings.push(
-                        Finding::sized(
-                            format!("{}{suffix}", entry.label),
-                            Some(path),
-                            size,
-                            "rebuilt on demand; cleanup may interrupt an active session, so close agents first",
-                            escalate(REGENERABLE_DANGER, size.allocated),
-                            Action::Trash,
-                        )
-                        .with_rebuild(
-                            crate::report::RebuildCost::Redownload,
-                            "re-fetched automatically by agent",
-                        ),
-                    );
+        let regenerable_targets: Vec<(&'static str, PathBuf, String)> = REGENERABLE
+            .iter()
+            .flat_map(|entry| {
+                placements(entry.relative, &ctx.home, &extra)
+                    .into_iter()
+                    .map(move |(path, suffix)| (entry.label, path, suffix))
+            })
+            .collect();
+        let measured_regenerable =
+            super::project::map_indexed_parallel(&regenerable_targets, |(_, path, _)| {
+                dir_measure(path)
+            })?;
+        for ((label, path, suffix), result) in
+            regenerable_targets.into_iter().zip(measured_regenerable)
+        {
+            let size = match result {
+                Ok(size) => size,
+                Err(error) => {
+                    unread.push(UnreadFolder::new(&path, &error));
+                    continue;
                 }
+            };
+            if size.allocated > 0 {
+                findings.push(
+                    Finding::sized(
+                        format!("{label}{suffix}"),
+                        Some(path),
+                        size,
+                        "rebuilt on demand; cleanup may interrupt an active session, so close agents first",
+                        escalate(REGENERABLE_DANGER, size.allocated),
+                        Action::Trash,
+                    )
+                    .with_rebuild(
+                        crate::report::RebuildCost::Redownload,
+                        "re-fetched automatically by agent",
+                    ),
+                );
             }
         }
         for codex in codex_homes(&ctx.home, &extra) {
@@ -916,8 +928,12 @@ impl Agents {
                 let mut candidates = Vec::new();
                 collect_at_depth(&base, root.depth, &mut candidates, &mut unread);
                 candidates.sort();
-                for path in candidates {
-                    let details = history_details(&path, &ctx.home, &extra, ctx.retain_days);
+                let measured_history =
+                    super::project::map_indexed_parallel(&candidates, |candidate| {
+                        let path = candidate.clone();
+                        history_details(&path, &ctx.home, &extra, ctx.retain_days)
+                    })?;
+                for (path, details) in candidates.into_iter().zip(measured_history) {
                     let Some((age, size)) = (match details {
                         Ok(details) => details,
                         Err(error) => {

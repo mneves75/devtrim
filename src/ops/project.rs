@@ -407,6 +407,18 @@ fn nearest_repo_including(start: &Path) -> Result<Option<PathBuf>> {
 }
 
 pub(crate) fn has_git_marker(path: &Path) -> Result<bool> {
+    // Open `path` once with `O_RDONLY | O_DIRECTORY` and perform both
+    // `fstatat(dirfd, ".git", AT_SYMLINK_NOFOLLOW)` and `fgetattrlist(dirfd,
+    // ATTR_VOL_CAPABILITIES)` on the exact same open directory vnode. On a
+    // confirmed case-insensitive volume, `ENOENT` for `.git` proves no
+    // ASCII-case variant (`.GIT`, `.Git`, etc.) exists in that directory
+    // without any path-replacement TOCTOU window or `read_dir` scan.
+    // Unreadable (`0o111`), non-directory, or case-sensitive directories return
+    // `None` and fall through to `symlink_metadata` + `read_dir` to preserve
+    // exact permission and type diagnostics.
+    if let Some(found) = apfs_size::dir_entry_present_or_case_insensitive_absent(path, ".git") {
+        return Ok(found);
+    }
     match std::fs::symlink_metadata(path.join(".git")) {
         Ok(_) => return Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -464,29 +476,186 @@ pub(crate) fn repositories_under(
     repositories_under_bulk(root, root_dev, unread)
 }
 
-/// Batched `getattrlistbulk(2)` repository discovery, falling back to `walkdir`
-/// on volumes that do not support it.
+/// Batched parallel `getattrlistbulk(2)` repository discovery, falling back to
+/// `walkdir` on volumes that do not support it.
 fn repositories_under_bulk(
     root: &Path,
     root_dev: u64,
     unread: &mut Vec<UnreadFolder>,
 ) -> Result<Vec<PathBuf>> {
     let unread_start = unread.len();
-    let mut found = Vec::new();
-    let mut buffer = apfs_size::BulkBuffer::new();
-    let supported = collect_repositories_in_subtrees(
-        vec![(root.to_path_buf(), 0usize, root_dev)],
-        &mut buffer,
-        &mut found,
-        unread,
-    )
+    let max_workers = crate::safety::fs_walk_worker_limit();
+    if max_workers <= 1 {
+        let mut found = Vec::new();
+        let supported = crate::safety::with_bulk_buffer(|buffer| {
+            collect_repositories_in_subtrees(
+                vec![(root.to_path_buf(), 0usize, root_dev)],
+                buffer,
+                &mut found,
+                unread,
+            )
+        })
+        .with_context(|| format!("cannot look for repositories under {}", root.display()))?;
+        if !supported {
+            unread.truncate(unread_start);
+            return repositories_under_walkdir(root, unread);
+        }
+        found.sort();
+        return Ok(found);
+    }
+
+    // Visit the root once on the caller thread so a root-level I/O error or
+    // `Unsupported` returns directly with exact error context.
+    let mut initial_children = Vec::new();
+    let mut root_found = Vec::new();
+    let root_supported = crate::safety::with_bulk_buffer(|buffer| -> Result<bool> {
+        let mut saw_git_marker = false;
+        let visit = apfs_size::visit_dir_names(root, buffer, |entry| {
+            if is_git_metadata_name(entry.name) {
+                saw_git_marker = true;
+                return;
+            }
+            if entry.kind == apfs_size::EntryKind::Directory
+                && !super::is_node_modules_name(entry.name)
+                && !(entry.can_skip_empty && entry.dev == root_dev)
+            {
+                initial_children.push((root.join(entry.name), 1usize, entry.dev));
+            }
+        });
+        match visit {
+            Ok(()) => {}
+            Err(apfs_size::BulkError::Unsupported) => return Ok(false),
+            Err(apfs_size::BulkError::Io(error)) => return Err(error.into()),
+        }
+        if saw_git_marker {
+            match std::fs::symlink_metadata(root.join(".git")) {
+                Ok(_) => {
+                    root_found.push(root.to_path_buf());
+                    initial_children.clear();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    unread.push(UnreadFolder::new(root, &error.into()));
+                    initial_children.clear();
+                }
+            }
+        }
+        Ok(true)
+    })
     .with_context(|| format!("cannot look for repositories under {}", root.display()))?;
-    if !supported {
+
+    if !root_supported {
         unread.truncate(unread_start);
         return repositories_under_walkdir(root, unread);
     }
-    found.sort();
-    Ok(found)
+    if initial_children.is_empty() {
+        return Ok(root_found);
+    }
+
+    let queue = crate::safety::WorkQueue::new(initial_children, max_workers);
+    let unsupported = std::sync::atomic::AtomicBool::new(false);
+    let mut registered: Vec<_> = (0..max_workers).map(|_| queue.register_worker()).collect();
+    let first_worker = registered.pop();
+
+    let run_worker = |mut worker: crate::safety::WorkQueueWorker<'_, (PathBuf, usize, u64)>| -> (Vec<PathBuf>, Vec<UnreadFolder>) {
+        let mut local_found = Vec::new();
+        let mut local_unread = Vec::new();
+        let mut local_pending = Vec::new();
+        let mut subdirs: Vec<(std::ffi::OsString, u64)> = Vec::new();
+        crate::safety::with_bulk_buffer(|buffer| {
+            while let Some(initial) = worker.pop() {
+                local_pending.push(initial);
+                while let Some((directory, depth, directory_dev)) = local_pending.pop() {
+                    if queue.is_stopped() {
+                        return;
+                    }
+                    subdirs.clear();
+                    let mut saw_git_marker = false;
+                    let visit = apfs_size::visit_dir_names(&directory, buffer, |entry| {
+                        if is_git_metadata_name(entry.name) {
+                            saw_git_marker = true;
+                            return;
+                        }
+                        if entry.kind == apfs_size::EntryKind::Directory
+                            && !super::is_node_modules_name(entry.name)
+                            && !(entry.can_skip_empty && entry.dev == directory_dev)
+                        {
+                            subdirs.push((entry.name.to_os_string(), entry.dev));
+                        }
+                    });
+                    match visit {
+                        Ok(()) => {}
+                        Err(apfs_size::BulkError::Unsupported) => {
+                            unsupported.store(true, std::sync::atomic::Ordering::Release);
+                            queue.signal_stop();
+                            return;
+                        }
+                        Err(apfs_size::BulkError::Io(error)) => {
+                            local_unread
+                                .push(UnreadFolder::new(&directory, &anyhow::Error::from(error)));
+                            continue;
+                        }
+                    }
+                    if saw_git_marker {
+                        match std::fs::symlink_metadata(directory.join(".git")) {
+                            Ok(_) => {
+                                local_found.push(directory);
+                                continue;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => {
+                                local_unread.push(UnreadFolder::new(&directory, &error.into()));
+                                continue;
+                            }
+                        }
+                    }
+                    for (child, child_dev) in subdirs.drain(..) {
+                        local_pending.push((directory.join(child), depth + 1, child_dev));
+                    }
+                    queue.push_excess(&mut local_pending);
+                }
+            }
+        });
+        (local_found, local_unread)
+    };
+
+    let (first_pair, spawned_pairs) = std::thread::scope(|scope| {
+        let handles: Vec<_> = registered
+            .into_iter()
+            .map(|worker| scope.spawn(move || run_worker(worker)))
+            .collect();
+        let first_pair = first_worker.map_or_else(|| (Vec::new(), Vec::new()), run_worker);
+        let mut spawned_pairs = Vec::with_capacity(handles.len());
+        for handle in handles {
+            spawned_pairs.push(
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("repository discovery worker thread panicked")),
+            );
+        }
+        (first_pair, spawned_pairs)
+    });
+    // Propagate worker panics before checking for unsupported-filesystem
+    // fallback so a panic never silently retries via walkdir.
+    let mut joined_pairs = Vec::with_capacity(spawned_pairs.len());
+    for pair in spawned_pairs {
+        joined_pairs.push(pair?);
+    }
+    if unsupported.load(std::sync::atomic::Ordering::Acquire) {
+        unread.truncate(unread_start);
+        return repositories_under_walkdir(root, unread);
+    }
+    root_found.extend(first_pair.0);
+    let mut new_unread = first_pair.1;
+    for (worker_found, worker_unread) in joined_pairs {
+        root_found.extend(worker_found);
+        new_unread.extend(worker_unread);
+    }
+    new_unread.sort_by(|left, right| left.path.cmp(&right.path));
+    new_unread.dedup_by(|left, right| left.path == right.path);
+    unread.extend(new_unread);
+    root_found.sort();
+    Ok(root_found)
 }
 
 /// Walks `pending` `(directory, depth, directory_dev)` roots for repositories
@@ -611,8 +780,8 @@ fn take_next_item<'a, T>(
     items.get(index).map(|item| (index, item))
 }
 
-/// Evaluates `items` across up to `min(8, available_parallelism)` scoped
-/// worker threads and returns results in exact slice order.
+/// Evaluates `items` across up to `available_parallelism` scoped worker
+/// threads and returns results in exact slice order.
 pub(crate) fn map_indexed_parallel<T, U>(
     items: &[T],
     evaluate: impl Fn(&T) -> U + Sync,
@@ -621,11 +790,28 @@ where
     T: Sync,
     U: Send,
 {
-    let max_workers = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZeroUsize::get)
-        .min(8);
-    let workers = items.len().min(max_workers);
-    if workers <= 1 {
+    let budget = crate::safety::WorkerBudget::new(crate::safety::worker_limit().saturating_sub(1));
+    map_indexed_with_budget(items, &budget, evaluate)
+}
+
+/// Evaluates `items` using at most `items.len() - 1` helper permits drawn from
+/// `budget` (falling back to inline execution when permits are exhausted),
+/// returning results in exact slice order.
+pub(crate) fn map_indexed_with_budget<T, U>(
+    items: &[T],
+    budget: &crate::safety::WorkerBudget,
+    evaluate: impl Fn(&T) -> U + Sync,
+) -> Result<Vec<U>>
+where
+    T: Sync,
+    U: Send,
+{
+    if items.len() <= 1 {
+        return Ok(items.iter().map(evaluate).collect());
+    }
+    let permits = budget.acquire(items.len().saturating_sub(1));
+    let helpers = permits.count();
+    if helpers == 0 {
         return Ok(items.iter().map(evaluate).collect());
     }
     let next_index = std::sync::atomic::AtomicUsize::new(0);
@@ -637,7 +823,7 @@ where
         results
     };
     let mut indexed = std::thread::scope(|scope| -> Result<Vec<(usize, U)>> {
-        let handles: Vec<_> = (1..workers).map(|_| scope.spawn(run_worker)).collect();
+        let handles: Vec<_> = (0..helpers).map(|_| scope.spawn(run_worker)).collect();
         let mut combined = run_worker();
         for handle in handles {
             let worker_results = handle
@@ -647,6 +833,7 @@ where
         }
         Ok(combined)
     })?;
+    drop(permits);
     indexed.sort_by_key(|(index, _)| *index);
     Ok(indexed.into_iter().map(|(_, value)| value).collect())
 }
@@ -665,7 +852,14 @@ pub(crate) fn is_directory_if_present(path: &Path) -> Result<bool> {
 }
 
 pub(crate) fn repo_last_activity(root: &Path) -> Result<String> {
-    repo_last_activity_with(root, "git")
+    repo_last_activity_with_budget_and_git(root, "git", None)
+}
+
+pub(crate) fn repo_last_activity_with_budget(
+    root: &Path,
+    budget: &crate::safety::WorkerBudget,
+) -> Result<String> {
+    repo_last_activity_with_budget_and_git(root, "git", Some(budget))
 }
 
 #[cfg(test)]
@@ -779,31 +973,50 @@ fn repo_activity_for_cutoff_with(root: &Path, cutoff: &str, git: &str) -> Result
     Ok(CachedActivity::Exact(exact))
 }
 
+#[cfg(test)]
 fn repo_last_activity_with(root: &Path, git: &str) -> Result<String> {
+    repo_last_activity_with_budget_and_git(root, git, None)
+}
+
+fn repo_last_activity_with_budget_and_git(
+    root: &Path,
+    git: &str,
+    budget: Option<&crate::safety::WorkerBudget>,
+) -> Result<String> {
     if !has_git_marker(root)? {
         anyhow::bail!("not a Git repository: {}", root.display());
     }
     // Both dates are rendered in UTC, the clock `iso_days_ago` counts in.
     // `%cs` and `--date=format:` use each entry's recorded offset instead, so
     // west of Greenwich an evening's activity read as the previous day.
-    let (commit_raw, reflog_raw) = std::thread::scope(|scope| {
-        let reflog_handle = scope.spawn(|| {
-            hardened_git_log(
-                root,
-                git,
-                &["-g", "--date=format-local:%Y-%m-%d", "--format=%gd"],
-            )
-        });
-        let commit = hardened_git_log(root, git, &["--date=format-local:%Y-%m-%d", "--format=%cd"]);
-        let reflog = match reflog_handle.join() {
-            Ok(result) => result,
-            Err(_) => Err(anyhow::anyhow!(
-                "Git reflog thread panicked for {}",
-                root.display()
-            )),
-        };
-        (commit, reflog)
-    });
+    let run_reflog = || {
+        hardened_git_log(
+            root,
+            git,
+            &["-g", "--date=format-local:%Y-%m-%d", "--format=%gd"],
+        )
+    };
+    let run_commit =
+        || hardened_git_log(root, git, &["--date=format-local:%Y-%m-%d", "--format=%cd"]);
+    let permit = budget.map(|b| b.acquire(1));
+    let spawn_parallel = permit.as_ref().is_none_or(|p| p.count() > 0);
+    let (commit_raw, reflog_raw) = if spawn_parallel {
+        std::thread::scope(|scope| {
+            let reflog_handle = scope.spawn(run_reflog);
+            let commit = run_commit();
+            let reflog = match reflog_handle.join() {
+                Ok(result) => result,
+                Err(_) => Err(anyhow::anyhow!(
+                    "Git reflog thread panicked for {}",
+                    root.display()
+                )),
+            };
+            (commit, reflog)
+        })
+    } else {
+        drop(permit);
+        (run_commit(), run_reflog())
+    };
     let commit = iso_date(&commit_raw?, root)?;
     let reflog = reflog_raw?;
     Ok(match parse_reflog_date(&reflog, root)? {
@@ -907,6 +1120,10 @@ const LOCAL_GIT_ENV_VARS: &[&str] = &[
 /// fails, which refuses rather than trusts. Ambient pathspec settings are
 /// dropped too, so no query's matching depends on the caller's environment.
 fn hardened_git(root: &Path, git: &str) -> Result<Command> {
+    hardened_git_resolved(root, git).map(|(command, _)| command)
+}
+
+fn hardened_git_resolved(root: &Path, git: &str) -> Result<(Command, PathBuf)> {
     let canonical = std::fs::canonicalize(root)
         .with_context(|| format!("cannot resolve Git root {}", root.display()))?;
     let ceiling = canonical
@@ -959,7 +1176,7 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
             "--no-lazy-fetch",
             "--no-pager",
         ]);
-    Ok(command)
+    Ok((command, canonical))
 }
 
 /// Pins `--git-dir <canonical>/.git --work-tree <canonical>` onto a hardened
@@ -969,9 +1186,7 @@ fn hardened_git(root: &Path, git: &str) -> Result<Command> {
 /// submodules. Accepts both regular `.git` directories and `.git` gitfiles
 /// (linked worktrees and submodules), refusing symlinks and other non-regular
 /// markers.
-fn pin_repo_worktree(command: &mut Command, root: &Path) -> Result<()> {
-    let canonical = std::fs::canonicalize(root)
-        .with_context(|| format!("cannot resolve Git root {}", root.display()))?;
+fn pin_repo_worktree(command: &mut Command, canonical: PathBuf) -> Result<()> {
     let dot_git = canonical.join(".git");
     let metadata = std::fs::symlink_metadata(&dot_git)
         .with_context(|| format!("cannot inspect Git marker {}", dot_git.display()))?;
@@ -990,8 +1205,8 @@ fn pin_repo_worktree(command: &mut Command, root: &Path) -> Result<()> {
 /// [`pin_repo_worktree`]. Use for every repository query that does not supply
 /// its own isolated `--git-dir`.
 fn hardened_git_pinned(root: &Path, git: &str) -> Result<Command> {
-    let mut command = hardened_git(root, git)?;
-    pin_repo_worktree(&mut command, root)?;
+    let (mut command, canonical) = hardened_git_resolved(root, git)?;
+    pin_repo_worktree(&mut command, canonical)?;
     Ok(command)
 }
 
@@ -1284,7 +1499,15 @@ pub(crate) fn commits_on_no_branch(worktree: &Path) -> Result<u64> {
 /// tree and never converts file content. Both run with `--no-optional-locks`
 /// through `hardened_git`, so the index on disk is never refreshed, and skip
 /// submodules.
+#[cfg(test)]
 pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
+    worktree_dirty_count_with_budget(worktree, None)
+}
+
+pub(crate) fn worktree_dirty_count_with_budget(
+    worktree: &Path,
+    budget: Option<&crate::safety::WorkerBudget>,
+) -> Result<usize> {
     use std::ffi::{OsStr, OsString};
 
     if !has_git_marker(worktree)? {
@@ -1343,37 +1566,113 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
         "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
     };
 
-    let mut status = hardened_git(worktree, "git")?;
-    status
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        .env("GIT_INDEX_FILE", index)
-        .arg("--git-dir")
-        .arg(isolated_git_dir(&std::env::temp_dir(), sha256)?)
-        .arg("--work-tree")
-        .arg(worktree)
-        .arg("--attr-source")
-        .arg(empty_tree)
-        .arg("-c")
-        .arg("core.attributesFile=/dev/null")
-        .arg("-c")
-        .arg({
-            let mut setting = OsString::from("core.excludesFile=");
-            setting.push(exclude);
-            setting
-        })
-        .args([
-            "status",
-            "--porcelain=v1",
-            "--branch",
+    // Snapshot the index file identity before and after running `status` and
+    // `diff-index --cached` concurrently so a concurrent `git add` or
+    // `git reset` cannot split a dirty file across the two probes and report
+    // zero changes.
+    #[derive(PartialEq, Eq)]
+    struct IndexStamp {
+        dev: u64,
+        ino: u64,
+        len: u64,
+        mtime: i64,
+        mtime_nsec: i64,
+        ctime: i64,
+        ctime_nsec: i64,
+    }
+    let index_stamp = |path: &Path| -> Result<Option<IndexStamp>> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Ok(Some(IndexStamp {
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                len: metadata.len(),
+                mtime: metadata.mtime(),
+                mtime_nsec: metadata.mtime_nsec(),
+                ctime: metadata.ctime(),
+                ctime_nsec: metadata.ctime_nsec(),
+            })),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => {
+                Err(error).with_context(|| format!("cannot inspect Git index {}", path.display()))
+            }
+        }
+    };
+    let stamp_before = index_stamp(index)?;
+
+    let run_diff_index = || -> Result<std::process::Output> {
+        let mut diff_index = hardened_git(worktree, "git")?;
+        pinned(&mut diff_index);
+        diff_index.env("GIT_INDEX_FILE", index);
+        diff_index.args([
+            "diff-index",
+            "--cached",
+            "--name-only",
             "-z",
-            "--untracked-files=normal",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
             "--ignore-submodules=all",
+            "HEAD^{commit}",
+            "--",
         ]);
-    let listed = hardened_output(status, || {
-        format!("cannot check working-tree status of {}", worktree.display())
-    })?;
+        diff_index
+            .output_within(QUERY_TIMEOUT)
+            .with_context(|| format!("cannot compare the index of {}", worktree.display()))
+    };
+    let run_status = || -> Result<Vec<u8>> {
+        let mut status = hardened_git(worktree, "git")?;
+        status
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_INDEX_FILE", index)
+            .arg("--git-dir")
+            .arg(isolated_git_dir(&std::env::temp_dir(), sha256)?)
+            .arg("--work-tree")
+            .arg(worktree)
+            .arg("--attr-source")
+            .arg(empty_tree)
+            .arg("-c")
+            .arg("core.attributesFile=/dev/null")
+            .arg("-c")
+            .arg({
+                let mut setting = OsString::from("core.excludesFile=");
+                setting.push(exclude);
+                setting
+            })
+            .args([
+                "status",
+                "--porcelain=v1",
+                "--branch",
+                "-z",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ]);
+        hardened_output(status, || {
+            format!("cannot check working-tree status of {}", worktree.display())
+        })
+    };
+
+    let permit = budget.map(|b| b.acquire(1));
+    let spawn_parallel = permit.as_ref().is_none_or(|p| p.count() > 0);
+    let (listed_result, staged_result) = if spawn_parallel {
+        std::thread::scope(|scope| {
+            let staged_handle = scope.spawn(run_diff_index);
+            let listed_result = run_status();
+            let staged_result = staged_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Git diff-index thread panicked")));
+            (listed_result, staged_result)
+        })
+    } else {
+        drop(permit);
+        (run_status(), run_diff_index())
+    };
+
+    let stamp_after = index_stamp(index)?;
+    let listed = listed_result?;
     let entries = parse_porcelain_status(&listed)
         .with_context(|| format!("invalid Git status output for {}", worktree.display()))?;
 
@@ -1384,23 +1683,7 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
         .filter(|entry| entry.worktree != b' ')
         .map(|entry| entry.path)
         .collect();
-    let mut diff_index = hardened_git(worktree, "git")?;
-    pinned(&mut diff_index);
-    diff_index.args([
-        "diff-index",
-        "--cached",
-        "--name-only",
-        "-z",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=all",
-        "HEAD^{commit}",
-        "--",
-    ]);
-    let staged = diff_index
-        .output_within(QUERY_TIMEOUT)
-        .with_context(|| format!("cannot compare the index of {}", worktree.display()))?;
+    let staged = staged_result?;
     if staged.status.success() {
         dirty.extend(
             staged
@@ -1429,6 +1712,12 @@ pub(crate) fn worktree_dirty_count(worktree: &Path) -> Result<usize> {
             }
             None => anyhow::bail!("cannot read HEAD of {}", worktree.display()),
         }
+    }
+    if stamp_before != stamp_after {
+        anyhow::bail!(
+            "Git index changed while checking worktree status of {}",
+            worktree.display()
+        );
     }
     Ok(dirty.len())
 }

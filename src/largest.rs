@@ -125,49 +125,64 @@ fn scan_root_bulk(
     extra_errors: &mut Vec<String>,
     usage: &mut crate::safety::DiskUsage,
 ) -> Result<(), BulkUnsupported> {
-    let mut buffer = apfs_size::BulkBuffer::new();
-    let mut top_dirs = Vec::new();
-    let mut foreign_top_dirs = Vec::new();
-    let mut root_skipped = 0usize;
-    let visit =
-        apfs_size::visit_dir_bulk(root, apfs_size::BulkMode::SizeOnly, &mut buffer, |entry| {
-            if entry.kind == apfs_size::EntryKind::Directory {
-                let child = root.join(entry.name);
-                if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
-                    top_dirs.push(child);
-                } else {
-                    foreign_top_dirs.push(child);
+    crate::safety::with_bulk_buffer(|buffer| {
+        let mut top_dirs = Vec::new();
+        let mut foreign_top_dirs = Vec::new();
+        let mut root_skipped = 0usize;
+        let visit =
+            apfs_size::visit_dir_bulk(root, apfs_size::BulkMode::SizeOnly, buffer, |entry| {
+                if entry.kind == apfs_size::EntryKind::Directory {
+                    let child = root.join(entry.name);
+                    if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
+                        top_dirs.push(child);
+                    } else {
+                        foreign_top_dirs.push(child);
+                    }
                 }
+                Ok::<(), std::convert::Infallible>(())
+            });
+        match visit {
+            Ok(()) => {}
+            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
+                return Err(BulkUnsupported);
             }
-            Ok::<(), std::convert::Infallible>(())
-        });
-    match visit {
-        Ok(()) => {}
-        Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
-            return Err(BulkUnsupported);
+            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(_))) => {
+                root_skipped = root_skipped.saturating_add(1);
+            }
+            Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
         }
-        Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(_))) => {
-            root_skipped = root_skipped.saturating_add(1);
-        }
-        Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
-    }
 
-    let (mut measurements, worker_panics) = measure_top_dirs(&top_dirs, root_dev, &mut buffer)?;
-    for directory in foreign_top_dirs {
-        totals.entry(directory).or_default();
-    }
-    *skipped = skipped.saturating_add(root_skipped);
-    if worker_panics > 0 {
-        *skipped = skipped.saturating_add(worker_panics);
-        extra_errors.push(format!(
-            "{worker_panics} directory scan worker thread(s) panicked; totals are lower bounds"
-        ));
-    }
-    measurements.sort_by(|left, right| left.path.cmp(&right.path));
-    for measurement in measurements {
-        merge_top_measurement(measurement, totals, skipped, usage);
-    }
-    Ok(())
+        let (mut measurements, worker_panics) = measure_top_dirs(&top_dirs, root_dev, buffer)?;
+        for directory in foreign_top_dirs {
+            totals.entry(directory).or_default();
+        }
+        *skipped = skipped.saturating_add(root_skipped);
+        if worker_panics > 0 {
+            *skipped = skipped.saturating_add(worker_panics);
+            extra_errors.push(format!(
+                "{worker_panics} directory scan worker thread(s) panicked; totals are lower bounds"
+            ));
+        }
+        measurements.sort_by(|left, right| left.path.cmp(&right.path));
+        for measurement in measurements {
+            merge_top_measurement(measurement, totals, skipped, usage);
+        }
+        Ok(())
+    })
+}
+
+struct SubDirTask {
+    top_index: usize,
+    sub_index: usize,
+    directory: PathBuf,
+}
+
+type SharedSubDirQueue = crate::safety::WorkQueue<SubDirTask>;
+
+struct WorkerSubTotals {
+    sub_bytes: HashMap<(usize, usize), u64>,
+    linked: Vec<(usize, LinkedFile)>,
+    skipped: Vec<(usize, usize)>,
 }
 
 fn measure_top_dirs(
@@ -175,52 +190,198 @@ fn measure_top_dirs(
     root_dev: u64,
     primary_buffer: &mut apfs_size::BulkBuffer,
 ) -> Result<(Vec<TopDirMeasurement>, usize), BulkUnsupported> {
-    let max_workers = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZeroUsize::get)
-        .min(8);
-    let workers = top_dirs.len().min(max_workers);
-    if workers <= 1 {
-        let mut measurements = Vec::with_capacity(top_dirs.len());
-        for directory in top_dirs {
-            measurements.push(measure_top_dir(
-                directory.clone(),
-                root_dev,
-                primary_buffer,
-            )?);
-        }
-        return Ok((measurements, 0));
+    let max_workers = crate::safety::fs_walk_worker_limit();
+    if top_dirs.is_empty() {
+        return Ok((Vec::new(), 0));
     }
 
-    let next_index = AtomicUsize::new(0);
+    // Phase 1: list every top-level directory (in parallel when multiple exist)
+    // to build each top directory's `sub_totals` and seed the depth-2 work queue.
+    let list_workers = top_dirs.len().min(max_workers);
+    let mut panicked = 0usize;
+    let mut listed: Vec<(usize, TopDirMeasurement, Vec<SubDirTask>)> = if list_workers <= 1 {
+        let mut results = Vec::with_capacity(top_dirs.len());
+        for (top_index, directory) in top_dirs.iter().enumerate() {
+            let (measurement, tasks) =
+                list_top_dir(top_index, directory.clone(), root_dev, primary_buffer)?;
+            results.push((top_index, measurement, tasks));
+        }
+        results
+    } else {
+        let next_index = AtomicUsize::new(0);
+        let unsupported = AtomicBool::new(false);
+        let run_lister = |worker_buffer: &mut apfs_size::BulkBuffer| {
+            let mut local = Vec::new();
+            while !unsupported.load(Ordering::Relaxed) {
+                let index = next_index.fetch_add(1, Ordering::Relaxed);
+                let Some(directory) = top_dirs.get(index) else {
+                    break;
+                };
+                match list_top_dir(index, directory.clone(), root_dev, worker_buffer) {
+                    Ok((measurement, tasks)) => local.push((index, measurement, tasks)),
+                    Err(BulkUnsupported) => {
+                        unsupported.store(true, Ordering::Relaxed);
+                        return Err(BulkUnsupported);
+                    }
+                }
+            }
+            Ok(local)
+        };
+        let (first_result, spawned_results) = std::thread::scope(|scope| {
+            let handles: Vec<_> = (1..list_workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        crate::safety::with_bulk_buffer(|worker_buffer| run_lister(worker_buffer))
+                    })
+                })
+                .collect();
+            let first_result = run_lister(primary_buffer);
+            let mut spawned_results = Vec::with_capacity(handles.len());
+            for handle in handles {
+                match handle.join() {
+                    Ok(result) => spawned_results.push(result),
+                    Err(_) => panicked = panicked.saturating_add(1),
+                }
+            }
+            (first_result, spawned_results)
+        });
+        if panicked == 0 && unsupported.load(Ordering::Acquire) {
+            return Err(BulkUnsupported);
+        }
+        let mut combined = match first_result {
+            Ok(batch) => batch,
+            Err(BulkUnsupported) if panicked == 0 => return Err(BulkUnsupported),
+            Err(BulkUnsupported) => Vec::new(),
+        };
+        for batch in spawned_results {
+            match batch {
+                Ok(items) => combined.extend(items),
+                Err(BulkUnsupported) if panicked == 0 => return Err(BulkUnsupported),
+                Err(BulkUnsupported) => {}
+            }
+        }
+        combined
+    };
+
+    listed.sort_by_key(|(index, _, _)| *index);
+    let mut measurements = Vec::with_capacity(listed.len());
+    let mut initial_tasks = Vec::new();
+    for (slot, (_, measurement, mut tasks)) in listed.into_iter().enumerate() {
+        for task in &mut tasks {
+            task.top_index = slot;
+        }
+        measurements.push(measurement);
+        initial_tasks.extend(tasks);
+    }
+
+    if initial_tasks.is_empty() {
+        return Ok((measurements, panicked));
+    }
+
+    // Phase 2: walk every depth-2+ subtree across all cores using dynamic
+    // work stealing so deep single roots (`~/dev`, `~/Library`, `~/.cache`)
+    // saturate hardware parallelism instead of running on one thread.
+    let walk_workers = max_workers.max(1);
+    if walk_workers <= 1 {
+        let mut skipped_by_top = vec![0usize; measurements.len()];
+        let mut worker_totals = WorkerSubTotals {
+            sub_bytes: HashMap::new(),
+            linked: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for task in initial_tasks {
+            let top_index = task.top_index;
+            let sub_index = task.sub_index;
+            let mut pending = vec![task];
+            while let Some(current) = pending.pop() {
+                visit_sub_dir_entry(
+                    current,
+                    root_dev,
+                    primary_buffer,
+                    &mut pending,
+                    &mut worker_totals,
+                    &mut skipped_by_top[top_index],
+                )?;
+            }
+            let _ = sub_index;
+        }
+        for (top_index, count) in skipped_by_top.into_iter().enumerate() {
+            if count > 0 {
+                worker_totals.skipped.push((top_index, count));
+            }
+        }
+        apply_worker_sub_totals(&mut measurements, worker_totals);
+        return Ok((measurements, panicked));
+    }
+
+    let queue = SharedSubDirQueue::new(initial_tasks, walk_workers);
     let unsupported = AtomicBool::new(false);
-    let run_worker = |worker_buffer: &mut apfs_size::BulkBuffer| {
-        let mut local = Vec::new();
-        while !unsupported.load(Ordering::Relaxed) {
-            let index = next_index.fetch_add(1, Ordering::Relaxed);
-            let Some(directory) = top_dirs.get(index) else {
-                break;
-            };
-            match measure_top_dir(directory.clone(), root_dev, worker_buffer) {
-                Ok(measurement) => local.push(measurement),
-                Err(BulkUnsupported) => {
-                    unsupported.store(true, Ordering::Relaxed);
-                    return Err(BulkUnsupported);
+    let mut registered: Vec<_> = (0..walk_workers).map(|_| queue.register_worker()).collect();
+    let first_worker = registered.pop();
+    let top_count = measurements.len();
+    let run_walker = |mut worker: crate::safety::WorkQueueWorker<'_, SubDirTask>,
+                      worker_buffer: &mut apfs_size::BulkBuffer|
+     -> Result<WorkerSubTotals, BulkUnsupported> {
+        let mut totals = WorkerSubTotals {
+            sub_bytes: HashMap::new(),
+            linked: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let mut skipped_by_top = vec![0usize; top_count];
+        let mut local_pending = Vec::new();
+        while let Some(initial) = worker.pop() {
+            local_pending.push(initial);
+            while let Some(task) = local_pending.pop() {
+                if queue.is_stopped() {
+                    return Ok(totals);
+                }
+                let top_index = task.top_index;
+                match visit_sub_dir_entry(
+                    task,
+                    root_dev,
+                    worker_buffer,
+                    &mut local_pending,
+                    &mut totals,
+                    &mut skipped_by_top[top_index],
+                ) {
+                    Ok(()) => queue.push_excess(&mut local_pending),
+                    Err(BulkUnsupported) => {
+                        unsupported.store(true, Ordering::Release);
+                        queue.signal_stop();
+                        return Err(BulkUnsupported);
+                    }
                 }
             }
         }
-        Ok(local)
+        for (top_index, count) in skipped_by_top.into_iter().enumerate() {
+            if count > 0 {
+                totals.skipped.push((top_index, count));
+            }
+        }
+        Ok(totals)
     };
-    let mut panicked = 0usize;
+
     let (first_result, spawned_results) = std::thread::scope(|scope| {
-        let handles: Vec<_> = (1..workers)
-            .map(|_| {
+        let handles: Vec<_> = registered
+            .into_iter()
+            .map(|worker| {
                 scope.spawn(|| {
-                    let mut worker_buffer = apfs_size::BulkBuffer::new();
-                    run_worker(&mut worker_buffer)
+                    crate::safety::with_bulk_buffer(|worker_buffer| {
+                        run_walker(worker, worker_buffer)
+                    })
                 })
             })
             .collect();
-        let first_result = run_worker(primary_buffer);
+        let first_result = first_worker.map_or_else(
+            || {
+                Ok(WorkerSubTotals {
+                    sub_bytes: HashMap::new(),
+                    linked: Vec::new(),
+                    skipped: Vec::new(),
+                })
+            },
+            |worker| run_walker(worker, primary_buffer),
+        );
         let mut spawned_results = Vec::with_capacity(handles.len());
         for handle in handles {
             match handle.join() {
@@ -230,24 +391,50 @@ fn measure_top_dirs(
         }
         (first_result, spawned_results)
     });
-    if unsupported.load(Ordering::Relaxed) {
+    // Preserve worker panic diagnostics instead of letting the RAII stop flag
+    // trigger a silent `BulkUnsupported` retry via walkdir.
+    if panicked == 0 && unsupported.load(Ordering::Acquire) {
         return Err(BulkUnsupported);
     }
-    let mut measurements = first_result?;
+    match first_result {
+        Ok(first) => apply_worker_sub_totals(&mut measurements, first),
+        Err(BulkUnsupported) if panicked == 0 => return Err(BulkUnsupported),
+        Err(BulkUnsupported) => {}
+    }
     for batch in spawned_results {
-        measurements.extend(batch?);
+        match batch {
+            Ok(totals) => apply_worker_sub_totals(&mut measurements, totals),
+            Err(BulkUnsupported) if panicked == 0 => return Err(BulkUnsupported),
+            Err(BulkUnsupported) => {}
+        }
     }
     Ok((measurements, panicked))
 }
 
-fn measure_top_dir(
+fn apply_worker_sub_totals(measurements: &mut [TopDirMeasurement], totals: WorkerSubTotals) {
+    for ((top_index, sub_index), bytes) in totals.sub_bytes {
+        let measurement = &mut measurements[top_index];
+        measurement.sub_totals[sub_index].1 =
+            measurement.sub_totals[sub_index].1.saturating_add(bytes);
+        measurement.bytes = measurement.bytes.saturating_add(bytes);
+    }
+    for (top_index, link) in totals.linked {
+        measurements[top_index].linked.push(link);
+    }
+    for (top_index, skipped) in totals.skipped {
+        measurements[top_index].skipped = measurements[top_index].skipped.saturating_add(skipped);
+    }
+}
+
+fn list_top_dir(
+    top_index: usize,
     top_path: PathBuf,
     root_dev: u64,
     buffer: &mut apfs_size::BulkBuffer,
-) -> Result<TopDirMeasurement, BulkUnsupported> {
+) -> Result<(TopDirMeasurement, Vec<SubDirTask>), BulkUnsupported> {
     let mut top_bytes = 0u64;
     let mut sub_totals = Vec::new();
-    let mut walk_indices = Vec::new();
+    let mut sub_tasks = Vec::new();
     let mut linked = Vec::new();
     let mut skipped = 0usize;
 
@@ -256,10 +443,15 @@ fn measure_top_dir(
             match entry.kind {
                 apfs_size::EntryKind::Directory => {
                     let sub_index = sub_totals.len();
-                    sub_totals.push((top_path.join(entry.name), 0u64));
+                    let child = top_path.join(entry.name);
                     if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
-                        walk_indices.push(sub_index);
+                        sub_tasks.push(SubDirTask {
+                            top_index,
+                            sub_index,
+                            directory: child.clone(),
+                        });
                     }
+                    sub_totals.push((child, 0u64));
                 }
                 apfs_size::EntryKind::File => {
                     if entry.dev != root_dev {
@@ -293,80 +485,82 @@ fn measure_top_dir(
         Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
     }
 
-    for sub_index in walk_indices {
-        let sub_bytes = measure_sub_dir(
-            &sub_totals[sub_index].0,
-            sub_index,
-            root_dev,
-            buffer,
-            &mut linked,
-            &mut skipped,
-        )?;
-        sub_totals[sub_index].1 = sub_bytes;
-        top_bytes = top_bytes.saturating_add(sub_bytes);
-    }
-
-    Ok(TopDirMeasurement {
-        path: top_path,
-        bytes: top_bytes,
-        sub_totals,
-        linked,
-        skipped,
-    })
+    Ok((
+        TopDirMeasurement {
+            path: top_path,
+            bytes: top_bytes,
+            sub_totals,
+            linked,
+            skipped,
+        },
+        sub_tasks,
+    ))
 }
 
-fn measure_sub_dir(
-    root: &Path,
-    sub_index: usize,
+fn visit_sub_dir_entry(
+    task: SubDirTask,
     root_dev: u64,
     buffer: &mut apfs_size::BulkBuffer,
-    linked: &mut Vec<LinkedFile>,
+    pending: &mut Vec<SubDirTask>,
+    totals: &mut WorkerSubTotals,
     skipped: &mut usize,
-) -> Result<u64, BulkUnsupported> {
-    let mut bytes = 0u64;
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        let visit =
-            apfs_size::visit_dir_bulk(&directory, apfs_size::BulkMode::SizeOnly, buffer, |entry| {
-                match entry.kind {
-                    apfs_size::EntryKind::Directory => {
-                        if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
-                            pending.push(directory.join(entry.name));
-                        }
+) -> Result<(), BulkUnsupported> {
+    let mut dir_bytes = 0u64;
+    let directory = &task.directory;
+    let visit =
+        apfs_size::visit_dir_bulk(directory, apfs_size::BulkMode::SizeOnly, buffer, |entry| {
+            match entry.kind {
+                apfs_size::EntryKind::Directory => {
+                    if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
+                        pending.push(SubDirTask {
+                            top_index: task.top_index,
+                            sub_index: task.sub_index,
+                            directory: directory.join(entry.name),
+                        });
                     }
-                    apfs_size::EntryKind::File => {
-                        if entry.dev != root_dev {
-                            *skipped = skipped.saturating_add(1);
-                            return Ok(());
-                        }
-                        if entry.nlink > 1 {
-                            linked.push(LinkedFile {
+                }
+                apfs_size::EntryKind::File => {
+                    if entry.dev != root_dev {
+                        *skipped = skipped.saturating_add(1);
+                        return Ok(());
+                    }
+                    if entry.nlink > 1 {
+                        totals.linked.push((
+                            task.top_index,
+                            LinkedFile {
                                 path: directory.join(entry.name),
-                                sub_index: Some(sub_index),
+                                sub_index: Some(task.sub_index),
                                 dev: entry.dev,
                                 ino: entry.ino,
                                 allocated: entry.allocated,
-                            });
-                        } else {
-                            bytes = bytes.saturating_add(entry.allocated);
-                        }
+                            },
+                        ));
+                    } else {
+                        dir_bytes = dir_bytes.saturating_add(entry.allocated);
                     }
-                    apfs_size::EntryKind::Other => {}
                 }
-                Ok::<(), std::convert::Infallible>(())
-            });
-        match visit {
-            Ok(()) => {}
-            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
-                return Err(BulkUnsupported);
+                apfs_size::EntryKind::Other => {}
             }
-            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(_))) => {
-                *skipped = skipped.saturating_add(1);
-            }
-            Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
+            Ok::<(), std::convert::Infallible>(())
+        });
+    match visit {
+        Ok(()) => {}
+        Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
+            return Err(BulkUnsupported);
         }
+        Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(_))) => {
+            *skipped = skipped.saturating_add(1);
+        }
+        Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
     }
-    Ok(bytes)
+    if dir_bytes > 0 {
+        let entry = totals
+            .sub_bytes
+            .entry((task.top_index, task.sub_index))
+            .or_default();
+        *entry = entry.saturating_add(dir_bytes);
+    }
+    Ok(())
 }
 
 fn merge_top_measurement(

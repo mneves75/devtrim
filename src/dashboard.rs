@@ -113,6 +113,7 @@ struct BulkChild {
     nlink: u32,
     allocated: u64,
     mountpoint: bool,
+    can_skip_empty: bool,
 }
 
 struct DirFrame {
@@ -140,6 +141,7 @@ fn read_sorted_bulk_children(
                 nlink: entry.nlink,
                 allocated: entry.allocated,
                 mountpoint: entry.mountpoint,
+                can_skip_empty: entry.can_skip_empty,
             });
             Ok::<(), std::convert::Infallible>(())
         });
@@ -357,45 +359,46 @@ fn inventory_bulk(
         max_nodes: MAX_NODES,
         ..Coverage::default()
     };
-    let mut buffer = apfs_size::BulkBuffer::new();
-    let root_children = read_sorted_bulk_children(root, &mut buffer, &mut nodes, 0, &mut coverage)?;
-    let mut stack = vec![DirFrame {
-        path: root.to_path_buf(),
-        child_depth: 1,
-        parent_node: 0,
-        children: root_children,
-    }];
-    let mut state = InventoryState {
-        device,
-        nodes: &mut nodes,
-        parents: &mut parents,
-        usage: &mut usage,
-        coverage: &mut coverage,
-    };
-
-    while let Some(frame) = stack.last_mut() {
-        let Some(entry) = frame.children.pop() else {
-            stack.pop();
-            continue;
+    crate::safety::with_bulk_buffer(|buffer| {
+        let root_children = read_sorted_bulk_children(root, buffer, &mut nodes, 0, &mut coverage)?;
+        let mut stack = vec![DirFrame {
+            path: root.to_path_buf(),
+            child_depth: 1,
+            parent_node: 0,
+            children: root_children,
+        }];
+        let mut state = InventoryState {
+            device,
+            nodes: &mut nodes,
+            parents: &mut parents,
+            usage: &mut usage,
+            coverage: &mut coverage,
         };
-        let retained = is_retained(frame.child_depth, state.nodes.len());
-        if let Some(child_frame) = visit_bulk_entry(
-            entry,
-            &frame.path,
-            frame.child_depth,
-            frame.parent_node,
-            retained,
-            &mut state,
-            &mut buffer,
-        )? {
-            stack.push(child_frame);
-        }
-    }
 
-    match fold_inventory_nodes(nodes, parents, coverage) {
-        Ok(result) => Ok(result),
-        Err(_) => Err(BulkUnsupported),
-    }
+        while let Some(frame) = stack.last_mut() {
+            let Some(entry) = frame.children.pop() else {
+                stack.pop();
+                continue;
+            };
+            let retained = is_retained(frame.child_depth, state.nodes.len());
+            if let Some(child_frame) = visit_bulk_entry(
+                entry,
+                &frame.path,
+                frame.child_depth,
+                frame.parent_node,
+                retained,
+                &mut state,
+                buffer,
+            )? {
+                stack.push(child_frame);
+            }
+        }
+
+        match fold_inventory_nodes(nodes, parents, coverage) {
+            Ok(result) => Ok(result),
+            Err(_) => Err(BulkUnsupported),
+        }
+    })
 }
 
 fn visit_bulk_entry(
@@ -447,11 +450,10 @@ fn visit_bulk_entry(
             Ok(None)
         }
         apfs_size::EntryKind::Directory => {
-            let child_path = dir_path.join(&entry.name);
             let current = allocate_node_or_summarize(
                 retained,
                 parent,
-                || child_path.clone(),
+                || dir_path.join(&entry.name),
                 "directory",
                 state.nodes,
                 state.parents,
@@ -461,10 +463,14 @@ fn visit_bulk_entry(
                 state.nodes[current].partial = true;
                 state.coverage.issue(format!(
                     "foreign filesystem not traversed: {}",
-                    child_path.display()
+                    dir_path.join(&entry.name).display()
                 ));
                 return Ok(None);
             }
+            if entry.can_skip_empty {
+                return Ok(None);
+            }
+            let child_path = dir_path.join(&entry.name);
             let grandchildren = read_sorted_bulk_children(
                 &child_path,
                 buffer,

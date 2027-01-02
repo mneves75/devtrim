@@ -2328,7 +2328,14 @@ pub(crate) fn private_size_trusted(path: &Path, dev: u64) -> bool {
     }
     PRIVATE_SIZE_VERDICTS.resolve(dev, || {
         let volume = apfs_size::volume(path, dev)?;
-        Some(volume.apfs && volume_lists_no_snapshot(&volume.mount))
+        if !volume.apfs {
+            return Some(false);
+        }
+        let no_snapshots = match apfs_size::volume_snapshot_count(&volume.mount, dev) {
+            Some(count) => count == 0,
+            None => volume_lists_no_snapshot(&volume.mount),
+        };
+        Some(no_snapshots)
     })
 }
 
@@ -2368,6 +2375,9 @@ pub(crate) fn local_snapshot_count(path: &Path) -> Result<usize> {
     }
     if !volume.mount.is_absolute() {
         bail!("the volume's mount point is not absolute");
+    }
+    if let Some(count) = apfs_size::volume_snapshot_count(&volume.mount, dev) {
+        return Ok(count);
     }
     let output = list_snapshots(&volume.mount).context("diskutil did not answer")?;
     if !output.status.success() {
@@ -2752,58 +2762,168 @@ pub(crate) fn measure_lenient(path: &Path, skip: &HashSet<PathBuf>) -> Measured 
     }
 }
 
+/// Hardware concurrency target for process- and CPU-bound parallel work
+/// (`git` probes, SHA-256 verification), scaling with available logical cores.
+pub(crate) fn worker_limit() -> usize {
+    std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
+}
+
+/// Concurrency target for APFS `getattrlistbulk(2)` directory walks.
+/// Measured on Apple Silicon APFS (`apfs_ceiling`): directory VFS locks saturate
+/// around 8 workers (3.2x-3.5x speedup at ~1.25x CPU), while 18 workers spend
+/// ~4x more kernel CPU spinning on VFS locks for negligible extra throughput.
+pub(crate) fn fs_walk_worker_limit() -> usize {
+    worker_limit().min(8)
+}
+
+/// Runs `action` with a thread-local reusable 64 KiB `BulkBuffer`, falling
+/// back to a fresh buffer only if invoked re-entrantly on the same thread.
+pub(crate) fn with_bulk_buffer<T>(action: impl FnOnce(&mut apfs_size::BulkBuffer) -> T) -> T {
+    thread_local! {
+        static BUFFER: std::cell::RefCell<apfs_size::BulkBuffer> =
+            std::cell::RefCell::new(apfs_size::BulkBuffer::new());
+    }
+    BUFFER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut buffer) => action(&mut buffer),
+        Err(_) => {
+            let mut fallback = apfs_size::BulkBuffer::new();
+            action(&mut fallback)
+        }
+    })
+}
+
+/// Cooperative permit pool bounding nested parallel directory walks to the
+/// machine's core count without oversubscription.
+pub(crate) struct WorkerBudget {
+    available: std::sync::atomic::AtomicUsize,
+}
+
+pub(crate) struct WorkerPermits<'a> {
+    budget: &'a WorkerBudget,
+    count: usize,
+}
+
+impl WorkerBudget {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            available: std::sync::atomic::AtomicUsize::new(limit),
+        }
+    }
+
+    pub(crate) fn has_available(&self) -> bool {
+        self.available.load(std::sync::atomic::Ordering::Relaxed) > 0
+    }
+
+    pub(crate) fn acquire(&self, wanted: usize) -> WorkerPermits<'_> {
+        use std::sync::atomic::Ordering;
+
+        if wanted == 0 {
+            return WorkerPermits {
+                budget: self,
+                count: 0,
+            };
+        }
+        let mut current = self.available.load(Ordering::Relaxed);
+        loop {
+            let granted = current.min(wanted);
+            if granted == 0 {
+                return WorkerPermits {
+                    budget: self,
+                    count: 0,
+                };
+            }
+            match self.available.compare_exchange_weak(
+                current,
+                current - granted,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return WorkerPermits {
+                        budget: self,
+                        count: granted,
+                    };
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl WorkerPermits<'_> {
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl Drop for WorkerPermits<'_> {
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.budget
+                .available
+                .fetch_add(self.count, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+pub(crate) fn global_walk_budget() -> &'static WorkerBudget {
+    static BUDGET: std::sync::OnceLock<WorkerBudget> = std::sync::OnceLock::new();
+    BUDGET.get_or_init(|| WorkerBudget::new(fs_walk_worker_limit().saturating_sub(1)))
+}
+
 fn measure_lenient_bulk(path: &Path, root_dev: u64, skip: &HashSet<PathBuf>) -> Option<Measured> {
     let mut measured = Measured {
         bytes: 0,
         unread: 0,
     };
     let mut hard_links = std::collections::HashSet::new();
-    let mut buffer = apfs_size::BulkBuffer::new();
     let mut pending = vec![path.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        let visit = apfs_size::visit_dir_bulk(
-            &directory,
-            apfs_size::BulkMode::SizeOnly,
-            &mut buffer,
-            |entry| {
-                match entry.kind {
-                    apfs_size::EntryKind::Directory => {
-                        if !entry.mountpoint && entry.dev == root_dev {
-                            let child = directory.join(entry.name);
-                            if skip.is_empty() || !skip.contains(&child) {
-                                pending.push(child);
+    with_bulk_buffer(|buffer| {
+        while let Some(directory) = pending.pop() {
+            let visit = apfs_size::visit_dir_bulk(
+                &directory,
+                apfs_size::BulkMode::SizeOnly,
+                buffer,
+                |entry| {
+                    match entry.kind {
+                        apfs_size::EntryKind::Directory => {
+                            if !entry.mountpoint && entry.dev == root_dev && !entry.can_skip_empty {
+                                let child = directory.join(entry.name);
+                                if skip.is_empty() || !skip.contains(&child) {
+                                    pending.push(child);
+                                }
                             }
                         }
-                    }
-                    apfs_size::EntryKind::File => {
-                        if entry.dev != root_dev {
-                            return Ok(());
+                        apfs_size::EntryKind::File => {
+                            if entry.dev != root_dev {
+                                return Ok(());
+                            }
+                            let bytes =
+                                if entry.nlink > 1 && !hard_links.insert((entry.dev, entry.ino)) {
+                                    0
+                                } else {
+                                    entry.allocated
+                                };
+                            measured.bytes = measured.bytes.saturating_add(bytes);
                         }
-                        let bytes = if entry.nlink > 1 && !hard_links.insert((entry.dev, entry.ino))
-                        {
-                            0
-                        } else {
-                            entry.allocated
-                        };
-                        measured.bytes = measured.bytes.saturating_add(bytes);
+                        apfs_size::EntryKind::Other => {}
                     }
-                    apfs_size::EntryKind::Other => {}
+                    Ok::<(), std::convert::Infallible>(())
+                },
+            );
+            match visit {
+                Ok(()) => {}
+                Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
+                    return None;
                 }
-                Ok::<(), std::convert::Infallible>(())
-            },
-        );
-        match visit {
-            Ok(()) => {}
-            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
-                return None;
+                Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(_))) => {
+                    measured.unread = measured.unread.saturating_add(1);
+                }
+                Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
             }
-            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(_))) => {
-                measured.unread = measured.unread.saturating_add(1);
-            }
-            Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
         }
-    }
-    Some(measured)
+        Some(measured)
+    })
 }
 
 fn measure_lenient_walkdir(path: &Path, skip: &HashSet<PathBuf>) -> Measured {
@@ -2851,9 +2971,9 @@ pub(crate) fn dir_measure(path: &Path) -> Result<Size> {
 
 /// `Size` of the tree at `path`, aborting immediately if `inspect` returns
 /// `Some` for the root (`depth == 0`) or any descendant entry (`depth >= 1`).
-pub(crate) fn dir_measure_while<S>(
+pub(crate) fn dir_measure_while<S: Send>(
     path: &Path,
-    inspect: impl FnMut(Option<&Path>, &OsStr, usize) -> Option<S>,
+    inspect: impl Fn(Option<&Path>, &OsStr, usize) -> Option<S> + Sync,
 ) -> Result<(Option<S>, Size)> {
     let (stopped, size, _) = walk_stats_while(path, DiskUsage::estimating(), false, inspect)?;
     Ok((stopped, size))
@@ -2893,11 +3013,11 @@ fn walk_stats(
     Ok((size, newest))
 }
 
-fn walk_stats_while<S>(
+fn walk_stats_while<S: Send>(
     path: &Path,
     mut usage: DiskUsage,
     need_modtime: bool,
-    mut inspect: impl FnMut(Option<&Path>, &OsStr, usize) -> Option<S>,
+    inspect: impl Fn(Option<&Path>, &OsStr, usize) -> Option<S> + Sync,
 ) -> Result<(Option<S>, Size, Option<std::time::SystemTime>)> {
     use std::os::unix::fs::MetadataExt;
 
@@ -2945,7 +3065,7 @@ fn walk_stats_while<S>(
         root_metadata.dev(),
         &mut usage,
         need_modtime,
-        &mut inspect,
+        &inspect,
     ) {
         Ok(result) => Ok(result),
         Err(BulkWalkError::Unsupported) => {
@@ -2970,107 +3090,299 @@ enum BulkVisitStop<S> {
     Failed(anyhow::Error),
 }
 
-fn walk_stats_bulk<S>(
+struct WalkStatsWorkerResult<S> {
+    stopped: Option<S>,
+    bytes: u64,
+    estimate_bytes: Option<u64>,
+    newest: Option<std::time::SystemTime>,
+    linked: Vec<(u64, u64, u64)>,
+}
+
+struct WorkQueueState<T> {
+    tasks: std::collections::VecDeque<T>,
+    active_workers: usize,
+    waiters: usize,
+}
+
+/// Shared cooperative LIFO/FIFO work-stealing queue for multi-level directory
+/// walks. Workers stay on a thread-local stack and spill excess subdirectories
+/// into this queue only when backlog falls below `2 * workers`, waking waiters
+/// selectively to avoid thundering-herd contention.
+///
+/// Each worker registers a [`WorkQueueWorker`] guard synchronously before
+/// spawning so early returns, spawn failures, and unwinding panics always
+/// release their active slot and wake sibling waiters without deadlock.
+pub(crate) struct WorkQueue<T> {
+    state: std::sync::Mutex<WorkQueueState<T>>,
+    available: std::sync::Condvar,
+    target_backlog: usize,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+pub(crate) struct WorkQueueWorker<'a, T> {
+    queue: &'a WorkQueue<T>,
+    active: bool,
+}
+
+impl<T> WorkQueue<T> {
+    pub(crate) fn new(initial: Vec<T>, workers: usize) -> Self {
+        Self {
+            state: std::sync::Mutex::new(WorkQueueState {
+                tasks: std::collections::VecDeque::from(initial),
+                active_workers: 0,
+                waiters: 0,
+            }),
+            available: std::sync::Condvar::new(),
+            target_backlog: workers.saturating_mul(2),
+            stop: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Registers one active worker slot and returns an RAII guard whose `Drop`
+    /// releases the slot (and signals stop on panic) so sibling waiters never
+    /// deadlock.
+    pub(crate) fn register_worker(&self) -> WorkQueueWorker<'_, T> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.active_workers += 1;
+        WorkQueueWorker {
+            queue: self,
+            active: true,
+        }
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn stop_flag(&self) -> &std::sync::atomic::AtomicBool {
+        &self.stop
+    }
+
+    pub(crate) fn push_excess(&self, local_pending: &mut Vec<T>) {
+        if local_pending.len() < 2 {
+            return;
+        }
+        let Ok(mut guard) = self.state.try_lock() else {
+            return;
+        };
+        if guard.tasks.len() >= self.target_backlog {
+            return;
+        }
+        let share = (local_pending.len() / 2).min(self.target_backlog - guard.tasks.len());
+        if share == 0 {
+            return;
+        }
+        let split_at = local_pending.len() - share;
+        guard.tasks.extend(local_pending.drain(split_at..));
+        if guard.waiters > 0 {
+            if guard.waiters == 1 || guard.tasks.len() == 1 {
+                self.available.notify_one();
+            } else {
+                self.available.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn signal_stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.waiters > 0 {
+            self.available.notify_all();
+        }
+    }
+
+    #[cfg(test)]
+    fn waiter_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waiters
+    }
+}
+
+impl<T> WorkQueueWorker<'_, T> {
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        if !self.active {
+            return None;
+        }
+        let mut guard = self
+            .queue
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if self.queue.is_stopped() {
+                guard.active_workers = guard.active_workers.saturating_sub(1);
+                self.active = false;
+                if guard.waiters > 0 {
+                    self.queue.available.notify_all();
+                }
+                return None;
+            }
+            if let Some(task) = guard.tasks.pop_front() {
+                return Some(task);
+            }
+            guard.active_workers = guard.active_workers.saturating_sub(1);
+            self.active = false;
+            if guard.active_workers == 0 {
+                if guard.waiters > 0 {
+                    self.queue.available.notify_all();
+                }
+                return None;
+            }
+            guard.waiters += 1;
+            while guard.tasks.is_empty() && guard.active_workers > 0 && !self.queue.is_stopped() {
+                guard = self
+                    .queue
+                    .available
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            guard.waiters = guard.waiters.saturating_sub(1);
+            if self.queue.is_stopped() || guard.active_workers == 0 {
+                return None;
+            }
+            guard.active_workers += 1;
+            self.active = true;
+        }
+    }
+}
+
+impl<T> Drop for WorkQueueWorker<'_, T> {
+    fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        if panicking {
+            self.queue
+                .stop
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        if !self.active && !panicking {
+            return;
+        }
+        let mut guard = self
+            .queue
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.active {
+            guard.active_workers = guard.active_workers.saturating_sub(1);
+            self.active = false;
+        }
+        if guard.waiters > 0 && (panicking || guard.active_workers == 0) {
+            self.queue.available.notify_all();
+        }
+    }
+}
+
+type WalkStatsQueue = WorkQueue<(PathBuf, u64, usize)>;
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared single-directory bulk visit used by both serial and parallel walkers"
+)]
+fn walk_stats_visit_one<S>(
     root: &Path,
-    root_dev: u64,
+    directory: &Path,
+    directory_dev: u64,
+    depth: usize,
     usage: &mut DiskUsage,
     need_modtime: bool,
-    mut inspect: impl FnMut(Option<&Path>, &OsStr, usize) -> Option<S>,
-) -> std::result::Result<(Option<S>, Size, Option<std::time::SystemTime>), BulkWalkError> {
-    let mut bytes = 0u64;
-    let mut newest = need_modtime.then_some(std::time::SystemTime::UNIX_EPOCH);
-    let mut buffer = apfs_size::BulkBuffer::new();
-    let mut pending = vec![(root.to_path_buf(), root_dev, 1usize)];
-    // Where the private size is true, `Unshared` settles a file that shares no
-    // block for half the kernel's cost of `Full`. A file it cannot settle (a
-    // clone, typically one of many, as pnpm installs are) sends its directory
-    // through `Full` once more for those files, and the rest of this walk
-    // straight to `Full`.
-    let mut shares_blocks = false;
-    let mut deferred = Vec::new();
-    while let Some((directory, directory_dev, depth)) = pending.pop() {
-        let bulk_mode = match usage.estimate.as_mut() {
-            None => apfs_size::BulkMode::SizeOnly,
-            Some(estimate) => {
-                if estimate.is_trusted(&directory, directory_dev) {
-                    if shares_blocks {
-                        apfs_size::BulkMode::Full
-                    } else {
-                        apfs_size::BulkMode::Unshared
-                    }
-                } else if need_modtime {
-                    apfs_size::BulkMode::StatsNoPrivate
+    shares_blocks: &std::sync::atomic::AtomicBool,
+    buffer: &mut apfs_size::BulkBuffer,
+    pending: &mut Vec<(PathBuf, u64, usize)>,
+    bytes: &mut u64,
+    newest: &mut Option<std::time::SystemTime>,
+    mut record_linked: Option<&mut Vec<(u64, u64, u64)>>,
+    deferred: &mut Vec<(u64, u64)>,
+    inspect: &(impl Fn(Option<&Path>, &OsStr, usize) -> Option<S> + Sync),
+) -> std::result::Result<Option<S>, BulkWalkError> {
+    use std::sync::atomic::Ordering;
+
+    deferred.clear();
+    let bulk_mode = match usage.estimate.as_mut() {
+        None => apfs_size::BulkMode::SizeOnly,
+        Some(estimate) => {
+            if estimate.is_trusted(directory, directory_dev) {
+                if shares_blocks.load(Ordering::Relaxed) {
+                    apfs_size::BulkMode::Full
                 } else {
-                    apfs_size::BulkMode::SizeOnly
+                    apfs_size::BulkMode::Unshared
                 }
+            } else if need_modtime {
+                apfs_size::BulkMode::StatsNoPrivate
+            } else {
+                apfs_size::BulkMode::SizeOnly
             }
-        };
-        match apfs_size::visit_dir_bulk(&directory, bulk_mode, &mut buffer, |entry| {
-            if let Some(stopped) = inspect(Some(&directory), entry.name, depth) {
-                return Err(BulkVisitStop::Stopped(stopped));
+        }
+    };
+    match apfs_size::visit_dir_bulk(directory, bulk_mode, buffer, |entry| {
+        if let Some(stopped) = inspect(Some(directory), entry.name, depth) {
+            return Err(BulkVisitStop::Stopped(stopped));
+        }
+        match entry.kind {
+            apfs_size::EntryKind::Directory => {
+                // Fail-closed measurement always enumerates every child
+                // directory rather than relying on bulk `can_skip_empty`.
+                pending.push((directory.join(entry.name), entry.dev, depth + 1));
             }
-            match entry.kind {
-                apfs_size::EntryKind::Directory => {
-                    // Fail-closed measurement always enumerates every child
-                    // directory rather than relying on bulk `can_skip_empty`.
-                    pending.push((directory.join(entry.name), entry.dev, depth + 1));
-                }
-                apfs_size::EntryKind::File => {
-                    if need_modtime {
-                        match entry.modified {
-                            Some(modified) => newest = newest.map(|current| current.max(modified)),
-                            None => newest = None,
-                        }
+            apfs_size::EntryKind::File => {
+                if need_modtime {
+                    match entry.modified {
+                        Some(modified) => *newest = newest.map(|current| current.max(modified)),
+                        None => *newest = None,
                     }
-                    bytes = bytes
-                        .checked_add(usage.add_bulk(entry, &directory, bulk_mode, &mut deferred))
-                        .ok_or_else(|| {
-                            BulkVisitStop::Failed(anyhow::anyhow!(
-                                "size overflow under {}",
-                                root.display()
-                            ))
-                        })?;
                 }
-                apfs_size::EntryKind::Other => {}
+                let linked_before = usage.linked.len();
+                let added = usage.add_bulk(entry, directory, bulk_mode, deferred);
+                if let Some(recorded) = record_linked.as_deref_mut()
+                    && usage.linked.len() > linked_before
+                {
+                    recorded.push((entry.dev, entry.ino, added));
+                }
+                *bytes = bytes.checked_add(added).ok_or_else(|| {
+                    BulkVisitStop::Failed(anyhow::anyhow!("size overflow under {}", root.display()))
+                })?;
             }
-            Ok(())
-        }) {
-            Ok(()) => {}
-            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
-                return Err(BulkWalkError::Unsupported);
-            }
-            Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(error))) => {
-                return Err(BulkWalkError::Failed(
-                    anyhow::Error::new(error)
-                        .context(format!("cannot measure {}", directory.display())),
-                ));
-            }
-            Err(apfs_size::BulkVisitError::Visitor(BulkVisitStop::Stopped(stopped))) => {
-                return Ok((Some(stopped), Size::default(), None));
-            }
-            Err(apfs_size::BulkVisitError::Visitor(BulkVisitStop::Failed(error))) => {
-                return Err(BulkWalkError::Failed(error));
-            }
+            apfs_size::EntryKind::Other => {}
         }
-        if deferred.is_empty() {
-            continue;
+        Ok(())
+    }) {
+        Ok(()) => {}
+        Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
+            return Err(BulkWalkError::Unsupported);
         }
-        shares_blocks = true;
+        Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Io(error))) => {
+            return Err(BulkWalkError::Failed(
+                anyhow::Error::new(error)
+                    .context(format!("cannot measure {}", directory.display())),
+            ));
+        }
+        Err(apfs_size::BulkVisitError::Visitor(BulkVisitStop::Stopped(stopped))) => {
+            return Ok(Some(stopped));
+        }
+        Err(apfs_size::BulkVisitError::Visitor(BulkVisitStop::Failed(error))) => {
+            return Err(BulkWalkError::Failed(error));
+        }
+    }
+    if !deferred.is_empty() {
+        shares_blocks.store(true, Ordering::Relaxed);
         // Matched by identity: a file replaced between the two reads is not
         // the one counted and adds nothing, which keeps the bound low.
         let mut owed: std::collections::HashSet<(u64, u64)> = deferred.drain(..).collect();
-        let reread = apfs_size::visit_dir_bulk(
-            &directory,
-            apfs_size::BulkMode::Full,
-            &mut buffer,
-            |entry| {
+        let reread =
+            apfs_size::visit_dir_bulk(directory, apfs_size::BulkMode::Full, buffer, |entry| {
                 if entry.kind == apfs_size::EntryKind::File && owed.remove(&(entry.dev, entry.ino))
                 {
                     usage.add_private(entry.private);
                 }
                 Ok::<(), std::convert::Infallible>(())
-            },
-        );
+            });
         match reread {
             Ok(()) => {}
             Err(apfs_size::BulkVisitError::Bulk(apfs_size::BulkError::Unsupported)) => {
@@ -3085,7 +3397,342 @@ fn walk_stats_bulk<S>(
             Err(apfs_size::BulkVisitError::Visitor(never)) => match never {},
         }
     }
-    Ok((None, usage.size(bytes), newest))
+    Ok(None)
+}
+
+fn walk_stats_bulk<S: Send>(
+    root: &Path,
+    root_dev: u64,
+    usage: &mut DiskUsage,
+    need_modtime: bool,
+    inspect: impl Fn(Option<&Path>, &OsStr, usize) -> Option<S> + Sync,
+) -> std::result::Result<(Option<S>, Size, Option<std::time::SystemTime>), BulkWalkError> {
+    use std::sync::atomic::AtomicBool;
+
+    let inspect = &inspect;
+
+    let mut bytes = 0u64;
+    let mut newest = need_modtime.then_some(std::time::SystemTime::UNIX_EPOCH);
+    let mut pending = vec![(root.to_path_buf(), root_dev, 1usize)];
+    // Where the private size is true, `Unshared` settles a file that shares no
+    // block for half the kernel's cost of `Full`. A file it cannot settle (a
+    // clone, typically one of many, as pnpm installs are) sends its directory
+    // through `Full` once more for those files, and the rest of this walk
+    // straight to `Full`.
+    let shares_blocks = AtomicBool::new(false);
+    let mut deferred = Vec::new();
+
+    with_bulk_buffer(|buffer| {
+        // Descend up to 3 single-directory levels (e.g. `target` -> `debug`)
+        // before deciding whether a tree is wide enough to fan out across
+        // spare cores from `global_walk_budget()`.
+        let mut hops = 0usize;
+        while pending.len() == 1 && hops < 3 {
+            let Some((directory, directory_dev, depth)) = pending.pop() else {
+                break;
+            };
+            hops += 1;
+            if let Some(stopped) = walk_stats_visit_one(
+                root,
+                &directory,
+                directory_dev,
+                depth,
+                usage,
+                need_modtime,
+                &shares_blocks,
+                buffer,
+                &mut pending,
+                &mut bytes,
+                &mut newest,
+                None,
+                &mut deferred,
+                inspect,
+            )? {
+                return Ok((Some(stopped), Size::default(), None));
+            }
+        }
+
+        if pending.len() >= 2 {
+            let permits = global_walk_budget().acquire(pending.len().saturating_sub(1));
+            if permits.count() > 0 {
+                let workers = permits.count() + 1;
+                let estimating = usage.estimate.is_some();
+                let seed_trusted = usage
+                    .estimate
+                    .as_ref()
+                    .map(|estimate| estimate.trusted.clone())
+                    .unwrap_or_default();
+                let queue = WalkStatsQueue::new(std::mem::take(&mut pending), workers);
+                let mut registered: Vec<_> =
+                    (0..workers).map(|_| queue.register_worker()).collect();
+                let first_worker = registered.pop();
+                let run_worker = |mut worker: WorkQueueWorker<'_, (PathBuf, u64, usize)>,
+                                  worker_buffer: &mut apfs_size::BulkBuffer|
+                 -> std::result::Result<
+                    WalkStatsWorkerResult<S>,
+                    BulkWalkError,
+                > {
+                    let mut local_usage = if estimating {
+                        DiskUsage {
+                            linked: std::collections::HashSet::new(),
+                            estimate: Some(Estimate {
+                                bytes: Some(0),
+                                trusted: seed_trusted.clone(),
+                            }),
+                        }
+                    } else {
+                        DiskUsage::default()
+                    };
+                    let mut local_bytes = 0u64;
+                    let mut local_newest =
+                        need_modtime.then_some(std::time::SystemTime::UNIX_EPOCH);
+                    let mut local_linked = Vec::new();
+                    let mut local_deferred = Vec::new();
+                    let mut local_pending = Vec::new();
+                    while let Some(initial) = worker.pop() {
+                        local_pending.push(initial);
+                        while let Some((directory, directory_dev, depth)) = local_pending.pop() {
+                            if queue.is_stopped() {
+                                return Ok(WalkStatsWorkerResult {
+                                    stopped: None,
+                                    bytes: local_bytes,
+                                    estimate_bytes: local_usage
+                                        .estimate
+                                        .as_ref()
+                                        .and_then(|estimate| estimate.bytes),
+                                    newest: local_newest,
+                                    linked: local_linked,
+                                });
+                            }
+                            match walk_stats_visit_one(
+                                root,
+                                &directory,
+                                directory_dev,
+                                depth,
+                                &mut local_usage,
+                                need_modtime,
+                                &shares_blocks,
+                                worker_buffer,
+                                &mut local_pending,
+                                &mut local_bytes,
+                                &mut local_newest,
+                                Some(&mut local_linked),
+                                &mut local_deferred,
+                                inspect,
+                            ) {
+                                Ok(Some(stopped)) => {
+                                    queue.signal_stop();
+                                    return Ok(WalkStatsWorkerResult {
+                                        stopped: Some(stopped),
+                                        bytes: local_bytes,
+                                        estimate_bytes: local_usage
+                                            .estimate
+                                            .as_ref()
+                                            .and_then(|estimate| estimate.bytes),
+                                        newest: local_newest,
+                                        linked: local_linked,
+                                    });
+                                }
+                                Ok(None) => queue.push_excess(&mut local_pending),
+                                Err(error) => {
+                                    queue.signal_stop();
+                                    return Err(error);
+                                }
+                            }
+                        }
+                    }
+                    Ok(WalkStatsWorkerResult {
+                        stopped: None,
+                        bytes: local_bytes,
+                        estimate_bytes: local_usage
+                            .estimate
+                            .as_ref()
+                            .and_then(|estimate| estimate.bytes),
+                        newest: local_newest,
+                        linked: local_linked,
+                    })
+                };
+
+                let (first_result, spawned_results) = std::thread::scope(|scope| {
+                    let handles: Vec<_> = registered
+                        .into_iter()
+                        .map(|worker| {
+                            scope.spawn(|| {
+                                with_bulk_buffer(|worker_buffer| run_worker(worker, worker_buffer))
+                            })
+                        })
+                        .collect();
+                    let first_result = first_worker.map_or_else(
+                        || {
+                            Ok(WalkStatsWorkerResult {
+                                stopped: None,
+                                bytes: 0,
+                                estimate_bytes: estimating.then_some(0),
+                                newest: need_modtime.then_some(std::time::SystemTime::UNIX_EPOCH),
+                                linked: Vec::new(),
+                            })
+                        },
+                        |worker| run_worker(worker, buffer),
+                    );
+                    let mut spawned_results = Vec::with_capacity(handles.len());
+                    for handle in handles {
+                        spawned_results.push(handle.join());
+                    }
+                    (first_result, spawned_results)
+                });
+                drop(permits);
+
+                let mut collected = Vec::with_capacity(workers);
+                let mut first_failure: Option<BulkWalkError> = None;
+                // Fail-closed precedence: a genuine I/O, overflow, or panic
+                // failure must never be downgraded to `Unsupported` (which
+                // would retry via walkdir and could mask a transient error).
+                let mut record_error = |error: BulkWalkError| match (&first_failure, &error) {
+                    (Some(BulkWalkError::Failed(_)), _) => {}
+                    (_, BulkWalkError::Failed(_)) => first_failure = Some(error),
+                    (None, BulkWalkError::Unsupported) => first_failure = Some(error),
+                    (Some(BulkWalkError::Unsupported), BulkWalkError::Unsupported) => {}
+                };
+                match first_result {
+                    Ok(result) => collected.push(result),
+                    Err(error) => record_error(error),
+                }
+                for joined in spawned_results {
+                    match joined {
+                        Ok(Ok(result)) => collected.push(result),
+                        Ok(Err(error)) => record_error(error),
+                        Err(_) => record_error(BulkWalkError::Failed(anyhow::anyhow!(
+                            "parallel directory measurement worker panicked for {}",
+                            root.display()
+                        ))),
+                    }
+                }
+                let observed_veto = collected
+                    .iter_mut()
+                    .find_map(|result| result.stopped.take());
+                let replay_veto_walkdir = |fallback_veto: S| {
+                    let fallback_usage = if estimating {
+                        DiskUsage::estimating()
+                    } else {
+                        DiskUsage::default()
+                    };
+                    match walk_stats_walkdir(root, fallback_usage, inspect) {
+                        Ok((Some(stopped), _, _)) => Ok((Some(stopped), Size::default(), None)),
+                        Ok((None, _, _)) => Ok((Some(fallback_veto), Size::default(), None)),
+                        Err(error) => Err(BulkWalkError::Failed(error)),
+                    }
+                };
+                match first_failure {
+                    Some(BulkWalkError::Failed(error)) => {
+                        return Err(BulkWalkError::Failed(error));
+                    }
+                    Some(BulkWalkError::Unsupported) => {
+                        if let Some(first_stopped) = observed_veto {
+                            return replay_veto_walkdir(first_stopped);
+                        }
+                        return Err(BulkWalkError::Unsupported);
+                    }
+                    None => {}
+                }
+                // If any worker observed an authored veto (`inspect` returned
+                // `Some`), re-run deterministic serial DFS so the reported veto
+                // category does not depend on worker scheduling order, while
+                // preserving the observed veto across any `Unsupported` fallback.
+                if let Some(first_stopped) = observed_veto {
+                    let mut serial_usage = if estimating {
+                        DiskUsage::estimating()
+                    } else {
+                        DiskUsage::default()
+                    };
+                    let mut serial_bytes = 0u64;
+                    let mut serial_newest =
+                        need_modtime.then_some(std::time::SystemTime::UNIX_EPOCH);
+                    let mut serial_pending = vec![(root.to_path_buf(), root_dev, 1usize)];
+                    let serial_shares = AtomicBool::new(false);
+                    let mut serial_deferred = Vec::new();
+                    while let Some((directory, directory_dev, depth)) = serial_pending.pop() {
+                        match walk_stats_visit_one(
+                            root,
+                            &directory,
+                            directory_dev,
+                            depth,
+                            &mut serial_usage,
+                            need_modtime,
+                            &serial_shares,
+                            buffer,
+                            &mut serial_pending,
+                            &mut serial_bytes,
+                            &mut serial_newest,
+                            None,
+                            &mut serial_deferred,
+                            inspect,
+                        ) {
+                            Ok(Some(stopped)) => {
+                                return Ok((Some(stopped), Size::default(), None));
+                            }
+                            Ok(None) => {}
+                            Err(BulkWalkError::Unsupported) => {
+                                return replay_veto_walkdir(first_stopped);
+                            }
+                            Err(BulkWalkError::Failed(error)) => {
+                                return Err(BulkWalkError::Failed(error));
+                            }
+                        }
+                    }
+                    return Ok((Some(first_stopped), Size::default(), None));
+                }
+                for result in collected {
+                    let mut worker_bytes = result.bytes;
+                    for (dev, ino, allocated) in result.linked {
+                        if !usage.linked.insert((dev, ino)) {
+                            worker_bytes = worker_bytes.saturating_sub(allocated);
+                        }
+                    }
+                    bytes = bytes.checked_add(worker_bytes).ok_or_else(|| {
+                        BulkWalkError::Failed(anyhow::anyhow!(
+                            "size overflow under {}",
+                            root.display()
+                        ))
+                    })?;
+                    if let Some(estimate) = usage.estimate.as_mut() {
+                        estimate.bytes = match (estimate.bytes, result.estimate_bytes) {
+                            (Some(left), Some(right)) => left.checked_add(right),
+                            _ => None,
+                        };
+                    }
+                    if need_modtime {
+                        newest = match (newest, result.newest) {
+                            (Some(left), Some(right)) => Some(left.max(right)),
+                            _ => None,
+                        };
+                    }
+                }
+                return Ok((None, usage.size(bytes), newest));
+            }
+        }
+
+        while let Some((directory, directory_dev, depth)) = pending.pop() {
+            if let Some(stopped) = walk_stats_visit_one(
+                root,
+                &directory,
+                directory_dev,
+                depth,
+                usage,
+                need_modtime,
+                &shares_blocks,
+                buffer,
+                &mut pending,
+                &mut bytes,
+                &mut newest,
+                None,
+                &mut deferred,
+                inspect,
+            )? {
+                return Ok((Some(stopped), Size::default(), None));
+            }
+        }
+        Ok((None, usage.size(bytes), newest))
+    })
 }
 
 fn walk_stats_walkdir<S>(
@@ -4844,5 +5491,71 @@ mod tests {
             load_config(&dot_link).is_err(),
             "symlink ending in /. pointing to regular file must be refused"
         );
+    }
+
+    #[test]
+    fn work_queue_worker_panic_wakes_waiters_without_deadlock() {
+        let queue = WorkQueue::new(vec![1usize], 2);
+        let queue_ref = &queue;
+        let mut w1 = queue.register_worker();
+        let mut w2 = queue.register_worker();
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let saw_waiter = std::sync::atomic::AtomicBool::new(false);
+        let saw_waiter_ref = &saw_waiter;
+        let (panic_payload, woke_in_time, sibling_popped) = std::thread::scope(|scope| {
+            let h1 = scope.spawn(move || {
+                let item = w1.pop();
+                assert_eq!(item, Some(1));
+                entered_tx.send(()).unwrap();
+                // Wait until the sibling worker is deterministically registered
+                // as a waiter on the condition variable before unwinding. Do
+                // not panic on timeout, so a synchronization failure cannot
+                // masquerade as the simulated worker panic.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while queue_ref.waiter_count() < 1 && std::time::Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                if queue_ref.waiter_count() == 1 {
+                    saw_waiter_ref.store(true, std::sync::atomic::Ordering::Release);
+                    panic!("simulated worker failure");
+                }
+            });
+            let h2 = scope.spawn(move || {
+                entered_rx.recv().unwrap();
+                let popped = w2.pop();
+                done_tx.send(()).unwrap();
+                popped
+            });
+            let panic_payload = h1.join().err().and_then(|payload| {
+                payload
+                    .downcast_ref::<&'static str>()
+                    .copied()
+                    .map(str::to_owned)
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+            });
+            let woke_in_time = done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok();
+            if !woke_in_time {
+                // Explicitly unblock the sibling before `thread::scope` joins so
+                // a regression fails cleanly instead of hanging the test runner.
+                queue.signal_stop();
+            }
+            let sibling_popped = h2.join().unwrap();
+            (panic_payload, woke_in_time, sibling_popped)
+        });
+        assert!(
+            saw_waiter.load(std::sync::atomic::Ordering::Acquire),
+            "sibling worker must enter condvar wait before panic"
+        );
+        assert_eq!(panic_payload.as_deref(), Some("simulated worker failure"));
+        assert!(
+            woke_in_time,
+            "waiting worker must wake cleanly when a sibling worker panics"
+        );
+        assert_eq!(sibling_popped, None);
+        assert!(queue.is_stopped());
     }
 }

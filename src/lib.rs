@@ -87,4 +87,12 @@ pub mod fuzz_api {
     pub fn parse_porcelain_status(output: &[u8]) -> anyhow::Result<usize> {
         crate::ops::project::parse_porcelain_status_count(output)
     }
+
+    pub fn parse_volume_case_insensitive(buffer: &[u8]) -> Option<bool> {
+        apfs_size::parse_volume_case_insensitive_bytes(buffer)
+    }
+
+    pub fn count_snapshot_batch(buffer: &[u8], expected: usize) -> Option<usize> {
+        apfs_size::count_snapshot_batch_bytes(buffer, expected)
+    }
 }

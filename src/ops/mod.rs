@@ -33,9 +33,13 @@ pub(crate) use crate::safety::{dir_measure, dir_size};
 static QUARANTINE_ATTEMPT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn is_node_modules_name(name: &OsStr) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_ascii() {
+        return bytes.eq_ignore_ascii_case(b"node_modules");
+    }
     match name.to_str() {
         Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "node_modules",
-        None => name.as_bytes().eq_ignore_ascii_case(b"node_modules"),
+        None => bytes.eq_ignore_ascii_case(b"node_modules"),
     }
 }
 

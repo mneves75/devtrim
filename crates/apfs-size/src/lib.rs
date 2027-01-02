@@ -7,10 +7,12 @@
 //! `ATTR_CMNEXT_PRIVATESIZE`: "the number of bytes that are not trapped inside
 //! a clone or snapshot, and which would be freed immediately if the file were
 //! deleted" (getattrlist(2)). This crate reads it through `getattrlist(2)`,
-//! batches whole directories through `getattrlistbulk(2)`, inspects open
-//! file-descriptor ACLs through `acl_get_fd_np(3)` — the only `unsafe` FFI
-//! calls in devtrim — and names the volume holding a file (`statfs(2)`), so
-//! the caller uses the private size only where it is true.
+//! batches whole directories through `getattrlistbulk(2)`, counts APFS volume
+//! snapshots through `fs_snapshot_list(2)`, inspects volume case-sensitivity
+//! capabilities through `getattrlist(2)`, inspects open file-descriptor ACLs
+//! through `acl_get_fd_np(3)` — the only `unsafe` FFI calls in devtrim — and
+//! names the volume holding a file (`statfs(2)`), so the caller uses the
+//! private size only where it is true.
 
 #![deny(unsafe_code)]
 #![cfg_attr(
@@ -254,6 +256,62 @@ pub fn volume(path: &Path, dev: u64) -> Option<Volume> {
     }
 }
 
+/// Counts APFS snapshots on the mounted volume at `mount`, verified to belong
+/// to `expected_dev`, using `fs_snapshot_list(2)` directly instead of spawning
+/// `diskutil`. Returns `None` off macOS, when `mount` is not absolute, when
+/// its open descriptor's device does not match `expected_dev`, or on any
+/// kernel or parse error so callers fall back fail-closed.
+pub fn volume_snapshot_count(mount: &Path, expected_dev: u64) -> Option<usize> {
+    #[cfg(target_os = "macos")]
+    {
+        volume_snapshot_count_macos(mount, expected_dev)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (mount, expected_dev);
+        None
+    }
+}
+
+/// Probes whether `dir` (following a symlink at `dir`, matching `read_dir`)
+/// contains an entry with exact name `name` (without following a symlink at
+/// `name`) while opening `dir` once with `O_RDONLY | O_DIRECTORY | O_CLOEXEC`.
+///
+/// - Returns `Some(true)` when `fstatat(dirfd, name, AT_SYMLINK_NOFOLLOW)`
+///   finds the entry in that exact open directory.
+/// - Returns `Some(false)` when `fstatat` returns `ENOENT` AND
+///   `fgetattrlist(dirfd, ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES)` on the **same
+///   open descriptor** confirms `VOL_CAP_FMT_CASE_SENSITIVE` is valid and clear,
+///   so no ASCII-case variant exists in that directory without a TOCTOU window
+///   between lookup and capability inspection.
+/// - Returns `None` off macOS, on execute-only (`0o111`) or unreadable
+///   directories, on case-sensitive volumes, or on any unexpected error so
+///   callers fall back to `symlink_metadata` / `read_dir` and preserve exact
+///   permission and type errors.
+pub fn dir_entry_present_or_case_insensitive_absent(dir: &Path, name: &str) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        probe_dir_entry_case_insensitive_macos(dir, name)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (dir, name);
+        None
+    }
+}
+
+/// Exposes `parse_volume_case_insensitive` for the workspace fuzz target.
+#[doc(hidden)]
+pub fn parse_volume_case_insensitive_bytes(buffer: &[u8]) -> Option<bool> {
+    parse_volume_case_insensitive(buffer)
+}
+
+/// Exposes `count_snapshot_batch` for the workspace fuzz target.
+#[doc(hidden)]
+pub fn count_snapshot_batch_bytes(buffer: &[u8], expected: usize) -> Option<usize> {
+    count_snapshot_batch(buffer, expected)
+}
+
 /// The bytes of a NUL-terminated `c_char` array, `None` without the NUL.
 #[cfg(target_os = "macos")]
 fn c_string(chars: &[std::ffi::c_char]) -> Option<Vec<u8>> {
@@ -279,6 +337,9 @@ const ATTR_CMN_USERACCESS: u32 = 0x0020_0000;
 const ATTR_CMN_FILEID: u32 = 0x0200_0000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
+const ATTR_VOL_CAPABILITIES: u32 = 0x0002_0000;
+const ATTR_VOL_INFO: u32 = 0x8000_0000;
+const VOL_CAP_FMT_CASE_SENSITIVE: u32 = 0x0000_0100;
 const ATTR_DIR_ENTRYCOUNT: u32 = 0x0000_0002;
 const ATTR_DIR_MOUNTSTATUS: u32 = 0x0000_0004;
 const DIR_MNTSTATUS_MNTPOINT: u32 = 0x0000_0001;
@@ -319,9 +380,15 @@ const OPTIONS: u32 = FSOPT_NOFOLLOW | FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EX
 // `attribute_set_t` (common, vol, dir, file, fork), then each value in group
 // and bit order, each aligned to 4 bytes, 64-bit values included.
 const RETURNED_COMMON: usize = 4;
+const RETURNED_VOL: usize = 8;
 const RETURNED_DIR: usize = 12;
 const RETURNED_FILE: usize = 16;
 const RETURNED_EXTENDED: usize = 20;
+const VOL_CAPS_FORMAT_CAPS: usize = 24;
+const VOL_CAPS_FORMAT_VALID: usize = 40;
+const VOL_CAPS_END: usize = 56;
+const SNAPSHOT_HEADER_END: usize = 24;
+const SNAPSHOT_BUFFER_SIZE: usize = 16 * 1024;
 const DEVID: usize = 24; // dev_t (i32)
 const OBJTYPE: usize = 28; // fsobj_type_t (u32)
 const FLAGS: usize = 32; // u32
@@ -969,6 +1036,211 @@ fn libc_eio() -> i32 {
     #[cfg(not(target_os = "macos"))]
     {
         5
+    }
+}
+
+/// Parses a `getattrlist(2)` reply for `ATTR_CMN_RETURNED_ATTRS` +
+/// `ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES` and returns `Some(true)` when the
+/// volume reports `VOL_CAP_FMT_CASE_SENSITIVE` valid and clear, `Some(false)`
+/// when valid and set, or `None` when absent or malformed.
+fn parse_volume_case_insensitive(buffer: &[u8]) -> Option<bool> {
+    let length = usize::try_from(u32_at(buffer, 0)?).ok()?;
+    if length < VOL_CAPS_END {
+        return None;
+    }
+    let buffer = buffer.get(..length)?;
+    let returned_vol = u32_at(buffer, RETURNED_VOL)?;
+    if returned_vol & ATTR_VOL_CAPABILITIES == 0 {
+        return None;
+    }
+    let valid_format = u32_at(buffer, VOL_CAPS_FORMAT_VALID)?;
+    if valid_format & VOL_CAP_FMT_CASE_SENSITIVE == 0 {
+        return None;
+    }
+    let format_capabilities = u32_at(buffer, VOL_CAPS_FORMAT_CAPS)?;
+    Some(format_capabilities & VOL_CAP_FMT_CASE_SENSITIVE == 0)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "fgetattrlist(2) has no safe wrapper; isolated inside apfs-size"
+)]
+fn probe_dir_entry_case_insensitive_macos(dir: &Path, name: &str) -> Option<bool> {
+    use rustix::fs::{AtFlags, Mode, OFlags, open, statat};
+    use rustix::io::Errno;
+    use std::os::fd::AsRawFd;
+
+    if name.is_empty() || name.contains('/') || name.contains('\0') {
+        return None;
+    }
+    let handle = open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    match statat(&handle, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => return Some(true),
+        Err(Errno::NOENT) => {}
+        Err(_) => return None,
+    }
+    let mut request = libc::attrlist {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: ATTR_CMN_RETURNED_ATTRS,
+        volattr: ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut buffer = [0u8; VOL_CAPS_END];
+    // SAFETY: `handle` is an open directory descriptor outliving the call;
+    // `request` is a valid initialized `struct attrlist`; `buffer` is writable
+    // for its exact byte length and the kernel writes at most that many bytes.
+    // Queries volume capabilities directly on the same directory vnode probed
+    // by `statat` above, eliminating any path-replacement TOCTOU gap.
+    let status = unsafe {
+        libc::fgetattrlist(
+            handle.as_raw_fd(),
+            (&raw mut request).cast(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    if parse_volume_case_insensitive(&buffer) == Some(true) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Validates and counts `expected` packed `fs_snapshot_list(2)` records.
+/// Fails closed (`None`) if any record is truncated, lacks `ATTR_CMN_NAME`,
+/// carries a non-zero `ATTR_CMN_ERROR`, or has an invalid, overlapping,
+/// unterminated, or non-zero-padded name reference.
+fn count_snapshot_batch(buffer: &[u8], expected: usize) -> Option<usize> {
+    const ATTR_REFERENCE_SIZE: usize = 8;
+
+    let mut cursor = 0usize;
+    for _ in 0..expected {
+        let length = usize::try_from(u32_at(buffer, cursor)?).ok()?;
+        if length < SNAPSHOT_HEADER_END {
+            return None;
+        }
+        let end = cursor.checked_add(length)?;
+        let record = buffer.get(cursor..end)?;
+        cursor = end;
+
+        let common = u32_at(record, RETURNED_COMMON)?;
+        let name_ref_offset = if common & ATTR_CMN_ERROR != 0 {
+            let code = u32_at(record, SNAPSHOT_HEADER_END)?;
+            if code != 0 {
+                return None;
+            }
+            SNAPSHOT_HEADER_END + 4
+        } else {
+            SNAPSHOT_HEADER_END
+        };
+        if common & ATTR_CMN_NAME == 0 {
+            return None;
+        }
+        let name_offset = usize::try_from(i32_at(record, name_ref_offset)?).ok()?;
+        if name_offset < ATTR_REFERENCE_SIZE {
+            return None;
+        }
+        let name_length = usize::try_from(u32_at(record, name_ref_offset + 4)?).ok()?;
+        let name_start = name_ref_offset.checked_add(name_offset)?;
+        let name_end = name_start.checked_add(name_length)?;
+        let raw_name = record.get(name_start..name_end)?;
+        let nul_position = raw_name.iter().position(|&byte| byte == 0)?;
+        let name_bytes = &raw_name[..nul_position];
+        if name_bytes.is_empty()
+            || name_bytes.contains(&b'/')
+            || raw_name[nul_position..].iter().any(|&byte| byte != 0)
+        {
+            return None;
+        }
+    }
+    Some(expected)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "fs_snapshot_list(2) has no safe wrapper; isolated inside apfs-size"
+)]
+fn volume_snapshot_count_macos(mount: &Path, expected_dev: u64) -> Option<usize> {
+    use rustix::fs::{Mode, OFlags, fstat, open};
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn fs_snapshot_list(
+            dirfd: libc::c_int,
+            name: *mut libc::attrlist,
+            attrbuf: *mut libc::c_void,
+            bufsize: libc::size_t,
+            flags: u32,
+        ) -> libc::c_int;
+    }
+
+    if !mount.is_absolute() {
+        return None;
+    }
+    let handle = open(
+        mount,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let stat = fstat(&handle).ok()?;
+    let actual_dev = i64::from(stat.st_dev) as u64;
+    if actual_dev != expected_dev {
+        return None;
+    }
+
+    let mut request = libc::attrlist {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_ERROR,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut buffer = vec![0u8; SNAPSHOT_BUFFER_SIZE];
+    let mut total = 0usize;
+    loop {
+        // SAFETY: `handle` is an open directory descriptor outliving the call;
+        // `request` is a valid initialized `struct attrlist`; `buffer` is
+        // writable for `buffer.len()` bytes and the kernel writes at most that
+        // many bytes. Read-only snapshot enumeration.
+        let count = unsafe {
+            fs_snapshot_list(
+                handle.as_raw_fd(),
+                &raw mut request,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                0,
+            )
+        };
+        if count == 0 {
+            return Some(total);
+        }
+        if count < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return None;
+        }
+        let expected = usize::try_from(count).ok()?;
+        let parsed = count_snapshot_batch(&buffer, expected)?;
+        total = total.checked_add(parsed)?;
     }
 }
 
@@ -2511,5 +2783,166 @@ mod tests {
                 "system dir {sys_dir} must inspect cleanly"
             );
         }
+    }
+
+    #[test]
+    fn parse_volume_case_insensitive_decodes_valid_and_rejects_malformed_buffers() {
+        let build = |returned_vol: u32, capabilities: u32, valid: u32| -> [u8; VOL_CAPS_END] {
+            let mut buffer = [0u8; VOL_CAPS_END];
+            buffer[0..4].copy_from_slice(&(VOL_CAPS_END as u32).to_ne_bytes());
+            buffer[RETURNED_VOL..RETURNED_VOL + 4].copy_from_slice(&returned_vol.to_ne_bytes());
+            buffer[VOL_CAPS_FORMAT_CAPS..VOL_CAPS_FORMAT_CAPS + 4]
+                .copy_from_slice(&capabilities.to_ne_bytes());
+            buffer[VOL_CAPS_FORMAT_VALID..VOL_CAPS_FORMAT_VALID + 4]
+                .copy_from_slice(&valid.to_ne_bytes());
+            buffer
+        };
+        assert_eq!(
+            parse_volume_case_insensitive(&build(
+                ATTR_VOL_CAPABILITIES,
+                0,
+                VOL_CAP_FMT_CASE_SENSITIVE
+            )),
+            Some(true)
+        );
+        assert_eq!(
+            parse_volume_case_insensitive(&build(
+                ATTR_VOL_CAPABILITIES,
+                VOL_CAP_FMT_CASE_SENSITIVE,
+                VOL_CAP_FMT_CASE_SENSITIVE
+            )),
+            Some(false)
+        );
+        assert_eq!(
+            parse_volume_case_insensitive(&build(ATTR_VOL_CAPABILITIES, 0, 0)),
+            None
+        );
+        assert_eq!(
+            parse_volume_case_insensitive(&build(0, 0, VOL_CAP_FMT_CASE_SENSITIVE)),
+            None
+        );
+        assert_eq!(parse_volume_case_insensitive(&[0u8; 12]), None);
+    }
+
+    #[test]
+    fn count_snapshot_batch_validates_entries_and_rejects_errors() {
+        let build_record = |name: &[u8], error_code: Option<u32>| -> Vec<u8> {
+            let common = ATTR_CMN_RETURNED_ATTRS
+                | ATTR_CMN_NAME
+                | if error_code.is_some() {
+                    ATTR_CMN_ERROR
+                } else {
+                    0
+                };
+            let name_ref_offset = if error_code.is_some() {
+                SNAPSHOT_HEADER_END + 4
+            } else {
+                SNAPSHOT_HEADER_END
+            };
+            let name_offset: i32 = 8;
+            let name_len = name.len() + 1;
+            let total_len = (name_ref_offset + 8 + name_len + 3) & !3;
+            let mut record = vec![0u8; total_len];
+            record[0..4].copy_from_slice(&(total_len as u32).to_ne_bytes());
+            record[RETURNED_COMMON..RETURNED_COMMON + 4].copy_from_slice(&common.to_ne_bytes());
+            if let Some(code) = error_code {
+                record[SNAPSHOT_HEADER_END..SNAPSHOT_HEADER_END + 4]
+                    .copy_from_slice(&code.to_ne_bytes());
+            }
+            record[name_ref_offset..name_ref_offset + 4]
+                .copy_from_slice(&name_offset.to_ne_bytes());
+            record[name_ref_offset + 4..name_ref_offset + 8]
+                .copy_from_slice(&(name_len as u32).to_ne_bytes());
+            record[name_ref_offset + 8..name_ref_offset + 8 + name.len()].copy_from_slice(name);
+            record
+        };
+        let mut batch = build_record(b"snap-a", None);
+        batch.extend_from_slice(&build_record(b"snap-b", Some(0)));
+        assert_eq!(count_snapshot_batch(&batch, 2), Some(2));
+
+        let failing = build_record(b"snap-err", Some(libc_eio() as u32));
+        assert_eq!(count_snapshot_batch(&failing, 1), None);
+
+        let empty_name = build_record(b"", None);
+        assert_eq!(count_snapshot_batch(&empty_name, 1), None);
+
+        // Name offset overlapping the 8-byte `attrreference_t` must fail closed.
+        let mut overlapping = build_record(b"snap-a", None);
+        overlapping[SNAPSHOT_HEADER_END..SNAPSHOT_HEADER_END + 4]
+            .copy_from_slice(&4_i32.to_ne_bytes());
+        assert_eq!(count_snapshot_batch(&overlapping, 1), None);
+
+        // Missing NUL terminator inside `name_length` must fail closed.
+        let mut unterminated = build_record(b"snap-a", None);
+        unterminated[SNAPSHOT_HEADER_END + 4..SNAPSHOT_HEADER_END + 8]
+            .copy_from_slice(&6_u32.to_ne_bytes());
+        assert_eq!(count_snapshot_batch(&unterminated, 1), None);
+
+        // Non-zero byte after the NUL terminator within `name_length` must fail closed.
+        let mut bad_padding = build_record(b"snap-a\0x", None);
+        bad_padding[SNAPSHOT_HEADER_END + 4..SNAPSHOT_HEADER_END + 8]
+            .copy_from_slice(&8_u32.to_ne_bytes());
+        assert_eq!(count_snapshot_batch(&bad_padding, 1), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_volume_probes_succeed_on_root_and_tempdir() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+
+        let root_dev = std::fs::symlink_metadata("/").unwrap().dev();
+        assert!(volume_snapshot_count(Path::new("/"), root_dev).is_some());
+        assert_eq!(
+            volume_snapshot_count(Path::new("/"), root_dev.wrapping_add(1)),
+            None
+        );
+
+        // Exclusively create a disposable fixture directory via atomic `mkdir`
+        // (never recursively deleting any pre-existing path).
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let temp = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let probe_dir = loop {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = temp.join(format!("devtrim-exec-only-{pid}-{nanos}-{seq}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break TempDirGuard(candidate),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("failed to create test dir {}: {error}", candidate.display()),
+            }
+        };
+
+        // Empty readable directory on standard macOS APFS reports `Some(false)`
+        // (or `None` on a case-sensitive volume), never `Some(true)`.
+        assert_ne!(
+            dir_entry_present_or_case_insensitive_absent(&probe_dir.0, ".git"),
+            Some(true)
+        );
+        // Existing child is detected via the same open descriptor.
+        let marker = probe_dir.0.join(".git");
+        std::fs::create_dir(&marker).unwrap();
+        assert_eq!(
+            dir_entry_present_or_case_insensitive_absent(&probe_dir.0, ".git"),
+            Some(true)
+        );
+        std::fs::remove_dir(&marker).unwrap();
+
+        // An execute-only directory cannot be read via `O_RDONLY` and must
+        // return `None` so callers fall back to `read_dir` and surface EACCES.
+        std::fs::set_permissions(&probe_dir.0, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let outcome = dir_entry_present_or_case_insensitive_absent(&probe_dir.0, ".git");
+        assert_eq!(outcome, None);
     }
 }

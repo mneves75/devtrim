@@ -55,6 +55,7 @@ impl Op for Toolchains {
         // A toolchain that cannot be inspected or measured offers nothing and
         // is named in one error finding (S8); the others are still judged.
         let mut unread = Vec::new();
+        let mut candidates = Vec::new();
         for entry in entries {
             let entry = entry.with_context(|| format!("cannot read {}", directory.display()))?;
             let path = entry.path();
@@ -68,7 +69,13 @@ impl Op for Toolchains {
             {
                 continue;
             }
-            match toolchain_finding(path.clone(), &references) {
+            candidates.push(path);
+        }
+        let evaluated = super::project::map_indexed_parallel(&candidates, |path| {
+            toolchain_finding(path.clone(), &references)
+        })?;
+        for (path, outcome) in candidates.into_iter().zip(evaluated) {
+            match outcome {
                 Ok(Some(finding)) => findings.push(finding),
                 Ok(None) => {}
                 Err(error) => unread.push(UnreadFolder::new(&path, &error)),

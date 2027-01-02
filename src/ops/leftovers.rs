@@ -85,11 +85,19 @@ impl Op for Leftovers {
                     unread.extend(scanned_opt.repo_unread.iter().cloned());
                     (&scanned_opt.repositories, Some(&*scanned_opt))
                 };
-            for repository in repositories {
+            enum RepoLeftoverCheck {
+                Skip,
+                OutOfScope(anyhow::Error),
+                Checked {
+                    canonical_repo: Option<PathBuf>,
+                    scratch_result: Result<Vec<Finding>>,
+                },
+            }
+            let checked = project::map_indexed_parallel(repositories, |repository| {
                 // Git fails every query in a worktree whose repository is
                 // gone; there is nothing of its own to judge, as in `worktrees`.
-                if project::orphaned_worktree(repository).unwrap_or(false) {
-                    continue;
+                if observations.orphaned_worktree(repository).unwrap_or(false) {
+                    return RepoLeftoverCheck::Skip;
                 }
                 let canonical_repo = std::fs::canonicalize(repository).ok();
                 // Refuse to run Git (`.scratch` check-ignore) or inspect the
@@ -97,14 +105,35 @@ impl Op for Leftovers {
                 // or normalized scan roots, or through a symlinked ancestor.
                 match leads_out_of_scope(repository, canonical_repo.as_deref(), &scoped_roots) {
                     Ok(false) => {}
-                    Ok(true) => continue,
-                    Err(error) => {
+                    Ok(true) => return RepoLeftoverCheck::Skip,
+                    Err(error) => return RepoLeftoverCheck::OutOfScope(error),
+                }
+                let mut local_findings = Vec::new();
+                let scratch_result =
+                    scratch_findings(repository, observations, &mut local_findings)
+                        .map(|()| local_findings);
+                RepoLeftoverCheck::Checked {
+                    canonical_repo,
+                    scratch_result,
+                }
+            })?;
+            for (repository, check) in repositories.iter().zip(checked) {
+                let (canonical_repo, scratch_result) = match check {
+                    RepoLeftoverCheck::Skip => continue,
+                    RepoLeftoverCheck::OutOfScope(error) => {
                         unread_once(&mut unread, &repository.join(".git"), &error);
                         continue;
                     }
-                }
-                if let Err(error) = scratch_findings(repository, &mut findings) {
-                    findings.push(project::unjudged_finding(".scratch", repository, &error));
+                    RepoLeftoverCheck::Checked {
+                        canonical_repo,
+                        scratch_result,
+                    } => (canonical_repo, scratch_result),
+                };
+                match scratch_result {
+                    Ok(mut repo_findings) => findings.append(&mut repo_findings),
+                    Err(error) => {
+                        findings.push(project::unjudged_finding(".scratch", repository, &error))
+                    }
                 }
                 if let Err(error) = git_temporary_findings(
                     repository,
@@ -247,7 +276,11 @@ fn walk_supergoal_dirs(
 /// when Git ignores that folder and tracks nothing in it. Git runs only when
 /// the folder exists; anything that is not ignored, holds a tracked file or is
 /// a link is somebody's working data and is not listed.
-fn scratch_findings(repository: &Path, findings: &mut Vec<Finding>) -> Result<()> {
+fn scratch_findings(
+    repository: &Path,
+    observations: &super::project::ScanObservations,
+    findings: &mut Vec<Finding>,
+) -> Result<()> {
     let scratch = repository.join(".scratch");
     match std::fs::symlink_metadata(&scratch) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -258,7 +291,7 @@ fn scratch_findings(repository: &Path, findings: &mut Vec<Finding>) -> Result<()
         }
     }
     if !project::ignores_path(repository, ".scratch/")?
-        || project::tracks_files_under(repository, &scratch)?
+        || observations.holds_tracked_files(repository, &scratch)?
     {
         return Ok(());
     }

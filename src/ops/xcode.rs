@@ -117,6 +117,7 @@ impl Xcode {
                     });
                 }
             };
+            let mut child_paths = Vec::new();
             for entry in entries {
                 let entry = match entry.with_context(|| {
                     format!(
@@ -148,47 +149,70 @@ impl Xcode {
                 if !file_type.is_dir() {
                     continue;
                 }
-                let path = entry.path();
-                if let Some(held) = held {
-                    match derived_data_in_use(&path, held, ctx.active_days) {
-                        Ok(Some(InUse::Recent)) => {
-                            recent = recent.saturating_add(1);
-                            continue;
-                        }
-                        Ok(Some(InUse::Open)) => {
-                            open = open.saturating_add(1);
-                            continue;
-                        }
-                        Ok(None) => {}
-                        // A folder whose use cannot be judged blocks only
-                        // itself and is reported.
-                        Err(error) => {
-                            findings.push(unjudged_finding("DerivedData", &path, &error));
-                            continue;
+                child_paths.push(entry.path());
+            }
+            enum EntryEval {
+                Recent,
+                Open,
+                InUseError(anyhow::Error),
+                Findings(Result<(Vec<Finding>, Option<Workspace>)>),
+            }
+            let xcode_budget = crate::safety::global_walk_budget();
+            let evaluated =
+                super::project::map_indexed_with_budget(&child_paths, xcode_budget, |path| {
+                    let mut premeasured = None;
+                    if let Some(held) = held {
+                        match derived_data_in_use_check(
+                            path,
+                            held,
+                            ctx.active_days,
+                            &mut premeasured,
+                        ) {
+                            Ok(Some(InUse::Recent)) => return (path.clone(), EntryEval::Recent),
+                            Ok(Some(InUse::Open)) => return (path.clone(), EntryEval::Open),
+                            Ok(None) => {}
+                            Err(error) => return (path.clone(), EntryEval::InUseError(error)),
                         }
                     }
-                }
-                match support_findings(label, note, &path) {
-                    Ok(mut offered) => {
-                        // Evidence for the reader only: the note grants and
-                        // withholds nothing, and every check above stands.
-                        if *label == "DerivedData"
-                            && !offered.is_empty()
-                            && let Some(workspace) = workspace_of(&path)
-                        {
-                            if matches!(workspace, Workspace::Gone(_)) {
-                                gone = gone.saturating_add(1);
-                                gone_bytes = offered.iter().fold(gone_bytes, |total, finding| {
-                                    total.saturating_add(finding.size_bytes)
-                                });
-                            }
-                            for finding in &mut offered {
-                                finding.note = format!("{}; {}", finding.note, workspace.note());
-                            }
-                        }
-                        findings.extend(offered);
+                    let result =
+                        support_findings_with_size(label, note, path, premeasured, xcode_budget)
+                            .map(|offered| {
+                                let workspace = (*label == "DerivedData" && !offered.is_empty())
+                                    .then(|| workspace_of(path))
+                                    .flatten();
+                                (offered, workspace)
+                            });
+                    (path.clone(), EntryEval::Findings(result))
+                })?;
+            for (path, outcome) in evaluated {
+                match outcome {
+                    EntryEval::Recent => recent = recent.saturating_add(1),
+                    EntryEval::Open => open = open.saturating_add(1),
+                    // A folder whose use cannot be judged blocks only itself and is reported.
+                    EntryEval::InUseError(error) => {
+                        findings.push(unjudged_finding("DerivedData", &path, &error));
                     }
-                    Err(error) => unread.push(UnreadFolder::new(&path, &error)),
+                    EntryEval::Findings(result) => match result {
+                        Ok((mut offered, workspace)) => {
+                            // Evidence for the reader only: the note grants and
+                            // withholds nothing, and every check above stands.
+                            if let Some(workspace) = workspace {
+                                if matches!(workspace, Workspace::Gone(_)) {
+                                    gone = gone.saturating_add(1);
+                                    gone_bytes =
+                                        offered.iter().fold(gone_bytes, |total, finding| {
+                                            total.saturating_add(finding.size_bytes)
+                                        });
+                                }
+                                for finding in &mut offered {
+                                    finding.note =
+                                        format!("{}; {}", finding.note, workspace.note());
+                                }
+                            }
+                            findings.extend(offered);
+                        }
+                        Err(error) => unread.push(UnreadFolder::new(&path, &error)),
+                    },
                 }
             }
         }
@@ -304,14 +328,25 @@ impl Xcode {
 /// What one DeviceSupport or DerivedData folder offers: itself, or, for a
 /// DerivedData folder holding package checkouts, its directories but
 /// `SourcePackages`. Any failure to inspect or measure it offers none of it.
-fn support_findings(label: &str, note: &str, path: &Path) -> Result<Vec<Finding>> {
+/// Reuses `premeasured` when `derived_data_in_use_check` already walked the
+/// non-split DerivedData folder via `dir_stats`.
+fn support_findings_with_size(
+    label: &str,
+    note: &str,
+    path: &Path,
+    premeasured: Option<crate::safety::Size>,
+    budget: &crate::safety::WorkerBudget,
+) -> Result<Vec<Finding>> {
     if label == "DerivedData" && is_package_folder(path)? {
         let folder = path.file_name().unwrap_or_default().to_string_lossy();
         let package_note =
             format!("{note}. SwiftPM package checkouts here are Git clones and stay");
-        let mut findings = Vec::new();
-        for child in package_folder_children(path)? {
-            let size = dir_measure(&child)?;
+        let children = package_folder_children(path)?;
+        let measured =
+            super::project::map_indexed_with_budget(&children, budget, |child| dir_measure(child))?;
+        let mut findings = Vec::with_capacity(children.len());
+        for (child, size) in children.into_iter().zip(measured) {
+            let size = size?;
             findings.push(Finding::sized(
                 format!(
                     "{label}: {folder}/{}",
@@ -326,7 +361,10 @@ fn support_findings(label: &str, note: &str, path: &Path) -> Result<Vec<Finding>
         }
         return Ok(findings);
     }
-    let size = dir_measure(path)?;
+    let size = match premeasured {
+        Some(size) => size,
+        None => dir_measure(path)?,
+    };
     Ok(vec![Finding::sized(
         format!(
             "{label}: {}",
@@ -462,10 +500,20 @@ enum InUse {
 /// folder holding no regular file yet is judged by its own modification time.
 /// A modification time that cannot be read refuses rather than guesses.
 fn derived_data_in_use(folder: &Path, held: &[Held], active_days: u32) -> Result<Option<InUse>> {
+    derived_data_in_use_check(folder, held, active_days, &mut None)
+}
+
+fn derived_data_in_use_check(
+    folder: &Path,
+    held: &[Held],
+    active_days: u32,
+    measured_size: &mut Option<crate::safety::Size>,
+) -> Result<Option<InUse>> {
     if !inside(held, folder)?.is_empty() {
         return Ok(Some(InUse::Open));
     }
-    let (_, newest) = crate::safety::dir_stats(folder)?;
+    let (size, newest) = crate::safety::dir_stats(folder)?;
+    *measured_size = Some(size);
     let mut newest = newest.ok_or_else(|| {
         anyhow::anyhow!(
             "cannot read every modification time under {}, so whether Xcode still uses it is unknown",
@@ -537,11 +585,13 @@ fn package_folder_children(folder: &Path) -> Result<Vec<PathBuf>> {
 /// `SourcePackages` under APFS Unicode full-casefolding (ASCII case plus
 /// `U+017F` long s, which APFS folds onto `s`).
 pub(crate) fn is_source_packages(name: &OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    if bytes.is_ascii() {
+        return bytes.eq_ignore_ascii_case(b"SourcePackages");
+    }
     match name.to_str() {
         Some(text) => crate::ops::artifacts::fold_apfs_ascii(text) == "sourcepackages",
-        None => name
-            .as_encoded_bytes()
-            .eq_ignore_ascii_case(b"SourcePackages"),
+        None => bytes.eq_ignore_ascii_case(b"SourcePackages"),
     }
 }
 
